@@ -271,6 +271,12 @@ class TikTokCheckinPolicyTest {
         assertEquals(142030L,TikTokCheckinPolicy.balance(nov29,1650))
         assertNull(TikTokCheckinPolicy.balance(listOf(l("P142,030 >",507,900,660,930)),1650))
     }
+    // 11/29 14:00: gift page resumed scrolled down; only the compact balance and campaign cards were in view.
+    @Test fun scrolledGiftPageCountsAsLoaded(){
+        val scrolled=listOf(l("TikTokute",283,85,438,120),l("P142,031 >",490,80,688,120),l("感謝祭に参加 ルーレットを回",66,565,465,600),l("回す",548,575,600,605))
+        assertTrue(TikTokCheckinPolicy.loaded(scrolled))
+        assertFalse(TikTokCheckinPolicy.loaded(listOf(l("P142,031 >",490,900,688,940))))
+    }
     @Test fun streakPopupIsNotACheckinTitle(){
         assertNull(TikTokCheckinPolicy.checkinTitle(listOf(l("14日連続でチェックインして獲得しよう",60,600,660,640))))
     }

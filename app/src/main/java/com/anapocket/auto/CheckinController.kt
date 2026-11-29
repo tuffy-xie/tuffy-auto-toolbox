@@ -548,16 +548,24 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         capture("tiktok_gift_page_load_timeout");error("tiktok_gift_page_load_timeout")
     }
     /** Scrolls down the gift page until a card is in reach; one second pass from the top. */
+    /** 11/29 13:42: the page kept from 12:37 had frozen; each of the four seeks spent 100 s on one unchanged frame. */
+    private var tiktokFrozen=false
     private suspend fun tiktokSeek(label:String,found:(List<CheckinLine>)->Boolean):CheckinFrame? {
-        var last:CheckinFrame?=null
-        repeat(2){pass->
-            if(pass==1)tiktokTop()
+        var last:CheckinFrame?=null;var first:String?=null;var moved=false
+        if(!tiktokFrozen)run seek@{repeat(2){pass->
+            if(pass==1){
+                if(!moved){tiktokFrozen=true;store.log(run,"TIKTOK_PAGE_NOT_SCROLLING "+label);return@seek}
+                tiktokTop()
+            }
             repeat(TikTokCheckinPolicy.SEEK_SWIPES){
                 val f=tiktokSettle(frame());last=f
                 if(found(f.lines))return f
+                // The status bar clock changes by itself; only the page below it counts as movement.
+                val page=f.lines.filter{it.top>screenHeight*.05}.joinToString("|"){it.text}
+                if(first==null)first=page else if(page!=first)moved=true
                 ui.swipe((screenHeight*.72).toInt(),(screenHeight*.42).toInt(),900)
             }
-        }
+        }}
         // 11/29: the export keeps no screenshots, so the card texts of a missed page are kept in the run's own log.
         last?.let{f->store.log(run,"TIKTOK_SEEK_MISS "+label+" "+f.lines.sortedWith(compareBy({it.top},{it.left})).joinToString(" | "){it.top.toString()+":"+it.text}.take(900))}
         capture("tiktok_"+label+"_not_found");return null

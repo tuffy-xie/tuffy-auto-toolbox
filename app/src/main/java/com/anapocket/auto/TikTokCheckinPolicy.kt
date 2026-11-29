@@ -40,7 +40,10 @@ object TikTokCheckinPolicy {
     private val giftLabel=Regex("^ギ.ト$")
     fun giftTab(lines:List<CheckinLine>,height:Int)=lines.firstOrNull{giftLabel.matches(n(it.text))&&it.top>height*.86}
     /** Feed or gift page is on screen (possibly under a popup). */
-    fun loaded(lines:List<CheckinLine>)=lines.any{val t=n(it.text);giftLabel.matches(t)||pointsHeader.containsMatchIn(t)||Regex("^首[页頁]$").matches(t)}
+    // 11/29 14:00: a gift page resumed scrolled down shows only the compact 「P142,031 >」 balance at the top.
+    fun loaded(lines:List<CheckinLine>)=lines.any{val t=n(it.text);giftLabel.matches(t)||pointsHeader.containsMatchIn(t)||Regex("^首[页頁]$").matches(t)||
+        it.top<250&&compactBalance.matches(t)}
+    private val compactBalance=Regex("^P[0-9]{1,3}(?:,[0-9]{3})+>?$")
     /** OCR returns lines in block order, not reading order; a sentence split over two lines is only whole when sorted. */
     private fun reading(lines:List<CheckinLine>)=lines.sortedWith(compareBy({it.top},{it.left})).joinToString(""){n(it.text)}
     fun popup(lines:List<CheckinLine>):Boolean {val kept=claimedButton(lines);val t=reading(if(kept==null)lines else lines-kept)
@@ -150,7 +153,7 @@ object TikTokCheckinPolicy {
     fun balance(lines:List<CheckinLine>,height:Int=1650):Long?{
         // 11/29 12:37 the page header read only 「P142,030 >」 at the top right, without あなたのポイント.
         val head=lines.firstOrNull{pointsHeader.containsMatchIn(n(it.text))}?:return lines.filter{it.top<height*.12}
-            .mapNotNull{Regex("^P([0-9]{1,3}(?:,[0-9]{3})+)>?$").find(n(it.text))?.groupValues?.get(1)}.map{it.replace(",","").toLong()}.singleOrNull()
+            .filter{compactBalance.matches(n(it.text))}.map{n(it.text).filter{c->c.isDigit()}.toLong()}.singleOrNull()
         return lines.filter{it.top>head.top&&it.top-head.bottom<260}.mapNotNull{Regex("([0-9]{1,3}(?:,[0-9]{3})+)$").find(n(it.text))?.groupValues?.get(1)}
             .map{it.replace(",","").toLong()}.maxOrNull()
     }
