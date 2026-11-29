@@ -451,8 +451,13 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
                 val fresh=ui.png()
                 if(CheckinOcr.stable(f.png,fresh,line)){
                     val reviewing=reserved("darts")
-                    if(!reviewing)check(mutate {store.reserve("darts",run,date)}){"darts_already_reserved"}
-                    if(ui.click(f,line)){selected=true;store.log(run,"DARTS_ENTRY evidence=$e review=$reviewing scrolls=$scrolls")}
+                    // Review H14-N1: the entry is reserved inside the click's own pre-dispatch step, after its fresh
+                    // stability check, so a target that moved leaves no reservation behind for a tap that was never sent.
+                    var refused=false
+                    val clicked=ui.click(f,line){reviewing||mutate {store.reserve("darts",run,date)}.also{refused=!it}}
+                    check(!refused){"darts_already_reserved"}
+                    if(clicked){selected=true;store.log(run,"DARTS_ENTRY evidence=$e review=$reviewing scrolls=$scrolls")}
+                    else store.log(run,"DARTS_ENTRY_SKIPPED unstable_before_dispatch reserved=$reviewing")
                 }
             }
             if(selected)break
@@ -567,7 +572,8 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             }
         }}
         // 11/29: the export keeps no screenshots, so the card texts of a missed page are kept in the run's own log.
-        last?.let{f->store.log(run,"TIKTOK_SEEK_MISS "+label+" "+f.lines.sortedWith(compareBy({it.top},{it.left})).joinToString(" | "){it.top.toString()+":"+it.text}.take(900))}
+        // Review G1: one line per missed seek, redacted, digit runs of 6+ masked (no account or long ids in the log).
+        last?.let{f->store.log(run,"TIKTOK_SEEK_MISS "+label+" "+TikTokCheckinPolicy.missDigest(f.lines))}
         capture("tiktok_"+label+"_not_found");return null
     }
     private suspend fun tiktok(){
@@ -584,14 +590,28 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         try{tiktokTop();val f=tiktokSettle(frame());store.log(run,"TIKTOK_BALANCE after="+TikTokCheckinPolicy.balance(f.lines,screenHeight));capture("tiktok_balance_after")}
         catch(e:CancellationException){throw e}catch(e:CheckinPerceptionUnavailable){throw e}catch(_:Exception){}
     }
+    /**
+     * Review H14-N1: reserve and mark submitted inside the click's own pre-dispatch step, after its fresh stability check.
+     * A target that moved returns before that step, so no reservation is left for a tap that was never sent; once the
+     * reservation exists the tap follows at once, and anything that fails after it stays reserved (UNCONFIRMED, no replay).
+     */
+    private suspend fun reserveAndClick(task:String,f:CheckinFrame,button:CheckinLine,changed:String){
+        var refused=false
+        val clicked=ui.click(f,button){
+            val ok=mutate {store.reserve(task,run,date)};refused=!ok
+            ok&&mutate {store.submitted(task,run,date,preflightVerified=true)}
+        }
+        check(!refused){"already_reserved"}
+        if(!clicked)store.log(run,"TIKTOK_DISPATCH_SKIPPED $task unstable_before_dispatch reserved=${reserved(task)}")
+        check(clicked){changed}
+    }
     private suspend fun tiktokCheckin(){
         set("checkin",CheckinState.RUNNING)
         val f=tiktokSeek("checkin"){TikTokCheckinPolicy.checkinDone(it)||reachable(TikTokCheckinPolicy.checkinButton(it))}?:error("checkin_card_not_found")
         if(TikTokCheckinPolicy.checkinDone(f.lines)){set("checkin",CheckinState.ALREADY_DONE,"official_checkin_done_today",capture("tiktok_checkin_done"));return}
         if(reserved("checkin")){set("checkin",CheckinState.UNCONFIRMED,"prior_checkin_submission_no_replay",capture("tiktok_checkin_review"));return}
         val button=TikTokCheckinPolicy.checkinButton(f.lines)!!
-        check(mutate {store.reserve("checkin",run,date)}){"already_reserved"}
-        check(ui.click(f,button){mutate {store.submitted("checkin",run,date,preflightVerified=true)}}){"checkin_button_changed"}
+        reserveAndClick("checkin",f,button,"checkin_button_changed")
         val until=SystemClock.elapsedRealtime()+20_000
         while(SystemClock.elapsedRealtime()<until){
             delay(1200);val r=frame()
@@ -620,8 +640,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         check(button!=null&&reachable(button)){"claim_button_not_in_reach"}
         if(reserved("claim")){set("claim",CheckinState.UNCONFIRMED,"prior_claim_submission_no_replay",capture("tiktok_claim_review"));return}
         val amount=TikTokCheckinPolicy.claimAmount(f.lines);capture("tiktok_claim_card")
-        check(mutate {store.reserve("claim",run,date)}){"already_reserved"}
-        check(ui.click(f,button!!){mutate {store.submitted("claim",run,date,preflightVerified=true)}}){"claim_button_changed"}
+        reserveAndClick("claim",f,button!!,"claim_button_changed")
         val until=SystemClock.elapsedRealtime()+20_000
         while(SystemClock.elapsedRealtime()<until){
             delay(1500);val r=tiktokSettle(frame())
@@ -654,8 +673,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         if(TikTokCheckinPolicy.unlockDone(f.lines)&&button==null){set("unlock",CheckinState.ALREADY_DONE,"official_unlock_done_today",capture("tiktok_unlock_done"));return}
         if(reserved("unlock")){set("unlock",CheckinState.UNCONFIRMED,"prior_unlock_submission_no_replay",capture("tiktok_unlock_review"));return}
         check(button!=null&&reachable(button)){"unlock_button_not_in_reach"}
-        check(mutate {store.reserve("unlock",run,date)}){"already_reserved"}
-        check(ui.click(f,button!!){mutate {store.submitted("unlock",run,date,preflightVerified=true)}}){"unlock_button_changed"}
+        reserveAndClick("unlock",f,button!!,"unlock_button_changed")
         val until=SystemClock.elapsedRealtime()+20_000
         while(SystemClock.elapsedRealtime()<until){
             delay(1200);val r=frame()
@@ -680,8 +698,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         val button=TikTokCheckinPolicy.bonusButton(f.lines,w)?:error("bonus_button_missing")
         check(button.bottom<screenHeight*.78&&button.top>screenHeight*.1){"bonus_button_not_in_reach"}
         capture("tiktok_bonus_card")
-        check(mutate {store.reserve("bonus_reward",run,date)}){"already_reserved"}
-        check(ui.click(f,button){mutate {store.submitted("bonus_reward",run,date,preflightVerified=true)}}){"bonus_button_changed"}
+        reserveAndClick("bonus_reward",f,button,"bonus_button_changed")
         val until=SystemClock.elapsedRealtime()+15_000
         while(SystemClock.elapsedRealtime()<until){
             delay(1200);val r=frame()

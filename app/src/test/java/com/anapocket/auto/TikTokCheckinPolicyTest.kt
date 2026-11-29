@@ -277,6 +277,24 @@ class TikTokCheckinPolicyTest {
         assertTrue(TikTokCheckinPolicy.loaded(scrolled))
         assertFalse(TikTokCheckinPolicy.loaded(listOf(l("P142,031 >",490,900,688,940))))
     }
+    // Review I6/S5 (synthetic): a cut 「N日間連…」 title may read the done card but never names a button to press.
+    @Test fun cutCheckinTitleNeverYieldsAPressTarget(){
+        val cut=listOf(l("14日間連チェ",57,306,317,341),l("受け取る",522,300,625,340),l("チェックイン",270,700,450,740))
+        assertNull(TikTokCheckinPolicy.checkinButton(cut))
+        assertFalse(TikTokCheckinPolicy.checkinDone(cut))
+        val other=listOf(l("3日間連続で動画を見よう",57,306,400,341),l("受け取る",522,300,625,340))
+        assertNull(TikTokCheckinPolicy.checkinButton(other))
+        // The full title still finds its own button as before.
+        val full=listOf(l("14日間連続チェックインで獲",66,745,460,780),l("受け取る",522,752,625,790))
+        assertEquals("受け取る",TikTokCheckinPolicy.checkinButton(full)?.text)
+    }
+    // Review G1 (synthetic): the miss digest masks long digit runs and stays one bounded line.
+    @Test fun missDigestIsMaskedAndBounded(){
+        val d=TikTokCheckinPolicy.missDigest(listOf(l("ID 12345678",10,300,200,330),l("P142,030 >",500,80,660,120))+
+            (1..200).map{l("カード$it",10,400+it,200,420+it)})
+        assertFalse(d.contains("12345678"));assertTrue(d.contains("#"));assertTrue(d.length<=900);assertFalse(d.contains("\n"))
+        assertTrue(d.startsWith("80:P142,030 >"))
+    }
     @Test fun streakPopupIsNotACheckinTitle(){
         assertNull(TikTokCheckinPolicy.checkinTitle(listOf(l("14日連続でチェックインして獲得しよう",60,600,660,640))))
     }

@@ -342,7 +342,13 @@ class AutomationEngine(
             // 11/27 00:36 and 00:42: after an ANA restart the semantic click on 参加中 reported ok twice and the
             // tab never moved; a plain tap on the same tab switched it at once. The second attempt taps it.
             val r=android.graphics.Rect().also{tab.getBoundsInScreen(it)}
-            val dispatched=if(attempt>0&&r.width()>0&&r.height()>0)ui.tap(r.centerX(),r.centerY()) else ui.clickSemantic(tab)
+            // Review S5: the coordinate tap is sent only when a fresh tree still shows exactly one tab with this label at the
+            // same bounds; anything else sends nothing this attempt.
+            val sameTab=attempt>0&&r.width()>0&&r.height()>0&&run{ui.refreshCache()
+                ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.isEnabled&&ui.label(it)==label}
+                    .singleOrNull()?.let{n->android.graphics.Rect().also{n.getBoundsInScreen(it)}==r}==true}
+            if(attempt>0&&!sameTab)Logger.i("CHTAB","label="+label+" tap_refused target_moved_or_ambiguous")
+            val dispatched=if(attempt>0)(sameTab&&ui.tap(r.centerX(),r.centerY())) else ui.clickSemantic(tab)
             Logger.i("CHTAB","label="+label+" nativeDispatched="+dispatched+" attempt="+attempt+if(attempt>0)" tap="+r.centerX()+","+r.centerY() else "")
             if(dispatched){
                 delay(1200)
@@ -390,6 +396,7 @@ class AutomationEngine(
     suspend fun scanFilteredChallenges(cat:Cat,maxMeters:Int):List<ChallengeCard> {
         check(activeFilteredCategory==cat&&ensureListPage()) { "filtered_category_context_lost" }
         val found=linkedMapOf<String,ChallengeCard>();val observedInScan=mutableSetOf<String>();var stable=0;var previous=""
+        var emptyEndRefusedLogged=false
         val until=SystemClock.elapsedRealtime()+60_000L
         repeat(60){page->
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"filtered_scan_cancelled_or_date_changed"}
@@ -406,9 +413,15 @@ class AutomationEngine(
             val officialEmpty=ui.activeLabels(pkg=pkg).any{it=="参加可能なチャレンジはありません"}
             val loading=ui.activeNodes(pkg=pkg,foregroundOnly=true).any{it.isVisibleToUser&&
                 (it.className?.toString()=="android.widget.ProgressBar"||it.viewIdResourceName?.substringAfterLast('/') in setOf("loading","progress","progress_bar"))}
-            val end=ChallengeScanPolicy.verifiedJoinableEnd(stable,canForward,loading,observedInScan.size,officialEmpty,signature.isNotEmpty())
+            val nativeTitles=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/text_name"}.map{ui.label(it)}
+            val onlyNonDaily=observedInScan.isEmpty()&&ChallengeScanPolicy.onlyKnownNonDaily(nativeTitles)
+            if(observedInScan.isEmpty()&&!officialEmpty&&nativeTitles.isNotEmpty()&&!onlyNonDaily&&!emptyEndRefusedLogged&&stable>=3){
+                // Review G1: why an apparently finished list was not accepted as empty (count only, no titles).
+                emptyEndRefusedLogged=true;Logger.i("CHPLAN","category=$cat empty_end_refused unplaced_titles=${nativeTitles.size}")
+            }
+            val end=ChallengeScanPolicy.verifiedJoinableEnd(stable,canForward,loading,observedInScan.size,officialEmpty,onlyNonDaily)
             if(end){
-                check(observedInScan.isNotEmpty()||officialEmpty||signature.isNotEmpty()){"empty_scan_without_native_official_proof"}
+                check(observedInScan.isNotEmpty()||officialEmpty||onlyNonDaily){"empty_scan_without_native_official_proof"}
                 Logger.i("CHPLAN","category=$cat pages=${page+1} complete=true eligible=${found.size} source=JOINABLE")
                 return found.values.toList()
             }

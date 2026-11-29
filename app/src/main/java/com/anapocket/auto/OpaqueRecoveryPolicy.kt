@@ -82,8 +82,12 @@ object OpaqueRecoveryPolicy {
      */
     fun animatedVideoPlayable(ids:Set<String>,buttonLabels:List<String>)=
         setOf("playable","application-canvas","ad_video").all{it in ids}&&buttonLabels.any{it.trim()=="Close video"}
-    fun mayAnimatedPlayableBack(partElapsedMs:Long,adSurface:Boolean,animated:Boolean,used:Boolean)=
-        !used&&adSurface&&animated&&partElapsedMs>=STALL_BACK_MIN_PLAY_MS
+    /**
+     * Review H14-N2: the Back is the "no close" recovery, so it is refused on any frame that shows an ad close, a store
+     * overlay or a receipt. Only then may its evidence say that no close control was recognised.
+     */
+    fun mayAnimatedPlayableBack(partElapsedMs:Long,adSurface:Boolean,animated:Boolean,used:Boolean,closeOrStoreOrReceiptShown:Boolean)=
+        !used&&adSurface&&animated&&!closeOrStoreOrReceiptShown&&partElapsedMs>=STALL_BACK_MIN_PLAY_MS
     fun unlockedAnaCard(description: String): Boolean = description.trim() in setOf(
         "ANA Pocket,未加锁", "ANA Pocket,Unlocked", "ANA Pocket,ロック解除")
     fun outcome(boost: Int, before: Int, expected: Int, originalSteps: List<Int>, labels: List<String>): String? {

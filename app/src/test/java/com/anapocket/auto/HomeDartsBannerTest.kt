@@ -40,4 +40,12 @@ class HomeDartsBannerTest {
         assertNull(CheckinReceiptPolicy.homeDartsEntry(listOf(l("いきなり!ダーツで当たる",100)),h))
         assertNull(CheckinReceiptPolicy.homeDartsEntry(listOf(l("いきなり!ダーツで当たる",1250)),h))
     }
+    // Review I6/S1 (synthetic): darts lines from two separate banners on one screen are ambiguous; nothing is chosen.
+    @Test fun twoSeparateDartsBannersAreAmbiguous(){
+        val two=listOf(l("いきなり!ダーツで当たる",300),l("毎日ダーツチャレンジ",800))
+        assertNull(CheckinReceiptPolicy.homeDartsEntry(two,h))
+        // Two lines of the SAME banner (logo and text, 11/28) still resolve to the text line.
+        val one=listOf(l("IKJNARI DARTs",384),l("いきなりダーッで当たる肉マークーポン",413))
+        assertEquals("いきなりダーッで当たる肉マークーポン",CheckinReceiptPolicy.homeDartsEntry(one,h)?.text)
+    }
 }

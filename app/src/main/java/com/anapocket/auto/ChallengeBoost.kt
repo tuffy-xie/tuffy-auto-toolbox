@@ -440,13 +440,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 ui.refreshCache()
                 if(stopped()||blocked()||a.optBoolean("confirmed")||ui.currentPackage()!=pkg||
                     !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||!AccountSafety.authorize(svc,"stall_single_back"))return false
+                // Review H14-N2/I2: the animated shape is read again on this fresh tree before anything is persisted or sent.
+                if(animated&&!closeDriver.isAnimatedVideoPlayable()){Logger.i("CHBOOST","stall_back_refused animated_shape_gone");return false}
                 // Persist the one request before the gesture, so a process death can never grant a second Back.
                 if(a.has("stallBackRequestedAt"))return false
                 a.put("stallBackRequestedAt",System.currentTimeMillis()).put("stallBackActivity",AutoAccessibilityService.foregroundActivity.take(120))
                 if(animated)a.put("stallBackTrigger","animated_video_playable_65s")
                 ChallengeStore.save(svc,date,row)
                 evidence(runId,"${row.getString("cat")}_${a.getInt("index")}_stall_single_back",
-                    (if(animated)"animated AppLovin playable, 65s played, no close" else "verified no progress 30s")+"; one system Back; returning is never a receipt")
+                    (if(animated)"animated AppLovin playable, 65s played, no ad close/store/receipt in the deciding frame" else "verified no progress 30s")+"; one system Back; returning is never a receipt")
                 return ui.back()
             }
             override suspend fun stallReviewed(quietMs:Long,key:String){

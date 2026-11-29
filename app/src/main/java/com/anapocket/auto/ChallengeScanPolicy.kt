@@ -10,6 +10,13 @@ object ChallengeScanPolicy {
      */
     fun verifiedJoinableEnd(stable:Int,canForward:Boolean,loading:Boolean,observedTitles:Int,officialEmpty:Boolean,nativeCardsRendered:Boolean=false)=
         stable>=3&&!canForward&&!loading&&(observedTitles>0||officialEmpty||nativeCardsRendered)
+    /**
+     * Review I3: "cards rendered" only proves an empty daily list when EVERY native title on screen is positively a
+     * non-daily (weekly/monthly) challenge. A title the parser could not place (a changed date format, a card outside
+     * the read band) keeps the scan open, so a misread list can never be recorded as "nothing to join".
+     */
+    private val knownNonDaily=Regex("1週間|毎週|1[ヶか]月|毎月")
+    fun onlyKnownNonDaily(nativeTitles:List<String>)=nativeTitles.isNotEmpty()&&nativeTitles.all{knownNonDaily.containsMatchIn(it)}
     fun reusable(status: ChallengeScanStatus, scannedKm: Int, currentKm: Int, bothLists: Boolean, pending: Boolean): Boolean =
         status in setOf(ChallengeScanStatus.COMPLETED, ChallengeScanStatus.NO_ELIGIBLE_TASK) && bothLists &&
             currentKm > 0 && scannedKm == currentKm && !pending

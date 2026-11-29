@@ -109,13 +109,15 @@ object RoutineRetry {
             val reward=RewardClaimStore.read(c,date)
             val noFill=if(normal!=null)null else RoutineRetryPolicy.rewardNoFillDelay(state,reward?.optString("state"),
                 reward?.optString("detail"),p.getInt("nofill_count_$date",0),nowMinute(),safety,on,userStopped)
-            // A finished day waiting for reward ads is not a stall of the normal retries.
-            check(p.edit().putBoolean("nofill_$date",noFill!=null).apply{if(noFill!=null)putInt("stall_$date",0)}.commit())
             val delay=normal?:noFill
-            if(delay==null){p.edit().remove("pending_$date").commit();Logger.i("RETRY","run=$run state=$state no_retry attempts=$attempts stalls=$stalls");return}
+            // Review I7: the no-fill mark and the pending retry are one commit, so a process death in between can never leave
+            // a no-fill mark without its retry (which would keep a finished day's other retries from being dropped).
+            // A finished day waiting for reward ads is not a stall of the normal retries.
+            check(p.edit().putBoolean("nofill_$date",noFill!=null).apply{if(noFill!=null)putInt("stall_$date",0)}
+                .apply{if(delay==null)remove("pending_$date") else putString("pending_$date",run)}.commit())
+            if(delay==null){Logger.i("RETRY","run=$run state=$state no_retry attempts=$attempts stalls=$stalls");return}
             if(noFill!=null)Logger.i("RETRY","run=$run reward_no_fill retry="+(p.getInt("nofill_count_$date",0)+1))
             val at=System.currentTimeMillis()+delay*60_000L
-            check(p.edit().putString("pending_$date",run).commit())
             Scheduler.scheduleRoutineRetry(c,at)
             Logger.i("RETRY","run=$run state=$state next_in=${delay}min attempt=${attempts+1} stalls=$stalls")
         }catch(e:Exception){Logger.w("RETRY","schedule failed: "+e.javaClass.simpleName)}

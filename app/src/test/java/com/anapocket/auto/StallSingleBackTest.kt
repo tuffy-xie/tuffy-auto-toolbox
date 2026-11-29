@@ -56,11 +56,30 @@ class StallSingleBackTest {
         assertFalse(OpaqueRecoveryPolicy.animatedVideoPlayable(ids,listOf("Mute video")))
         assertFalse(OpaqueRecoveryPolicy.animatedVideoPlayable(ids-"ad_video",listOf("Close video")))
         assertFalse(OpaqueRecoveryPolicy.animatedVideoPlayable(ids-"playable",listOf("Close video")))
-        assertTrue(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(65_000,true,true,false))
-        assertFalse(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(64_999,true,true,false))
-        assertFalse(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(95_000,false,true,false))
-        assertFalse(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(95_000,true,false,false))
-        assertFalse(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(95_000,true,true,true))
+        assertTrue(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(65_000,true,true,false,false))
+        assertFalse(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(64_999,true,true,false,false))
+        assertFalse(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(95_000,false,true,false,false))
+        assertFalse(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(95_000,true,false,false,false))
+        assertFalse(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(95_000,true,true,true,false))
+        // Review H14-N2: a close, store overlay or receipt in the deciding frame refuses the "no close" Back.
+        assertFalse(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(95_000,true,true,false,true))
+    }
+    /** Review H14-N2 (synthetic): the animated playable shows an ad close; no Back is sent and the outcome stays UNKNOWN. */
+    @Test fun animatedPlayableWithACloseShownIsNeverSentBack()=runBlocking {
+        val p=object:AdInteractionPort {
+            var time=0L;var backs=0
+            override fun now()=time
+            override fun stopped()=false
+            override suspend fun pause(ms:Long){time+=ms}
+            override suspend fun close()=false
+            override suspend fun dismissReceipt(){}
+            override suspend fun state(state:AdState){}
+            override suspend fun frame()=AdFrame(true,false,adSurface=true,animatedPlayable=true,closeAvailable=true)
+            override suspend fun stallProgressKey():String="tree:${time/8_000}"
+            override suspend fun stallBack(animated:Boolean):Boolean{backs++;return true}
+        }
+        val r=AdInteraction(p).awaitReceipt(0)
+        assertEquals(0,p.backs);assertNotEquals(AdState.REWARD_CONFIRMED,r.state);assertFalse(r.reward||r.completed)
     }
 
     @Test fun ignoredBackFallsBackToTheRestartProofOnce()=runBlocking {

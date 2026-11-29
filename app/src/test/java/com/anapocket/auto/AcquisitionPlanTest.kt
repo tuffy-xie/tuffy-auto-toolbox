@@ -39,6 +39,15 @@ class AcquisitionPlanTest {
         assertFalse(ChallengeScanPolicy.verifiedJoinableEnd(3,false,true,0,false,true))
         assertFalse(ChallengeScanPolicy.verifiedJoinableEnd(2,false,false,0,false,true))
     }
+    // Review I3 (synthetic): only titles that are positively weekly/monthly prove an empty daily list.
+    @Test fun emptyDailyListNeedsEveryTitlePositivelyNonDaily(){
+        val weekly="【毎週月曜日更新】移動手段問わず1週間で500km移動しよう！"
+        assertTrue(ChallengeScanPolicy.onlyKnownNonDaily(listOf(weekly)))
+        assertFalse(ChallengeScanPolicy.onlyKnownNonDaily(emptyList()))
+        // A daily the parser failed to place (e.g. a changed deadline format) keeps the scan open.
+        assertFalse(ChallengeScanPolicy.onlyKnownNonDaily(listOf("移動手段問わず60km移動しよう！")))
+        assertFalse(ChallengeScanPolicy.onlyKnownNonDaily(listOf(weekly,"移動手段問わず60km移動しよう！")))
+    }
     @Test fun disabledCategoryStillPermitsOnlyExactPendingKeyReadOnlyInspection(){
         val day="2026-11-05";val key="WALK|徒歩で500m移動しよう！"
         assertTrue(ParticipatingDayPolicy.inspect("2026/11/5まで",day,key,false,500,0,setOf(key)))

@@ -59,10 +59,15 @@ object TikTokCheckinPolicy {
     /** Card anchors. */
     // 11/29 12:37: the title over the day strip read only 「14日間連チェ」 (rest of the line cut by OCR), so the done card
     // (明日チェックインして… under it) was never recognised and a check-in that had been credited stayed unconfirmed.
-    fun checkinTitle(lines:List<CheckinLine>)=lines.firstOrNull{val t=n(it.text)
-        (t.contains("連続チェックイン")||Regex("^[0-9]+日間連").containsMatchIn(t))&&!t.contains("失敗")}
+    // Review I6/S5: that cut title is only good for READING the done state. A press still needs the full 連続チェックイン title.
+    fun checkinTitle(lines:List<CheckinLine>)=strictCheckinTitle(lines)?:lines.firstOrNull{val t=n(it.text)
+        Regex("^[0-9]+日間連").containsMatchIn(t)&&!t.contains("失敗")}
+    private fun strictCheckinTitle(lines:List<CheckinLine>)=lines.firstOrNull{n(it.text).contains("連続チェックイン")&&!n(it.text).contains("失敗")}
     private fun below(lines:List<CheckinLine>,anchor:CheckinLine,max:Int)=lines.filter{it.top>anchor.bottom&&it.top-anchor.bottom<max}
-    fun checkinButton(lines:List<CheckinLine>):CheckinLine?{val a=checkinTitle(lines)?:return null
+    /** Review G1: the texts of a page where a card was not found, in reading order, redacted, long digit runs masked. */
+    fun missDigest(lines:List<CheckinLine>)=DiagnosticPrivacy.redact(lines.sortedWith(compareBy({it.top},{it.left}))
+        .joinToString(" | "){it.top.toString()+":"+it.text.replace(Regex("[0-9]{6,}"),"#")}).replace("\n"," ").take(900)
+    fun checkinButton(lines:List<CheckinLine>):CheckinLine?{val a=strictCheckinTitle(lines)?:return null
         return below(lines,a,650).firstOrNull{n(it.text)=="チェックイン"}?:receiveBeside(lines,a)}
     /** After today's check-in the button turns grey (明日チェックインして…) or becomes an optional ad offer. */
     fun checkinDone(lines:List<CheckinLine>):Boolean{val a=checkinTitle(lines)?:return false

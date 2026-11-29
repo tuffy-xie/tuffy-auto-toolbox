@@ -140,11 +140,13 @@ object CheckinReceiptPolicy {
     /** A line naming the darts inside the home banner, clear of the header and of the fixed mileage card at the bottom. */
     fun homeDartsEntry(lines:List<CheckinLine>,height:Int):CheckinLine? {
         val band=height*.07
+        val matches=lines.filter{dartsWord.containsMatchIn(it.text)&&it.top>height*.08&&it.bottom<height*.70}.filter{a->
+            homeDartsBanner(lines.filter{kotlin.math.abs(it.y-a.y)<band}.joinToString(" "){it.text})}
+        if(matches.isEmpty())return null
+        // Review I6/S1: darts lines from two separate banners on one screen are ambiguous; nothing is chosen.
+        if(matches.maxOf{it.y}-matches.minOf{it.y}>band*2)return null
         // The wide text line under the wheel is preferred as the tap target over the small wheel logo.
-        return lines.filter{dartsWord.containsMatchIn(it.text)&&it.top>height*.08&&it.bottom<height*.70}
-            .sortedByDescending{it.text.contains("当たる")}.firstOrNull{a->
-            homeDartsBanner(lines.filter{kotlin.math.abs(it.y-a.y)<band}.joinToString(" "){it.text})
-        }
+        return matches.sortedByDescending{it.text.contains("当たる")}.first()
     }
     /** Exact observed official game instructions, reached from its bound daily carousel entry. */
     fun boundDartsStartPage(text:String,boundDailyEntry:Boolean):Boolean {

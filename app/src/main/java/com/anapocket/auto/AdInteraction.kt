@@ -197,7 +197,8 @@ class AdInteraction(private val port: AdInteractionPort) {
                     // 11/27 (user-approved): this playable never stops animating, so it never looked quiet and every first
                     // join waited the full 300 s. Its one Back comes after 65 s of play instead; if the ad stays, the proof
                     // taken here stands for the restart exactly as after the quiet Back.
-                    if(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(port.now()-partStartedAt,f.adSurface,f.animatedPlayable,backUsed)){
+                    if(OpaqueRecoveryPolicy.mayAnimatedPlayableBack(port.now()-partStartedAt,f.adSurface,f.animatedPlayable,backUsed,
+                            f.closeAvailable||f.storeOverlay||f.receipt)){
                         backUsed=true
                         if(port.stallBack(animated=true)){
                             reviewBeforeBack=(port.now()-stallQuietSince) to key
