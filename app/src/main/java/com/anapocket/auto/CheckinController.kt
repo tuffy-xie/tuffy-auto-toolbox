@@ -637,8 +637,17 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     }
     private suspend fun tiktokUnlock(){
         set("unlock",CheckinState.RUNNING)
-        val f=tiktokSeek("unlock"){TikTokCheckinPolicy.unlockDone(it)||reachable(TikTokCheckinPolicy.unlockButton(it))||TikTokCheckinPolicy.unlockNotOffered(it)}
+        // 11/29 14:28: アンロック was read while the claimed card above it was still collapsing; the reserved tap then
+        // found the button moved (unlock_button_changed) and the day's unlock was lost. Read it again until it holds still.
+        var f:CheckinFrame=tiktokSeek("unlock"){TikTokCheckinPolicy.unlockDone(it)||reachable(TikTokCheckinPolicy.unlockButton(it))||TikTokCheckinPolicy.unlockNotOffered(it)}
             ?:error("unlock_card_not_found")
+        for(attempt in 0 until 3){
+            val b=TikTokCheckinPolicy.unlockButton(f.lines)
+            if(b==null||CheckinOcr.stable(f.png,ui.png(),b))break
+            delay(1200)
+            f=tiktokSeek("unlock"){TikTokCheckinPolicy.unlockDone(it)||reachable(TikTokCheckinPolicy.unlockButton(it))||TikTokCheckinPolicy.unlockNotOffered(it)}
+                ?:error("unlock_card_not_found")
+        }
         val button=TikTokCheckinPolicy.unlockButton(f.lines)
         if(button==null&&TikTokCheckinPolicy.unlockNotOffered(f.lines)){
             set("unlock",CheckinState.ALREADY_DONE,TikTokCheckinPolicy.UNLOCK_NOT_OFFERED,capture("tiktok_unlock_not_offered"));return}
