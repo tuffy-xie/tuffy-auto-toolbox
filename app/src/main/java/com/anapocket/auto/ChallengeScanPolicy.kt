@@ -2,8 +2,14 @@ package com.anapocket.auto
 
 enum class ChallengeScanStatus { NOT_SCANNED, SCANNING, SCAN_FAILED, NO_ELIGIBLE_TASK, TASKS_AVAILABLE, PARTIALLY_COMPLETED, COMPLETED, BLOCKED }
 object ChallengeScanPolicy {
-    fun verifiedJoinableEnd(stable:Int,canForward:Boolean,loading:Boolean,observedTitles:Int,officialEmpty:Boolean)=
-        stable>=3&&!canForward&&!loading&&(observedTitles>0||officialEmpty)
+    /**
+     * 11/29 03:52–06:23: after every MOV_ANY daily had been joined the filtered list held only the weekly
+     * 「【毎週月曜日更新】…1週間で500km」 card (not a daily), with no 参加可能なチャレンジはありません; three retries each spent
+     * 60 s scrolling it and ended filtered_scan_time_budget_exhausted. Native card titles on a list that has stopped are
+     * proof the list was read, even when none of them is a daily.
+     */
+    fun verifiedJoinableEnd(stable:Int,canForward:Boolean,loading:Boolean,observedTitles:Int,officialEmpty:Boolean,nativeCardsRendered:Boolean=false)=
+        stable>=3&&!canForward&&!loading&&(observedTitles>0||officialEmpty||nativeCardsRendered)
     fun reusable(status: ChallengeScanStatus, scannedKm: Int, currentKm: Int, bothLists: Boolean, pending: Boolean): Boolean =
         status in setOf(ChallengeScanStatus.COMPLETED, ChallengeScanStatus.NO_ELIGIBLE_TASK) && bothLists &&
             currentKm > 0 && scannedKm == currentKm && !pending

@@ -406,9 +406,9 @@ class AutomationEngine(
             val officialEmpty=ui.activeLabels(pkg=pkg).any{it=="参加可能なチャレンジはありません"}
             val loading=ui.activeNodes(pkg=pkg,foregroundOnly=true).any{it.isVisibleToUser&&
                 (it.className?.toString()=="android.widget.ProgressBar"||it.viewIdResourceName?.substringAfterLast('/') in setOf("loading","progress","progress_bar"))}
-            val end=ChallengeScanPolicy.verifiedJoinableEnd(stable,canForward,loading,observedInScan.size,officialEmpty)
+            val end=ChallengeScanPolicy.verifiedJoinableEnd(stable,canForward,loading,observedInScan.size,officialEmpty,signature.isNotEmpty())
             if(end){
-                check(observedInScan.isNotEmpty()||officialEmpty){"empty_scan_without_native_official_proof"}
+                check(observedInScan.isNotEmpty()||officialEmpty||signature.isNotEmpty()){"empty_scan_without_native_official_proof"}
                 Logger.i("CHPLAN","category=$cat pages=${page+1} complete=true eligible=${found.size} source=JOINABLE")
                 return found.values.toList()
             }

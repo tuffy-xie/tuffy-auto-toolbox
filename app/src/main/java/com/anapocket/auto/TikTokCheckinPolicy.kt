@@ -54,7 +54,10 @@ object TikTokCheckinPolicy {
         return Regex(STREAK_INVITE).containsMatchIn(t)&&!giftPage(lines)}
     fun okButton(lines:List<CheckinLine>)=lines.lastOrNull{n(it.text).equals("OK",true)}
     /** Card anchors. */
-    fun checkinTitle(lines:List<CheckinLine>)=lines.firstOrNull{n(it.text).contains("連続チェックイン")&&!n(it.text).contains("失敗")}
+    // 11/29 12:37: the title over the day strip read only 「14日間連チェ」 (rest of the line cut by OCR), so the done card
+    // (明日チェックインして… under it) was never recognised and a check-in that had been credited stayed unconfirmed.
+    fun checkinTitle(lines:List<CheckinLine>)=lines.firstOrNull{val t=n(it.text)
+        (t.contains("連続チェックイン")||Regex("^[0-9]+日間連").containsMatchIn(t))&&!t.contains("失敗")}
     private fun below(lines:List<CheckinLine>,anchor:CheckinLine,max:Int)=lines.filter{it.top>anchor.bottom&&it.top-anchor.bottom<max}
     fun checkinButton(lines:List<CheckinLine>):CheckinLine?{val a=checkinTitle(lines)?:return null
         return below(lines,a,650).firstOrNull{n(it.text)=="チェックイン"}?:receiveBeside(lines,a)}
@@ -110,7 +113,8 @@ object TikTokCheckinPolicy {
     // 11/25 感謝祭 layout: the same card reads 「報酬を受け取ろう 2,400 · 0/10回 受け取り済み」. 「今日の報酬を受け取ろう」 is the claim card.
     private fun bonusTitleText(t:String)=t.contains("ボーナス報酬を")||t.startsWith("報酬を受け取ろう")
     private fun counter(lines:List<CheckinLine>,a:CheckinLine)=
-        below(lines,a,330).firstNotNullOfOrNull{Regex("([0-9]+)/10回受け取り済み").find(n(it.text))?.groupValues?.get(1)?.toInt()}
+        // 11/29 12:37 OCR read the counter as 「0/1o回受け取り済み」.
+        below(lines,a,330).firstNotNullOfOrNull{Regex("([0-9]+)/1[0oOＯ]回受け取り済み").find(n(it.text))?.groupValues?.get(1)?.toInt()}
     fun bonusTitle(lines:List<CheckinLine>):CheckinLine?{val all=lines.filter{bonusTitleText(n(it.text))}
         return all.firstOrNull{counter(lines,it)!=null}?:all.firstOrNull()}
     fun bonusCount(lines:List<CheckinLine>):Int?{val a=bonusTitle(lines)?:return null;return counter(lines,a)}
@@ -143,8 +147,10 @@ object TikTokCheckinPolicy {
         return lines.filter{it.top>head.top&&it.top-head.bottom<220}.mapNotNull{Regex("^[^0-9]{0,2}([0-9]{1,2},?[0-9]{3})$").find(n(it.text))?.groupValues?.get(1)?.replace(",","")}.firstOrNull()
     }
     /** Points balance in the red header card. */
-    fun balance(lines:List<CheckinLine>):Long?{
-        val head=lines.firstOrNull{pointsHeader.containsMatchIn(n(it.text))}?:return null
+    fun balance(lines:List<CheckinLine>,height:Int=1650):Long?{
+        // 11/29 12:37 the page header read only 「P142,030 >」 at the top right, without あなたのポイント.
+        val head=lines.firstOrNull{pointsHeader.containsMatchIn(n(it.text))}?:return lines.filter{it.top<height*.12}
+            .mapNotNull{Regex("^P([0-9]{1,3}(?:,[0-9]{3})+)>?$").find(n(it.text))?.groupValues?.get(1)}.map{it.replace(",","").toLong()}.singleOrNull()
         return lines.filter{it.top>head.top&&it.top-head.bottom<260}.mapNotNull{Regex("([0-9]{1,3}(?:,[0-9]{3})+)$").find(n(it.text))?.groupValues?.get(1)}
             .map{it.replace(",","").toLong()}.maxOrNull()
     }

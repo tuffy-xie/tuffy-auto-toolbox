@@ -248,4 +248,30 @@ class TikTokCheckinPolicyTest {
     @Test fun closeButtonInsideForbiddenTextIsRejected(){
         assertNull(close("d2j",1000,listOf(l("x",330,1060,390,1125))))
     }
+    // 11/29 12:37, the exact last OCR of the gift page after a credited check-in (balance 134,830 -> 142,030).
+    private val nov29=listOf(l("TikTokute",327,81,438,120),l("P142,030 >",507,85,660,120),l("本日のおすすめ",33,196,293,232),
+        l("21日間チエックインしました",303,277,613,299),l("14日間連チェ",57,306,317,341),l("得",67,346,95,375),l("O40@",79,387,230,424),
+        l("明日チェックインしてを獲",127,502,598,544),l("得しよう",287,550,428,586),l("P1,440",252,617,478,677),
+        l("22日目",151,735,205,751),l("23日目",272,735,326,751),l("1,440",157,817,201,833),
+        l("76ポイントを獲得",214,1071,470,1100),l("報酬を受け取ろう",56,1190,310,1226),l("受け取る",507,1201,632,1235),
+        l("P2,400",68,1240,188,1271),l("0/1o回受け取り済み",67,1297,270,1319),
+        l("動画を見ると獲得最大",67,1438,374,1467),l("動画を見る",515,1451,631,1480),l("P200",69,1481,157,1509))
+    @Test fun nov29CutTitleStillReadsTheDoneCard(){
+        assertEquals("14日間連チェ",TikTokCheckinPolicy.checkinTitle(nov29)?.text)
+        assertTrue(TikTokCheckinPolicy.checkinDone(nov29))
+        assertNull(TikTokCheckinPolicy.checkinButton(nov29))
+    }
+    @Test fun nov29BonusCounterWithOcrLetterO(){
+        assertEquals(0,TikTokCheckinPolicy.bonusCount(nov29))
+        assertEquals("受け取る",TikTokCheckinPolicy.bonusButton(nov29,720)?.text)
+        // The video offer is never a bonus target.
+        assertNotEquals("動画を見る",TikTokCheckinPolicy.bonusButton(nov29,720)?.text)
+    }
+    @Test fun nov29BalanceFromTheCompactHeader(){
+        assertEquals(142030L,TikTokCheckinPolicy.balance(nov29,1650))
+        assertNull(TikTokCheckinPolicy.balance(listOf(l("P142,030 >",507,900,660,930)),1650))
+    }
+    @Test fun streakPopupIsNotACheckinTitle(){
+        assertNull(TikTokCheckinPolicy.checkinTitle(listOf(l("14日連続でチェックインして獲得しよう",60,600,660,640))))
+    }
 }

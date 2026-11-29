@@ -549,14 +549,17 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     }
     /** Scrolls down the gift page until a card is in reach; one second pass from the top. */
     private suspend fun tiktokSeek(label:String,found:(List<CheckinLine>)->Boolean):CheckinFrame? {
+        var last:CheckinFrame?=null
         repeat(2){pass->
             if(pass==1)tiktokTop()
             repeat(TikTokCheckinPolicy.SEEK_SWIPES){
-                val f=tiktokSettle(frame())
+                val f=tiktokSettle(frame());last=f
                 if(found(f.lines))return f
                 ui.swipe((screenHeight*.72).toInt(),(screenHeight*.42).toInt(),900)
             }
         }
+        // 11/29: the export keeps no screenshots, so the card texts of a missed page are kept in the run's own log.
+        last?.let{f->store.log(run,"TIKTOK_SEEK_MISS "+label+" "+f.lines.sortedWith(compareBy({it.top},{it.left})).joinToString(" | "){it.top.toString()+":"+it.text}.take(900))}
         capture("tiktok_"+label+"_not_found");return null
     }
     private suspend fun tiktok(){
@@ -565,12 +568,12 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             val why=e.message?.take(160).orEmpty()
             TikTokCheckinPolicy.TASKS.forEach{t->if(!done(t))set(t,if(reserved(t))CheckinState.UNCONFIRMED else CheckinState.BLOCKED,why)};return
         }
-        store.log(run,"TIKTOK_BALANCE before="+TikTokCheckinPolicy.balance(gift.lines))
+        store.log(run,"TIKTOK_BALANCE before="+TikTokCheckinPolicy.balance(gift.lines,screenHeight))
         task("checkin"){tiktokCheckin()}
         task("claim"){tiktokClaim()}
         task("unlock"){tiktokUnlock()}
         task("bonus_reward"){tiktokBonusReward()}
-        try{tiktokTop();val f=tiktokSettle(frame());store.log(run,"TIKTOK_BALANCE after="+TikTokCheckinPolicy.balance(f.lines));capture("tiktok_balance_after")}
+        try{tiktokTop();val f=tiktokSettle(frame());store.log(run,"TIKTOK_BALANCE after="+TikTokCheckinPolicy.balance(f.lines,screenHeight));capture("tiktok_balance_after")}
         catch(e:CancellationException){throw e}catch(e:CheckinPerceptionUnavailable){throw e}catch(_:Exception){}
     }
     private suspend fun tiktokCheckin(){

@@ -33,6 +33,11 @@ class AcquisitionPlanTest {
         assertFalse(ChallengeScanPolicy.verifiedJoinableEnd(5,false,false,0,false))
         assertTrue(ChallengeScanPolicy.verifiedJoinableEnd(3,false,false,0,true))
         assertTrue(ChallengeScanPolicy.verifiedJoinableEnd(3,false,false,4,false))
+        // 11/29: only the weekly 500km card left in the MOV_ANY filter; a stopped native list still ends the scan.
+        assertTrue(ChallengeScanPolicy.verifiedJoinableEnd(3,false,false,0,false,true))
+        assertFalse(ChallengeScanPolicy.verifiedJoinableEnd(3,true,false,0,false,true))
+        assertFalse(ChallengeScanPolicy.verifiedJoinableEnd(3,false,true,0,false,true))
+        assertFalse(ChallengeScanPolicy.verifiedJoinableEnd(2,false,false,0,false,true))
     }
     @Test fun disabledCategoryStillPermitsOnlyExactPendingKeyReadOnlyInspection(){
         val day="2026-11-05";val key="WALK|徒歩で500m移動しよう！"
