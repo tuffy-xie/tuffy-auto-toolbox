@@ -24,7 +24,14 @@ object TikTokCheckinPolicy {
      * 11/25 感謝祭 layout: the daily cards (「14日間連続チェックインで獲得」, 「今日の報酬を受け取ろう」) carry a red 受け取る on the
      * title's own row, right of it, where the old ones had チェックイン / 獲得する under the title.
      */
-    private fun receiveBeside(lines:List<CheckinLine>,a:CheckinLine)=lines.firstOrNull{n(it.text)=="受け取る"&&it.left>=a.right-20&&it.top>=a.top-60&&it.top<=a.bottom+80}
+    private fun receiveBeside(lines:List<CheckinLine>,a:CheckinLine)=receivesBeside(lines,a).firstOrNull()
+    private fun receivesBeside(lines:List<CheckinLine>,a:CheckinLine)=lines.filter{n(it.text)=="受け取る"&&it.left>=a.right-20&&it.top>=a.top-60&&it.top<=a.bottom+80}
+    /**
+     * Review R2 (ambiguous targets): a press target is handed out only when exactly one card title and exactly one
+     * control of that card are on screen. Two titles, or two candidate controls for one card, name no target at all.
+     * Reading (done / claimed / counter) keeps its own finders; only what may be pressed is narrowed here.
+     */
+    private fun <T> only(c:List<T>)=c.singleOrNull()
     private fun doneBeside(lines:List<CheckinLine>,a:CheckinLine)=lines.firstOrNull{it!==a&&it.left>=a.right-20&&it.top>=a.top-60&&it.top<=a.bottom+80&&
         Regex("済み|獲得しました|明日").containsMatchIn(n(it.text))}
     /**
@@ -38,7 +45,7 @@ object TikTokCheckinPolicy {
     /** The bottom navigation entry of the feed. */
     // Under a dimming popup OCR reads ギフト as ギラト and 首页 as 首頁, so the middle glyph is free.
     private val giftLabel=Regex("^ギ.ト$")
-    fun giftTab(lines:List<CheckinLine>,height:Int)=lines.firstOrNull{giftLabel.matches(n(it.text))&&it.top>height*.86}
+    fun giftTab(lines:List<CheckinLine>,height:Int)=only(lines.filter{giftLabel.matches(n(it.text))&&it.top>height*.86})
     /** Feed or gift page is on screen (possibly under a popup). */
     // 11/29 14:00: a gift page resumed scrolled down shows only the compact 「P142,031 >」 balance at the top.
     fun loaded(lines:List<CheckinLine>)=lines.any{val t=n(it.text);giftLabel.matches(t)||pointsHeader.containsMatchIn(t)||Regex("^首[页頁]$").matches(t)||
@@ -55,20 +62,21 @@ object TikTokCheckinPolicy {
     /** Feed only (never the gift page, whose card has the same words): the 14日連続 invitation may be dismissed with system Back. */
     fun backDismissible(lines:List<CheckinLine>):Boolean {val t=reading(lines)
         return Regex(STREAK_INVITE).containsMatchIn(t)&&!giftPage(lines)}
-    fun okButton(lines:List<CheckinLine>)=lines.lastOrNull{n(it.text).equals("OK",true)}
+    fun okButton(lines:List<CheckinLine>)=only(lines.filter{n(it.text).equals("OK",true)})
     /** Card anchors. */
     // 11/29 12:37: the title over the day strip read only 「14日間連チェ」 (rest of the line cut by OCR), so the done card
     // (明日チェックインして… under it) was never recognised and a check-in that had been credited stayed unconfirmed.
     // Review I6/S5: that cut title is only good for READING the done state. A press still needs the full 連続チェックイン title.
     fun checkinTitle(lines:List<CheckinLine>)=strictCheckinTitle(lines)?:lines.firstOrNull{val t=n(it.text)
         Regex("^[0-9]+日間連").containsMatchIn(t)&&!t.contains("失敗")}
-    private fun strictCheckinTitle(lines:List<CheckinLine>)=lines.firstOrNull{n(it.text).contains("連続チェックイン")&&!n(it.text).contains("失敗")}
+    private fun strictCheckinTitles(lines:List<CheckinLine>)=lines.filter{n(it.text).contains("連続チェックイン")&&!n(it.text).contains("失敗")}
+    private fun strictCheckinTitle(lines:List<CheckinLine>)=strictCheckinTitles(lines).firstOrNull()
     private fun below(lines:List<CheckinLine>,anchor:CheckinLine,max:Int)=lines.filter{it.top>anchor.bottom&&it.top-anchor.bottom<max}
     /** Review G1: the texts of a page where a card was not found, in reading order, redacted, long digit runs masked. */
     fun missDigest(lines:List<CheckinLine>)=DiagnosticPrivacy.redact(lines.sortedWith(compareBy({it.top},{it.left}))
         .joinToString(" | "){it.top.toString()+":"+it.text.replace(Regex("[0-9]{6,}"),"#")}).replace("\n"," ").take(900)
-    fun checkinButton(lines:List<CheckinLine>):CheckinLine?{val a=strictCheckinTitle(lines)?:return null
-        return below(lines,a,650).firstOrNull{n(it.text)=="チェックイン"}?:receiveBeside(lines,a)}
+    fun checkinButton(lines:List<CheckinLine>):CheckinLine?{val a=only(strictCheckinTitles(lines))?:return null
+        return only(below(lines,a,650).filter{n(it.text)=="チェックイン"}+receivesBeside(lines,a))}
     /** After today's check-in the button turns grey (明日チェックインして…) or becomes an optional ad offer. */
     fun checkinDone(lines:List<CheckinLine>):Boolean{val a=checkinTitle(lines)?:return false
         if(receiveBeside(lines,a)==null&&doneBeside(lines,a)!=null)return true
@@ -77,19 +85,22 @@ object TikTokCheckinPolicy {
         val strip=below(lines,a,650).map{n(it.text)}
         if(receiveBeside(lines,a)==null&&strip.none{it=="チェックイン"}&&strip.contains("明日")&&!strip.contains("今日"))return true
         return below(lines,a,650).any{val t=n(it.text);t.startsWith("明日チェックインして")||Regex("^[0-9,]+ポイントを獲得").containsMatchIn(t)}}
-    fun claimTitle(lines:List<CheckinLine>)=lines.firstOrNull{val t=n(it.text);t.contains("今日の報酬を受け取る")||t.contains("今日の報酬を受け取ろう")}
+    private fun claimTitles(lines:List<CheckinLine>)=lines.filter{val t=n(it.text);t.contains("今日の報酬を受け取る")||t.contains("今日の報酬を受け取ろう")}
+    fun claimTitle(lines:List<CheckinLine>)=claimTitles(lines).firstOrNull()
     /**
      * 「報酬 607」 inside the claim card. 11/15 07:32 a floating 「300ポイントを獲得 AD」 offer covered the card title and OCR
      * read the amount as 「報酬D607×」; this line still anchors the card. Ad offers never match.
      */
-    fun claimReward(lines:List<CheckinLine>)=lines.firstOrNull{val t=n(it.text)
-        Regex("^報酬\\D{0,3}[0-9][0-9,]*\\D{0,2}$").matches(t)&&!Regex("AD|広告|ボーナス").containsMatchIn(t)}
+    private fun claimRewardText(t:String)=Regex("^報酬\\D{0,3}[0-9][0-9,]*\\D{0,2}$").matches(t)&&!Regex("AD|広告|ボーナス").containsMatchIn(t)
+    fun claimReward(lines:List<CheckinLine>)=lines.firstOrNull{claimRewardText(n(it.text))}
     /** The claim card is on screen: its title, or its 報酬 line when the title is covered. */
     fun claimPresent(lines:List<CheckinLine>)=claimTitle(lines)!=null||claimReward(lines)!=null
     fun claimButton(lines:List<CheckinLine>):CheckinLine?{
-        claimTitle(lines)?.let{a->return below(lines,a,360).firstOrNull{n(it.text)=="獲得する"}?:receiveBeside(lines,a)}
-        val r=claimReward(lines)?:return null
-        return below(lines,r,200).firstOrNull{n(it.text)=="獲得する"}
+        val titles=claimTitles(lines)
+        if(titles.size>1)return null
+        titles.singleOrNull()?.let{a->return only(below(lines,a,360).filter{n(it.text)=="獲得する"}+receivesBeside(lines,a))}
+        val r=only(lines.filter{claimRewardText(n(it.text))})?:return null
+        return only(below(lines,r,200).filter{n(it.text)=="獲得する"})
     }
     /**
      * 11/20 12:31: after 獲得する the claim card stayed and its button read 「獲得しました」; 20 s later Tuffy still called it
@@ -123,19 +134,23 @@ object TikTokCheckinPolicy {
     private fun counter(lines:List<CheckinLine>,a:CheckinLine)=
         // 11/29 12:37 OCR read the counter as 「0/1o回受け取り済み」.
         below(lines,a,330).firstNotNullOfOrNull{Regex("([0-9]+)/1[0oOＯ]回受け取り済み").find(n(it.text))?.groupValues?.get(1)?.toInt()}
+    // Review R2: two bonus cards that both show a counter name no card, so neither their count nor their button is used.
     fun bonusTitle(lines:List<CheckinLine>):CheckinLine?{val all=lines.filter{bonusTitleText(n(it.text))}
-        return all.firstOrNull{counter(lines,it)!=null}?:all.firstOrNull()}
+        val counted=all.filter{counter(lines,it)!=null}
+        return if(counted.isNotEmpty())only(counted) else only(all)}
     fun bonusCount(lines:List<CheckinLine>):Int?{val a=bonusTitle(lines)?:return null;return counter(lines,a)}
     fun bonusButton(lines:List<CheckinLine>,width:Int):CheckinLine?{val a=bonusTitle(lines)?:return null
-        return lines.firstOrNull{n(it.text)=="受け取る"&&it.left>width*.5&&it.top>=a.top-60&&it.top<=a.bottom+80}}
+        return only(lines.filter{n(it.text)=="受け取る"&&it.left>width*.5&&it.top>=a.top-60&&it.top<=a.bottom+80})}
     /** 11/25 16:08 感謝祭 layout: after the claim, 「報酬をアンロックして、明日 / 受け取ろう ・988」 with アンロック right of the title. */
     private fun newUnlockTitle(lines:List<CheckinLine>)=lines.firstOrNull{n(it.text).contains("報酬をアンロックして")}
     fun unlockTitle(lines:List<CheckinLine>)=lines.firstOrNull{n(it.text).contains("翌日報酬が受け取れます")}?:newUnlockTitle(lines)
-    private fun unlockBeside(lines:List<CheckinLine>,a:CheckinLine)=
-        lines.firstOrNull{n(it.text)=="アンロック"&&it.left>=a.right-20&&it.top>=a.top-60&&it.top<=a.bottom+80}
-    /** The yellow アンロック tag sits under the title; the button is the lowest one in the card. */
-    fun unlockButton(lines:List<CheckinLine>):CheckinLine?{val a=unlockTitle(lines)?:return null
-        return below(lines,a,560).filter{n(it.text)=="アンロック"&&it.top-a.bottom>200}.maxByOrNull{it.top}?:unlockBeside(lines,a)}
+    private fun unlockTitles(lines:List<CheckinLine>)=lines.filter{val t=n(it.text);t.contains("翌日報酬が受け取れます")||t.contains("報酬をアンロックして")}
+    private fun unlockBesides(lines:List<CheckinLine>,a:CheckinLine)=
+        lines.filter{n(it.text)=="アンロック"&&it.left>=a.right-20&&it.top>=a.top-60&&it.top<=a.bottom+80}
+    private fun unlockBeside(lines:List<CheckinLine>,a:CheckinLine)=unlockBesides(lines,a).firstOrNull()
+    /** The yellow アンロック tag sits under the title (within 200 px); the button is the one further down in the card. */
+    fun unlockButton(lines:List<CheckinLine>):CheckinLine?{val a=only(unlockTitles(lines))?:return null
+        return only(below(lines,a,560).filter{n(it.text)=="アンロック"&&it.top-a.bottom>200}+unlockBesides(lines,a))}
     /**
      * Old card: 「明日受け取りに来てください」. 感謝祭 card: its title and amount are in view and the red アンロック beside the title is
      * gone (the check-in card turned the same button into a grey ✓ with no text).
@@ -147,6 +162,23 @@ object TikTokCheckinPolicy {
         return amount&&unlockBeside(lines,a)==null&&below(lines,a,560).none{n(it.text)=="アンロック"}
     }
     fun unlockPopup(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t.contains("明日再度受け取りに来て")||t=="リマインドする"}
+    /** What a frame after the reserved tap may record. Null: keep waiting. */
+    data class AfterTap(val confirmed:Boolean,val reason:String)
+    /**
+     * Review R2 (attribution): only an official text of the same card counts as the receipt of the tap. A card that is
+     * gone, or a button that is merely absent, has no owner (scrolled away, covered, re-laid out) and stays UNCONFIRMED.
+     */
+    fun claimAfterTap(lines:List<CheckinLine>):AfterTap?=when{
+        claimClaimed(lines)->AfterTap(true,"official_claim_button_claimed_after_tap")
+        !claimPresent(lines)&&(giftPage(lines)||unlockTitle(lines)!=null||checkinTitle(lines)!=null)->AfterTap(false,"claim_card_gone_no_official_receipt")
+        else->null
+    }
+    fun unlockAfterTap(lines:List<CheckinLine>):AfterTap?=when{
+        unlockPopup(lines)->AfterTap(true,"official_unlock_confirmed_reward_tomorrow")
+        lines.any{n(it.text).contains("明日受け取りに来てください")}->AfterTap(true,"official_unlock_card_done_after_tap")
+        unlockDone(lines)->AfterTap(false,"unlock_button_gone_no_official_receipt")
+        else->null
+    }
     fun checkinReceipt(lines:List<CheckinLine>):Boolean{val t=lines.joinToString(""){n(it.text)};return t.contains("おめでとう")&&t.contains("獲得しました")}
     /** The amount printed under 獲得しました in the receipt popup; anything ambiguous stays unknown. */
     fun receiptAmount(lines:List<CheckinLine>):String?{

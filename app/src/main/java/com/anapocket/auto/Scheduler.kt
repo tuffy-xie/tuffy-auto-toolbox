@@ -110,15 +110,18 @@ object Scheduler {
     }
 
     /** Same-day retry of a stopped routine (see RoutineRetry). */
-    fun scheduleRoutineRetry(ctx: Context, at: Long) {
-        try {
+    /** True only when the alarm was handed to AlarmManager (review R2: callers withdraw their pending mark otherwise). */
+    fun scheduleRoutineRetry(ctx: Context, at: Long): Boolean {
+        return try {
             val pi = pending(ctx, REQ_ROUTINE_RETRY, Intent(ctx, AlarmReceiver::class.java).putExtra("routineRetry", true))
             val alm = am(ctx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alm.canScheduleExactAlarms()) alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
             else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
             Logger.i("SCHED", "routine retry alarm at ${fmt(at)}")
+            true
         } catch (t: Throwable) {
             Logger.w("SCHED", "routine retry alarm failed: ${t.message}")
+            false
         }
     }
 

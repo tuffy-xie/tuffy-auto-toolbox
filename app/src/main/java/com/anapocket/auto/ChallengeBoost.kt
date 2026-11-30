@@ -438,12 +438,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             override suspend fun stallProgressKey()=(if(closeDriver.isStallReviewSurface())closeDriver.stallProgressKey() else null)?:closeDriver.stallTreeKey()
             override suspend fun stallBack(animated:Boolean):Boolean {
                 ui.refreshCache()
-                if(stopped()||blocked()||a.optBoolean("confirmed")||ui.currentPackage()!=pkg||
-                    !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||!AccountSafety.authorize(svc,"stall_single_back"))return false
-                // Review H14-N2/I2: the animated shape is read again on this fresh tree before anything is persisted or sent.
-                if(animated&&!closeDriver.isAnimatedVideoPlayable()){Logger.i("CHBOOST","stall_back_refused animated_shape_gone");return false}
+                // Review H14-N2/I2 + R2: every refusal is named once; the animated shape is read again on this fresh tree and
+                // the persisted request is checked before anything is written or sent.
+                val refused=OpaqueRecoveryPolicy.stallBackRefusal(stopped(),blocked(),a.optBoolean("confirmed"),ui.currentPackage()==pkg,
+                    AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity),a.has("stallBackRequestedAt"),animated,
+                    !animated||closeDriver.isAnimatedVideoPlayable()){AccountSafety.authorize(svc,"stall_single_back")}
+                if(refused!=null){Logger.i("CHBOOST","stall_back_refused reason=$refused animated=$animated");return false}
                 // Persist the one request before the gesture, so a process death can never grant a second Back.
-                if(a.has("stallBackRequestedAt"))return false
                 a.put("stallBackRequestedAt",System.currentTimeMillis()).put("stallBackActivity",AutoAccessibilityService.foregroundActivity.take(120))
                 if(animated)a.put("stallBackTrigger","animated_video_playable_65s")
                 ChallengeStore.save(svc,date,row)

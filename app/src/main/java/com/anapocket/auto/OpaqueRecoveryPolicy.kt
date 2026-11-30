@@ -86,6 +86,23 @@ object OpaqueRecoveryPolicy {
      * Review H14-N2: the Back is the "no close" recovery, so it is refused on any frame that shows an ad close, a store
      * overlay or a receipt. Only then may its evidence say that no close control was recognised.
      */
+    /**
+     * Review R2 (G1): the single stall Back, decided in this order on the fresh tree; null means it may be sent.
+     * The persisted request ([alreadyRequested]) is checked before account safety is asked, and nothing is written
+     * or sent for any refusal. [authorized] is only called when every other condition holds.
+     */
+    fun stallBackRefusal(stopped:Boolean,blocked:Boolean,confirmed:Boolean,anaForeground:Boolean,adSdkWindow:Boolean,
+                         alreadyRequested:Boolean,animated:Boolean,animatedShapeStill:Boolean,authorized:()->Boolean):String?=when{
+        stopped->"stopped"
+        blocked->"blocked"
+        confirmed->"attempt_confirmed"
+        !anaForeground->"foreground_not_ana"
+        !adSdkWindow->"not_an_ad_sdk_window"
+        alreadyRequested->"back_already_requested"
+        animated&&!animatedShapeStill->"animated_shape_gone"
+        !authorized()->"account_safety"
+        else->null
+    }
     fun mayAnimatedPlayableBack(partElapsedMs:Long,adSurface:Boolean,animated:Boolean,used:Boolean,closeOrStoreOrReceiptShown:Boolean)=
         !used&&adSurface&&animated&&!closeOrStoreOrReceiptShown&&partElapsedMs>=STALL_BACK_MIN_PLAY_MS
     fun unlockedAnaCard(description: String): Boolean = description.trim() in setOf(

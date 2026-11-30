@@ -49,6 +49,20 @@ object RoutineRetryPolicy {
         val delay=noFillDelaysMinutes[noFillRetries]
         return if(nowMinute+delay>LAST_START_MINUTE)null else delay
     }
+    /**
+     * Review R2 (atomic scheduling): everything one routine end writes to the retry state, decided first and then written
+     * in ONE commit, so a process death can never leave half of it (a maintenance mark or stall count without the
+     * matching pending retry, or the reverse).
+     */
+    data class AfterRunCommit(val maintenance:Boolean,val fingerprint:String,val stalls:Int,val noFillMark:Boolean,val pendingRun:String?)
+    fun afterRunCommit(run:String,maintenance:Boolean,fingerprint:String,stalls:Int,delay:Int?,noFill:Boolean)=
+        // A finished day waiting for reward ads is not a stall of the normal retries.
+        AfterRunCommit(maintenance,fingerprint,if(noFill)0 else stalls,noFill,if(delay==null)null else run)
+    /**
+     * The alarm could not be set: the pending mark is withdrawn in one commit (no pending without an alarm, no no-fill
+     * mark that would keep the finished day's other retries alive). Nothing about any task or ad attempt is touched.
+     */
+    fun withdrawn(c:AfterRunCommit)=c.copy(noFillMark=false,pendingRun=null)
     /** A finished day still lets its queued no-fill retry fire; any other retry of a finished day is dropped. */
     fun dayFinished(routineState:String?,noFillPending:Boolean)=routineState in setOf("DONE","PARTIALLY_COMPLETED")&&!noFillPending
     /**
@@ -97,30 +111,33 @@ object RoutineRetry {
             val date=TokyoDate.of();val p=sp(c)
             val fp=progress(c,date);val last=p.getString("fp_$date",null)
             val maintenance=RoutineRetryPolicy.maintenance(detail)
-            // The retry that follows a maintenance stop does not take one of the day's attempts (see fire).
-            check(p.edit().putBoolean("maint_$date",maintenance).commit())
             val attempts=p.getInt("count_$date",0)
             // The first stop of the day has nothing to compare with; later ones count only when nothing moved.
             // Maintenance never counts as a stall, and resets the run of stalls before it.
             val stalls=if(maintenance)0 else if(last!=null&&last==fp)p.getInt("stall_$date",0)+1 else 0
-            check(p.edit().putString("fp_$date",fp).putInt("stall_$date",stalls).commit())
             val safety=AccountSafetyStore.pending(c)!=null;val on=Prefs.loadBlocking(c).enabled;val userStopped=AnaProcessRecovery.userStoppedRun(c)==run
             val normal=RoutineRetryPolicy.nextDelay(state,detail,watchdogRun==run,attempts,stalls,nowMinute(),safety,on,userStopped)
             val reward=RewardClaimStore.read(c,date)
             val noFill=if(normal!=null)null else RoutineRetryPolicy.rewardNoFillDelay(state,reward?.optString("state"),
                 reward?.optString("detail"),p.getInt("nofill_count_$date",0),nowMinute(),safety,on,userStopped)
             val delay=normal?:noFill
-            // Review I7: the no-fill mark and the pending retry are one commit, so a process death in between can never leave
-            // a no-fill mark without its retry (which would keep a finished day's other retries from being dropped).
-            // A finished day waiting for reward ads is not a stall of the normal retries.
-            check(p.edit().putBoolean("nofill_$date",noFill!=null).apply{if(noFill!=null)putInt("stall_$date",0)}
-                .apply{if(delay==null)remove("pending_$date") else putString("pending_$date",run)}.commit())
+            // Review I7 + R2: maintenance mark, fingerprint, stall count, no-fill mark and pending retry are ONE commit.
+            // The retry that follows a maintenance stop does not take one of the day's attempts (see fire).
+            val commit=RoutineRetryPolicy.afterRunCommit(run,maintenance,fp,stalls,delay,noFill!=null)
+            write(p,date,commit)
             if(delay==null){Logger.i("RETRY","run=$run state=$state no_retry attempts=$attempts stalls=$stalls");return}
             if(noFill!=null)Logger.i("RETRY","run=$run reward_no_fill retry="+(p.getInt("nofill_count_$date",0)+1))
             val at=System.currentTimeMillis()+delay*60_000L
-            Scheduler.scheduleRoutineRetry(c,at)
+            if(!Scheduler.scheduleRoutineRetry(c,at)){
+                write(p,date,RoutineRetryPolicy.withdrawn(commit))
+                Logger.w("RETRY","run=$run alarm_not_set pending_withdrawn no_retry");return
+            }
             Logger.i("RETRY","run=$run state=$state next_in=${delay}min attempt=${attempts+1} stalls=$stalls")
         }catch(e:Exception){Logger.w("RETRY","schedule failed: "+e.javaClass.simpleName)}
+    }
+    private fun write(p:android.content.SharedPreferences,date:String,w:RoutineRetryPolicy.AfterRunCommit){
+        check(p.edit().putBoolean("maint_$date",w.maintenance).putString("fp_$date",w.fingerprint).putInt("stall_$date",w.stalls)
+            .putBoolean("nofill_$date",w.noFillMark).apply{if(w.pendingRun==null)remove("pending_$date") else putString("pending_$date",w.pendingRun)}.commit())
     }
 
     /** Turning the schedule off withdraws today's queued retry at once, so turning it back on cannot revive it. */
@@ -133,12 +150,17 @@ object RoutineRetry {
     @Synchronized fun fire(c:Context) {
         val date=TokyoDate.of();val p=sp(c);val pending=p.getString("pending_$date",null)
         if(pending==null){Logger.i("RETRY","alarm without pending retry for $date");return}
-        if(AutoAccessibilityService.isRunning)return  // a run is already active; it schedules its own follow-up
+        // A run is already active; it schedules its own follow-up.
+        if(AutoAccessibilityService.isRunning){Logger.i("RETRY","alarm_during_active_run left_to_active_run sourceRun=$pending");return}
         val drop=RoutineRetryPolicy.dropReason(pending,Prefs.loadBlocking(c).enabled,AnaProcessRecovery.userStoppedRun(c),
             RoutineRetryPolicy.dayFinished(RoutineStore.read(c,date)?.optString("state"),p.getBoolean("nofill_$date",false)),nowMinute())
         if(drop!=null){p.edit().remove("pending_$date").commit();Logger.i("RETRY","dropped: $drop sourceRun=$pending");return}
         if(CheckinRuntime.activeApp!=null||!AutoAccessibilityService.isConnected()){
-            Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+10*60_000L)
+            if(!Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+10*60_000L)){
+                // Review R2: no pending retry is left without an alarm to fire it.
+                check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit())
+                Logger.w("RETRY","deferral alarm_not_set pending_withdrawn sourceRun=$pending");return
+            }
             Logger.i("RETRY","deferred 10min checkin="+CheckinRuntime.activeApp+" connected="+AutoAccessibilityService.isConnected());return
         }
         val waitingForService=p.getBoolean("maint_$date",false)

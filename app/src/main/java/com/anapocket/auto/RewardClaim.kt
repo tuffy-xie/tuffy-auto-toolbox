@@ -102,6 +102,17 @@ object RewardClaimPolicy {
         else->streak
     }
     fun pauseForNoFill(streak:Int)=streak>=NO_FILL_PAUSE
+    /**
+     * Review R2 (persistent pending): a card whose LAST recorded step today is AD_DISPATCHED had its reward ad sent and no
+     * outcome written after it (process death, cancellation, or a stuck ad that ended the run). Its result is unknown, so
+     * no later run, retry or restart today sends that card's ad again; the record is kept as it is (never cleared here).
+     * [items] are today's (key, state) records in write order.
+     */
+    fun unresolvedAdDispatch(items:List<Pair<String,String>>):Set<String> {
+        val last=linkedMapOf<String,String>()
+        for((k,s) in items)last[k]=s
+        return last.filterValues{it=="AD_DISPATCHED"}.keys
+    }
     /** Nothing open is left behind: no MAX dialog, safety check, daily viewing in flight, unresolved travel ad or ad on screen. */
     fun mayRun(maxBoost:Boolean,safety:Boolean,openDaily:Boolean,openTravel:Boolean,adOnScreen:Boolean)=
         !maxBoost&&!safety&&!openDaily&&!openTravel&&!adOnScreen
@@ -176,6 +187,15 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
         val before=RewardClaimStore.claimed(RewardClaimStore.read(svc,date))
         // failed: given up this run; handled: claimed or found claimed, kept out even if the list is slow to refresh.
         val failed=mutableSetOf<String>();val handled=mutableSetOf<String>();val adAttempts=mutableMapOf<String,Int>()
+        // Review R2: cards whose earlier ad dispatch has no recorded outcome stay out of this run (read once, persisted rows).
+        // A ledger that cannot be read stops the step before any tap (nothing is cleared, nothing is claimed).
+        val unresolved=try{RewardClaimStore.read(svc,date)?.optJSONArray("items")?.let{a->RewardClaimPolicy.unresolvedAdDispatch(
+            (0 until a.length()).map{a.getJSONObject(it).let{o->o.optString("key") to o.optString("state")}})}.orEmpty()}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){Logger.w("REWARD","run=$run reward_ledger_unreadable "+e.javaClass.simpleName);null}
+            ?:run{runCatching{RewardClaimStore.update(svc,date){it.put("state","PARTIAL").put("detail","reward_ledger_unreadable")}}
+                return RoutineStepResult("PARTIALLY_COMPLETED",range.label+"：报酬记录读取失败，本次未领取")}
+        if(unresolved.isNotEmpty()){failed.addAll(unresolved);Logger.i("REWARD","run=$run prior_ad_dispatch_unresolved cards=${unresolved.size} held=true")}
         var outcome="PARTIAL";var reason="";var noFill=0
         try{
             val until=SystemClock.elapsedRealtime()+BUDGET_MS
@@ -212,7 +232,7 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
         }catch(e:Exception){
             reason="error:"+(e.message?:e.javaClass.simpleName).take(100);evidence(run,"error")
         }
-        if(failed.isNotEmpty()&&outcome=="DONE"){outcome="PARTIAL";reason="failed_cards="+failed.size}
+        if(failed.isNotEmpty()&&outcome=="DONE"){outcome="PARTIAL";reason="failed_cards="+failed.size+if(unresolved.isNotEmpty())";held_unresolved_ad_dispatch="+unresolved.size else ""}
         val row=RewardClaimStore.update(svc,date){it.put("state",outcome).put("detail",reason)}
         val now=RewardClaimStore.claimed(row)-before
         Logger.i("REWARD","run=$run range=$range outcome=$outcome claimedThisRun=$now total=${RewardClaimStore.claimed(row)} reason=$reason")
