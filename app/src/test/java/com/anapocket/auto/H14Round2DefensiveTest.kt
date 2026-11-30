@@ -55,21 +55,25 @@ class H14Round2DefensiveTest {
     // ---- R2-C: no receipt without an owner ----
     @Test fun claimGoneIsNotAReceiptButTheClaimedButtonIs(){
         val page=listOf(l("あなたのポイント",68,480,273,503),l("換金可能",67,689,154,711))
-        val gone=TikTokCheckinPolicy.claimAfterTap(page+l("14日間連続チェックインで獲",66,745,460,780))!!
+        // R3: after-tap readers also take the frame the tap was decided on.
+        val before=listOf(claimT,claimR)
+        val gone=TikTokCheckinPolicy.claimAfterTap(before,page+l("14日間連続チェックインで獲",66,745,460,780))!!
         assertFalse(gone.confirmed);assertEquals("claim_card_gone_no_official_receipt",gone.reason)
-        val claimed=TikTokCheckinPolicy.claimAfterTap(listOf(claimT,l("受け取り済み",500,1210,650,1248)))!!
+        val claimed=TikTokCheckinPolicy.claimAfterTap(before,listOf(claimT,l("受け取り済み",500,1210,650,1248)))!!
         assertTrue(claimed.confirmed)
         // The card still there with its button: keep waiting, record nothing.
-        assertNull(TikTokCheckinPolicy.claimAfterTap(listOf(claimT,claimR)))
+        assertNull(TikTokCheckinPolicy.claimAfterTap(before,listOf(claimT,claimR)))
         // Card gone but no known page around it either: nothing is recorded from that frame.
-        assertNull(TikTokCheckinPolicy.claimAfterTap(listOf(l("動画を見る",515,1451,631,1480))))
+        assertNull(TikTokCheckinPolicy.claimAfterTap(before,listOf(l("動画を見る",515,1451,631,1480))))
     }
     @Test fun unlockOnlyOfficialTextConfirms(){
-        assertTrue(TikTokCheckinPolicy.unlockAfterTap(listOf(l("リマインドする",255,940,465,985)))!!.confirmed)
-        assertTrue(TikTokCheckinPolicy.unlockAfterTap(listOf(l("明日受け取りに来てください",160,820,550,860)))!!.confirmed)
-        val absent=TikTokCheckinPolicy.unlockAfterTap(listOf(l("報酬をアンロックして、明日",66,1175,450,1210),l("988",100,1258,160,1290)))!!
+        // R3: a bare リマインドする no longer confirms (it is not the unlock's own text); see H14Round3DefensiveTest.
+        assertNull(TikTokCheckinPolicy.unlockAfterTap(emptyList(),listOf(l("リマインドする",255,940,465,985))))
+        assertTrue(TikTokCheckinPolicy.unlockAfterTap(emptyList(),listOf(l("報酬が明日再度受け取りに来てください!",90,415,630,500),l("リマインドする",255,940,465,985)))!!.confirmed)
+        assertTrue(TikTokCheckinPolicy.unlockAfterTap(emptyList(),listOf(l("明日受け取りに来てください",160,820,550,860)))!!.confirmed)
+        val absent=TikTokCheckinPolicy.unlockAfterTap(emptyList(),listOf(l("報酬をアンロックして、明日",66,1175,450,1210),l("988",100,1258,160,1290)))!!
         assertFalse(absent.confirmed);assertEquals("unlock_button_gone_no_official_receipt",absent.reason)
-        assertNull(TikTokCheckinPolicy.unlockAfterTap(listOf(l("報酬をアンロックして、明日",66,1175,450,1210),l("988",100,1258,160,1290),l("アンロック",515,1185,632,1218))))
+        assertNull(TikTokCheckinPolicy.unlockAfterTap(emptyList(),listOf(l("報酬をアンロックして、明日",66,1175,450,1210),l("988",100,1258,160,1290),l("アンロック",515,1185,632,1218))))
     }
 
     // ---- R2-B / N1: persistent per-day reservation across runs, retries and restarts (simulated port + ledger) ----

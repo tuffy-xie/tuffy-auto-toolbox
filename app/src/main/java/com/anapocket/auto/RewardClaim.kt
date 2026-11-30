@@ -113,6 +113,16 @@ object RewardClaimPolicy {
         for((k,s) in items)last[k]=s
         return last.filterValues{it=="AD_DISPATCHED"}.keys
     }
+    /** Review R3 (I6): press controls that appear more than once on the sheet; any of them names no press at all. */
+    fun ambiguousControls(counts:Map<String,Int>)=counts.filterValues{it>1}.keys.sorted()
+    /** Review R3 (S1): cards whose identity key is shown twice on one page are never targeted (which one a tap opens is unknown). */
+    fun ambiguousKeys(keys:List<String>)=keys.groupingBy{it}.eachCount().filterValues{it>1}.keys
+    /**
+     * Review R3 (I4): a claim is recorded only from the card's OWN sheet: its status reads 報酬受け取り済み AND its name and
+     * 受取期限 are this card's. A claimed status with another name or deadline (or none) is no receipt of this claim.
+     */
+    fun ownedReceipt(status:String?,name:String?,period:String?,title:String,deadline:LocalDate)=
+        status!=null&&claimed(status)&&name?.trim()==title&&period?.let{detailDeadline(it)}==deadline
     /** Nothing open is left behind: no MAX dialog, safety check, daily viewing in flight, unresolved travel ad or ad on screen. */
     fun mayRun(maxBoost:Boolean,safety:Boolean,openDaily:Boolean,openTravel:Boolean,adOnScreen:Boolean)=
         !maxBoost&&!safety&&!openDaily&&!openTravel&&!adOnScreen
@@ -172,6 +182,7 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
     private fun labels()=nodes().map{ui.label(it)}.filter{it.isNotBlank()}
     private fun byId(id:String)=nodes().firstOrNull{it.isEnabled&&it.viewIdResourceName=="$pkg:id/$id"}
     private fun text(id:String)=byId(id)?.let{ui.label(it)}
+    private fun count(id:String)=nodes().count{it.isEnabled&&it.viewIdResourceName=="$pkg:id/$id"}
     private fun stopped(date:String)=AutoAccessibilityService.stopRequested||!AutoAccessibilityService.isConnected()||TokyoDate.of()!=date
     private suspend fun tapNode(n:AccessibilityNodeInfo):Boolean{val r=Rect();n.getBoundsInScreen(r);return r.width()>0&&r.height()>0&&ui.tap(r.centerX(),r.centerY())}
     private suspend fun waitFor(ms:Long,date:String,ok:()->Boolean):Boolean{
@@ -197,6 +208,7 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
                 return RoutineStepResult("PARTIALLY_COMPLETED",range.label+"：报酬记录读取失败，本次未领取")}
         if(unresolved.isNotEmpty()){failed.addAll(unresolved);Logger.i("REWARD","run=$run prior_ad_dispatch_unresolved cards=${unresolved.size} held=true")}
         var outcome="PARTIAL";var reason="";var noFill=0
+        val ambiguous=mutableSetOf<String>()
         try{
             val until=SystemClock.elapsedRealtime()+BUDGET_MS
             var claims=0
@@ -209,7 +221,7 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
                 var reached=openUnclaimedList(date)
                 if(!reached&&!stopped(date)){Logger.i("REWARD","run=$run list_unreachable second_pass");delay(4000);reached=openUnclaimedList(date)}
                 if(!reached){reason=RewardClaimPolicy.LIST_UNREACHABLE_REASON;evidence(run,"list_unreachable");break}
-                val target=findTarget(date,today,range,failed+handled)
+                val target=findTarget(date,today,range,failed+handled,ambiguous)
                 if(target==null){outcome="DONE";break}
                 RunForegroundService.start(svc,"领取报酬 · "+target.title.take(20))
                 val r=claim(run,date,today,target,adAttempts.getOrDefault(target.key,0))
@@ -233,6 +245,9 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
             reason="error:"+(e.message?:e.javaClass.simpleName).take(100);evidence(run,"error")
         }
         if(failed.isNotEmpty()&&outcome=="DONE"){outcome="PARTIAL";reason="failed_cards="+failed.size+if(unresolved.isNotEmpty())";held_unresolved_ad_dispatch="+unresolved.size else ""}
+        // Review R3: cards skipped as ambiguous are not "nothing left": the day is not recorded DONE.
+        if(ambiguous.isNotEmpty()&&outcome=="DONE"){outcome="PARTIAL";reason="ambiguous_cards="+ambiguous.size}
+        else if(ambiguous.isNotEmpty())reason+=";ambiguous_cards="+ambiguous.size
         val row=RewardClaimStore.update(svc,date){it.put("state",outcome).put("detail",reason)}
         val now=RewardClaimStore.claimed(row)-before
         Logger.i("REWARD","run=$run range=$range outcome=$outcome claimedThisRun=$now total=${RewardClaimStore.claimed(row)} reason=$reason")
@@ -331,13 +346,15 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
     }
     private fun signature()=nodes().filter{it.viewIdResourceName=="$pkg:id/text_name"}.joinToString("|"){val r=Rect();it.getBoundsInScreen(r);ui.label(it)+"@"+r.top}
 
-    private suspend fun findTarget(date:String,today:LocalDate,range:RewardRange,failed:Set<String>):RewardCard? {
+    private suspend fun findTarget(date:String,today:LocalDate,range:RewardRange,failed:Set<String>,ambiguous:MutableSet<String>):RewardCard? {
         var same=0;var previous=""
         repeat(150){
             if(stopped(date))return null
             ui.refreshCache()
             val visible=cards(today)
-            visible.firstOrNull{RewardClaimPolicy.inRange(it.deadline,today,range)&&it.key !in failed}?.let{return it}
+            val dup=RewardClaimPolicy.ambiguousKeys(visible.map{it.key})
+            if(dup.isNotEmpty()&&ambiguous.addAll(dup))Logger.i("REWARD","ambiguous_card_identity cards=${dup.size} skipped=true")
+            visible.firstOrNull{RewardClaimPolicy.inRange(it.deadline,today,range)&&it.key !in failed&&it.key !in dup}?.let{return it}
             if(visible.isNotEmpty()&&visible.all{RewardClaimPolicy.beyond(it.deadline,today,range)})return null
             val sig=signature();same=if(sig==previous)same+1 else 0;previous=sig
             if(same>=3)return null
@@ -359,10 +376,15 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
         if(text("text_name")?.trim()!=card.title||deadline!=card.deadline){evidence(run,"identity");leaveToList(date);return "detail_identity_mismatch"}
         if(text("text_status")?.let{RewardClaimPolicy.claimed(it)}==true){RewardClaimStore.item(svc,date,card.key,"ALREADY");leaveToList(date);return "ALREADY"}
         val receive=byId("button_receive")?:return "receive_button_missing"
+        // Review R3 (I6): one 報酬を受け取る, one ad option, one plain option, or no press at all (closed with the header ×).
+        if(RewardClaimPolicy.ambiguousControls(mapOf("button_receive" to count("button_receive"))).isNotEmpty()){
+            evidence(run,"receive_ambiguous");leaveToList(date);return "receive_button_ambiguous"}
         if(!RewardClaimPolicy.receiveButton(ui.label(receive))){leaveToList(date);return "receive_button_changed"}
         tapNode(receive)
         if(!waitFor(6000,date){byId("button_reward_ad")!=null||byId("button_reward")!=null}){evidence(run,"no_choice");leaveToList(date);return "choice_not_shown"}
         delay(400);ui.refreshCache()
+        if(RewardClaimPolicy.ambiguousControls(mapOf("button_reward_ad" to count("button_reward_ad"),"button_reward" to count("button_reward"))).isNotEmpty()){
+            evidence(run,"choice_ambiguous");leaveToList(date);return "reward_choice_ambiguous"}
         val adButton=byId("button_reward_ad");val plain=byId("button_reward")
         val adPoints=byId("button_reward_ad_point_text")?.let{RewardClaimPolicy.points(ui.label(it))}
         val plainPoints=byId("button_reward_point_text")?.let{RewardClaimPolicy.points(ui.label(it))}
@@ -374,7 +396,7 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
                 leaveToList(date);return "ad_option_missing"
             }
             tapNode(plain)
-            val ok=afterReward(date)
+            val ok=afterReward(date,card)
             if(ok){RewardClaimStore.item(svc,date,card.key,"CLAIMED_PLAIN",plainPoints,"ad_unavailable_expires_today")}
             leaveToList(date);return if(ok)"CLAIMED_PLAIN" else "plain_not_confirmed"
         }
@@ -395,7 +417,7 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
             // Same handling as before; only the name tells the run loop that no ad came (no fill), for its pause.
             return restartAna(run,date,card,"ad_not_started").let{if(it=="AD_FAILED")"AD_NO_FILL" else it}
         }
-        val ok=afterReward(date)
+        val ok=afterReward(date,card)
         if(ok){RewardClaimStore.item(svc,date,card.key,"CLAIMED_AD",adPoints);leaveToList(date);return "CLAIMED_AD"}
         RewardClaimStore.item(svc,date,card.key,"AD_NOT_CONFIRMED",adPoints,watched);evidence(run,"ad_not_confirmed")
         // The ad closed and no receipt came, ANA still on the choice sheet (user: restart ANA).
@@ -427,15 +449,20 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
     }
 
     /** The OK on 「報酬を受け取りました」, then the sheet's own 「報酬受け取り済み」. */
-    private suspend fun afterReward(date:String):Boolean {
+    /** Review R3 (I4): the claimed status counts only on this card's own sheet (same name and 受取期限). */
+    private fun ownedReceipt(card:RewardCard)=RewardClaimPolicy.ownedReceipt(text("text_status"),text("text_name"),text("text_period"),card.title,card.deadline)
+    private suspend fun afterReward(date:String,card:RewardCard):Boolean {
         val until=SystemClock.elapsedRealtime()+15_000L
         while(SystemClock.elapsedRealtime()<until&&!stopped(date)){
             ui.refreshCache()
-            if(text("text_status")?.let{RewardClaimPolicy.claimed(it)}==true)return true
+            if(ownedReceipt(card))return true
             val ok=if(RewardClaimPolicy.receiptDialog(labels()))byId("close_button") else null
             if(ok!=null){tapNode(ok);delay(1200)} else delay(600)
         }
-        ui.refreshCache();return text("text_status")?.let{RewardClaimPolicy.claimed(it)}==true
+        ui.refreshCache()
+        if(ownedReceipt(card))return true
+        if(text("text_status")?.let{RewardClaimPolicy.claimed(it)}==true)Logger.i("REWARD","claimed_status_not_owned_by_card recorded=false")
+        return false
     }
 
     /** The rewarded ad, closed only by the shared close recognizer. "RETURNED", "NOT_STARTED" or "STUCK". */

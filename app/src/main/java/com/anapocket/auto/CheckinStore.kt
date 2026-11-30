@@ -20,7 +20,7 @@ class CheckinStore(private val ctx:Context,val app:CheckinApp) {
     }
     private fun key(task:String,date:String)="task:$date:$task"
     fun read(task:String,date:String=TokyoDate.of()):JSONObject?=prefs.getString(key(task,date),null)?.let{JSONObject(it).also{r->r.put("rewardStage",RewardVerificationPolicy.stage(r.optString("state") in setOf("SUCCESS","ALREADY_DONE"),r.optString("rewardAmount").takeUnless{it=="null"},r.optBoolean("rewardConfirmed"))).put("creditState",RewardVerificationPolicy.credit(r.optBoolean("rewardConfirmed"),r.optString("failureReason").contains("due_")||r.optString("failureReason").contains("pending_credit")))}}
-    fun update(task:String,run:String,state:CheckinState,reason:String="",rewardType:String="",amount:String?=null,confirmed:Boolean=false,evidence:String="",reserved:Boolean?=null,date:String=TokyoDate.of()):JSONObject = synchronized(lock) {
+    fun update(task:String,run:String,state:CheckinState,reason:String="",rewardType:String="",amount:String?=null,confirmed:Boolean=false,evidence:String="",reserved:Boolean?=null,date:String=TokyoDate.of(),extra:(JSONObject)->Unit={}):JSONObject = synchronized(lock) {
         val old=read(task,date)
         // Preserve already proved results, including during cancellation and crash reconciliation.
         if(old?.optString("state") in setOf("SUCCESS","ALREADY_DONE"))return@synchronized old!!
@@ -37,6 +37,7 @@ class CheckinStore(private val ctx:Context,val app:CheckinApp) {
         if(confirmed)row.put("rewardConfirmed",true) else if(!row.has("rewardConfirmed"))row.put("rewardConfirmed",false)
         if(evidence.isNotEmpty())row.put("evidenceId",evidence)
         if(reserved!=null)row.put("reserved",reserved)
+        extra(row)
         check(prefs.edit().putString(key(task,date),row.toString()).putLong("lastAt",System.currentTimeMillis()).commit())
         log(run,"TASK "+task+" "+state+" "+reason)
         row
@@ -82,10 +83,10 @@ class CheckinStore(private val ctx:Context,val app:CheckinApp) {
     }
     fun all(date:String=TokyoDate.of())=tasks().mapNotNull{read(it,date)}
     fun reserve(task:String,run:String,date:String):Boolean {
+        // Review R3 (consistency): reserved=true and phase ENTRY_RESERVED are written in ONE commit (they were two). A
+        // failed commit throws before any tap; a reservation can no longer exist without its phase.
         synchronized(lock){val r=read(task,date);val state=r?.optString("state")?.let{runCatching{CheckinState.valueOf(it)}.getOrNull()};if(!CheckinReceiptPolicy.maySubmit(state,r?.optBoolean("reserved")==true))return false
-            val row=update(task,run,CheckinState.RUNNING,reserved=true,date=date)
-            row.put("phase","ENTRY_RESERVED").put("entryRunId",run)
-            check(prefs.edit().putString(key(task,date),row.toString()).commit());return true}
+            update(task,run,CheckinState.RUNNING,reserved=true,date=date){row->CheckinReservation.entryFields(run).forEach{(k,v)->row.put(k,v)}};return true}
     }
     fun submitted(task:String,run:String,date:String,legacyEntry:Boolean=false,preflightVerified:Boolean=false):Boolean=synchronized(lock){
         val row=read(task,date)?:return@synchronized false
@@ -181,6 +182,6 @@ class CheckinStore(private val ctx:Context,val app:CheckinApp) {
     fun log(run:String,message:String){File(dir(run),"events.log").appendText(TokyoDate.time()+" "+message+"\n")}
     fun summary(date:String=TokyoDate.of()):String {
         val rows=all(date);if(rows.isEmpty())return "今日尚未执行"
-        return tasks().joinToString("\n"){task->val r=read(task,date);taskLabel(task)+"："+(if(r?.optString("failureReason")==TikTokCheckinPolicy.UNLOCK_NOT_OFFERED)"官方今日未提供" else stateLabel(r?.optString("state")))+(if(r?.optString("failureReason")?.endsWith("_no_prize")==true)" · 未中奖" else if(r!=null&&r.has("rewardAmount")&&!r.isNull("rewardAmount"))" · "+r.optString("rewardAmount")+" "+r.optString("rewardType")+(if(r.optBoolean("rewardConfirmed"))" 已到账" else " 待入账核对") else "")}
+        return tasks().joinToString("\n"){task->val r=read(task,date);taskLabel(task)+"："+(when(r?.optString("failureReason")){TikTokCheckinPolicy.UNLOCK_NOT_OFFERED->"未见解锁卡（待核对）";TikTokCheckinPolicy.CLAIM_ABSENT->"未见领取卡（待核对）";else->stateLabel(r?.optString("state"))})+(if(r?.optString("failureReason")?.endsWith("_no_prize")==true)" · 未中奖" else if(r!=null&&r.has("rewardAmount")&&!r.isNull("rewardAmount"))" · "+r.optString("rewardAmount")+" "+r.optString("rewardType")+(if(r.optBoolean("rewardConfirmed"))" 已到账" else " 待入账核对") else "")}
     }
 }

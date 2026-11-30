@@ -256,14 +256,17 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
     suspend fun node(suffix:String,beforeDispatch:(suspend()->Boolean)?=null):Boolean {
         // App accessibility Binder queries can stall. Keep them off Main and outside the UI arbiter.
         assertOwn()
-        val rect=withTimeoutOrNull(2000){withContext(Dispatchers.IO){
+        val found=withTimeoutOrNull(2000){withContext(Dispatchers.IO){
             refreshNodes();if(pkg()!=app.pkg)return@withContext null
-            val n=svc.rootInActiveWindow?.findAccessibilityNodeInfosByViewId(app.pkg+":id/"+suffix)?.firstOrNull{it.isVisibleToUser}
-            n?.let{android.graphics.Rect().also{r->it.getBoundsInScreen(r)}}
+            svc.rootInActiveWindow?.findAccessibilityNodeInfosByViewId(app.pkg+":id/"+suffix)?.filter{it.isVisibleToUser}
+                ?.map{val r=android.graphics.Rect();it.getBoundsInScreen(r);CheckinLine(suffix,r.left,r.top,r.right,r.bottom)}
         }}?:return false
-        if(rect.width()<=0||rect.height()<=0)return false
+        // Review R3 (I6): a node that submits (it carries a pre-dispatch step) must be one control; navigation keeps the first.
+        val rect=(if(beforeDispatch!=null)CheckinTargetPolicy.control(found) else found.firstOrNull())?:run{
+            if(found.size>1)CheckinStore(svc,app).log(token.run,"CHECKIN_TARGET_AMBIGUOUS id=$suffix count=${found.size} no_dispatch=true");return false}
+        if(rect.right<=rect.left||rect.bottom<=rect.top)return false
         if(beforeDispatch!=null&&!beforeDispatch())return false
-        tap(rect.centerX(),rect.centerY());delay(600);return true
+        tap(rect.x,rect.y);delay(600);return true
     }
     /** Visible ids and labels of the current window, WebView children included (their ids carry no package prefix). */
     suspend fun webView():Pair<Set<String>,List<String>> {
@@ -312,6 +315,32 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
                 if(b.width()>0&&b.height()>0)CheckinLine(label,b.left,b.top,b.right,b.bottom)else null
             }
         }.also{assertOwn()}
+    }
+    /**
+     * Review R3 (I6): the one control carrying [label], for a press that submits. Every visible match is collected (text
+     * search and the bounded tree walk); matches at one place are one control, two places name none (logged, no press).
+     */
+    suspend fun nativeControl(label:String):CheckinLine? {
+        assertOwn();val caller=currentCoroutineContext()
+        val found=withContext(Dispatchers.IO){
+            refreshNodes()
+            val root=svc.rootInActiveWindow
+            fun matches(n:AccessibilityNodeInfo)=n.isVisibleToUser&&(n.text?.toString().equals(label,true)||n.contentDescription?.toString().equals(label,true))
+            val out=mutableListOf<AccessibilityNodeInfo>()
+            root?.findAccessibilityNodeInfosByText(label)?.filterTo(out){matches(it)}
+            var visited=0;val deadline=SystemClock.elapsedRealtime()+3000
+            fun walk(n:AccessibilityNodeInfo?,depth:Int){
+                caller.ensureActive()
+                if(n==null||depth>24||visited++>1000||SystemClock.elapsedRealtime()>deadline)return
+                if(matches(n))out.add(n)
+                for(i in 0 until n.childCount)walk(n.getChild(i),depth+1)
+            }
+            walk(root,0)
+            out.mapNotNull{val b=android.graphics.Rect();it.getBoundsInScreen(b);if(b.width()>0&&b.height()>0)CheckinLine(label,b.left,b.top,b.right,b.bottom) else null}
+        }
+        assertOwn()
+        return CheckinTargetPolicy.control(found)?:run{
+            if(found.size>1)CheckinStore(svc,app).log(token.run,"CHECKIN_TARGET_AMBIGUOUS label=$label count=${found.size} no_dispatch=true");null}
     }
     suspend fun png():ByteArray {
         screenshotLock.lock()

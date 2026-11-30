@@ -32,14 +32,17 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     private suspend fun captureFailure(label:String):String = try {capture(label)}
         catch(e:CancellationException){throw e}
         catch(_:Exception){currentCoroutineContext().ensureActive();check(ui.owns()){"UI_lease_expired_or_preempted"};""}
+    // Review R3 (S1/I6): navigation targets too are taken only when exactly one line matches; two name nothing.
     private suspend fun target(f:CheckinFrame,pattern:Regex,filter:(CheckinLine)->Boolean={true}):Boolean {
-        val line=f.lines.firstOrNull{pattern.containsMatchIn(it.text)&&filter(it)}?:return false
+        val all=f.lines.filter{pattern.containsMatchIn(it.text)&&filter(it)}
+        val line=CheckinTargetPolicy.line(all){true}?:run{if(all.size>1)store.log(run,"CHECKIN_TARGET_AMBIGUOUS pattern=${pattern.pattern.take(40)} count=${all.size}");return false}
         return ui.click(f,line)
     }
     private suspend fun submitNative(task:String,label:String,legacy:Boolean=false):Boolean {
         repeat(3){
             if(store.read(task,date)?.optString("phase")=="START_SUBMITTED")return false
-            val fresh=frame();val control=ui.nativeLabel(label)
+            // Review R3: a submitting control is one control (two places carrying the label name none).
+            val fresh=frame();val control=ui.nativeControl(label)
             if(control!=null&&ui.click(fresh,control){mutate {store.submitted(task,run,date,legacy,preflightVerified=true)}})return true
             if(store.read(task,date)?.optString("phase")=="START_SUBMITTED")return false
             delay(500) // Retry only preflight; a submitted opportunity is never tapped again.
@@ -309,7 +312,10 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
                 }
                 set("pickup",CheckinState.UNCONFIRMED,"pickup_progress_or_result_not_recognized",proof);return
             }
-            val next=f.lines.firstOrNull{it.text.replace(Regex("\\s"),"")=="次へ"}
+            // Review R3: the PR 次へ and the neutral skip are pressed only when exactly one is on screen.
+            val nexts=f.lines.filter{it.text.replace(Regex("\\s"),"")=="次へ"}
+            check(nexts.size<=1){"pickup_next_ambiguous"}
+            val next=nexts.singleOrNull()
             if(next!=null&&f.text.contains("おトクな情報をチェック")&&f.text.contains("PR")){
                 check(mutate {store.pickupNext(run,date,remaining)}){"pickup_pr_next_uncertain_no_replay"}
                 check(ui.click(f,next)){"pickup_pr_next_changed"}
@@ -317,7 +323,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
                 continue
             }
             f=awaitFrame("pickup_neutral_control",12_000){it.lines.any{l->l.text.replace(Regex("\\s"),"").contains("そこまで")}}
-            val skip=f.lines.first{it.text.replace(Regex("\\s"),"").contains("そこまで")}
+            val skip=CheckinTargetPolicy.line(f.lines){it.text.replace(Regex("\\s"),"").contains("そこまで")}?:error("pickup_neutral_control_ambiguous")
             check(mutate {store.pickupStep(run,date,remaining)}){"pickup_same_progress_must_be_reconciled_not_reclicked"}
             check(ui.click(f,skip)){"pickup_skip_changed_after_reservation"}
             awaitFrame("pickup_progress",15_000){next->val n=CheckinReceiptPolicy.pickupRemaining(ui.nativeText())?:CheckinReceiptPolicy.pickupRemaining(next.text);n==null||n<remaining}
@@ -381,12 +387,14 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             if(CheckinBonusPolicy.loadingError(f.text)){
                 set("bonus",CheckinState.UNCONFIRMED,"bonus_official_loading_error_after_submission",capture("bonus_official_loading_error_no_replay"));return
             }
-            val stop=ui.nativeLabel("ストップ")
+            // Review R3: presence is read as before; only a single ストップ control may be pressed.
+            val stopSeen=ui.nativeLabel("ストップ")
+            val stop=if(stopSeen!=null)ui.nativeControl("ストップ") else null
             val row=store.read("bonus",date)
             if(CheckinBonusPolicy.stopReady(f.text,row?.optString("phase")=="START_SUBMITTED",stop!=null,row?.optBoolean("stopSubmitted")==true)){
                 if(ui.click(f,stop!!){mutate{store.submitBonusStop(run,date)}}){delay(900);continue}
             }
-            val result=CheckinBonusPolicy.outcome(f.lines,ui.nativeLabel("スタート")!=null||stop!=null)
+            val result=CheckinBonusPolicy.outcome(f.lines,ui.nativeLabel("スタート")!=null||stopSeen!=null)
             if(result!=null){
                 val lost=result=="LOST"
                 set("bonus",CheckinState.SUCCESS,if(lost)"bonus_draw_completed_no_prize" else "bonus_draw_completed_credit_due_next_day",
@@ -455,14 +463,11 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
                     // stability check, so a target that moved leaves no reservation behind for a tap that was never sent.
                     // Review R2: the same gate as the TikTok presses; a stale frame reserves nothing. The entry is navigation
                     // only (START has its own START_SUBMITTED guard), so a review run marks nothing submitted here.
-                    var gate:CheckinPressGate?=null
-                    val clicked=ui.click(f,line){
-                        CheckinPressPolicy.beforeTap(SystemClock.elapsedRealtime()-f.capturedAt,
-                            {reviewing||mutate {store.reserve("darts",run,date)}},{true}).also{gate=it}==CheckinPressGate.DISPATCH
-                    }
-                    check(gate!=CheckinPressGate.ALREADY_RESERVED){"darts_already_reserved"}
-                    if(clicked){selected=true;store.log(run,"DARTS_ENTRY evidence=$e review=$reviewing scrolls=$scrolls")}
-                    else store.log(run,CheckinPressPolicy.skipped("darts_entry",gate!=null,gate,reserved("darts")))
+                    // Review R3: wired through CheckinPressPolicy.press, the same code the JVM tests run.
+                    val p=CheckinPressPolicy.press("darts_entry",{g->ui.click(f,line,g)},{SystemClock.elapsedRealtime()-f.capturedAt},
+                        {reviewing||mutate {store.reserve("darts",run,date)}},{true},{reserved("darts")},{store.log(run,it)})
+                    check(p.gate!=CheckinPressGate.ALREADY_RESERVED){"darts_already_reserved"}
+                    if(p.sent){selected=true;store.log(run,"DARTS_ENTRY evidence=$e review=$reviewing scrolls=$scrolls")}
                 }
             }
             if(selected)break
@@ -602,15 +607,10 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
      */
     private suspend fun reserveAndClick(task:String,f:CheckinFrame,button:CheckinLine,changed:String){
         // Review R2: the gate also refuses a stale frame and tells every refusal apart in the run log.
-        var gate:CheckinPressGate?=null
-        val clicked=ui.click(f,button){
-            CheckinPressPolicy.beforeTap(SystemClock.elapsedRealtime()-f.capturedAt,
-                {mutate {store.reserve(task,run,date)}},{mutate {store.submitted(task,run,date,preflightVerified=true)}})
-                .also{gate=it}==CheckinPressGate.DISPATCH
-        }
-        if(!clicked)store.log(run,CheckinPressPolicy.skipped(task,gate!=null,gate,reserved(task)))
-        check(gate!=CheckinPressGate.ALREADY_RESERVED){"already_reserved"}
-        check(clicked){if(gate==CheckinPressGate.SUBMIT_MARK_FAILED)"submitted_mark_failed_not_sent" else changed}
+        // Review R3: the wiring itself is CheckinPressPolicy.press (JVM-tested with a simulated click port).
+        val p=CheckinPressPolicy.press(task,{g->ui.click(f,button,g)},{SystemClock.elapsedRealtime()-f.capturedAt},
+            {mutate {store.reserve(task,run,date)}},{mutate {store.submitted(task,run,date,preflightVerified=true)}},{reserved(task)},{store.log(run,it)})
+        p.stop(changed)?.let{error(it)}
     }
     /** Review G1/R2: the page texts a refusal was decided on, redacted (the export keeps no screenshots). */
     private fun decision(label:String,f:CheckinFrame)=store.log(run,"TIKTOK_DECISION "+label+" "+TikTokCheckinPolicy.missDigest(f.lines))
@@ -624,19 +624,23 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         val until=SystemClock.elapsedRealtime()+20_000
         while(SystemClock.elapsedRealtime()<until){
             delay(1200);val r=frame()
-            if(TikTokCheckinPolicy.checkinReceipt(r.lines)){
+            // Review R3 (I4): a receipt counts only when it is new since the frame the tap was decided on and its title and
+            // 獲得しました are one popup; the card's own done state counts only on a page with a single check-in card.
+            val o=TikTokCheckinPolicy.checkinAfterTap(f.lines,r.lines)?:continue
+            if(o.reason==TikTokCheckinPolicy.CHECKIN_RECEIPT){
                 val amount=TikTokCheckinPolicy.receiptAmount(r.lines)
-                set("checkin",CheckinState.SUCCESS,"official_checkin_receipt",capture("tiktok_checkin_receipt"),"TikTokポイント",amount,amount!=null)
+                set("checkin",CheckinState.SUCCESS,o.reason,capture("tiktok_checkin_receipt"),"TikTokポイント",amount,amount!=null)
                 tiktokSettle(r);return
             }
-            if(TikTokCheckinPolicy.checkinDone(r.lines)){set("checkin",CheckinState.SUCCESS,"official_checkin_card_done_after_tap",capture("tiktok_checkin_card_done"),"TikTokポイント");return}
+            set("checkin",CheckinState.SUCCESS,o.reason,capture("tiktok_checkin_card_done"),"TikTokポイント");return
         }
         // 11/12 07:31: the receipt popup was not recognised, yet the card already read 明日チェックインして…; read the card itself
         // (popups closed, no tap on it) before calling the check-in unconfirmed. The button is never pressed again.
         val card=tiktokSeek("checkin_verify"){TikTokCheckinPolicy.checkinDone(it)||TikTokCheckinPolicy.checkinButton(it)!=null}
-        if(card!=null&&TikTokCheckinPolicy.checkinDone(card.lines)){
-            set("checkin",CheckinState.SUCCESS,"official_checkin_card_done_after_tap",capture("tiktok_checkin_card_done"),"TikTokポイント");return
+        if(card!=null&&TikTokCheckinPolicy.checkinAfterTap(f.lines,card.lines)?.reason==TikTokCheckinPolicy.CHECKIN_CARD_DONE){
+            set("checkin",CheckinState.SUCCESS,TikTokCheckinPolicy.CHECKIN_CARD_DONE,capture("tiktok_checkin_card_done"),"TikTokポイント");return
         }
+        card?.let{decision("checkin_after_tap",it)}
         set("checkin",CheckinState.UNCONFIRMED,"checkin_receipt_not_seen",capture("tiktok_checkin_unconfirmed"))
     }
     private suspend fun tiktokClaim(){
@@ -645,7 +649,8 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             TikTokCheckinPolicy.claimClaimed(it)}?:error("claim_area_not_found")
         val button=TikTokCheckinPolicy.claimButton(f.lines)
         if(TikTokCheckinPolicy.claimClaimed(f.lines)){set("claim",CheckinState.ALREADY_DONE,"official_claim_button_claimed",capture("tiktok_claim_claimed"));return}
-        if(button==null&&!TikTokCheckinPolicy.claimPresent(f.lines)){decision("claim_absent",f);set("claim",CheckinState.ALREADY_DONE,"no_claimable_reward_card_today",capture("tiktok_claim_absent"));return}
+        // Review R3 (I4): no card on the page is not an official completion; nothing is pressed and the day stays open (待核对).
+        if(button==null&&!TikTokCheckinPolicy.claimPresent(f.lines)){decision("claim_absent",f);set("claim",CheckinState.UNCONFIRMED,TikTokCheckinPolicy.CLAIM_ABSENT,capture("tiktok_claim_absent"));return}
         if(button==null||!reachable(button))decision("claim_button_not_in_reach",f)
         check(button!=null&&reachable(button)){"claim_button_not_in_reach"}
         if(reserved("claim")){set("claim",CheckinState.UNCONFIRMED,"prior_claim_submission_no_replay",capture("tiktok_claim_review"));return}
@@ -655,7 +660,8 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         while(SystemClock.elapsedRealtime()<until){
             delay(1500);val r=tiktokSettle(frame())
             // Review R2: a card that is simply gone is not a receipt of this tap; it stays UNCONFIRMED (never pressed again).
-            val o=TikTokCheckinPolicy.claimAfterTap(r.lines)?:continue
+            // Review R3: the claimed state must be new since the frame the tap was decided on, on a page with one claim card.
+            val o=TikTokCheckinPolicy.claimAfterTap(f.lines,r.lines)?:continue
             if(o.confirmed){set("claim",CheckinState.SUCCESS,o.reason,capture("tiktok_claim_done"),"TikTokポイント",amount,amount!=null);return}
             decision("claim_after_tap",r)
             set("claim",CheckinState.UNCONFIRMED,o.reason,capture("tiktok_claim_unconfirmed"),"TikTokポイント",amount);return
@@ -676,8 +682,10 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
                 ?:error("unlock_card_not_found")
         }
         val button=TikTokCheckinPolicy.unlockButton(f.lines)
+        // Review R3 (I4): "not offered" is inferred from an absent card, not stated by TikTok: kept open (待核对), nothing pressed.
         if(button==null&&TikTokCheckinPolicy.unlockNotOffered(f.lines)){
-            set("unlock",CheckinState.ALREADY_DONE,TikTokCheckinPolicy.UNLOCK_NOT_OFFERED,capture("tiktok_unlock_not_offered"));return}
+            decision("unlock_not_offered",f)
+            set("unlock",CheckinState.UNCONFIRMED,TikTokCheckinPolicy.UNLOCK_NOT_OFFERED,capture("tiktok_unlock_not_offered"));return}
         if(TikTokCheckinPolicy.unlockDone(f.lines)&&button==null){set("unlock",CheckinState.ALREADY_DONE,"official_unlock_done_today",capture("tiktok_unlock_done"));return}
         if(reserved("unlock")){set("unlock",CheckinState.UNCONFIRMED,"prior_unlock_submission_no_replay",capture("tiktok_unlock_review"));return}
         check(button!=null&&reachable(button)){"unlock_button_not_in_reach"}
@@ -685,7 +693,8 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         val until=SystemClock.elapsedRealtime()+20_000
         while(SystemClock.elapsedRealtime()<until){
             delay(1200);val r=frame()
-            val o=TikTokCheckinPolicy.unlockAfterTap(r.lines)?:continue
+            // Review R3: the unlock texts must be new since the frame the tap was decided on; a bare リマインドする is not enough.
+            val o=TikTokCheckinPolicy.unlockAfterTap(f.lines,r.lines)?:continue
             if(o.confirmed){
                 set("unlock",CheckinState.SUCCESS,o.reason,capture(if(TikTokCheckinPolicy.unlockPopup(r.lines))"tiktok_unlock_popup" else "tiktok_unlock_card_done"))
                 if(TikTokCheckinPolicy.unlockPopup(r.lines))tiktokSettle(r)

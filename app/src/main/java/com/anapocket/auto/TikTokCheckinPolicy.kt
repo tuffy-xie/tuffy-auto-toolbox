@@ -112,12 +112,21 @@ object TikTokCheckinPolicy {
         val r=claimReward(lines)?:return null
         return below(lines,r,200).firstOrNull{n(it.text)=="獲得しました"}
     }
-    fun claimClaimed(lines:List<CheckinLine>)=claimedButton(lines)!=null&&claimButton(lines)==null
+    /**
+     * Review R3 (I4/I6): the claimed state is read only on a page with ONE claim card (one title, or with the title covered
+     * one 報酬 line). Two cards make it unknown, so neither ALREADY_DONE nor a receipt is taken from that page.
+     */
+    fun claimClaimed(lines:List<CheckinLine>):Boolean{
+        val titles=claimTitles(lines)
+        if(titles.size>1||titles.isEmpty()&&lines.count{claimRewardText(n(it.text))}!=1)return false
+        return claimedButton(lines)!=null&&claimButton(lines)==null
+    }
     /**
      * Until 11/19 the claimed card turned into 翌日報酬が受け取れます / アンロック at once. On 11/20 the claimed card stayed
      * in that place, also after the page was reopened, and no アンロック card appeared anywhere: nothing to unlock today.
      */
-    const val UNLOCK_NOT_OFFERED="official_unlock_not_offered_claimed_card_kept"
+    // Review R3: an inference from an absent card, recorded UNCONFIRMED (no longer ALREADY_DONE, no longer called official).
+    const val UNLOCK_NOT_OFFERED="unlock_card_not_seen_claimed_card_kept"
     fun unlockNotOffered(lines:List<CheckinLine>)=claimClaimed(lines)&&unlockTitle(lines)==null&&!unlockDone(lines)
     /** 「報酬 608」 between the claim title and its button. */
     fun claimAmount(lines:List<CheckinLine>):String?{val b=claimButton(lines)?:return null
@@ -168,18 +177,42 @@ object TikTokCheckinPolicy {
      * Review R2 (attribution): only an official text of the same card counts as the receipt of the tap. A card that is
      * gone, or a button that is merely absent, has no owner (scrolled away, covered, re-laid out) and stays UNCONFIRMED.
      */
-    fun claimAfterTap(lines:List<CheckinLine>):AfterTap?=when{
-        claimClaimed(lines)->AfterTap(true,"official_claim_button_claimed_after_tap")
+    // Review R3: [before] is the frame the reserved tap was decided on. A state that was already there is not this tap's receipt.
+    fun claimAfterTap(before:List<CheckinLine>,lines:List<CheckinLine>):AfterTap?=when{
+        claimClaimed(lines)&&!claimClaimed(before)->AfterTap(true,"official_claim_button_claimed_after_tap")
         !claimPresent(lines)&&(giftPage(lines)||unlockTitle(lines)!=null||checkinTitle(lines)!=null)->AfterTap(false,"claim_card_gone_no_official_receipt")
         else->null
     }
-    fun unlockAfterTap(lines:List<CheckinLine>):AfterTap?=when{
-        unlockPopup(lines)->AfterTap(true,"official_unlock_confirmed_reward_tomorrow")
-        lines.any{n(it.text).contains("明日受け取りに来てください")}->AfterTap(true,"official_unlock_card_done_after_tap")
+    private fun has(lines:List<CheckinLine>,text:String)=lines.any{n(it.text).contains(text)}
+    /** Review R3: only the unlock's own words, new since [before]. A bare リマインドする (any reminder popup) is not enough. */
+    fun unlockAfterTap(before:List<CheckinLine>,lines:List<CheckinLine>):AfterTap?=when{
+        has(lines,"明日再度受け取りに来て")&&!has(before,"明日再度受け取りに来て")->AfterTap(true,"official_unlock_confirmed_reward_tomorrow")
+        has(lines,"明日受け取りに来てください")&&!has(before,"明日受け取りに来てください")->AfterTap(true,"official_unlock_card_done_after_tap")
         unlockDone(lines)->AfterTap(false,"unlock_button_gone_no_official_receipt")
         else->null
     }
-    fun checkinReceipt(lines:List<CheckinLine>):Boolean{val t=lines.joinToString(""){n(it.text)};return t.contains("おめでとう")&&t.contains("獲得しました")}
+    const val CHECKIN_RECEIPT="official_checkin_receipt"
+    const val CHECKIN_CARD_DONE="official_checkin_card_done_after_tap"
+    /** Review R3: a page with no claim card is recorded open (UNCONFIRMED), never as done. */
+    const val CLAIM_ABSENT="claim_card_not_seen_no_official_state"
+    /** Every line that may be the 14-day card's title (full, or OCR-cut 「14日間連…」). */
+    private fun checkinTitles(lines:List<CheckinLine>)=lines.filter{val t=n(it.text)
+        (t.contains("連続チェックイン")||Regex("^[0-9]+日間連").containsMatchIn(t))&&!t.contains("失敗")}
+    /**
+     * Review R3 (I4): what a frame after the reserved check-in tap may record. The receipt popup must be new since [before];
+     * the card's own done state must be new and read on a page with exactly one 14-day card. Null: keep waiting.
+     */
+    fun checkinAfterTap(before:List<CheckinLine>,lines:List<CheckinLine>):AfterTap?=when{
+        checkinReceipt(lines)&&!checkinReceipt(before)->AfterTap(true,CHECKIN_RECEIPT)
+        checkinTitles(lines).size==1&&checkinDone(lines)&&!checkinDone(before)->AfterTap(true,CHECKIN_CARD_DONE)
+        else->null
+    }
+    /**
+     * The check-in receipt popup: 「おめでとう…獲得しました」 as ONE popup title (it wraps over two lines). Review R3: an
+     * おめでとう somewhere and a card's own 獲得しました somewhere else (the claimed claim card) are not a receipt.
+     */
+    fun checkinReceipt(lines:List<CheckinLine>):Boolean=lines.any{h->n(h.text).contains("おめでとう")&&
+        reading(lines.filter{it.top>=h.top-10&&it.top<=h.bottom+120}).contains("獲得しました")}
     /** The amount printed under 獲得しました in the receipt popup; anything ambiguous stays unknown. */
     fun receiptAmount(lines:List<CheckinLine>):String?{
         // The title wraps (「…獲」/「得しました:」), so anchor on the last title fragment.
