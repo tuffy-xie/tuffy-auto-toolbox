@@ -1,19 +1,24 @@
 package com.anapocket.auto
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONObject
 import java.io.File
 
 data class CheckinConfig(val enabled:Boolean=false,val hour:Int,val minute:Int,val generation:Long=0)
 
-/** Never opens an ANA ledger, settings file or account safety preference. */
-class CheckinStore(private val ctx:Context,val app:CheckinApp) {
+/**
+ * Never opens an ANA ledger, settings file or account safety preference.
+ * H14 R4: the preferences and the run-log root are injectable so the JVM tests run this very class (a fresh instance over
+ * the same file stands for a restarted process); the device constructs it from a Context exactly as before.
+ */
+class CheckinStore internal constructor(private val prefs:SharedPreferences,private val filesRoot:()->File,val app:CheckinApp) {
+    constructor(ctx:Context,app:CheckinApp):this(ctx.getSharedPreferences("checkin_v1_"+app.name,Context.MODE_PRIVATE),{ctx.filesDir},app)
     companion object {
         private val lock=Any()
         fun taskLabel(task:String)=when(task){"points"->"1ポイントミッション";"garagara_daily"->"ガラガラポン日课";"pickup"->"PICKUP";"bonus"->"三项达成额外抽奖";"lottery1"->"ガラガラポン①";"lottery2"->"ガラガラポン②";"checkin"->"14日连续签到";"claim"->"领取昨日解锁奖励";"unlock"->"解锁明日奖励";"bonus_reward"->"ボーナス報酬（每天1次）";else->"每日飞镖"}
         fun stateLabel(state:String?)=when(state){"SUCCESS"->"完成";"ALREADY_DONE"->"今日已完成";"UNCONFIRMED"->"待核对";"PREEMPTED"->"已让出给ANA";"NEEDS_USER_ACTION"->"需人工处理";"RUNNING"->"执行中";"BLOCKED"->"受阻";null->"未执行";else->"未完成"}
     }
-    private val prefs=ctx.getSharedPreferences("checkin_v1_"+app.name,Context.MODE_PRIVATE)
     fun config()=CheckinConfig(prefs.getBoolean("enabled",false),prefs.getInt("hour",app.defaultHour),prefs.getInt("minute",app.defaultMinute),prefs.getLong("generation",0))
     fun configure(c:CheckinConfig)=synchronized(lock){require(c.hour in 0..23&&c.minute in 0..59);val old=config();val changed=old.enabled!=c.enabled||old.hour!=c.hour||old.minute!=c.minute
         check(prefs.edit().putBoolean("enabled",c.enabled).putInt("hour",c.hour).putInt("minute",c.minute).putLong("generation",old.generation+if(changed)1 else 0).commit())
@@ -23,11 +28,21 @@ class CheckinStore(private val ctx:Context,val app:CheckinApp) {
     fun update(task:String,run:String,state:CheckinState,reason:String="",rewardType:String="",amount:String?=null,confirmed:Boolean=false,evidence:String="",reserved:Boolean?=null,date:String=TokyoDate.of(),extra:(JSONObject)->Unit={}):JSONObject = synchronized(lock) {
         val old=read(task,date)
         // Preserve already proved results, including during cancellation and crash reconciliation.
-        if(old?.optString("state") in setOf("SUCCESS","ALREADY_DONE"))return@synchronized old!!
-        if(state==CheckinState.PREEMPTED&&old!=null&&old.optString("runId")!=run)return@synchronized old
+        if(old?.optString("state") in setOf("SUCCESS","ALREADY_DONE")){
+            if(old!!.optString("state")!=state.name)log(run,"WRITE_KEPT_PROVED task=$task proved="+old.optString("state")+" requested="+state)
+            return@synchronized old
+        }
+        if(state==CheckinState.PREEMPTED&&old!=null&&old.optString("runId")!=run){log(run,"WRITE_KEPT_OTHER_RUN task=$task requested=PREEMPTED");return@synchronized old}
+        // H14 R4: identity, dispatch reservation and attribution rules (CheckinWriteGuard); every refusal is reported.
+        val verdict=CheckinWriteGuard.check(task,date,task in tasks(),old?.let{guardRow(it)},state,run,evidence,reserved)
+        if(!verdict.accepted){
+            reject(task,date,run,state,verdict.reason)
+            return@synchronized old?:JSONObject().put("taskId",task).put("businessDate",date).put("writeRejected",verdict.reason)
+        }
         val row=old?:JSONObject().put("appId",app.pkg).put("businessDate",date).put("taskId",task).put("startedAt",System.currentTimeMillis()).put("rewardType",when(app){CheckinApp.RAKUTEN->"楽天ポイント";CheckinApp.TIKTOK->"TikTokポイント";else->"肉マネークーポン（円）"}).put("rewardAmount",JSONObject.NULL).put("evidenceId","")
         val history=row.optJSONArray("history")?:org.json.JSONArray()
-        history.put(JSONObject().put("runId",run).put("at",System.currentTimeMillis()).put("state",state.name).put("reason",reason))
+        history.put(JSONObject().put("runId",run).put("at",System.currentTimeMillis()).put("state",state.name).put("reason",reason)
+            .apply{if(verdict.attribution!=null)put("attribution",verdict.attribution).put("dispatchRunId",verdict.dispatchRun)})
         row.put("history",org.json.JSONArray().also{a->for(i in maxOf(0,history.length()-80) until history.length())a.put(history.get(i))})
         row.put("runId",run).put("state",state.name).put("failureReason",reason)
         if(state==CheckinState.RUNNING)row.put("configurationGeneration",config().generation)
@@ -37,6 +52,8 @@ class CheckinStore(private val ctx:Context,val app:CheckinApp) {
         if(confirmed)row.put("rewardConfirmed",true) else if(!row.has("rewardConfirmed"))row.put("rewardConfirmed",false)
         if(evidence.isNotEmpty())row.put("evidenceId",evidence)
         if(reserved!=null)row.put("reserved",reserved)
+        // A settled dispatch names the execution that sent it and the one that settled it (same commit as the state).
+        if(verdict.attribution!=null)row.put("settlementAttribution",verdict.attribution).put("attributedDispatchRunId",verdict.dispatchRun).put("settledByRunId",run)
         extra(row)
         check(prefs.edit().putString(key(task,date),row.toString()).putLong("lastAt",System.currentTimeMillis()).commit())
         log(run,"TASK "+task+" "+state+" "+reason)
@@ -85,14 +102,29 @@ class CheckinStore(private val ctx:Context,val app:CheckinApp) {
     fun reserve(task:String,run:String,date:String):Boolean {
         // Review R3 (consistency): reserved=true and phase ENTRY_RESERVED are written in ONE commit (they were two). A
         // failed commit throws before any tap; a reservation can no longer exist without its phase.
-        synchronized(lock){val r=read(task,date);val state=r?.optString("state")?.let{runCatching{CheckinState.valueOf(it)}.getOrNull()};if(!CheckinReceiptPolicy.maySubmit(state,r?.optBoolean("reserved")==true))return false
-            update(task,run,CheckinState.RUNNING,reserved=true,date=date){row->CheckinReservation.entryFields(run).forEach{(k,v)->row.put(k,v)}};return true}
+        synchronized(lock){val r=read(task,date);val state=r?.optString("state")?.let{runCatching{CheckinState.valueOf(it)}.getOrNull()}
+            if(task !in tasks()){log(run,"RESERVE_REFUSED task=$task reason=unknown_task_id");return false}
+            if(!CheckinReceiptPolicy.maySubmit(state,r?.optBoolean("reserved")==true)){
+                log(run,"RESERVE_REFUSED task=$task reason="+(if(state in CheckinReceiptPolicy.done)"already_done" else "already_reserved")+" state="+state+" phase="+r?.optString("phase").orEmpty());return false}
+            update(task,run,CheckinState.RUNNING,reserved=true,date=date){row->CheckinReservation.entryFields(run).forEach{(k,v)->row.put(k,v)}}
+            // H14 R4: the caller taps only on a reservation that is actually stored for this run (never on a refused write).
+            val stored=read(task,date)
+            if(stored==null||!stored.optBoolean("reserved")||stored.optString("phase")!="ENTRY_RESERVED"||stored.optString("entryRunId")!=run||stored.optString("state")!="RUNNING"){
+                log(run,"RESERVE_REFUSED task=$task reason=reservation_not_stored");return false}
+            return true}
     }
     fun submitted(task:String,run:String,date:String,legacyEntry:Boolean=false,preflightVerified:Boolean=false):Boolean=synchronized(lock){
-        val row=read(task,date)?:return@synchronized false
-        if(row.optString("state") in setOf("SUCCESS","ALREADY_DONE")||!row.optBoolean("reserved")||row.optString("phase")=="START_SUBMITTED")return@synchronized false
+        val row=read(task,date)?:run{log(run,"SUBMIT_REFUSED task=$task reason=no_reservation");return@synchronized false}
+        // H14 R4: each refusal names its reason in the run log (the press gate then reports SUBMIT_MARK_FAILED, no tap).
+        val refused=when{
+            row.optString("state") in setOf("SUCCESS","ALREADY_DONE")->"already_done"
+            !row.optBoolean("reserved")->"no_reservation"
+            row.optString("phase")=="START_SUBMITTED"->"already_submitted_no_replay"
+            else->null
+        }
+        if(refused!=null){log(run,"SUBMIT_REFUSED task=$task reason=$refused");return@synchronized false}
         val knownLegacy=legacyEntry&&row.optString("phase").isBlank()&&row.optString("failureReason")=="official_remaining_chances_not_readable"
-        if(row.optString("phase")!="ENTRY_RESERVED"&&!knownLegacy)return@synchronized false
+        if(row.optString("phase")!="ENTRY_RESERVED"&&!knownLegacy){log(run,"SUBMIT_REFUSED task=$task reason=phase_not_entry_reserved phase="+row.optString("phase"));return@synchronized false}
         row.put("phase","START_SUBMITTED").put("submittedAt",System.currentTimeMillis()).put("submissionRunId",run)
             .put("submissionSchemaVersion",if(preflightVerified)2 else 1)
         check(prefs.edit().putString(key(task,date),row.toString()).commit());log(run,"SUBMITTED task="+task+" sameReservedOpportunity=true");true
@@ -178,10 +210,25 @@ class CheckinStore(private val ctx:Context,val app:CheckinApp) {
     fun hold()=prefs.getString("humanHold","").orEmpty()
     fun clearHold(){check(prefs.edit().remove("humanHold").commit())}
     fun lastAt()=prefs.getLong("lastAt",0)
-    fun dir(run:String)=File(ctx.filesDir,"checkins/"+app.name+"/"+run.replace(Regex("[^a-zA-Z0-9_-]"),"_")).apply{mkdirs()}
-    fun log(run:String,message:String){File(dir(run),"events.log").appendText(TokyoDate.time()+" "+message+"\n")}
+    fun dir(run:String)=File(filesRoot(),"checkins/"+app.name+"/"+run.replace(Regex("[^a-zA-Z0-9_-]"),"_")).apply{mkdirs()}
+    /** H14 R4: one redacted line per entry. */
+    fun log(run:String,message:String){File(dir(run),"events.log").appendText(TokyoDate.time()+" "+LogRedaction.line(message)+"\n")}
+    private fun guardRow(r:JSONObject)=CheckinWriteGuard.Row(r.optString("taskId"),r.optString("businessDate"),r.optString("state"),
+        r.optBoolean("reserved"),r.optString("phase"),r.optString("entryRunId"),r.optString("submissionRunId"))
+    /** H14 R4: a refused write is kept for the day (last 50) and logged; the row itself is left exactly as it was. */
+    private fun reject(task:String,date:String,run:String,state:CheckinState,reason:String){
+        val list=rejections(date)
+        list.put(JSONObject().put("taskId",task).put("runId",run).put("requested",state.name).put("reason",reason).put("at",System.currentTimeMillis()))
+        val kept=org.json.JSONArray().also{a->for(i in maxOf(0,list.length()-50) until list.length())a.put(list.get(i))}
+        val durable=prefs.edit().putString("rejected:$date",kept.toString()).commit()
+        log(run,"WRITE_REJECTED task=$task requested=$state reason=$reason persisted=$durable")
+    }
+    fun rejections(date:String=TokyoDate.of()):org.json.JSONArray=
+        try{org.json.JSONArray(prefs.getString("rejected:$date","[]")!!)}catch(_:Exception){org.json.JSONArray()}
     fun summary(date:String=TokyoDate.of()):String {
-        val rows=all(date);if(rows.isEmpty())return "今日尚未执行"
-        return tasks().joinToString("\n"){task->val r=read(task,date);taskLabel(task)+"："+(when(r?.optString("failureReason")){TikTokCheckinPolicy.UNLOCK_NOT_OFFERED->"未见解锁卡（待核对）";TikTokCheckinPolicy.CLAIM_ABSENT->"未见领取卡（待核对）";else->stateLabel(r?.optString("state"))})+(if(r?.optString("failureReason")?.endsWith("_no_prize")==true)" · 未中奖" else if(r!=null&&r.has("rewardAmount")&&!r.isNull("rewardAmount"))" · "+r.optString("rewardAmount")+" "+r.optString("rewardType")+(if(r.optBoolean("rewardConfirmed"))" 已到账" else " 待入账核对") else "")}
+        val refused=rejections(date).length()
+        val guard=if(refused>0)"\n记录保护：今日拒绝 $refused 次无归属/无证据的写入（待核对）" else ""
+        val rows=all(date);if(rows.isEmpty())return "今日尚未执行"+guard
+        return tasks().joinToString("\n",postfix=guard){task->val r=read(task,date);taskLabel(task)+"："+(when(r?.optString("failureReason")){TikTokCheckinPolicy.UNLOCK_NOT_OFFERED->"未见解锁卡（待核对）";TikTokCheckinPolicy.CLAIM_ABSENT->"未见领取卡（待核对）";else->stateLabel(r?.optString("state"))})+(if(r?.optString("failureReason")?.endsWith("_no_prize")==true)" · 未中奖" else if(r!=null&&r.has("rewardAmount")&&!r.isNull("rewardAmount"))" · "+r.optString("rewardAmount")+" "+r.optString("rewardType")+(if(r.optBoolean("rewardConfirmed"))" 已到账" else " 待入账核对") else "")}
     }
 }

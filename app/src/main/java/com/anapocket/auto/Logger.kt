@@ -39,7 +39,9 @@ object Logger {
     fun w(tag: String, msg: String) = write("W", tag, msg)
     fun e(tag: String, msg: String, t: Throwable? = null) = write("E", tag, msg, t)
 
-    private fun write(level: String, tag: String, msg: String, t: Throwable? = null) {
+    private fun write(level: String, tag: String, raw: String, t: Throwable? = null) {
+        // H14 R4: every entry is one redacted line (no e-mail, phone, identifiers or tokens; no injected line breaks).
+        val msg = LogRedaction.line(raw)
         val line = synchronized(this) { "${fmt.format(Date())} $level/$tag $msg" }
         when (level) {
             "E" -> Log.e("AnaAuto", "$tag $msg", t)

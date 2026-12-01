@@ -84,8 +84,10 @@ object StalledAdRestart {
     @Synchronized private fun reserve(c:Context,date:String,b:Bound,run:String,removalTry:Int=1):Boolean {
         val p=prefs(c)
         val marker=JSONObject().put("date",date).put("identity",b.key).put("controllerRun",run).put("requestedAt",System.currentTimeMillis()).put("state","REQUESTED").put("reason",b.reason).put("noRewardInferred",true).put("removalTries",removalTry)
+        // H14 R4: the supervisor is asked only once the restart's own budget passed, right before its reservation commit.
         return StalledAdRestartPolicy.reserve(p.contains(b.key),p.getInt("count_"+date,0),StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
-            p.edit().putString(b.key,marker.toString()).putInt("count_"+date,p.getInt("count_"+date,0)+1).commit()
+            AnaRestartSupervision.gate(c,date,TaskSupervisor.ANA_RESTART,run,AnaRestartSupervision.routineProgress(c,date))&&
+                p.edit().putString(b.key,marker.toString()).putInt("count_"+date,p.getInt("count_"+date,0)+1).commit()
         }
     }
     /** The second try after a removal that left the ANA task in place; it still counts toward the daily restart limit. */
@@ -94,7 +96,8 @@ object StalledAdRestart {
         if(!StalledAdRestartPolicy.mayRetryDailyRemoval(prior.optString("state"),prior.optInt("removalTries",1)))return false
         val marker=prior.put("controllerRun",run).put("requestedAt",System.currentTimeMillis()).put("state","REQUESTED").put("removalTries",removalTry)
         return StalledAdRestartPolicy.reserve(false,p.getInt("count_"+date,0),StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
-            p.edit().putString(b.key,marker.toString()).putInt("count_"+date,p.getInt("count_"+date,0)+1).commit()
+            AnaRestartSupervision.gate(c,date,TaskSupervisor.ANA_RESTART,run,AnaRestartSupervision.routineProgress(c,date))&&
+                p.edit().putString(b.key,marker.toString()).putInt("count_"+date,p.getInt("count_"+date,0)+1).commit()
         }
     }
     /** A previous claim survives process/update interruptions; it never grants another stop attempt. */
@@ -124,6 +127,8 @@ object StalledAdRestart {
         fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
             owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"reward_sheet_restart")
         if(!live()){Logger.w("REWARD","run=$run ana_restart not_live");return false}
+        // H14 R4: consecutive restarts with no new claim make the supervisor exit instead of reopening ANA again.
+        if(!AnaRestartSupervision.gate(svc,date,TaskSupervisor.REWARD_RESTART,run,AnaRestartSupervision.rewardProgress(svc,date)))return false
         ui.refreshCache()
         Evidence.write(svc,"reward_restart_"+run+"_before_"+System.currentTimeMillis()+".txt","card="+cardKey+";why="+why+";JST="+TokyoDate.time()+";choice_sheet_left;nothing_claimed\n"+ui.dump())
         check(p.edit().putString(key,JSONObject().put("date",date).put("card",cardKey).put("why",why).put("controllerRun",run).put("requestedAt",System.currentTimeMillis()).toString())
@@ -146,6 +151,7 @@ object StalledAdRestart {
         fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
             owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"reward_stuck_restart")
         if(!live()){Logger.w("REWARD","run=$run stuck_restart not_live");return false}
+        if(!AnaRestartSupervision.gate(svc,date,TaskSupervisor.REWARD_RESTART,run,AnaRestartSupervision.rewardProgress(svc,date)))return false
         val stamp=System.currentTimeMillis()
         Evidence.write(svc,"reward_stuck_restart_"+run+"_before_"+stamp+".txt","card="+cardKey+";activity="+AutoAccessibilityService.foregroundActivity.take(120)+";JST="+TokyoDate.time()+";ad_open_300s;nothing_claimed\n"+ui.dump())
         // The picture of the end card that was not recognized, for the close recognizer.
@@ -181,6 +187,7 @@ object StalledAdRestart {
         fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
             owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"uncounted_daily_restart")
         if(!live()){Logger.w("ADUNCOUNTED","run=$run not_live");return false}
+        if(!AnaRestartSupervision.gate(svc,date,TaskSupervisor.ANA_RESTART,run,AnaRestartSupervision.routineProgress(svc,date)))return false
         ui.refreshCache()
         Evidence.write(svc,"uncounted_restart_"+run+"_before_"+System.currentTimeMillis()+".txt","identity="+dailyKey(date,a)+";before="+a.officialBefore+";JST="+TokyoDate.time()+";receipt_seen_counter_unchanged;no_new_viewing\n"+ui.dump())
         check(p.edit().putString(key,JSONObject().put("date",date).put("identity",dailyKey(date,a)).put("controllerRun",run).put("state","REQUESTED").put("requestedAt",System.currentTimeMillis()).toString()).commit())
