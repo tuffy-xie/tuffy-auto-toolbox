@@ -123,6 +123,28 @@ object RewardClaimPolicy {
      */
     fun ownedReceipt(status:String?,name:String?,period:String?,title:String,deadline:LocalDate)=
         status!=null&&claimed(status)&&name?.trim()==title&&period?.let{detailDeadline(it)}==deadline
+    private val receiptDay=Regex("^受取日[：:](\\d{4})/(\\d{1,2})/(\\d{1,2})$")
+    private val joinedDay=Regex("^参加日(時)?[：:](\\d{4})/(\\d{1,2})/(\\d{1,2})")
+    private fun day(m:MatchResult?,first:Int)=m?.let{runCatching{LocalDate.of(it.groupValues[first].toInt(),it.groupValues[first+1].toInt(),it.groupValues[first+2].toInt())}.getOrNull()}
+    fun receiptDate(label:String)=day(receiptDay.matchEntire(n(label)),1)
+    /** 「参加日：2026/11/18」 on a list card, 「参加日時：2026/11/18 07:31」 on its sheet. */
+    fun joinedDate(label:String)=day(joinedDay.find(n(label)),2)
+    /**
+     * H14 R4f (12/02 05:59 sheet, 19 times that night): right after the claim ANA replaces 「受取期限：…」 with 「受取日：2026/12/2」,
+     * so [ownedReceipt] never matched and every real claim was written down as not confirmed. The claim's own sheet is
+     * recognised instead by: 報酬受け取り済み, this card's name, a 受取日 of today and no other, and the sheet's 参加日時 being
+     * this card's 参加日 (and no other).
+     */
+    fun ownedReceiptAfterClaim(status:String?,name:String?,labels:List<String>,title:String,cardJoined:String,today:LocalDate):Boolean {
+        if(status==null||!claimed(status)||name?.trim()!=title)return false
+        val receipts=labels.mapNotNull{receiptDate(it)}.toSet()
+        val joined=joinedDate(cardJoined)?:return false
+        val sheetJoined=labels.filter{n(it).startsWith("参加日時")}.mapNotNull{joinedDate(it)}.toSet()
+        return receipts==setOf(today)&&sheetJoined==setOf(joined)
+    }
+    /** H14 R4f: the choice sheet slides up from below; until it settles its controls report bounds below the screen (y 2615 of 1650). */
+    fun onScreen(l:Int,t:Int,r:Int,b:Int,w:Int,h:Int)=r>l&&b>t&&l>=0&&t>=0&&r<=w&&b<=h
+    const val OFFSCREEN="ad_option_offscreen"
     /** Nothing open is left behind: no MAX dialog, safety check, daily viewing in flight, unresolved travel ad or ad on screen. */
     fun mayRun(maxBoost:Boolean,safety:Boolean,openDaily:Boolean,openTravel:Boolean,adOnScreen:Boolean)=
         !maxBoost&&!safety&&!openDaily&&!openTravel&&!adOnScreen
@@ -167,7 +189,7 @@ object RewardClaimStore {
     }
 }
 
-private data class RewardCard(val key:String,val title:String,val deadline:LocalDate,val tapX:Int,val tapY:Int)
+private data class RewardCard(val key:String,val title:String,val deadline:LocalDate,val tapX:Int,val tapY:Int,val joined:String="")
 
 /**
  * Claims finished challenges' rewards, ad option first, one card at a time. ANA's own sheet is the only receipt:
@@ -185,6 +207,23 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
     private fun count(id:String)=nodes().count{it.isEnabled&&it.viewIdResourceName=="$pkg:id/$id"}
     private fun stopped(date:String)=AutoAccessibilityService.stopRequested||!AutoAccessibilityService.isConnected()||TokyoDate.of()!=date
     private suspend fun tapNode(n:AccessibilityNodeInfo):Boolean{val r=Rect();n.getBoundsInScreen(r);return r.width()>0&&r.height()>0&&ui.tap(r.centerX(),r.centerY())}
+    /**
+     * H14 R4f (12/02 03:19-06:46): the reward sheets slide up from below the screen; 0.4 s after they appeared the ad option
+     * was still at y 2615-2711 on a 1650 px screen and the tap went nowhere (then counted as "no fill"). The control is
+     * taken only once it lies fully on the screen at the same place on two reads in a row (up to 4 s).
+     */
+    private suspend fun settled(id:String,date:String):AccessibilityNodeInfo?{
+        val(w,h)=ui.screenSize();var last:Rect?=null
+        val until=SystemClock.elapsedRealtime()+4000L
+        while(SystemClock.elapsedRealtime()<until&&!stopped(date)){
+            ui.refreshCache()
+            val n=byId(id)?:return null
+            val r=Rect().also{n.getBoundsInScreen(it)}
+            if(RewardClaimPolicy.onScreen(r.left,r.top,r.right,r.bottom,w,h)&&r==last)return n
+            last=r;delay(300)
+        }
+        return null
+    }
     private suspend fun waitFor(ms:Long,date:String,ok:()->Boolean):Boolean{
         val until=SystemClock.elapsedRealtime()+ms
         while(SystemClock.elapsedRealtime()<until&&!stopped(date)){ui.refreshCache();if(ok())return true;delay(400)}
@@ -231,6 +270,9 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
                     "AD_FAILED","AD_NO_FILL"->{adAttempts[target.key]=adAttempts.getOrDefault(target.key,0)+1
                         if(adAttempts.getValue(target.key)>=RewardClaimPolicy.MAX_AD_ATTEMPTS&&RewardClaimPolicy.daysLeft(target.deadline,today)>0)failed.add(target.key)
                         if(RewardClaimPolicy.pauseForNoFill(noFill)){reason=RewardClaimPolicy.NO_FILL_REASON;Logger.i("REWARD","run=$run no_fill_pause streak=$noFill");break}}
+                    // H14 R4f: a sheet that never settled on the screen; nothing was sent. Tried again like a failed ad, never "no fill".
+                    RewardClaimPolicy.OFFSCREEN->{adAttempts[target.key]=adAttempts.getOrDefault(target.key,0)+1
+                        if(adAttempts.getValue(target.key)>=RewardClaimPolicy.MAX_AD_ATTEMPTS)failed.add(target.key)}
                     "AD_STUCK"->{reason="ad_stuck";break}
                     // ANA was restarted over the stuck ad: this card waits for a later run, the others go on.
                     "AD_STUCK_RESTARTED"->{failed.add(target.key);RewardClaimStore.item(svc,date,target.key,"FAILED",reason="ad_stuck_restarted")}
@@ -336,7 +378,7 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
             val r=Rect();name.getBoundsInScreen(r)
             if(r.top<lr.top||r.bottom>lr.bottom||r.width()<=0||covers.any{it.contains(r.centerX(),r.centerY())})return@mapNotNull null
             val title=ui.label(name).trim()
-            RewardCard(title+"|"+joined+"|"+deadline,title,deadline,r.centerX(),r.centerY())
+            RewardCard(title+"|"+joined+"|"+deadline,title,deadline,r.centerX(),r.centerY(),joined)
         }
     }
     private fun descendants(root:AccessibilityNodeInfo):List<AccessibilityNodeInfo>{
@@ -380,7 +422,9 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
         if(RewardClaimPolicy.ambiguousControls(mapOf("button_receive" to count("button_receive"))).isNotEmpty()){
             evidence(run,"receive_ambiguous");leaveToList(date);return "receive_button_ambiguous"}
         if(!RewardClaimPolicy.receiveButton(ui.label(receive))){leaveToList(date);return "receive_button_changed"}
-        tapNode(receive)
+        val receiveNow=settled("button_receive",date)?:run{
+            Logger.i("REWARD","run=$run receive_offscreen title=${card.title}");evidence(run,"receive_offscreen");leaveToList(date);return RewardClaimPolicy.OFFSCREEN}
+        tapNode(receiveNow)
         if(!waitFor(6000,date){byId("button_reward_ad")!=null||byId("button_reward")!=null}){evidence(run,"no_choice");leaveToList(date);return "choice_not_shown"}
         delay(400);ui.refreshCache()
         if(RewardClaimPolicy.ambiguousControls(mapOf("button_reward_ad" to count("button_reward_ad"),"button_reward" to count("button_reward"))).isNotEmpty()){
@@ -395,18 +439,24 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
                 // No ad offered for a card that does not expire today: leave it for a later run.
                 leaveToList(date);return "ad_option_missing"
             }
-            tapNode(plain)
+            val plainNow=settled("button_reward",date)?:run{
+                Logger.i("REWARD","run=$run plain_option_offscreen title=${card.title}");evidence(run,"plain_offscreen");leaveToList(date);return RewardClaimPolicy.OFFSCREEN}
+            tapNode(plainNow)
             val ok=afterReward(date,card)
             if(ok){RewardClaimStore.item(svc,date,card.key,"CLAIMED_PLAIN",plainPoints,"ad_unavailable_expires_today")}
             leaveToList(date);return if(ok)"CLAIMED_PLAIN" else "plain_not_confirmed"
         }
         if(!AccountSafety.authorize(svc,"reward_claim_ad")){leaveToList(date);return "account_safety"}
+        // H14 R4f: nothing is recorded or tapped until the option has settled on the screen.
+        val adNow=settled("button_reward_ad",date)?:run{
+            val r=Rect().also{adButton.getBoundsInScreen(it)}
+            Logger.i("REWARD","run=$run ad_option_offscreen bounds=$r title=${card.title}");evidence(run,"ad_offscreen");leaveToList(date);return RewardClaimPolicy.OFFSCREEN}
         RewardClaimStore.item(svc,date,card.key,"AD_DISPATCHED",adPoints)
         // H14 R4d (evidence only, same single tap): 830 "ad not started" sheets had no record of whether the tap left the
         // phone at all. The gesture result and the button state at that moment are written down.
-        val adRect=Rect().also{adButton.getBoundsInScreen(it)}
-        val adSent=tapNode(adButton)
-        Logger.i("REWARD","run=$run ad_option_tap sent=$adSent enabled=${adButton.isEnabled} clickable=${adButton.isClickable} bounds=$adRect")
+        val adRect=Rect().also{adNow.getBoundsInScreen(it)}
+        val adSent=tapNode(adNow)
+        Logger.i("REWARD","run=$run ad_option_tap sent=$adSent enabled=${adNow.isEnabled} clickable=${adNow.isClickable} bounds=$adRect")
         val watched=watchAd(run,date)
         if(watched=="STUCK"){
             evidence(run,"ad_stuck");FaultStore.capture(svc,run,"reward","ad_timeout_300s")
@@ -455,16 +505,19 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
     /** The OK on 「報酬を受け取りました」, then the sheet's own 「報酬受け取り済み」. */
     /** Review R3 (I4): the claimed status counts only on this card's own sheet (same name and 受取期限). */
     private fun ownedReceipt(card:RewardCard)=RewardClaimPolicy.ownedReceipt(text("text_status"),text("text_name"),text("text_period"),card.title,card.deadline)
+    private fun ownedAfterClaim(date:String,card:RewardCard)=RewardClaimPolicy.ownedReceiptAfterClaim(
+        text("text_status"),text("text_name"),labels(),card.title,card.joined,LocalDate.parse(date))
+            .also{if(it)Logger.i("REWARD","receipt_by_claim_date title=${card.title} joined=${card.joined}")}
     private suspend fun afterReward(date:String,card:RewardCard):Boolean {
         val until=SystemClock.elapsedRealtime()+15_000L
         while(SystemClock.elapsedRealtime()<until&&!stopped(date)){
             ui.refreshCache()
-            if(ownedReceipt(card))return true
+            if(ownedReceipt(card)||ownedAfterClaim(date,card))return true
             val ok=if(RewardClaimPolicy.receiptDialog(labels()))byId("close_button") else null
             if(ok!=null){tapNode(ok);delay(1200)} else delay(600)
         }
         ui.refreshCache()
-        if(ownedReceipt(card))return true
+        if(ownedReceipt(card)||ownedAfterClaim(date,card))return true
         if(text("text_status")?.let{RewardClaimPolicy.claimed(it)}==true)Logger.i("REWARD","claimed_status_not_owned_by_card recorded=false")
         return false
     }

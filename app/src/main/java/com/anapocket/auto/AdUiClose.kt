@@ -14,6 +14,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     private var playbackContinueRequests=0
     private var pangleReplay = PangleStoreReplayPolicy()
     private var chromeReturn=PangleChromeReturnPolicy()
+    private var googlePageReturn=GoogleAdPageReturnPolicy()
     private var flowOwner:UiOwnership.Token?=null
     private var flowRun=""
     private var flowDate=""
@@ -49,7 +50,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     fun beginFlow(knownStoreSheet: Boolean = false) {
         seenStoreSheet = knownStoreSheet; storeBacks = 0; opaqueSince = 0; revealCount = 0; playbackContinueRequests=0
         pangleReplay = PangleStoreReplayPolicy()
-        chromeReturn=PangleChromeReturnPolicy();flowOwner=CheckinRuntime.ownership.owner()
+        chromeReturn=PangleChromeReturnPolicy();googlePageReturn=GoogleAdPageReturnPolicy();flowOwner=CheckinRuntime.ownership.owner()
         flowRun=AutoAccessibilityService.currentRunId;flowDate=TokyoDate.of()
         lastReveal = -100_000L; canvasControlBounds = null; canvasControlProof = "";stallSample=null;scrollToCloseSwipes=0;unityStoreSkips=0;unityStoreSeenAt=0L
     }
@@ -204,6 +205,18 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             }
             Logger.i("ADBROWSER","bound Pangle Chrome return Back attempts=1 dispatched="+returned)
             kotlinx.coroutines.delay(900);ui.refreshCache();return
+        }
+        // H14 R4f: Google's own page reached from this ad flow (see GoogleAdPageReturnPolicy); bounded Back only.
+        val googlePage=GoogleAdPageReturnPolicy.page(ui.currentPackage(),activity)
+        if(googlePageReturn.shouldBack(now,!googlePage&&isRecoverableSurface(),googlePage,live())){
+            Evidence.write(svc,"ad_"+flowRun+"_google_page_return_"+System.currentTimeMillis()+".txt",
+                "Observed ad/store surface -> "+activity+"; one bounded Back ("+googlePageReturn.backs+"/"+GoogleAdPageReturnPolicy.MAX_BACKS+"). No reward inferred.")
+            var returned=false
+            if(token!=null)CheckinRuntime.ownership.action(token,android.os.SystemClock.elapsedRealtime(),false){
+                if(live()&&GoogleAdPageReturnPolicy.page(ui.currentPackage(),AutoAccessibilityService.foregroundActivity))returned=ui.back()
+            }
+            Logger.i("ADGOOGLEPAGE","run="+flowRun+" Back from "+activity+" request="+googlePageReturn.backs+" dispatched="+returned)
+            kotlinx.coroutines.delay(1200);ui.refreshCache();return
         }
         val l = ui.foregroundNodes().filter { it.isVisibleToUser }.map { ui.label(it) }
         if(PlayStoreReturnPolicy.mayBackFromIntro(ui.currentPackage(),l,seenStoreSheet,storeBacks)){
