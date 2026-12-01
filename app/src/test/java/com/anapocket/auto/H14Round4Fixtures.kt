@@ -12,10 +12,16 @@ import java.nio.file.StandardCopyOption
  * reads that file back, so "a new instance" stands for a restarted process. [failCommits] makes the next commits return
  * false with nothing written, like a failed disk write. No device, no Android runtime.
  */
+/** Thrown by a test hook to stand for the process being killed: an Error, so production `catch(Exception)` cannot hold it. */
+class ProcessDeath(at:String):Error(at)
+
 class FileSharedPreferences(private val file:File):SharedPreferences {
     private val values=LinkedHashMap<String,Any>()
     var failCommits=0
     var commits=0
+    /** Commit attempts so far; [onCommit] sees (attempt, applied) right before (false) and right after (true) a write. */
+    var attempts=0
+    var onCommit:((Int,Boolean)->Unit)?=null
     init{if(file.exists())file.readLines().filter{it.isNotBlank()}.forEach{line->
         val(type,k,v)=line.split('\t').let{Triple(it[0],dec(it[1]),dec(it.getOrElse(2){""}))}
         values[k]=when(type){"s"->v;"b"->v.toBoolean();"i"->v.toInt();"l"->v.toLong();"f"->v.toFloat();
@@ -52,12 +58,16 @@ class FileSharedPreferences(private val file:File):SharedPreferences {
         override fun remove(key:String)=apply{puts[key]=null}
         override fun clear()=apply{clear=true}
         override fun commit():Boolean=synchronized(this@FileSharedPreferences){
+            val attempt=++attempts
+            onCommit?.invoke(attempt,false)
             if(failCommits>0){failCommits--;return@synchronized false}
             val before=LinkedHashMap(values)
             if(clear)values.clear()
             for((k,v) in puts)if(v==null)values.remove(k) else values[k]=v
             try{persist()}catch(e:Exception){values.clear();values.putAll(before);return@synchronized false}
-            commits++;true
+            commits++
+            onCommit?.invoke(attempt,true)
+            true
         }
         override fun apply(){commit()}
     }
