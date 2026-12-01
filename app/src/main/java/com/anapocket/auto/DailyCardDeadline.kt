@@ -13,6 +13,23 @@ object DailyCardDeadline {
     fun matches(deadline: String?, date: String): Boolean = deadline?.trim()?.takeIf { it.endsWith("まで") }
         ?.removeSuffix("まで")?.let { AnaCalendarDate.same(it, date) } == true
 }
+/**
+ * H14 R4d (missed-item record): why a visible card that looks like a distance task is not taken. Null means it is a
+ * recognized same-day card (handled as before) or not a distance card at all. It never selects or joins anything.
+ */
+object SkippedCardPolicy {
+    fun reason(title: String, deadline: String?, date: String): String? {
+        if (Dist.parse(title) == null) return null
+        if (Cards.fromTitle(title) == null) return when {
+            Regex("週間|毎週").containsMatchIn(title) -> "weekly"
+            Regex("アンケート|LIVE|ライブ").containsMatchIn(title) -> "needs_survey_or_live"
+            title.contains("徒歩や自転車") || title.contains("合計") -> "compound"
+            else -> "title_not_recognized"
+        }
+        if (deadline.isNullOrBlank()) return "deadline_unreadable"
+        return if (DailyCardDeadline.matches(deadline, date)) null else "not_same_day_deadline"
+    }
+}
 object UnknownDailyCardPolicy {
     fun mustReview(title: String, hasDistance: Boolean, modeIcons: Int): Boolean =
         hasDistance && modeIcons == 1 && !Regex("週間|毎週").containsMatchIn(title) &&

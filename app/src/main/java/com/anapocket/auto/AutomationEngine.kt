@@ -115,6 +115,7 @@ class AutomationEngine(
     }
 
     private var activeFilteredCategory: Cat? = null
+    private val skippedLogged = mutableSetOf<String>()
     private fun categoryRow(): AccessibilityNodeInfo? {
         ui.refreshCache()
         return ui.activeNodes(pkg = pkg,foregroundOnly=true).firstOrNull { it.isVisibleToUser && it.viewIdResourceName == "$pkg:id/category_filter_compose_view" }
@@ -141,8 +142,17 @@ class AutomationEngine(
     private fun visibleDailyCards(selectedCategory:Cat?=null): List<ChallengeCard> {
         ui.refreshCache()
         val (_, h) = screen()
-        val today = ui.activeNodes(pkg = pkg,foregroundOnly=true).filter { it.isVisibleToUser && topOf(it) in 400..(h * .86).toInt() &&
-            it.viewIdResourceName == "$pkg:id/text_name" }.map { it to nativeCardFields(it) }.filter { (_, fields) ->
+        val visible = ui.activeNodes(pkg = pkg,foregroundOnly=true).filter { it.isVisibleToUser && topOf(it) in 400..(h * .86).toInt() &&
+            it.viewIdResourceName == "$pkg:id/text_name" }.map { it to nativeCardFields(it) }
+        // H14 R4d: every distance-like card that is not taken is written down once per run, with its reason.
+        for ((title, fields) in visible) {
+            val text = ui.label(title)
+            val deadline = fields.singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }?.let { ui.label(it) }
+            SkippedCardPolicy.reason(text, deadline, TokyoDate.of())?.let { r ->
+                if (skippedLogged.add(text + "|" + r)) Logger.i("CHPLAN", "skipped_distance_card reason=$r page=${selectedCategory?.name} deadline=${deadline.orEmpty()} title=$text")
+            }
+        }
+        val today = visible.filter { (_, fields) ->
             DailyCardDeadline.matches(fields.singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }?.let { ui.label(it) }, TokyoDate.of())
         }
         val unknown = today.filter { (title, fields) -> UnknownDailyCardPolicy.mustReview(ui.label(title),

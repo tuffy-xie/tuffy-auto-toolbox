@@ -27,11 +27,18 @@ object Dist {
         '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', 'k', 'm'
     )
 
+    /**
+     * 12/01 (H14 R4d): a sponsored card wrote its unit as the single square glyph "㎞" (U+339E):
+     * 「徒歩2㎞で達成！Oisixの「おせち」をお得にGETしよう！」 was visible on the WALK page and parsed as nothing at all.
+     * The CJK unit glyphs are spelled out here; every other character is unchanged.
+     */
+    private val unitGlyphs = mapOf('㎞' to "km", '㍍' to "メートル", '㌔' to "キロ")
+
     fun normalize(s: String): String {
         val sb = StringBuilder(s.length)
         for (ch in s) {
             val i = fullWidth.indexOf(ch)
-            if (i >= 0) sb.append(halfWidth[i]) else sb.append(ch)
+            if (i >= 0) sb.append(halfWidth[i]) else sb.append(unitGlyphs[ch] ?: ch.toString())
         }
         return sb.toString()
     }

@@ -402,7 +402,11 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
         }
         if(!AccountSafety.authorize(svc,"reward_claim_ad")){leaveToList(date);return "account_safety"}
         RewardClaimStore.item(svc,date,card.key,"AD_DISPATCHED",adPoints)
-        tapNode(adButton)
+        // H14 R4d (evidence only, same single tap): 830 "ad not started" sheets had no record of whether the tap left the
+        // phone at all. The gesture result and the button state at that moment are written down.
+        val adRect=Rect().also{adButton.getBoundsInScreen(it)}
+        val adSent=tapNode(adButton)
+        Logger.i("REWARD","run=$run ad_option_tap sent=$adSent enabled=${adButton.isEnabled} clickable=${adButton.isClickable} bounds=$adRect")
         val watched=watchAd(run,date)
         if(watched=="STUCK"){
             evidence(run,"ad_stuck");FaultStore.capture(svc,run,"reward","ad_timeout_300s")
