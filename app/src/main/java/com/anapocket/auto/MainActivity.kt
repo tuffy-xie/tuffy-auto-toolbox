@@ -68,6 +68,7 @@ class MainActivity:AppCompatActivity(){
   btn(R.id.btnRun).setOnClickListener{if(!AutoAccessibilityService.isConnected())toast("请先开启无障碍服务") else if(!AutoAccessibilityService.isRunning&&saveSettings(true))AutoAccessibilityService.triggerDailyAds("manual",manualNew=true)}
   btn(R.id.btnChallenges).setOnClickListener{showChallenges()};tv(R.id.tvChalSummary).setOnClickListener{showChallenges()};btn(R.id.btnAdHistory).setOnClickListener{showAdHistory()}
   btn(R.id.btnSave).setOnClickListener{saveSettings()}
+  findViewById<android.widget.CheckBox>(R.id.cbLimited).setOnCheckedChangeListener{_,_->if(!applying)saveSettings(true)}
   btn(R.id.btnResetLimits).setOnClickListener{for(r in rows){r.input.setText(if(r.cat.defaultKm>0)r.cat.defaultKm.toString() else "");r.toggle.isChecked=!r.cat.longDistance};saveSettings(true);toast("已恢复日常范围，新干线与飞机保持关闭")}
   btn(R.id.btnTime).setOnClickListener{TimePickerDialog(this,{_,h,m->current=current.copy(hour=h,minute=m);saveSettings(true);refresh()},current.hour,current.minute,true).show()}
   sw(R.id.swRoutineSchedule).setOnCheckedChangeListener{_,_->if(!applying)saveSettings(true)};sw(R.id.swAd).setOnCheckedChangeListener{_,_->if(!applying)saveSettings(true)}
@@ -147,11 +148,12 @@ class MainActivity:AppCompatActivity(){
   if(AccountSafetyStore.pending(this)!=null){showSafety();return}
   toast("只开启了领取报酬，立即开始");svc.startDailyRoutine("manual")
  }
- private fun applySettings(){applying=true;sw(R.id.swRoutineSchedule).isChecked=current.enabled;sw(R.id.swAd).isChecked=current.adEnabled;sw(R.id.swReward).isChecked=current.rewardEnabled;for(r in rows){r.input.setText(current.kmOf(r.cat).takeIf{it>0}?.toString().orEmpty());r.toggle.isChecked=current.catOn(r.cat)};applying=false}
+ private fun applySettings(){applying=true;sw(R.id.swRoutineSchedule).isChecked=current.enabled;sw(R.id.swAd).isChecked=current.adEnabled;sw(R.id.swReward).isChecked=current.rewardEnabled;findViewById<android.widget.CheckBox>(R.id.cbLimited).isChecked=current.limitedEnabled;for(r in rows){r.input.setText(current.kmOf(r.cat).takeIf{it>0}?.toString().orEmpty());r.toggle.isChecked=current.catOn(r.cat)};applying=false}
  private fun saveSettings(quiet:Boolean=false):Boolean{
   val bad=rows.firstOrNull{it.toggle.isChecked&&CategoryDistancePolicy.parse(it.cat,it.input.text.toString())==null}
   if(bad!=null){bad.input.error="请输入1至"+bad.cat.maxKm+"的整数公里";toast("请先设置"+bad.cat.title+"公里上限");return false}
   current=current.copy(enabled=sw(R.id.swRoutineSchedule).isChecked,adEnabled=sw(R.id.swAd).isChecked,rewardEnabled=sw(R.id.swReward).isChecked,adTarget=DAILY_AD_LIMIT,dayToday=true,dayTomorrow=false,
+   limitedEnabled=findViewById<android.widget.CheckBox>(R.id.cbLimited).isChecked,
    catEnabled=rows.associate{it.cat.name to it.toggle.isChecked},catKm=rows.associate{it.cat.name to (CategoryDistancePolicy.parse(it.cat,it.input.text.toString())?:if(it.cat.longDistance)0 else it.cat.defaultKm)})
   Prefs.saveBlocking(this,current);if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled");Scheduler.schedule(this,current.hour,current.minute);CheckinRuntime.updateAnaWindow(this);CheckinScheduler.protection(this);if(!quiet)toast("设置已保存");refresh();return true
  }

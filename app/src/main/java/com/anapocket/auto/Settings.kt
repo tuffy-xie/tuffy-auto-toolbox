@@ -71,7 +71,9 @@ data class AppSettings(
     /** 领取已完成挑战的报酬（看广告的选项），在其他任务之后执行。默认关闭。 */
     val rewardEnabled: Boolean = false,
     /** RewardRange 名称：按受取期限筛选。 */
-    val rewardRange: String = RewardRange.TODAY.name
+    val rewardRange: String = RewardRange.TODAY.name,
+    /** H14 R4e「接限定任务」：默认关闭；只在用户勾选后、常规任务结束后，于已开启的分类里加入无需广告的限定移动任务。 */
+    val limitedEnabled: Boolean = false
 ) {
     fun catOn(c: Cat): Boolean = catEnabled[c.name] ?: !c.longDistance
     fun kmOf(c: Cat): Int = (catKm[c.name] ?: c.defaultKm).let{if(c.longDistance && it==0)0 else it.coerceIn(1,c.maxKm)}
@@ -90,6 +92,7 @@ data class AppSettings(
         o.put("allowPositionalFallback", allowPositionalFallback)
         o.put("rewardEnabled", rewardEnabled)
         o.put("rewardRange", RewardRange.of(rewardRange).name)
+        o.put("limitedEnabled", limitedEnabled)
         val ce = JSONObject()
         val ck = JSONObject()
         for (c in Cat.values()) {
@@ -135,7 +138,8 @@ data class AppSettings(
                     notifySummary = o.optBoolean("notifySummary", d.notifySummary),
                     allowPositionalFallback = o.optBoolean("allowPositionalFallback", d.allowPositionalFallback),
                     rewardEnabled = o.optBoolean("rewardEnabled", d.rewardEnabled),
-                    rewardRange = RewardRange.of(o.optString("rewardRange", d.rewardRange)).name
+                    rewardRange = RewardRange.of(o.optString("rewardRange", d.rewardRange)).name,
+                    limitedEnabled = o.optBoolean("limitedEnabled", false)
                 )
             } catch (t: Throwable) {
                 AppSettings()

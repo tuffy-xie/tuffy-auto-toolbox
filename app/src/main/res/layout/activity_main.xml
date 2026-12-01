@@ -143,6 +143,8 @@
 <LinearLayout android:id="@+id/llCats" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
 <View style="@style/Divider"/>
 <Button android:id="@+id/btnResetLimits" style="@style/RowButton" android:text="恢复默认：5 / 5 / 40 / 40km"/>
+<View style="@style/Divider"/>
+<CheckBox android:id="@+id/cbLimited" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:paddingStart="16dp" android:paddingEnd="16dp" android:checked="false" android:text="接限定任务（默认关闭）：常规任务结束后，只在上面已开启的分类里加入无需广告、只需移动的限定任务；有其他条件的只列出待手动"/>
 </LinearLayout>
 <TextView style="@style/SectionFooter" android:text="接取不超过上限的常规每日任务，每项升满 5 次 Boost。新干线与飞机默认关闭。"/>
 

@@ -444,6 +444,99 @@ class AutomationEngine(
     suspend fun nextFilteredChallenge(cat:Cat,maxMeters:Int,processed:Set<String>):ChallengeCard? =
         scanFilteredChallenges(cat,maxMeters).firstOrNull{it.key !in processed}
 
+    // ------------------------------------------------------------ H14 R4e 接限定任务 (only when the user ticked it)
+
+    /** Set when anything but ANA's own page shows up around a limited join; the limited step then stops. */
+    @Volatile var limitedAbort=false;private set
+    private fun cardPeriod(title:AccessibilityNodeInfo)=nativeCardFields(title).singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)}
+    /** Every card on the prepared category page with its own native period text. Read-only. */
+    suspend fun scanLimitedCards(cat:Cat):List<LimitedListCard> {
+        check(activeFilteredCategory==cat&&ensureListPage()){"limited_category_context_lost"}
+        check(scrollToTop()){"limited_top_not_verified"}
+        val found=linkedMapOf<String,LimitedListCard>();var previous="";var stable=0
+        repeat(40){
+            check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"limited_scan_cancelled"}
+            ui.refreshCache();val(_,h)=screen()
+            for(n in ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/text_name"&&topOf(it) in 400..(h*.86).toInt()}){
+                val title=ui.label(n).trim();if(title.isNotEmpty()){val p=cardPeriod(n);found.putIfAbsent(title+"|"+p,LimitedListCard(cat,title,p))}
+            }
+            val list=ui.activeNodes(pkg=pkg,foregroundOnly=true).firstOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}?:return found.values.toList()
+            val signature=dailyPositionSignature();stable=if(signature==previous)stable+1 else 0;previous=signature
+            if(stable>=3&&!list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}||stable>=5)return found.values.toList()
+            val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(650)
+            if(!moved||dailyPositionSignature()==signature){val(w,hh)=screen();swipeListWithFallback(w,hh,false)}
+        }
+        return found.values.toList()
+    }
+    private fun limitedSheetNodes():List<AccessibilityNodeInfo> {
+        ui.refreshCache()
+        val ns=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser}
+        val sheet=ns.singleOrNull{it.viewIdResourceName=="$pkg:id/design_bottom_sheet"}?:return emptyList()
+        val sr=Rect();sheet.getBoundsInScreen(sr)
+        return ns.filter{n->val r=Rect();n.getBoundsInScreen(r);sr.contains(r)}
+    }
+    /** Opens exactly the card with this title AND this period; two identical cards open nothing. */
+    suspend fun openLimitedCard(card:LimitedListCard):Boolean {
+        if(activeFilteredCategory!=card.page||!ensureListPage()||!scrollToTop())return false
+        delay(1200);val(w,h)=screen()
+        repeat(40){
+            if(stop||limitedAbort)return false
+            ui.refreshCache()
+            val hits=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.isEnabled&&it.viewIdResourceName=="$pkg:id/text_name"&&
+                ui.label(it).trim()==card.title.trim()&&cardPeriod(it)==card.deadline}
+            if(hits.size>1){Logger.w("LIMITED","open_refused identical_cards=${hits.size}");return false}
+            val n=hits.singleOrNull()
+            if(n!=null){
+                val r=Rect();n.getBoundsInScreen(r)
+                if(r.width()>0&&r.centerY() in 300..(h*0.74).toInt()){
+                    if(!ui.tap(r.centerX(),r.centerY()))return false
+                    repeat(20){delay(400);val d=limitedSheetNodes();if(d.any{it.viewIdResourceName=="$pkg:id/text_name"&&ui.label(it).trim()==card.title.trim()})return true}
+                    return false
+                }
+                ui.swipe((w*0.97).toInt(),(h*0.70).toInt(),(w*0.97).toInt(),(h*0.52).toInt(),400);delay(900);return@repeat
+            }
+            val list=ui.activeNodes(pkg=pkg,foregroundOnly=true).firstOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}?:return false
+            val signature=dailyPositionSignature()
+            if(!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)){val(ww,hh)=screen();swipeListWithFallback(ww,hh,false)}
+            delay(650);if(dailyPositionSignature()==signature)return false
+        }
+        return false
+    }
+    /** What the open detail sheet itself shows; the two join controls' own texts are kept out of the condition text. */
+    fun limitedDetail():LimitedDetail {
+        val sheet=limitedSheetNodes()
+        fun ids(id:String)=sheet.filter{it.viewIdResourceName=="$pkg:id/$id"}
+        val joins=ids("button_join");val boosts=ids("button_join_boost")
+        val controls=(joins+boosts).map{n->Rect().also{n.getBoundsInScreen(it)}}
+        val title=ids("text_name").singleOrNull()?.let{ui.label(it)}
+        val period=(ids("text_period")+ids("text_date")).firstOrNull()?.let{ui.label(it)}
+        val condition=sheet.filter{n->val r=Rect();n.getBoundsInScreen(r);controls.none{it.contains(r)}}.map{ui.label(it).trim()}.filter{it.isNotEmpty()&&it!=title}.distinct()
+        return LimitedDetail(title,period,ids("text_attended").isNotEmpty(),joins.size,joins.singleOrNull()?.isClickable==true,
+            joins.singleOrNull()?.let{ui.label(it)}.orEmpty(),boosts.isNotEmpty(),condition)
+    }
+    /** ANA's ordinary join only; the video-boost join is never touched here. */
+    suspend fun tapLimitedPlainJoin():Boolean {
+        val join=limitedSheetNodes().filter{it.viewIdResourceName=="$pkg:id/button_join"}.singleOrNull()?.takeIf{it.isClickable&&it.isEnabled}?:return false
+        val r=Rect();join.getBoundsInScreen(r);if(r.width()<=0||r.height()<=0)return false
+        val sent=ui.tap(r.centerX(),r.centerY());Logger.i("LIMITED","plain_join_tap sent=$sent bounds=$r");return sent
+    }
+    suspend fun limitedJoinObserved(card:LimitedListCard):Boolean {
+        repeat(20){
+            delay(500);ui.refreshCache()
+            if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
+                limitedAbort=true;Logger.w("LIMITED","unexpected_surface_after_plain_join activity=${AutoAccessibilityService.foregroundActivity.take(80)} stop_limited_step");return false}
+            if(ui.activeLabels(pkg=pkg).any{it.contains("チャレンジをはじめました")})return true
+            if(limitedSheetNodes().any{it.viewIdResourceName=="$pkg:id/text_attended"})return true
+        }
+        return false
+    }
+    suspend fun closeLimitedDetail(){
+        if(limitedAbort||ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return
+        val close=limitedSheetNodes().firstOrNull{it.viewIdResourceName=="$pkg:id/close"&&it.isClickable}
+        if(close!=null){val r=Rect();close.getBoundsInScreen(r);ui.tap(r.centerX(),r.centerY())}else if(limitedSheetNodes().isNotEmpty())ui.back()
+        delay(1000)
+    }
+
     // ------------------------------------------------------------ 基础能力
 
     private fun screen(): Pair<Int, Int> = ui.screenSize()

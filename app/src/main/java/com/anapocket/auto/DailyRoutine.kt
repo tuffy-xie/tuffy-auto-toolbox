@@ -153,6 +153,12 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     previous=RoutineStore.read(svc,date)
                     outcome=RoutineSequence(port).run()
                 }
+                // H14 R4e 接限定任务: only when ticked, only after the regular day, bounded, and it never changes the day's outcome.
+                if(LimitedStepGate.mayRun(outcome.state,AutoAccessibilityService.stopRequested,TokyoDate.of()==date,Prefs.loadBlocking(svc).limitedEnabled)){
+                    try{kotlinx.coroutines.withTimeoutOrNull(8*60_000L){LimitedTaskStep.run(svc,run,date)}?:Logger.w("LIMITED","run=$run time_budget_reached")}
+                    catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(e:Exception){Logger.w("LIMITED","run=$run step_failed "+e.javaClass.simpleName+" "+e.message.orEmpty().take(120))}
+                }
                 // A day resumed by retries defers the startup step, so the badge video gets its one chance here, after everything else.
                 if(outcome.state!="BLOCKED"&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date)MedalVideoTask(svc).runOnce(run)
                 result=outcome
