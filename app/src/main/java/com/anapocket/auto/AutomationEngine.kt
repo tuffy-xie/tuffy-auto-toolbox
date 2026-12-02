@@ -406,7 +406,7 @@ class AutomationEngine(
     suspend fun scanFilteredChallenges(cat:Cat,maxMeters:Int):List<ChallengeCard> {
         check(activeFilteredCategory==cat&&ensureListPage()) { "filtered_category_context_lost" }
         val found=linkedMapOf<String,ChallengeCard>();val observedInScan=mutableSetOf<String>();var stable=0;var previous=""
-        var emptyEndRefusedLogged=false
+        var emptyEndRefusedLogged=false;var loadingWaitLogged=false
         val until=SystemClock.elapsedRealtime()+60_000L
         repeat(60){page->
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"filtered_scan_cancelled_or_date_changed"}
@@ -421,8 +421,9 @@ class AutomationEngine(
             stable=if(signature==previous)stable+1 else 0;previous=signature
             val canForward=list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}
             val officialEmpty=ui.activeLabels(pkg=pkg).any{it=="参加可能なチャレンジはありません"}
-            val loading=ui.activeNodes(pkg=pkg,foregroundOnly=true).any{it.isVisibleToUser&&
-                (it.className?.toString()=="android.widget.ProgressBar"||it.viewIdResourceName?.substringAfterLast('/') in setOf("loading","progress","progress_bar"))}
+            val loading=ChallengeScanPolicy.listLoading(ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser}.map{n->
+                val r=Rect();n.getBoundsInScreen(r);ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)})
+            if(loading&&stable>=3&&!canForward&&!loadingWaitLogged){loadingWaitLogged=true;Logger.i("CHPLAN","category=$cat end_waits_on_list_loading")}
             val nativeTitles=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/text_name"}.map{ui.label(it)}
             val onlyNonDaily=observedInScan.isEmpty()&&ChallengeScanPolicy.onlyKnownNonDaily(nativeTitles)
             if(observedInScan.isEmpty()&&!officialEmpty&&nativeTitles.isNotEmpty()&&!onlyNonDaily&&!emptyEndRefusedLogged&&stable>=3){

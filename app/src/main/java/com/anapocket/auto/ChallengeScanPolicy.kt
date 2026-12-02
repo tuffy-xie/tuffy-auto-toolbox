@@ -15,6 +15,25 @@ object ChallengeScanPolicy {
      * non-daily (weekly/monthly) challenge. A title the parser could not place (a changed date format, a card outside
      * the read band) keeps the scan open, so a misread list can never be recorded as "nothing to join".
      */
+    /**
+     * 12/03 00:08: an AppLovin MAX native ad (max_native_ad_view, MBridge video inside) sat at the end of the WALK list.
+     * Its video bar mbridge_progress is a ProgressBar, so the list was read as still loading: the list no longer offered
+     * scroll-forward and had stopped, yet 14 swipes ran until filtered_scan_time_budget_exhausted and every travel
+     * category was skipped. A progress bar inside an ad card, or owned by an ad SDK, is the ad's own playback, not ANA
+     * loading the list. Any other spinner still keeps the scan open.
+     */
+    data class ScanNode(val className:String?,val id:String?,val left:Int,val top:Int,val right:Int,val bottom:Int)
+    private fun suffix(id:String?)=id?.substringAfterLast('/').orEmpty()
+    private val loadingIds=setOf("loading","progress","progress_bar")
+    private val adSdkPrefixes=listOf("mbridge_","applovin_","al_","tt_","pangle_","ia_","fyber_","unity_","gma_","five_","ogury_","vungle_")
+    fun adContainer(id:String?)=suffix(id).let{it=="max_native_ad_view"||it.contains("native_ad_view")}
+    private fun adSdkNode(id:String?)=suffix(id).let{s->adSdkPrefixes.any{s.startsWith(it)}}
+    private fun loadingNode(n:ScanNode)=n.className=="android.widget.ProgressBar"||suffix(n.id) in loadingIds
+    private fun inside(o:ScanNode,n:ScanNode)=n.left>=o.left&&n.top>=o.top&&n.right<=o.right&&n.bottom<=o.bottom
+    fun listLoading(visible:List<ScanNode>):Boolean {
+        val ads=visible.filter{adContainer(it.id)}
+        return visible.any{n->loadingNode(n)&&!adSdkNode(n.id)&&ads.none{inside(it,n)}}
+    }
     private val knownNonDaily=Regex("1週間|毎週|1[ヶか]月|毎月")
     fun onlyKnownNonDaily(nativeTitles:List<String>)=nativeTitles.isNotEmpty()&&nativeTitles.all{knownNonDaily.containsMatchIn(it)}
     fun reusable(status: ChallengeScanStatus, scannedKm: Int, currentKm: Int, bothLists: Boolean, pending: Boolean): Boolean =
