@@ -25,6 +25,9 @@ object RoutineSummary {
    if(rr.any{ChallengeStore.unconfirmedAd(it)})unknown.add(cat.title+"广告回执")
    when{!s.catOn(cat)->disabled.add(cat.title);unresolved->pending.add(cat.title);ChallengeScanStore.complete(c,date,cat,s.kmOf(cat))->done.add(cat.title+if(rr.isEmpty())"（可接取列表范围内无候选）" else "（本机记录均5/5）");else->pending.add(cat.title)}
   }
+  // 12/03 review: the limited step, read back from this run's persisted steps (absent = this run never reached it).
+  LimitedStepReport.line(s.limitedEnabled,LimitedStepReport.persistedState(RoutineStore.read(c,date),runId))?.let{(b,t)->
+   when(b){LimitedStepReport.Bucket.DONE->done.add(t);LimitedStepReport.Bucket.PENDING->pending.add(t);LimitedStepReport.Bucket.UNKNOWN->unknown.add(t);LimitedStepReport.Bucket.DISABLED->disabled.add(t)}}
   val safety=AccountSafetyStore.pending(c)
   if(safety!=null)unknown.add(safety.optString("title"))
   val ls=LoginBonusStore.read(c,date)?.optString("state");val login=when(ls){"REWARD_CONFIRMED"->"已领取";"NOT_PRESENT"->"本次未出现弹窗";"UNCONFIRMED","FAILED"->"领奖结果待核对";else->"未检查"}

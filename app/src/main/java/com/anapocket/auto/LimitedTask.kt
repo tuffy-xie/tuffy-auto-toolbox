@@ -104,11 +104,58 @@ interface LimitedPort {
     fun log(line: String)
 }
 data class LimitedOutcome(val card: LimitedListCard, val identity: String, val result: String, val reason: String, val modes: Set<Cat>)
-data class LimitedSummary(val ran: Boolean, val outcomes: List<LimitedOutcome>, val pagesTried: Int = 0, val pagesPrepared: Int = 0) {
+/**
+ * 12/03 review: how much of the step was actually looked at. "Nothing joined" alone cannot tell a full check that found
+ * nothing from a check that never started, opened no page, or stopped half way; each keeps its own step state.
+ */
+enum class LimitedCoverage { NOTHING_TO_CHECK, NOT_STARTED, NONE_OPENED, PARTIAL, COMPLETE }
+data class LimitedSummary(val ran: Boolean, val outcomes: List<LimitedOutcome>, val pagesTried: Int = 0, val pagesPrepared: Int = 0,
+                          val pagesExpected: Int = pagesTried, val cardsUnvisited: Int = 0) {
     /** 12/03 review: every page failed to open (12/03 03:13 a leftover popup) — nothing was looked at, so this is not "0 joined". */
     val noPageOpened get() = ran && pagesTried > 0 && pagesPrepared == 0
     val joined get() = outcomes.count { it.result == "JOINED" }
     val manual get() = outcomes.filter { it.result in setOf("MANUAL", "CATEGORY_NOT_ENABLED", "UNCONFIRMED", "OPEN_FAILED") }
+    val coverage get() = when {
+        pagesExpected == 0 -> LimitedCoverage.NOTHING_TO_CHECK
+        pagesTried == 0 -> LimitedCoverage.NOT_STARTED
+        pagesPrepared == 0 -> LimitedCoverage.NONE_OPENED
+        pagesPrepared < pagesExpected || cardsUnvisited > 0 || outcomes.any { it.result in setOf("OPEN_FAILED", "DEFERRED") } -> LimitedCoverage.PARTIAL
+        else -> LimitedCoverage.COMPLETE
+    }
+}
+
+/** The routine step a limited pass leaves (persisted in the day's steps) and the daily report line read back from it. */
+object LimitedStepReport {
+    fun step(s: LimitedSummary): RoutineStepResult {
+        val rest = s.outcomes.size - s.joined
+        return when (s.coverage) {
+            LimitedCoverage.NOTHING_TO_CHECK -> RoutineStepResult("UNCHANGED", "没有开启的出行分类，限定任务无需检查")
+            LimitedCoverage.NOT_STARTED -> RoutineStepResult("NOT_STARTED", "限定任务未开始检查（已停止）")
+            LimitedCoverage.NONE_OPENED -> RoutineStepResult("UNCONFIRMED", "限定任务页面未打开（" + s.pagesTried + " 个分类），本次未检查")
+            LimitedCoverage.PARTIAL -> RoutineStepResult("PARTIAL", "限定任务只查了 " + s.pagesPrepared + "/" + s.pagesExpected + " 个分类" +
+                (if (s.cardsUnvisited > 0) "，" + s.cardsUnvisited + " 张卡未处理" else "") + "：接取 " + s.joined + " · 其余 " + rest)
+            LimitedCoverage.COMPLETE -> RoutineStepResult("DONE", if (s.outcomes.isEmpty()) "限定任务已查完 " + s.pagesExpected + " 个分类：没有限定卡"
+                else "限定任务已查完 " + s.pagesExpected + " 个分类：接取 " + s.joined + " · 其余 " + rest)
+        }
+    }
+    /** Ticked but not started this pass (travel not settled, stop, date change): recorded, never silently absent. */
+    fun notStarted(travelState: String) = RoutineStepResult("NOT_STARTED", "出行步骤为 " + travelState.ifBlank { "未执行" } + "，限定任务本次未开始")
+    /** A travel-only rescan does not run the limited step; it stays for the next full run. */
+    fun deferredRescan() = RoutineStepResult("DEFERRED", "本次仅处理出行；限定任务留到下次")
+    /** This run's persisted LIMITED step state from the day row; a row of another run says nothing about this one. */
+    fun persistedState(row: org.json.JSONObject?, runId: String): String? =
+        row?.takeIf { it.optString("runId") == runId }?.optJSONObject("steps")?.optJSONObject("LIMITED")?.optString("state")
+    enum class Bucket { DONE, PENDING, UNKNOWN, DISABLED }
+    /** The daily report's line, from the persisted step only; null when the switch is off. */
+    fun line(ticked: Boolean, state: String?): Pair<Bucket, String>? = if (!ticked) null else when (state) {
+        "DONE" -> Bucket.DONE to "限定任务"
+        "UNCHANGED" -> Bucket.DISABLED to "限定任务（无开启分类）"
+        "PARTIAL" -> Bucket.PENDING to "限定任务（部分检查）"
+        "LIMIT_REACHED" -> Bucket.PENDING to "限定任务（时间上限）"
+        "DEFERRED" -> Bucket.PENDING to "限定任务（本次仅出行）"
+        "NOT_STARTED", null, "" -> Bucket.PENDING to "限定任务（未开始）"
+        else -> Bucket.UNKNOWN to "限定任务"   // UNCONFIRMED, or RUNNING left by an interrupted process
+    }
 }
 
 class LimitedTaskRunner(private val port: LimitedPort, private val store: LimitedTaskStore, private val settings: AppSettings,
@@ -119,7 +166,8 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
         val limitKm: (Cat) -> Int = { settings.kmOf(it) }
         val seen = linkedMapOf<String, Pair<LimitedListCard, LimitedVerdict>>()
         var tried = 0; var prepared = 0
-        for (cat in Cat.values().filter(enabled)) {
+        val pages = Cat.values().filter(enabled)
+        for (cat in pages) {
             if (port.stopped()) break
             tried++
             if (!port.prepare(cat)) { port.log("LIMITED page=$cat not_prepared"); continue }
@@ -164,6 +212,6 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
             }
             port.close()
         }
-        return LimitedSummary(true, out, tried, prepared)
+        return LimitedSummary(true, out, tried, prepared, pages.size, seen.size - out.size)
     }
 }

@@ -8,10 +8,15 @@ object RoutineStore {
     private fun sp(c:Context)=c.getSharedPreferences("ana_daily_routine_v1",Context.MODE_PRIVATE)
     @Synchronized fun read(c:Context,date:String=TokyoDate.of()):JSONObject?=sp(c).getString("day_"+date,null)?.let{JSONObject(it)}
     @Synchronized fun update(c:Context,date:String,runId:String,stage:String,state:String,detail:String){
-        val row=read(c,date)?.takeIf{it.optString("runId")==runId}?:JSONObject().put("date",date).put("runId",runId).put("startedAt",System.currentTimeMillis()).put("steps",JSONObject())
-        row.put("stage",stage).put("state",state).put("detail",detail).put("updatedAt",System.currentTimeMillis())
-        row.getJSONObject("steps").put(stage,JSONObject().put("state",state).put("detail",detail))
+        val row=merged(read(c,date),date,runId,stage,state,detail,System.currentTimeMillis())
         check(sp(c).edit().putString("day_"+date,row.toString()).commit()){ "routine_state_write_failed" }
+    }
+    /** The day row after one step update: the same run keeps its earlier steps, a new run starts a fresh row. Pure. */
+    fun merged(prev:JSONObject?,date:String,runId:String,stage:String,state:String,detail:String,now:Long):JSONObject{
+        val row=prev?.takeIf{it.optString("runId")==runId}?:JSONObject().put("date",date).put("runId",runId).put("startedAt",now).put("steps",JSONObject())
+        row.put("stage",stage).put("state",state).put("detail",detail).put("updatedAt",now)
+        row.getJSONObject("steps").put(stage,JSONObject().put("state",state).put("detail",detail))
+        return row
     }
     @Synchronized fun finish(c:Context,date:String,runId:String,outcome:RoutineOutcome,summary:String){
         update(c,date,runId,outcome.state,outcome.state,outcome.detail)
@@ -102,15 +107,19 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             // H14 R4e 接限定任务, R4h order (user 12/03): sign-in → regular travel → limited → 25 ads → rewards. Only when ticked,
             // once per run (retried passes do not rescan), only after a settled travel step, bounded, never changes the day's state.
             override suspend fun limited(travel:RoutineStepResult?):RoutineStepResult?{
-                if(challengesOnly||limitedTried)return null
-                if(!LimitedStepGate.mayRun(travel?.state.orEmpty(),AutoAccessibilityService.stopRequested,TokyoDate.of()==date,Prefs.loadBlocking(svc).limitedEnabled))return null
+                if(limitedTried)return null
+                val ticked=Prefs.loadBlocking(svc).limitedEnabled
+                if(!ticked)return null
+                if(challengesOnly)return LimitedStepReport.deferredRescan()
+                // 12/03 review: ticked but not started is recorded (a later pass of this run may still start it), never left absent.
+                if(!LimitedStepGate.mayRun(travel?.state.orEmpty(),AutoAccessibilityService.stopRequested,TokyoDate.of()==date,true))
+                    return LimitedStepReport.notStarted(travel?.state.orEmpty())
                 limitedTried=true
                 progress("LIMITED",RoutineStepResult("RUNNING",RoutinePolicy.stageLabel("LIMITED")))
                 return try{
                     val s=kotlinx.coroutines.withTimeoutOrNull(8*60_000L){LimitedTaskStep.run(svc,run,date)}
                     if(s==null){Logger.w("LIMITED","run=$run time_budget_reached");RoutineStepResult("LIMIT_REACHED","限定任务 8 分钟上限已到，剩余下次再接")}
-                    else if(s.noPageOpened)RoutineStepResult("UNCONFIRMED","限定任务页面未打开（"+s.pagesTried+" 个分类），本次未检查")
-                    else RoutineStepResult("DONE","限定任务 接取 "+s.joined+" · 其余 "+(s.outcomes.size-s.joined))
+                    else LimitedStepReport.step(s)
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){Logger.w("LIMITED","run=$run step_failed "+e.javaClass.simpleName+" "+e.message.orEmpty().take(120));RoutineStepResult("UNCONFIRMED","限定任务未完成："+e.javaClass.simpleName)}
             }

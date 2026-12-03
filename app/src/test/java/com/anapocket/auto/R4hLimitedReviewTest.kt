@@ -61,6 +61,77 @@ class R4hLimitedReviewTest {
         assertEquals("OPEN_FAILED", r.outcomes.single().result); assertEquals(1, closes)
     }
 
+    /** Runner → step → persisted day row (same merge as RoutineStore.update) → daily report line, for one synthetic pass. */
+    private fun throughReport(s: LimitedSummary, runId: String = "RT_R"): Triple<RoutineStepResult, String?, Pair<LimitedStepReport.Bucket, String>?> {
+        val step = LimitedStepReport.step(s)
+        var row = RoutineStore.merged(null, "2026-12-04", runId, "STARTUP", "CLAIMED", "ok", 1)
+        row = RoutineStore.merged(row, "2026-12-04", runId, "LIMITED", "RUNNING", "接限定任务", 2)
+        row = RoutineStore.merged(row, "2026-12-04", runId, "LIMITED", step.state, step.detail, 3)
+        row = RoutineStore.merged(row, "2026-12-04", runId, "ADS", "LIMIT_REACHED", "25", 4)
+        val reread = org.json.JSONObject(row.toString())   // what the next read of the stored string sees
+        val state = LimitedStepReport.persistedState(reread, runId)
+        return Triple(step, state, LimitedStepReport.line(true, state))
+    }
+
+    @Test fun theFourCoverageCasesStayDistinctThroughStepPersistenceAndReport() {
+        val two = settings(mapOf(Cat.WALK to 5, Cat.CAR to 150))
+        // (a) due but not started: stopped before the first page.
+        val stoppedPort = object : LimitedPort by Port(emptyMap()) { override fun stopped() = true }
+        val a = runBlocking { LimitedTaskRunner(stoppedPort, LimitedTaskStore(FileSharedPreferences(File(tmp.root, "f.prefs"))), two, "2026-12-04", "RT_R").run() }
+        // (b) every page failed to open. (c) only one of two pages opened. (d) both pages checked, really nothing there.
+        val b = run(Port(emptyMap(), prepareOk = false), two, "g")
+        val cPort = object : LimitedPort by Port(emptyMap()) { override suspend fun prepare(cat: Cat) = cat == Cat.WALK }
+        val c = runBlocking { LimitedTaskRunner(cPort, LimitedTaskStore(FileSharedPreferences(File(tmp.root, "h.prefs"))), two, "2026-12-04", "RT_R").run() }
+        val d = run(Port(emptyMap()), two, "i")
+        assertEquals(listOf(LimitedCoverage.NOT_STARTED, LimitedCoverage.NONE_OPENED, LimitedCoverage.PARTIAL, LimitedCoverage.COMPLETE),
+            listOf(a, b, c, d).map { it.coverage })
+        val reports = listOf(a, b, c, d).map { throughReport(it) }
+        assertEquals(listOf("NOT_STARTED", "UNCONFIRMED", "PARTIAL", "DONE"), reports.map { it.first.state })
+        assertEquals(reports.map { it.first.state }, reports.map { it.second })           // persisted and re-read unchanged
+        assertEquals(listOf(LimitedStepReport.Bucket.PENDING, LimitedStepReport.Bucket.UNKNOWN, LimitedStepReport.Bucket.PENDING, LimitedStepReport.Bucket.DONE),
+            reports.map { it.third!!.first })
+        assertEquals(4, reports.map { it.third!! }.toSet().size)                          // four different report lines (section + text)
+        assertTrue(reports[2].first.detail.contains("1/2")); assertTrue(reports[3].first.detail.contains("没有限定卡"))
+        // None of them changes the day's own state.
+        reports.forEach { (step, _, _) ->
+            val p = object : RoutinePort {
+                override fun stopped() = false; override fun sameDate() = true
+                override suspend fun progress(stage: String, result: RoutineStepResult) {}
+                override suspend fun startup() = RoutineStepResult("CLAIMED", "ok")
+                override suspend fun challenges() = RoutineStepResult("DONE", "t")
+                override suspend fun limited(travel: RoutineStepResult?) = step
+                override suspend fun ads() = RoutineStepResult("LIMIT_REACHED", "25")
+            }
+            val r = runBlocking { RoutineSequence(p).run() }
+            assertEquals("DONE", r.state); assertEquals(step.state, r.steps.getValue("LIMITED").state)
+        }
+    }
+
+    @Test fun absentOrForeignStepsAndOtherPassesReadBackAsNotChecked() {
+        val row = RoutineStore.merged(null, "2026-12-04", "RT_old", "LIMITED", "DONE", "限定任务已查完", 1)
+        assertNull(LimitedStepReport.persistedState(row, "RT_new"))                      // another run's DONE is not this run's
+        assertEquals(LimitedStepReport.Bucket.PENDING, LimitedStepReport.line(true, null)!!.first)
+        val fresh = RoutineStore.merged(row, "2026-12-04", "RT_new", "STARTUP", "BLOCKED", "x", 2)
+        assertFalse(fresh.getJSONObject("steps").has("LIMITED"))                          // a new run starts its own row
+        // A later pass of the same run keeps the step written by the first pass.
+        val again = RoutineStore.merged(row, "2026-12-04", "RT_old", "ADS", "LIMIT_REACHED", "25", 3)
+        assertEquals("DONE", LimitedStepReport.persistedState(again, "RT_old"))
+        assertNull(LimitedStepReport.line(false, "DONE"))                                // switch off: no line
+        assertEquals(LimitedStepReport.Bucket.UNKNOWN, LimitedStepReport.line(true, "RUNNING")!!.first)
+        assertEquals(LimitedStepReport.Bucket.PENDING, LimitedStepReport.line(true, LimitedStepReport.deferredRescan().state)!!.first)
+        assertEquals(LimitedStepReport.Bucket.PENDING, LimitedStepReport.line(true, LimitedStepReport.notStarted("BLOCKED").state)!!.first)
+        assertEquals(LimitedCoverage.NOTHING_TO_CHECK, run(Port(emptyMap()), settings(emptyMap()), "j").coverage)
+        assertEquals(LimitedStepReport.Bucket.DISABLED, LimitedStepReport.line(true, LimitedStepReport.step(run(Port(emptyMap()), settings(emptyMap()), "k")).state)!!.first)
+    }
+
+    @Test fun cardsLeftByAStopMakeThePassPartial() {
+        var n = 0
+        val base = Port(mapOf(Cat.CAR to listOf(LimitedListCard(Cat.CAR, title, "2026/12/31まで"), LimitedListCard(Cat.CAR, "冬の移動2", "2026/12/31まで"))))
+        val p = object : LimitedPort by base { override fun stopped() = n++ >= 2 }   // pages fine, stops before the second card
+        val s = runBlocking { LimitedTaskRunner(p, LimitedTaskStore(FileSharedPreferences(File(tmp.root, "l.prefs"))), settings(mapOf(Cat.CAR to 150)), "2026-12-04", "RT_R").run() }
+        assertEquals(1, s.cardsUnvisited); assertEquals(LimitedCoverage.PARTIAL, s.coverage)
+    }
+
     @Test fun noPageOpenedIsNotReportedAsZeroJoined() {
         val r = run(Port(emptyMap(), prepareOk = false), settings(mapOf(Cat.WALK to 5, Cat.CAR to 150)), "c")
         assertTrue(r.ran); assertTrue(r.noPageOpened); assertEquals(2, r.pagesTried); assertEquals(0, r.pagesPrepared)
