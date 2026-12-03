@@ -92,7 +92,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             if(!pickupLive&&store.hold().isBlank())task("pickup"){rakutenPickup()}
             if(store.hold().isBlank())task("bonus"){rakutenBonus()}
         }else if(ui.app==CheckinApp.TIKTOK)tiktok()
-        else task("darts"){steak()}
+        else task("darts"){if(store.steakGame()==SteakGame.DARTS)steak() else steakSlot()}
         store.tasks().forEach{if(store.read(it,date)?.optString("state")=="RUNNING")set(it,CheckinState.UNCONFIRMED,"controller_finished_without_receipt")}
     }
     private suspend fun awaitFrame(label:String,timeout:Long=45_000,predicate:suspend(CheckinFrame)->Boolean):CheckinFrame {
@@ -487,6 +487,102 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         check(ui.nativeLabel("スタート")!=null){"darts_start_control_not_recognized"}
         check(submitNative("darts","スタート")){"darts_start_changed_before_dispatch"}
         dartsResult()
+    }
+    // ---- いきなり！ステーキ 12月 いきなりスロット (free, 1日1回); the darts flow above stays for when the game switches back ----
+    private fun slotStopSamples(f:CheckinFrame,stops:List<CheckinLine>):List<List<Int>> {
+        val bmp=android.graphics.BitmapFactory.decodeByteArray(f.png,0,f.png.size)?:return stops.map{emptyList()}
+        try{
+            val w=bmp.width;val h=bmp.height
+            fun px(x:Int,y:Int)=if(x<0||y<0||x>=w||y>=h)0 else bmp.getPixel(x,y)
+            // Button face beside the label (the face is wider than the text), never the label pixels themselves.
+            return stops.map{s->listOf(px(s.left-12,s.y),px(s.right+12,s.y),px(s.left-12,s.y-8),px(s.right+12,s.y+8))}
+        }finally{bmp.recycle()}
+    }
+    private fun slotFallbackStops(f:CheckinFrame,y:Int):List<CheckinLine> {
+        val w=ui.svc.resources.displayMetrics.widthPixels
+        return SteakSlotPolicy.STOP_X.map{fx->val x=Math.round(w*fx).toInt();CheckinLine("STOP",x-40,y-18,x+40,y+18)}
+    }
+    private suspend fun steakSlot(){
+        if(done("darts"))return
+        val prior=store.read("darts",date)
+        val height=ui.svc.resources.displayMetrics.heightPixels
+        if(reserved("darts")&&prior?.optString("phase")=="START_SUBMITTED"){
+            set("darts",CheckinState.RUNNING)
+            val f=frame()
+            // A started slot is never started again; only a live reel row or result of that same game is finished here.
+            if(SteakSlotPolicy.result(f.text)!=null||SteakSlotPolicy.stopButtons(f.lines).isNotEmpty()){slotStops(f,null);return}
+            set("darts",CheckinState.UNCONFIRMED,"prior_slot_start_no_replay",capture("slot_readonly_review"));return
+        }
+        var home=frame()
+        if(home.lines.none{it.text.trim()=="ホーム"&&it.top>height*.85}){
+            if(SteakSlotPolicy.startPage(home.text)||SteakSlotPolicy.alreadyUsed(home.text)||SteakSlotPolicy.result(home.text)!=null){
+                capture("slot_unsubmitted_page_left");ui.back()
+                home=awaitFrame("steak_home_after_slot_page"){it.lines.any{l->l.text.trim()=="ホーム"&&l.top>height*.85}||it.text.contains("ログイン")}
+            }
+        }
+        target(home,Regex("^ホーム$")){it.top>height*.85}
+        set("darts",CheckinState.RUNNING)
+        val deadline=SystemClock.elapsedRealtime()+70_000
+        var scrolls=0
+        var selected=false
+        delay(1500)
+        while(SystemClock.elapsedRealtime()<deadline&&!selected){
+            val f=frame()
+            if(Regex("ログインしてください|会員登録・ログイン|ログインする").containsMatchIn(f.text))error("member_login_required")
+            val line=SteakSlotPolicy.homeEntry(f.lines,height)
+            if(line!=null){
+                val e=capture("slot_home_banner")
+                val reviewing=reserved("darts")
+                // Entry is navigation only (START carries its own START_SUBMITTED mark); a moved banner reserves nothing.
+                val p=CheckinPressPolicy.press("slot_entry",{g->ui.click(f,line,g)},{SystemClock.elapsedRealtime()-f.capturedAt},
+                    {reviewing||mutate {store.reserve("darts",run,date)}},{true},{reserved("darts")},{store.log(run,it)})
+                check(p.gate!=CheckinPressGate.ALREADY_RESERVED){"slot_already_reserved"}
+                if(p.sent){selected=true;store.log(run,"SLOT_ENTRY evidence=$e review=$reviewing scrolls=$scrolls y=${line.y}");break}
+                delay(600);continue
+            }
+            if(scrolls<CheckinReceiptPolicy.DARTS_HOME_SCROLLS){ui.swipe((height*.62).toInt(),(height*.40).toInt(),450);scrolls++}else delay(600)
+        }
+        check(selected){"free_slot_home_entry_not_found"}
+        val f=awaitFrame("slot_start",30_000){SteakSlotPolicy.alreadyUsed(it.text)||SteakSlotPolicy.startButton(it.lines)!=null||SteakSlotPolicy.result(it.text)!=null}
+        val e=capture("slot_page")
+        if(SteakSlotPolicy.alreadyUsed(f.text)){
+            set("darts",CheckinState.ALREADY_DONE,"official_slot_already_used_today",e)
+            f.lines.firstOrNull{it.text.trim()=="閉じる"}?.let{ui.click(f,it)}
+            return
+        }
+        if(paid(f.text))error("paid_or_ineligible_game")
+        check(SteakSlotPolicy.startPage(f.text)){"current_free_slot_page_not_confirmed"}
+        val start=SteakSlotPolicy.startButton(f.lines)?:error("slot_start_control_not_recognized")
+        check(ui.click(f,start){mutate {store.submitted("darts",run,date,preflightVerified=true)}}){"slot_start_changed_before_dispatch"}
+        store.log(run,"SLOT_START x=${start.x} y=${start.y}")
+        slotStops(null,start.y)
+    }
+    /** Presses whichever STOP is red (left→right as the page enables them) until the official result shows. */
+    private suspend fun slotStops(initial:CheckinFrame?,startY:Int?){
+        val until=SystemClock.elapsedRealtime()+60_000
+        var pending=initial
+        var presses=0
+        var rowY=startY
+        while(SystemClock.elapsedRealtime()<until){
+            delay(900);val f=pending?:frame();pending=null
+            val outcome=SteakSlotPolicy.result(f.text)
+            if(outcome!=null){
+                val proof=capture("slot_result")
+                val win=outcome==SteakSlotOutcome.WIN
+                set("darts",CheckinState.SUCCESS,if(win)"official_slot_result" else "official_slot_result_no_prize",proof,"肉マネークーポン（円）",
+                    if(win)CheckinReceiptPolicy.rewardAmount(f.lines,"円") else "0",false)
+                f.lines.firstOrNull{it.text.replace(" ","").contains("アプリトップに戻る")}?.let{ui.click(f,it)}
+                return
+            }
+            if(SteakSlotPolicy.alreadyUsed(f.text)){set("darts",CheckinState.ALREADY_DONE,"official_slot_already_used_today",capture("slot_done"));return}
+            val ocr=SteakSlotPolicy.stopButtons(f.lines)
+            if(ocr.isNotEmpty())rowY=ocr.first().y
+            val stops=if(ocr.size==3)ocr else rowY?.let{slotFallbackStops(f,it)}?:continue
+            val i=SteakSlotPolicy.activeStop(slotStopSamples(f,stops))?:continue
+            if(presses>=6)break
+            if(ui.click(f,stops[i])){presses++;store.log(run,"SLOT_STOP index=$i ocr=${ocr.size} x=${stops[i].x} y=${stops[i].y}")}
+        }
+        set("darts",CheckinState.UNCONFIRMED,"slot_result_not_confirmed",capture("slot_unknown"))
     }
     private suspend fun dartsResult(initial:CheckinFrame?=null){
         val until=SystemClock.elapsedRealtime()+45_000

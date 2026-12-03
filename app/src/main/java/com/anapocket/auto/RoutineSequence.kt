@@ -9,6 +9,9 @@ interface RoutinePort {
     suspend fun progress(stage:String,result:RoutineStepResult)
     suspend fun startup():RoutineStepResult
     suspend fun challenges():RoutineStepResult
+    /** R4h (user 12/03): limited tasks right after the regular travel step, before the 25 daily ads. Null = not run this time.
+     *  It never stops the day and never makes it BLOCKED. */
+    suspend fun limited(travel:RoutineStepResult?):RoutineStepResult? = null
     suspend fun ads():RoutineStepResult
     /** Last, after every other task (user, 11/23). Earlier stopped stages defer it; it never blocks the day. */
     suspend fun rewards(blockedBefore:Boolean):RoutineStepResult = RoutineStepResult("DISABLED","")
@@ -17,12 +20,17 @@ class RoutineSequence(private val port:RoutinePort) {
     suspend fun run():RoutineOutcome {
         val results=linkedMapOf<String,RoutineStepResult>()
         var halted:RoutineStepResult?=null
-        for(stage in listOf("STARTUP","CHALLENGES","ADS","REWARDS")){
+        for(stage in listOf("STARTUP","CHALLENGES","LIMITED","ADS","REWARDS")){
             // 11/24: a stopped daily-ad stage (UNKNOWN kept, no replay) lasts all day; the reward stage still runs and checks itself.
             if(halted!=null&&!(stage=="REWARDS"&&results["ADS"]===halted))break
             if(!port.connected())return RoutineOutcome("BLOCKED","accessibility_disconnected",results)
             if(port.stopped())return RoutineOutcome("STOPPED","已按请求停止",results)
             if(!port.sameDate())return RoutineOutcome("BLOCKED","手机任务日期已变化，下次使用新日期",results)
+            if(stage=="LIMITED"){
+                val r=port.limited(results["CHALLENGES"])?:continue
+                val kept=r.copy(state=if(r.state=="BLOCKED")"UNCONFIRMED" else r.state,continueRun=true)
+                results[stage]=kept;port.progress(stage,kept);continue
+            }
             port.progress(stage,RoutineStepResult("RUNNING",RoutinePolicy.stageLabel(stage)))
             val result=when(stage){"STARTUP"->port.startup();"CHALLENGES"->port.challenges();"ADS"->port.ads()
                 else->port.rewards(results.values.any{it.state=="BLOCKED"}).let{if(it.continueRun)it else it.copy(continueRun=true)}}

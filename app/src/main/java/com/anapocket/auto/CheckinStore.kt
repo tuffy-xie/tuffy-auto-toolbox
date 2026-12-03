@@ -16,13 +16,16 @@ class CheckinStore internal constructor(private val prefs:SharedPreferences,priv
     constructor(ctx:Context,app:CheckinApp):this(ctx.getSharedPreferences("checkin_v1_"+app.name,Context.MODE_PRIVATE),{ctx.filesDir},app)
     companion object {
         private val lock=Any()
-        fun taskLabel(task:String)=when(task){"points"->"1ポイントミッション";"garagara_daily"->"ガラガラポン日课";"pickup"->"PICKUP";"bonus"->"三项达成额外抽奖";"lottery1"->"ガラガラポン①";"lottery2"->"ガラガラポン②";"checkin"->"14日连续签到";"claim"->"领取昨日解锁奖励";"unlock"->"解锁明日奖励";"bonus_reward"->"ボーナス報酬（每天1次）";else->"每日飞镖"}
+        fun taskLabel(task:String)=when(task){"points"->"1ポイントミッション";"garagara_daily"->"ガラガラポン日课";"pickup"->"PICKUP";"bonus"->"三项达成额外抽奖";"lottery1"->"ガラガラポン①";"lottery2"->"ガラガラポン②";"checkin"->"14日连续签到";"claim"->"领取昨日解锁奖励";"unlock"->"解锁明日奖励";"bonus_reward"->"ボーナス報酬（每天1次）";else->"每日游戏"}
         fun stateLabel(state:String?)=when(state){"SUCCESS"->"完成";"ALREADY_DONE"->"今日已完成";"UNCONFIRMED"->"待核对";"PREEMPTED"->"已让出给ANA";"NEEDS_USER_ACTION"->"需人工处理";"RUNNING"->"执行中";"BLOCKED"->"受阻";null->"未执行";else->"未完成"}
     }
     fun config()=CheckinConfig(prefs.getBoolean("enabled",false),prefs.getInt("hour",app.defaultHour),prefs.getInt("minute",app.defaultMinute),prefs.getLong("generation",0))
     fun configure(c:CheckinConfig)=synchronized(lock){require(c.hour in 0..23&&c.minute in 0..59);val old=config();val changed=old.enabled!=c.enabled||old.hour!=c.hour||old.minute!=c.minute
         check(prefs.edit().putBoolean("enabled",c.enabled).putInt("hour",c.hour).putInt("minute",c.minute).putLong("generation",old.generation+if(changed)1 else 0).commit())
     }
+    /** 12/03: いきなり！ステーキ swapped the free daily darts for a slot; the user picks which one the "darts" task plays. */
+    fun steakGame()=SteakGame.of(prefs.getString("steak_game",null))
+    fun setSteakGame(g:SteakGame){check(prefs.edit().putString("steak_game",g.name).commit())}
     private fun key(task:String,date:String)="task:$date:$task"
     fun read(task:String,date:String=TokyoDate.of()):JSONObject?=prefs.getString(key(task,date),null)?.let{JSONObject(it).also{r->r.put("rewardStage",RewardVerificationPolicy.stage(r.optString("state") in setOf("SUCCESS","ALREADY_DONE"),r.optString("rewardAmount").takeUnless{it=="null"},r.optBoolean("rewardConfirmed"))).put("creditState",RewardVerificationPolicy.credit(r.optBoolean("rewardConfirmed"),r.optString("failureReason").contains("due_")||r.optString("failureReason").contains("pending_credit")))}}
     fun update(task:String,run:String,state:CheckinState,reason:String="",rewardType:String="",amount:String?=null,confirmed:Boolean=false,evidence:String="",reserved:Boolean?=null,date:String=TokyoDate.of(),extra:(JSONObject)->Unit={}):JSONObject = synchronized(lock) {

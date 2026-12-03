@@ -1,0 +1,59 @@
+package com.anapocket.auto
+
+/** Which free daily game いきなり！ステーキ currently offers; chosen in the app's check-in settings. */
+enum class SteakGame(val label:String) { SLOT("老虎机"), DARTS("飞镖");
+    companion object { fun of(name:String?)=entries.firstOrNull{it.name==name}?:SLOT }
+}
+
+enum class SteakSlotOutcome { WIN, LOSE }
+
+/**
+ * 12/03 (user): the free daily darts became 「いきなりスロット」 (12月限定, 1日1回 毎日チャレンジ). Observed live on this phone, 720x1650:
+ * - entry: a fixed home banner (and one carousel slide) 「いきなりスロット IKINARI SLOT … 1日1回 毎日チャレンジ! 肉マネークーポンがいつもの2倍」;
+ * - start page: 「スロットの絵柄をそろえて 肉マネーをGETしよう！」 with one START button (360,1055);
+ * - after START three STOP buttons on the same row (165/360/553,1055); only the next one to press is red, the others grey;
+ * - result: 「当たり おめでとうございます 2円分の肉マネーを獲得しました！」 with 会員証へ / アプリトップに戻る;
+ * - a second entry the same day: 「エラー 本日は既に利用されています。 閉じる」.
+ * Pure rules only; CheckinController does the taps.
+ */
+object SteakSlotPolicy {
+    private val slotWord=Regex("スロ[ッツ][ト卜]|SLOT",RegexOption.IGNORE_CASE)
+    private val excluded=Regex("スクラッチ|注文|購入|おせち|求人|500円以上")
+    private fun plain(t:String)=t.replace(Regex("\\s"),"")
+    /** STOP row as a fraction of the width when OCR misses the labels (observed 165/360/553 of 720). */
+    val STOP_X=listOf(.229,.5,.768)
+
+    /** The banner line naming the slot, clear of the header and of the fixed mileage card at the bottom. */
+    fun homeEntry(lines:List<CheckinLine>,height:Int):CheckinLine? {
+        // The stylised スロット logo may not OCR; the banner's 「毎日チャレンジ!」 strip is plain text (年末クーポン祭 says 1日1回 楽しめる, not this).
+        val matches=lines.filter{(slotWord.containsMatchIn(it.text)||Regex("毎日\\s*チャレンジ").containsMatchIn(it.text))&&!excluded.containsMatchIn(plain(it.text))&&it.top>height*.08&&it.bottom<height*.72}
+        if(matches.isEmpty())return null
+        // Two slot banners far apart on one screen (carousel slide + fixed banner): take the lower, fixed one.
+        return matches.maxByOrNull{it.y}
+    }
+    fun startPage(text:String):Boolean {
+        val t=plain(text)
+        return (t.contains("スロットの絵柄") ||(t.contains("絵柄")&&t.contains("そろえて"))) && !Regex("有料|購入が必要|支払い|決済").containsMatchIn(t)
+    }
+    fun startButton(lines:List<CheckinLine>)=lines.filter{plain(it.text).equals("START",true)}.singleOrNull()
+    fun stopButtons(lines:List<CheckinLine>)=lines.filter{plain(it.text).equals("STOP",true)}.sortedBy{it.x}
+    fun alreadyUsed(text:String):Boolean {
+        val t=plain(text)
+        return t.contains("本日は既に利用されています")||Regex("本日.{0,6}(既に|すでに).{0,6}利用").containsMatchIn(t)
+    }
+    fun result(text:String):SteakSlotOutcome? {
+        val t=plain(text)
+        val resultPage=t.contains("アプリトップに戻る")||t.contains("会員証へ")||t.contains("おめでとう")
+        if(!resultPage)return null
+        if(Regex("はずれ|ハズレ|残念").containsMatchIn(t))return SteakSlotOutcome.LOSE
+        if(t.contains("当たり")||Regex("肉マネーを獲得").containsMatchIn(t))return SteakSlotOutcome.WIN
+        return null
+    }
+    /** The active STOP is red (observed #F26B6B); pressed or waiting ones are grey (#CCCCCC). */
+    fun red(argb:Int):Boolean {val r=(argb shr 16) and 0xff;val g=(argb shr 8) and 0xff;val b=argb and 0xff;return r>200&&g<160&&b<160&&r-g>60}
+    /** Index of the one red button from samples per button; none or several red names nothing. */
+    fun activeStop(samples:List<List<Int>>):Int? {
+        val red=samples.indices.filter{i->samples[i].isNotEmpty()&&samples[i].all{red(it)}}
+        return red.singleOrNull()
+    }
+}

@@ -34,6 +34,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
     suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false):Pair<RoutineOutcome,String>{
         val date=TokyoDate.of();val settings=Prefs.loadBlocking(svc)
         val overlay=OverlayKeeper(svc)
+        var limitedTried=false
         // Snapshot before this run's STARTUP progress replaces the previous run's steps.
         var previous=RoutineStore.read(svc,date)
         val port=object:RoutinePort{
@@ -98,6 +99,20 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 return if(partialReuse&&result.state in setOf("DONE","ALREADY_DONE"))result.copy(state="PARTIALLY_COMPLETED") else result
 
             }
+            // H14 R4e 接限定任务, R4h order (user 12/03): sign-in → regular travel → limited → 25 ads → rewards. Only when ticked,
+            // once per run (retried passes do not rescan), only after a settled travel step, bounded, never changes the day's state.
+            override suspend fun limited(travel:RoutineStepResult?):RoutineStepResult?{
+                if(challengesOnly||limitedTried)return null
+                if(!LimitedStepGate.mayRun(travel?.state.orEmpty(),AutoAccessibilityService.stopRequested,TokyoDate.of()==date,Prefs.loadBlocking(svc).limitedEnabled))return null
+                limitedTried=true
+                progress("LIMITED",RoutineStepResult("RUNNING",RoutinePolicy.stageLabel("LIMITED")))
+                return try{
+                    val s=kotlinx.coroutines.withTimeoutOrNull(8*60_000L){LimitedTaskStep.run(svc,run,date)}
+                    if(s==null){Logger.w("LIMITED","run=$run time_budget_reached");RoutineStepResult("LIMIT_REACHED","限定任务 8 分钟上限已到，剩余下次再接")}
+                    else RoutineStepResult("DONE","限定任务 接取 "+s.joined+" · 其余 "+(s.outcomes.size-s.joined))
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){Logger.w("LIMITED","run=$run step_failed "+e.javaClass.simpleName+" "+e.message.orEmpty().take(120));RoutineStepResult("UNCONFIRMED","限定任务未完成："+e.javaClass.simpleName)}
+            }
             override suspend fun ads():RoutineStepResult{
                 if(challengesOnly)return RoutineStepResult("UNCHANGED","本次仅处理出行；每日广告记录保持，官方 "+(OfficialAdStore.counter(svc,date)?.toString()?:"未核对")+"/25")
                 if(!settings.adEnabled)return RoutineStepResult("DISABLED","每日广告已在设置中关闭")
@@ -152,12 +167,6 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     // Re-evaluate persisted tasks. Unknown rows and official resume proofs retain their original identity.
                     previous=RoutineStore.read(svc,date)
                     outcome=RoutineSequence(port).run()
-                }
-                // H14 R4e 接限定任务: only when ticked, only after the regular day, bounded, and it never changes the day's outcome.
-                if(LimitedStepGate.mayRun(outcome.state,AutoAccessibilityService.stopRequested,TokyoDate.of()==date,Prefs.loadBlocking(svc).limitedEnabled)){
-                    try{kotlinx.coroutines.withTimeoutOrNull(8*60_000L){LimitedTaskStep.run(svc,run,date)}?:Logger.w("LIMITED","run=$run time_budget_reached")}
-                    catch(e:kotlinx.coroutines.CancellationException){throw e}
-                    catch(e:Exception){Logger.w("LIMITED","run=$run step_failed "+e.javaClass.simpleName+" "+e.message.orEmpty().take(120))}
                 }
                 // A day resumed by retries defers the startup step, so the badge video gets its one chance here, after everything else.
                 if(outcome.state!="BLOCKED"&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date)MedalVideoTask(svc).runOnce(run)

@@ -55,6 +55,14 @@ class CheckinPanel(private val activity:MainActivity) {
         host.addView(SwitchCompat(activity).apply{text="启用每日定时";isChecked=c.enabled;setOnCheckedChangeListener{_,on->c=c.copy(enabled=on);CheckinRuntime.configurationChanged(app);store.configure(c);CheckinRuntime.configurationChanged(app);CheckinScheduler.schedule(activity,app);refresh()}})
         val time=Button(activity).apply{text=String.format(Locale.JAPAN,"每日 %02d:%02d JST",c.hour,c.minute);style(this)}
         time.setOnClickListener{TimePickerDialog(activity,{_,h,m->c=c.copy(hour=h,minute=m);CheckinRuntime.configurationChanged(app);store.configure(c);CheckinRuntime.configurationChanged(app);CheckinScheduler.schedule(activity,app);time.text=String.format(Locale.JAPAN,"每日 %02d:%02d JST",h,m);refresh()},c.hour,c.minute,true).show()};host.addView(time)
+        if(app==CheckinApp.STEAK){
+            // 12/03 (user): the daily free game switches between darts and a slot; each keeps its own flow.
+            host.addView(TextView(activity).apply{text="每日游戏";textSize=13f;setTextColor(color(R.color.muted));setPadding(dp(4),dp(10),dp(4),0)})
+            val group=android.widget.RadioGroup(activity).apply{orientation=LinearLayout.HORIZONTAL}
+            SteakGame.entries.forEach{g->group.addView(android.widget.RadioButton(activity).apply{id=android.view.View.generateViewId();text=g.label;tag=g;isChecked=store.steakGame()==g})}
+            group.setOnCheckedChangeListener{gr,id->val g=gr.findViewById<android.view.View>(id)?.tag as? SteakGame?:return@setOnCheckedChangeListener;store.setSteakGame(g);refresh()}
+            host.addView(group)
+        }
         host.addView(TextView(activity).apply{text=store.summary()+"\n\nANA优先；进入ANA计划前5分钟时暂停此App。奖励按各App分别记录。";textSize=13f;setTextColor(color(R.color.muted));setLineSpacing(dp(2).toFloat(),1f);setPadding(dp(4),dp(10),dp(4),dp(4))})
         if(store.hold().isNotEmpty())host.addView(Button(activity).apply{text="人工处理后解除此App暂停";style(this);setTextColor(color(R.color.danger));setOnClickListener{AlertDialog.Builder(activity).setMessage("请先在官方App完成人工验证。解除后仍会先核对今天的记录，未确认的抽奖不会重新提交。").setPositiveButton("已处理，解除"){_,_->store.clearHold();refresh()}.setNegativeButton("取消",null).show()}})
         AlertDialog.Builder(activity).setTitle(app.title).setView(host).setPositiveButton("关闭",null).show()
