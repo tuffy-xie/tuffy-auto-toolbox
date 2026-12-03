@@ -26,6 +26,9 @@ class CheckinStore internal constructor(private val prefs:SharedPreferences,priv
     /** 12/03: いきなり！ステーキ swapped the free daily darts for a slot; the user picks which one the "darts" task plays. */
     fun steakGame()=SteakGame.of(prefs.getString("steak_game",null))
     fun setSteakGame(g:SteakGame){check(prefs.edit().putString("steak_game",g.name).commit())}
+    /** The game the official page last proved in auto mode; a resumed, already-entered day is reviewed with that game's flow. */
+    fun steakGameSeen()=SteakGame.of(prefs.getString("steak_game_seen",null)).takeIf{it!=SteakGame.AUTO}?:SteakGame.SLOT
+    fun setSteakGameSeen(g:SteakGame){if(g!=SteakGame.AUTO)check(prefs.edit().putString("steak_game_seen",g.name).commit())}
     private fun key(task:String,date:String)="task:$date:$task"
     fun read(task:String,date:String=TokyoDate.of()):JSONObject?=prefs.getString(key(task,date),null)?.let{JSONObject(it).also{r->r.put("rewardStage",RewardVerificationPolicy.stage(r.optString("state") in setOf("SUCCESS","ALREADY_DONE"),r.optString("rewardAmount").takeUnless{it=="null"},r.optBoolean("rewardConfirmed"))).put("creditState",RewardVerificationPolicy.credit(r.optBoolean("rewardConfirmed"),r.optString("failureReason").contains("due_")||r.optString("failureReason").contains("pending_credit")))}}
     fun update(task:String,run:String,state:CheckinState,reason:String="",rewardType:String="",amount:String?=null,confirmed:Boolean=false,evidence:String="",reserved:Boolean?=null,date:String=TokyoDate.of(),extra:(JSONObject)->Unit={}):JSONObject = synchronized(lock) {

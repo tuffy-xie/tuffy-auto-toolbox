@@ -92,7 +92,12 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             if(!pickupLive&&store.hold().isBlank())task("pickup"){rakutenPickup()}
             if(store.hold().isBlank())task("bonus"){rakutenBonus()}
         }else if(ui.app==CheckinApp.TIKTOK)tiktok()
-        else task("darts"){if(store.steakGame()==SteakGame.DARTS)steak() else steakSlot()}
+        else task("darts"){when(store.steakGame()){
+            SteakGame.DARTS->steak()
+            SteakGame.SLOT->steakSlot()
+            // Auto (user 12/03): a day already entered is reviewed with the game the official page last proved.
+            SteakGame.AUTO->if(reserved("darts")&&store.steakGameSeen()==SteakGame.DARTS)steak() else steakSlot(auto=true)
+        }}
         store.tasks().forEach{if(store.read(it,date)?.optString("state")=="RUNNING")set(it,CheckinState.UNCONFIRMED,"controller_finished_without_receipt")}
     }
     private suspend fun awaitFrame(label:String,timeout:Long=45_000,predicate:suspend(CheckinFrame)->Boolean):CheckinFrame {
@@ -476,6 +481,10 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             }else delay(600)
         }
         check(selected){"free_darts_carousel_entry_not_stable"}
+        dartsStartPage()
+    }
+    /** After a darts entry was tapped: its own free start page, START once, then the result. */
+    private suspend fun dartsStartPage(){
         var f=awaitFrame("darts_start"){already(it.text)||CheckinReceiptPolicy.boundDartsStartPage(ui.nativeText(),true)};val e=capture("darts_page")
         if(already(f.text)){set("darts",CheckinState.ALREADY_DONE,evidence=e);return}
         if(store.mayLocateUnissuedDartsStart(date)){
@@ -502,7 +511,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         val w=ui.svc.resources.displayMetrics.widthPixels
         return SteakSlotPolicy.STOP_X.map{fx->val x=Math.round(w*fx).toInt();CheckinLine("STOP",x-40,y-18,x+40,y+18)}
     }
-    private suspend fun steakSlot(){
+    private suspend fun steakSlot(auto:Boolean=false){
         if(done("darts"))return
         val prior=store.read("darts",date)
         val height=ui.svc.resources.displayMetrics.heightPixels
@@ -529,7 +538,8 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         while(SystemClock.elapsedRealtime()<deadline&&!selected){
             val f=frame()
             if(Regex("ログインしてください|会員登録・ログイン|ログインする").containsMatchIn(f.text))error("member_login_required")
-            val line=SteakSlotPolicy.homeEntry(f.lines,height)
+            val entry=if(auto)SteakSlotPolicy.autoEntry(f.lines,height) else SteakSlotPolicy.homeEntry(f.lines,height)?.let{SteakEntry(SteakGame.SLOT,it)}
+            val line=entry?.line
             if(line!=null){
                 val e=capture("slot_home_banner")
                 val reviewing=reserved("darts")
@@ -537,13 +547,21 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
                 val p=CheckinPressPolicy.press("slot_entry",{g->ui.click(f,line,g)},{SystemClock.elapsedRealtime()-f.capturedAt},
                     {reviewing||mutate {store.reserve("darts",run,date)}},{true},{reserved("darts")},{store.log(run,it)})
                 check(p.gate!=CheckinPressGate.ALREADY_RESERVED){"slot_already_reserved"}
-                if(p.sent){selected=true;store.log(run,"SLOT_ENTRY evidence=$e review=$reviewing scrolls=$scrolls y=${line.y}");break}
+                if(p.sent){selected=true;store.log(run,"SLOT_ENTRY evidence=$e review=$reviewing scrolls=$scrolls y=${line.y} auto=$auto banner=${entry.game}");break}
                 delay(600);continue
             }
             if(scrolls<CheckinReceiptPolicy.DARTS_HOME_SCROLLS){ui.swipe((height*.62).toInt(),(height*.40).toInt(),450);scrolls++}else delay(600)
         }
-        check(selected){"free_slot_home_entry_not_found"}
-        val f=awaitFrame("slot_start",30_000){SteakSlotPolicy.alreadyUsed(it.text)||SteakSlotPolicy.startButton(it.lines)!=null||SteakSlotPolicy.result(it.text)!=null}
+        check(selected){if(auto)"free_steak_game_entry_not_found" else "free_slot_home_entry_not_found"}
+        val f=awaitFrame("slot_start",30_000){SteakSlotPolicy.alreadyUsed(it.text)||SteakSlotPolicy.startButton(it.lines)!=null||SteakSlotPolicy.result(it.text)!=null||
+            (auto&&(already(it.text)||CheckinReceiptPolicy.boundDartsStartPage(ui.nativeText(),true)))}
+        if(auto&&!SteakSlotPolicy.alreadyUsed(f.text)&&SteakSlotPolicy.startButton(f.lines)==null&&SteakSlotPolicy.result(f.text)==null){
+            // The page behind the banner is the darts game: its own flow, unchanged.
+            if(CheckinReceiptPolicy.boundDartsStartPage(ui.nativeText(),true))mutate {store.setSteakGameSeen(SteakGame.DARTS)}
+            store.log(run,"STEAK_AUTO page=darts")
+            dartsStartPage();return
+        }
+        if(auto){mutate {store.setSteakGameSeen(SteakGame.SLOT)};store.log(run,"STEAK_AUTO page=slot")}
         val e=capture("slot_page")
         if(SteakSlotPolicy.alreadyUsed(f.text)){
             set("darts",CheckinState.ALREADY_DONE,"official_slot_already_used_today",e)

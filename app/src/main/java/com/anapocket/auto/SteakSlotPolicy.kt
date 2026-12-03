@@ -1,9 +1,10 @@
 package com.anapocket.auto
 
 /** Which free daily game いきなり！ステーキ currently offers; chosen in the app's check-in settings. */
-enum class SteakGame(val label:String) { SLOT("老虎机"), DARTS("飞镖");
-    companion object { fun of(name:String?)=entries.firstOrNull{it.name==name}?:SLOT }
+enum class SteakGame(val label:String) { AUTO("自动识别"), SLOT("老虎机"), DARTS("飞镖");
+    companion object { fun of(name:String?)=entries.firstOrNull{it.name==name}?:AUTO }
 }
+data class SteakEntry(val game:SteakGame,val line:CheckinLine)
 
 enum class SteakSlotOutcome { WIN, LOSE }
 
@@ -30,6 +31,31 @@ object SteakSlotPolicy {
         if(matches.isEmpty())return null
         // Two slot banners far apart on one screen (carousel slide + fixed banner): take the lower, fixed one.
         return matches.maxByOrNull{it.y}
+    }
+    /**
+     * User 12/03: recognise which free game the home page offers today. The home banner only picks the entry (its stylised
+     * logo OCRs poorly); the page opened behind it decides the flow ([gameOfPage]). Darts and an explicit slot word on one
+     * screen name nothing (the carousel may still move); 毎日チャレンジ alone, with no darts banner, is the slot.
+     */
+    fun autoEntry(lines:List<CheckinLine>,height:Int):SteakEntry? {
+        val band=lines.filter{it.top<height*.33&&it.top>height*.07}
+        val carousel=if(CheckinReceiptPolicy.dartsEntryCandidate(band.joinToString(" "){it.text}))
+            band.firstOrNull{it.text.contains("毎日")||it.text.contains("ダーツ")} else null
+        val darts=carousel?:CheckinReceiptPolicy.homeDartsEntry(lines,height)
+        val slot=homeEntry(lines,height)
+        val explicitSlot=lines.any{slotWord.containsMatchIn(it.text)&&!excluded.containsMatchIn(plain(it.text))&&it.top>height*.08&&it.bottom<height*.72}
+        return when{
+            darts!=null&&explicitSlot->null
+            darts!=null->SteakEntry(SteakGame.DARTS,darts)
+            slot!=null->SteakEntry(SteakGame.SLOT,slot)
+            else->null
+        }
+    }
+    /** The opened page is the proof of the game: the slot's or the darts' own free start page. */
+    fun gameOfPage(text:String):SteakGame? = when{
+        startPage(text)->SteakGame.SLOT
+        CheckinReceiptPolicy.boundDartsStartPage(text,true)->SteakGame.DARTS
+        else->null
     }
     fun startPage(text:String):Boolean {
         val t=plain(text)

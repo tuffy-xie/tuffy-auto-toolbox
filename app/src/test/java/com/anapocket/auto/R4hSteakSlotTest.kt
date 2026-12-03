@@ -7,10 +7,32 @@ class R4hSteakSlotTest {
     private fun l(t:String,x:Int,y:Int,w:Int=80,h:Int=36)=CheckinLine(t,x-w/2,y-h/2,x+w/2,y+h/2)
     private val H=1650
 
-    @Test fun defaultGameIsSlotAndDartsStaysSelectable(){
-        assertEquals(SteakGame.SLOT,SteakGame.of(null))
-        assertEquals(SteakGame.SLOT,SteakGame.of("bogus"))
+    @Test fun defaultGameIsAutoAndBothGamesStaySelectable(){
+        assertEquals(SteakGame.AUTO,SteakGame.of(null))
+        assertEquals(SteakGame.AUTO,SteakGame.of("bogus"))
         assertEquals(SteakGame.DARTS,SteakGame.of("DARTS"))
+        assertEquals(SteakGame.SLOT,SteakGame.of("SLOT"))
+    }
+    @Test fun autoPicksTheSlotBannerOnTheSlotHome(){
+        val lines=listOf(l("2026スクラッチ祭り！",400,425,420),l("いきなりスロット",410,610,500),l("1日1回 毎日チャレンジ!",360,705,500),l("1日1回 楽しめる",110,1085,140))
+        assertEquals(SteakGame.SLOT,SteakSlotPolicy.autoEntry(lines,H)!!.game)
+        // Logo unread: the challenge strip alone, with no darts banner, is still the slot.
+        assertEquals(SteakGame.SLOT,SteakSlotPolicy.autoEntry(listOf(l("毎日チャレンジ!",440,705,300)),H)!!.game)
+        assertNull(SteakSlotPolicy.autoEntry(listOf(l("2026スクラッチ祭り！",400,425,420),l("1日1回 楽しめる",110,1085,140)),H))
+    }
+    @Test fun autoPicksTheDartsBannerOnTheOldDartsHome(){
+        // Real 11/28 OCR of the fixed darts banner (HomeDartsBannerTest).
+        val lines=listOf(CheckinLine("IKJNARI DARTs",67,384,184,398),CheckinLine("いきなりダーッで当たる肉マークーポン",163,413,630,443),
+            CheckinLine("P肉マイレーシランキング",27,479,685,563),CheckinLine("ホーム",37,1523,104,1542))
+        val e=SteakSlotPolicy.autoEntry(lines,H)!!
+        assertEquals(SteakGame.DARTS,e.game);assertEquals("いきなりダーッで当たる肉マークーポン",e.line.text)
+        // Both games named on one screen: nothing is chosen yet.
+        assertNull(SteakSlotPolicy.autoEntry(lines+l("いきなりスロット",410,900,500),H))
+    }
+    @Test fun theOpenedPageProvesTheGame(){
+        assertEquals(SteakGame.SLOT,SteakSlotPolicy.gameOfPage("スロットの絵柄をそろえて 肉マネーをGETしよう！ START"))
+        assertEquals(SteakGame.DARTS,SteakSlotPolicy.gameOfPage("ダーツの矢を引くと的に飛んでいくよ 的にあてて肉マネーをGETしよう スタート"))
+        assertNull(SteakSlotPolicy.gameOfPage("ホーム お知らせ"))
     }
     @Test fun fixedHomeBannerIsTheEntry(){
         val lines=listOf(l("店頭と同じ価格で注文可能！",230,152,330),l("2026スクラッチ祭り！",400,425,420),
