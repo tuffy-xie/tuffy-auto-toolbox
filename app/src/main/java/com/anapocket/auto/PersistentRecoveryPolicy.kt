@@ -16,7 +16,7 @@ object PersistentRecoveryPolicy {
     fun exitStillMatches(sourceAt:Long,latestAt:Long,latestLowMemory:Boolean):Boolean = sourceAt>0&&sourceAt==latestAt&&latestLowMemory
     fun mayRegister(today:String,date:String,state:String,run:String,stage:String,updated:Long,now:Long,exitAt:Long,
         lowMemory:Boolean,enabled:Boolean,stopped:Boolean,risk:Boolean,sameBoot:Boolean=true,sameVersion:Boolean=true):Boolean =
-        today==date&&state=="RUNNING"&&run.startsWith("RT")&&stage in setOf("STARTUP","CHALLENGES","ADS")&&updated>0&&
+        today==date&&state=="RUNNING"&&run.startsWith("RT")&&stage in setOf("STARTUP","CHALLENGES","LIMITED","ADS")&&updated>0&&
             now>=updated&&now-updated<=WINDOW&&exitAt>=updated&&now>=exitAt&&now-exitAt<=WINDOW&&lowMemory&&enabled&&!stopped&&!risk&&sameBoot&&sameVersion
     fun plan(now:Long,first:Long,burst:Int,total:Int,cooldownUsed:Boolean,progressChanged:Boolean):RecoveryPlan {
         if(now<first||now-first>WINDOW)return RecoveryPlan(false,0,burst,total,cooldownUsed,"recovery_window_expired")
