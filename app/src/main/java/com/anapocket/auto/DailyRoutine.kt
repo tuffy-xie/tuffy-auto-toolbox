@@ -109,6 +109,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 return try{
                     val s=kotlinx.coroutines.withTimeoutOrNull(8*60_000L){LimitedTaskStep.run(svc,run,date)}
                     if(s==null){Logger.w("LIMITED","run=$run time_budget_reached");RoutineStepResult("LIMIT_REACHED","限定任务 8 分钟上限已到，剩余下次再接")}
+                    else if(s.noPageOpened)RoutineStepResult("UNCONFIRMED","限定任务页面未打开（"+s.pagesTried+" 个分类），本次未检查")
                     else RoutineStepResult("DONE","限定任务 接取 "+s.joined+" · 其余 "+(s.outcomes.size-s.joined))
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){Logger.w("LIMITED","run=$run step_failed "+e.javaClass.simpleName+" "+e.message.orEmpty().take(120));RoutineStepResult("UNCONFIRMED","限定任务未完成："+e.javaClass.simpleName)}

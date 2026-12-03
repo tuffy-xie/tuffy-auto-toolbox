@@ -104,7 +104,9 @@ interface LimitedPort {
     fun log(line: String)
 }
 data class LimitedOutcome(val card: LimitedListCard, val identity: String, val result: String, val reason: String, val modes: Set<Cat>)
-data class LimitedSummary(val ran: Boolean, val outcomes: List<LimitedOutcome>) {
+data class LimitedSummary(val ran: Boolean, val outcomes: List<LimitedOutcome>, val pagesTried: Int = 0, val pagesPrepared: Int = 0) {
+    /** 12/03 review: every page failed to open (12/03 03:13 a leftover popup) — nothing was looked at, so this is not "0 joined". */
+    val noPageOpened get() = ran && pagesTried > 0 && pagesPrepared == 0
     val joined get() = outcomes.count { it.result == "JOINED" }
     val manual get() = outcomes.filter { it.result in setOf("MANUAL", "CATEGORY_NOT_ENABLED", "UNCONFIRMED", "OPEN_FAILED") }
 }
@@ -116,13 +118,20 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
         val enabled: (Cat) -> Boolean = { settings.catOn(it) }
         val limitKm: (Cat) -> Int = { settings.kmOf(it) }
         val seen = linkedMapOf<String, Pair<LimitedListCard, LimitedVerdict>>()
+        var tried = 0; var prepared = 0
         for (cat in Cat.values().filter(enabled)) {
             if (port.stopped()) break
+            tried++
             if (!port.prepare(cat)) { port.log("LIMITED page=$cat not_prepared"); continue }
+            prepared++
             for (c in port.scan(cat)) {
                 val v = LimitedTaskPolicy.list(c, today, limitKm)
                 if (v.kind == LimitedKind.NOT_LIMITED) continue
-                seen.putIfAbsent(LimitedTaskPolicy.identity(c), c to v)
+                // 12/03 review: one card listed under several pages is judged by a page whose km setting admits it
+                // (e.g. over 徒歩 5 km but within 車 150 km), not only by the first page it happened to be seen on.
+                val id = LimitedTaskPolicy.identity(c)
+                val had = seen[id]
+                if (had == null || (had.second.kind == LimitedKind.OVER_LIMIT && v.kind == LimitedKind.CANDIDATE)) seen[id] = c to v
             }
         }
         val out = mutableListOf<LimitedOutcome>(); var joins = 0
@@ -136,7 +145,8 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
             if (store.blocks(id)) { record("ALREADY_HANDLED", "state=" + store.state(id)); continue }
             if (listed.kind != LimitedKind.CANDIDATE) { store.note(id, run, listed.kind.name, listed.reason); record(listed.kind.name, listed.reason); continue }
             if (joins >= maxJoins) { record("DEFERRED", "join_budget"); continue }
-            if (!port.prepare(card.page) || !port.open(card)) { record("OPEN_FAILED", "card_not_opened"); continue }
+            // 12/03 review: a tap that opened some other sheet is closed too, so the next card's page is not blocked by it.
+            if (!port.prepare(card.page) || !port.open(card)) { record("OPEN_FAILED", "card_not_opened"); port.close(); continue }
             val d = LimitedTaskPolicy.detail(card, port.detail(), limitKm)
             when (d.kind) {
                 LimitedKind.ALREADY_JOINED -> { store.finish(id, run, "JOINED", "observed_joined_before"); record("ALREADY_JOINED", d.reason, d.modes) }
@@ -154,6 +164,6 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
             }
             port.close()
         }
-        return LimitedSummary(true, out)
+        return LimitedSummary(true, out, tried, prepared)
     }
 }
