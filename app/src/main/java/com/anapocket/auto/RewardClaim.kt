@@ -125,13 +125,15 @@ object RewardClaimPolicy {
         status!=null&&claimed(status)&&name?.trim()==title&&period?.let{detailDeadline(it)}==deadline
     private val receiptDay=Regex("^受取日[：:](\\d{4})/(\\d{1,2})/(\\d{1,2})$")
     // 12/04 review: [n] drops the space before the time, so 「参加日時：2026/12/2 00:28」 became …/12/200:28 and the day read
-    // as 20 — every sheet of a card joined on day 1–9 failed the 参加日時 check. The day now ends before a hh:mm, at the end or at
-    // a non-digit.
-    private val joinedDay=Regex("^参加日(時)?[：:](\\d{4})/(\\d{1,2})/(\\d{1,2})(?=\\d{2}:\\d{2}|$|\\D)")
+    // as 20 — every sheet of a card joined on day 1–9 failed the 参加日時 check. Codex same-version review: a lookahead on the
+    // squeezed text still read 「2026/12/20 3:20」 as day 2. The day is now read with the space kept: it is the digits up to the
+    // first non-digit, and a date run straight into its time (no separator) is unreadable rather than guessed.
+    private val joinedDay=Regex("^参加日(時)?\\s?[：:]\\s?(\\d{4})/(\\d{1,2})/(\\d{1,2})(?!\\d)")
+    private fun spaced(s:String)=s.map{c->if(c in '０'..'９')'0'+(c-'０') else if(c=='　')' ' else c}.joinToString("").trim().replace(Regex("\\s+")," ")
     private fun day(m:MatchResult?,first:Int)=m?.let{runCatching{LocalDate.of(it.groupValues[first].toInt(),it.groupValues[first+1].toInt(),it.groupValues[first+2].toInt())}.getOrNull()}
     fun receiptDate(label:String)=day(receiptDay.matchEntire(n(label)),1)
     /** 「参加日：2026/11/18」 on a list card, 「参加日時：2026/11/18 07:31」 on its sheet. */
-    fun joinedDate(label:String)=day(joinedDay.find(n(label)),2)
+    fun joinedDate(label:String)=day(joinedDay.find(spaced(label)),2)
     /**
      * H14 R4f (12/02 05:59 sheet, 19 times that night): right after the claim ANA replaces 「受取期限：…」 with 「受取日：2026/12/2」,
      * so [ownedReceipt] never matched and every real claim was written down as not confirmed. The claim's own sheet is
@@ -158,6 +160,13 @@ object RewardClaimPolicy {
             " cardJoined="+(joined?.toString()?:"unread")+" sheetJoined="+sheetJoined.joinToString(",")+
             " joinedMatch="+(joined!=null&&sheetJoined==sortedSetOf(joined))
     }
+    /**
+     * Codex same-version review: the diagnostic's own reads (claimed status, facts) never escape. Returns the log line, or
+     * null when the sheet is not claimed or the status cannot be read; facts that cannot be read become facts_unreadable.
+     */
+    fun notOwnedLine(claimed:()->Boolean,facts:()->String):String? =
+        if(runCatching(claimed).getOrDefault(false))"claimed_status_not_owned_by_card recorded=false "+runCatching(facts).getOrElse{"facts_unreadable="+it.javaClass.simpleName}
+        else null
     /** H14 R4f: the choice sheet slides up from below; until it settles its controls report bounds below the screen (y 2615 of 1650). */
     fun onScreen(l:Int,t:Int,r:Int,b:Int,w:Int,h:Int)=r>l&&b>t&&l>=0&&t>=0&&r<=w&&b<=h
     const val OFFSCREEN="ad_option_offscreen"
@@ -536,11 +545,11 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
         if(ownedReceipt(card)||ownedAfterClaim(date,card))return true
         // 12/04 review: ~30 cards joined 12/1–12/3 ended here though the sheet showed this card, 受取日 today and its 参加日時.
         // Log which check failed, as parsed facts only (no screen text). Diagnostic only: any failure here is swallowed and
-        // the result stays "not owned", exactly as before.
-        if(text("text_status")?.let{RewardClaimPolicy.claimed(it)}==true){
-            val facts=runCatching{RewardClaimPolicy.notOwnedFacts(text("text_name"),count("text_name"),labels(),card.title,card.joined,LocalDate.parse(date))}
-                .getOrElse{"facts_unreadable="+it.javaClass.simpleName}
-            Logger.i("REWARD","claimed_status_not_owned_by_card recorded=false "+facts)
+        // the result stays "not owned", exactly as before — the reads and the log call are all inside runCatching.
+        runCatching{
+            RewardClaimPolicy.notOwnedLine({text("text_status")?.let{RewardClaimPolicy.claimed(it)}==true},
+                {RewardClaimPolicy.notOwnedFacts(text("text_name"),count("text_name"),labels(),card.title,card.joined,LocalDate.parse(date))})
+                ?.let{Logger.i("REWARD",it)}
         }
         return false
     }

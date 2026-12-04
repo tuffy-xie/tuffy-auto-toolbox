@@ -69,6 +69,19 @@ class R4hDayHoldAndFactsTest {
         assertEquals(LocalDate.parse("2026-11-18"), RewardClaimPolicy.joinedDate("参加日：2026/11/18"))
         assertEquals(LocalDate.parse("2026-12-02"), RewardClaimPolicy.joinedDate("参加日：2026/12/2a3"))   // a non-digit ends the day
         assertNull(RewardClaimPolicy.joinedDate("参加日：2026/12/234"))                                     // three digits: unreadable, not 12/23
+        // Codex same-version review: a single-digit hour must not move the 20th to the 2nd.
+        assertEquals(LocalDate.parse("2026-12-20"), RewardClaimPolicy.joinedDate("参加日時：2026/12/20 3:20"))
+        assertEquals(LocalDate.parse("2026-12-02"), RewardClaimPolicy.joinedDate("参加日時：2026/12/2 3:20"))
+        assertEquals(LocalDate.parse("2026-12-20"), RewardClaimPolicy.joinedDate("参加日時：2026/12/20 03:20"))
+        assertEquals(LocalDate.parse("2026-12-02"), RewardClaimPolicy.joinedDate("参加日時：２０２６/１２/２　００:２８"))  // full-width digits and space
+        assertEquals(LocalDate.parse("2026-12-02"), RewardClaimPolicy.joinedDate("参加日時 ： 2026/12/2  00:28"))
+        // Date run straight into the time: ambiguous, so unreadable (never owned) rather than guessed.
+        assertNull(RewardClaimPolicy.joinedDate("参加日時：2026/12/203:20"))
+        assertNull(RewardClaimPolicy.joinedDate("参加日時：2026/12/200:28"))
+        // A 20th-joined sheet never proves a 2nd-joined card, and the reverse.
+        val sheet20 = sheet.map { if (it.startsWith("参加日時")) "参加日時：2026/12/20 3:20" else it }
+        assertFalse(RewardClaimPolicy.ownedReceiptAfterClaim("報酬受け取り済み", title, sheet20, title, "参加日：2026/12/2", LocalDate.parse("2026-12-04")))
+        assertTrue(RewardClaimPolicy.ownedReceiptAfterClaim("報酬受け取り済み", title, sheet20, title, "参加日：2026/12/20", LocalDate.parse("2026-12-04")))
         // The same sheet now proves its own card; another card's name or another 参加日 still does not.
         assertTrue(RewardClaimPolicy.ownedReceiptAfterClaim("報酬受け取り済み", title, sheet, title, "参加日：2026/12/2", LocalDate.parse("2026-12-04")))
         assertFalse(RewardClaimPolicy.ownedReceiptAfterClaim("報酬受け取り済み", "徒歩で1km移動しよう！", sheet, title, "参加日：2026/12/2", LocalDate.parse("2026-12-04")))
@@ -81,6 +94,12 @@ class R4hDayHoldAndFactsTest {
         assertTrue(s, s.contains("nameMatch=false") && s.contains("nameLen=-1") && s.contains("cardJoined=unread") && s.contains("joinedMatch=false"))
         val odd = RewardClaimPolicy.notOwnedFacts("x", 3, listOf("受取日：2026/13/40", "参加日時：abc", ""), "y", "参加日：2026/2/30", LocalDate.parse("2026-12-04"))
         assertTrue(odd, odd.contains("receipts= ") && odd.contains("cardJoined=unread") && noScreenText(odd))
+        // Codex same-version review: the diagnostic's own reads never escape (status read or facts throwing).
+        assertNull(RewardClaimPolicy.notOwnedLine({ throw IllegalStateException("node recycled") }, { "x" }))
+        assertNull(RewardClaimPolicy.notOwnedLine({ false }, { throw AssertionError() }))
+        assertEquals("claimed_status_not_owned_by_card recorded=false facts_unreadable=IllegalStateException",
+            RewardClaimPolicy.notOwnedLine({ true }, { throw IllegalStateException() }))
+        assertEquals("claimed_status_not_owned_by_card recorded=false nameMatch=true", RewardClaimPolicy.notOwnedLine({ true }, { "nameMatch=true" }))
         // The diagnostic never decides ownership: the owned check itself still says not owned for the wrong node.
         assertFalse(RewardClaimPolicy.ownedReceiptAfterClaim("報酬受け取り済み", "🏅デイリーチャレンジ（バッジ対象）", sheet, title, "参加日：2026/12/2", LocalDate.parse("2026-12-04")))
     }
