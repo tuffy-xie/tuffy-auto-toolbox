@@ -81,6 +81,15 @@ class R4hDayHoldAndFactsTest {
         assertNull(RewardClaimPolicy.joinedDate("参加日時：2026/12/23:20"))      // round 2: 12/2 3:20 squeezed is not the 23rd
         assertNull(RewardClaimPolicy.joinedDate("参加日時：2026/12/2 3:205"))
         assertNull(RewardClaimPolicy.joinedDate("参加日時：2026/12/2 済"))
+        // Round 3: trailing text after the time is unreadable, and one unreadable 参加日時 label stops the sheet proving anything.
+        assertNull(RewardClaimPolicy.joinedDate("参加日時：2026/12/2 3:20 済"))
+        assertNull(RewardClaimPolicy.joinedDate("参加日時：2026/12/2 00:28x"))
+        val mixed = sheet + "参加日時：2026/12/23:20"
+        assertFalse(RewardClaimPolicy.ownedReceiptAfterClaim("報酬受け取り済み", title, mixed, title, "参加日：2026/12/2", LocalDate.parse("2026-12-04")))
+        val tail = sheet.map { if (it.startsWith("参加日時")) "参加日時：2026/12/2 3:20 済" else it }
+        assertFalse(RewardClaimPolicy.ownedReceiptAfterClaim("報酬受け取り済み", title, tail, title, "参加日：2026/12/2", LocalDate.parse("2026-12-04")))
+        val mixedFacts = RewardClaimPolicy.notOwnedFacts(title, 1, mixed, title, "参加日：2026/12/2", LocalDate.parse("2026-12-04"))
+        assertTrue(mixedFacts, mixedFacts.contains("sheetJoinedUnread=1") && mixedFacts.contains("joinedMatch=false"))
         val sheet23 = sheet.map { if (it.startsWith("参加日時")) "参加日時：2026/12/23:20" else it }
         assertFalse(RewardClaimPolicy.ownedReceiptAfterClaim("報酬受け取り済み", title, sheet23, title, "参加日：2026/12/23", LocalDate.parse("2026-12-04")))
         assertFalse(RewardClaimPolicy.ownedReceiptAfterClaim("報酬受け取り済み", title, sheet23, title, "参加日：2026/12/2", LocalDate.parse("2026-12-04")))

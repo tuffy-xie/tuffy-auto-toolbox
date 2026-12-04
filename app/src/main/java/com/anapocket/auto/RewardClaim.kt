@@ -127,14 +127,21 @@ object RewardClaimPolicy {
     // 12/04 review: [n] drops the space before the time, so 「参加日時：2026/12/2 00:28」 became …/12/200:28 and the day read
     // as 20 — every sheet of a card joined on day 1–9 failed the 参加日時 check. Codex same-version review: a lookahead on the
     // squeezed text still read 「2026/12/20 3:20」 as day 2, and (round 2) 「2026/12/23:20」 as day 23. The day is now read with the
-    // space kept and must be followed by a space and an h:mm / hh:mm time, or by nothing. Anything else (a date run straight into
-    // its time, extra digits, other characters) is unreadable rather than guessed, so the sheet never proves the card.
-    private val joinedDay=Regex("^参加日(時)?\\s?[：:]\\s?(\\d{4})/(\\d{1,2})/(\\d{1,2})(?=\\s\\d{1,2}:\\d{2}(?!\\d)|$)")
+    // space kept and the whole label must be the date, optionally followed by a space and an h:mm / hh:mm time (round 3: no
+    // trailing text). Anything else (a date run straight into its time, extra digits, other characters) is unreadable rather
+    // than guessed, so the sheet never proves the card.
+    private val joinedDay=Regex("^参加日(時)?\\s?[：:]\\s?(\\d{4})/(\\d{1,2})/(\\d{1,2})(?:\\s\\d{1,2}:\\d{2})?$")
     private fun spaced(s:String)=s.map{c->if(c in '０'..'９')'0'+(c-'０') else if(c=='　')' ' else c}.joinToString("").trim().replace(Regex("\\s+")," ")
     private fun day(m:MatchResult?,first:Int)=m?.let{runCatching{LocalDate.of(it.groupValues[first].toInt(),it.groupValues[first+1].toInt(),it.groupValues[first+2].toInt())}.getOrNull()}
     fun receiptDate(label:String)=day(receiptDay.matchEntire(n(label)),1)
     /** 「参加日：2026/11/18」 on a list card, 「参加日時：2026/11/18 07:31」 on its sheet. */
-    fun joinedDate(label:String)=day(joinedDay.find(spaced(label)),2)
+    fun joinedDate(label:String)=day(joinedDay.matchEntire(spaced(label)),2)
+    /** Every 参加日時 label on the sheet, read; null when there is none or any one of them is unreadable (round 3). */
+    private fun sheetJoinedAll(labels:List<String>):Set<LocalDate>? {
+        val raw=labels.filter{n(it).startsWith("参加日時")}
+        val read=raw.map{joinedDate(it)}
+        return if(raw.isEmpty()||read.any{it==null})null else read.filterNotNull().toSet()
+    }
     /**
      * H14 R4f (12/02 05:59 sheet, 19 times that night): right after the claim ANA replaces 「受取期限：…」 with 「受取日：2026/12/2」,
      * so [ownedReceipt] never matched and every real claim was written down as not confirmed. The claim's own sheet is
@@ -145,7 +152,7 @@ object RewardClaimPolicy {
         if(status==null||!claimed(status)||name?.trim()!=title)return false
         val receipts=labels.mapNotNull{receiptDate(it)}.toSet()
         val joined=joinedDate(cardJoined)?:return false
-        val sheetJoined=labels.filter{n(it).startsWith("参加日時")}.mapNotNull{joinedDate(it)}.toSet()
+        val sheetJoined=sheetJoinedAll(labels)?:return false
         return receipts==setOf(today)&&sheetJoined==setOf(joined)
     }
     /**
@@ -154,12 +161,13 @@ object RewardClaimPolicy {
      */
     fun notOwnedFacts(name:String?,names:Int,labels:List<String>,title:String,cardJoined:String,today:LocalDate):String {
         val receipts=labels.mapNotNull{receiptDate(it)}.toSortedSet()
-        val sheetJoined=labels.filter{n(it).startsWith("参加日時")}.mapNotNull{joinedDate(it)}.toSortedSet()
+        val raw=labels.filter{n(it).startsWith("参加日時")}.map{joinedDate(it)}
+        val sheetJoined=raw.filterNotNull().toSortedSet()
         val joined=joinedDate(cardJoined)
         return "nameMatch="+(name?.trim()==title)+" names="+names+" nameLen="+(name?.trim()?.length?:-1)+" titleLen="+title.length+
             " receipts="+receipts.joinToString(",")+" receiptToday="+(receipts==sortedSetOf(today))+
-            " cardJoined="+(joined?.toString()?:"unread")+" sheetJoined="+sheetJoined.joinToString(",")+
-            " joinedMatch="+(joined!=null&&sheetJoined==sortedSetOf(joined))
+            " cardJoined="+(joined?.toString()?:"unread")+" sheetJoined="+sheetJoined.joinToString(",")+" sheetJoinedUnread="+raw.count{it==null}+
+            " joinedMatch="+(joined!=null&&sheetJoinedAll(labels)==setOf(joined))
     }
     /**
      * Codex same-version review: the diagnostic's own reads (claimed status, facts) never escape. Returns the log line, or
