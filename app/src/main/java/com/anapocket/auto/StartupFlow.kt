@@ -58,7 +58,8 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
     }
     private fun normal():Boolean=ui.currentPackage()==pkg && labels().let{ls->!StartupPolicy.loginContext(pkg,ls)&&
         (ls.any{it in setOf("ホーム","ためる","参加可能","広告視聴")} && !AdSignals.receipt(ls) || HomeNavigationPolicy.nativeDetail(ui.currentPackage(),ls,ids()))}
-    suspend fun prepare(run:String, launch:Boolean=true,allowLoginSubmission:Boolean=true):StartupResult {
+    /** [recordLogin]=false (H14 R5 evening pass): navigation only, today's login record is never written. */
+    suspend fun prepare(run:String, launch:Boolean=true,allowLoginSubmission:Boolean=true,recordLogin:Boolean=true):StartupResult {
         val date=TokyoDate.of()
         if(!AccountSafety.authorize(svc,"startup"))return StartupResult(false,"BLOCKED",0,AccountSafety.message(svc))
         if(blocked())return StartupResult(false,"BLOCKED",0,"请亮屏解锁并开启无障碍")
@@ -204,7 +205,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             if(ui.currentPackage()==pkg && AdSignals.error(ls)){proof(run,"startup_error","official_error");return StartupResult(false,"BLOCKED",closed,"ANA Pocket显示网络或广告错误")}
             if(normal()){stable++;if(stable>=6){
                 val old=LoginBonusStore.read(svc,date)
-                if(old==null||old.optString("state")=="NOT_PRESENT")LoginBonusStore.save(svc,date,JSONObject().put("date",date).put("runId",run).put("state","NOT_PRESENT").put("checkedAt",System.currentTimeMillis()).put("completed",false).put("rewardConfirmed",false))
+                if(recordLogin&&(old==null||old.optString("state")=="NOT_PRESENT"))LoginBonusStore.save(svc,date,JSONObject().put("date",date).put("runId",run).put("state","NOT_PRESENT").put("checkedAt",System.currentTimeMillis()).put("completed",false).put("rewardConfirmed",false))
                 return StartupResult(true,LoginBonusStore.read(svc,date)?.optString("state")?:"NOT_PRESENT",closed)
             }}else stable=0
             delay(650)

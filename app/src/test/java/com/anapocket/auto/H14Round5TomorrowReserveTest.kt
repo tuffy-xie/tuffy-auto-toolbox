@@ -18,18 +18,21 @@ class H14Round5TomorrowReserveTest {
 
     private class FakePort(val pages: Map<Cat, List<TomorrowCard>>, val locked: MutableSet<Cat>, val details: Map<String, TomorrowDetail>,
                            val unlockResult: UnlockTap = UnlockTap.RETURNED, val unlockClears: Boolean = true,
-                           val receipt: Boolean = true, val stopAfterPrepares: Int = Int.MAX_VALUE) : TomorrowPort {
+                           val receipt: Boolean = true, val stopAfterPrepares: Int = Int.MAX_VALUE, val scanFails: Set<Cat> = emptySet(),
+                           val stopAtUnlockDialog: Boolean = false) : TomorrowPort {
         val prepared = mutableListOf<Cat>(); val unlocks = mutableListOf<Cat>(); val joins = mutableListOf<String>(); val lines = mutableListOf<String>()
-        var page: Cat? = null; var current: TomorrowCard? = null
-        override fun stopped() = prepared.size >= stopAfterPrepares
+        var page: Cat? = null; var current: TomorrowCard? = null; var inDialog = false; var latched = false
+        override fun stopped(): Boolean { if (stopAtUnlockDialog && inDialog) latched = true; return prepared.size >= stopAfterPrepares || latched }
         override suspend fun prepare(cat: Cat): Boolean { prepared.add(cat); page = cat; return true }
         override suspend fun locked() = page in locked
         override suspend fun unlock(beforeTap: () -> Boolean): UnlockTap {
-            if (!beforeTap()) return UnlockTap.REFUSED_BEFORE_TAP
+            inDialog = true
+            if (!beforeTap()) { inDialog = false; return UnlockTap.REFUSED_BEFORE_TAP }
+            inDialog = false
             unlocks.add(page!!); if (unlockResult == UnlockTap.RETURNED && unlockClears) locked.remove(page!!)
             return unlockResult
         }
-        override suspend fun scan(cat: Cat) = pages[cat].orEmpty()
+        override suspend fun scan(cat: Cat): List<TomorrowCard>? = if (cat in scanFails) null else pages[cat].orEmpty()
         override suspend fun open(card: TomorrowCard): Boolean { current = card; return details.containsKey(TomorrowReservePolicy.identity(card)) }
         override suspend fun detail() = details.getValue(TomorrowReservePolicy.identity(current!!))
         override suspend fun tapFreeJoin(): Boolean { joins.add(TomorrowReservePolicy.identity(current!!)); return true }
@@ -84,6 +87,9 @@ class H14Round5TomorrowReserveTest {
         fun d(mode: AnaMode = AnaMode.BOTH, on: Boolean = true, now: Int = 19 * 60, connected: Boolean = true, running: Boolean = false,
               checkin: Boolean = false, retry: Boolean = false, dispatched: Boolean = true, safety: Boolean = false) =
             TomorrowGate.decide(mode, on, now, start, connected, running, checkin, retry, dispatched, safety)
+        assertTrue(TomorrowGate.todaySettled(true, "DONE")); assertTrue(TomorrowGate.todaySettled(true, "BLOCKED"))
+        assertFalse(TomorrowGate.todaySettled(true, "RUNNING")); assertFalse(TomorrowGate.todaySettled(true, null))
+        assertFalse(TomorrowGate.todaySettled(false, "DONE"))
         assertEquals(TomorrowGateResult.Start, d())
         assertEquals(TomorrowGateResult.Skip("mode_today"), d(mode = AnaMode.TODAY))
         assertEquals(TomorrowGateResult.Skip("schedule_disabled"), d(on = false))
@@ -94,7 +100,7 @@ class H14Round5TomorrowReserveTest {
         assertEquals(TomorrowGateResult.Defer("another_run_active"), d(running = true))
         assertEquals(TomorrowGateResult.Defer("checkin_pending"), d(checkin = true))
         assertEquals(TomorrowGateResult.Defer("today_retry_pending"), d(retry = true))
-        assertEquals(TomorrowGateResult.Defer("today_run_not_dispatched"), d(dispatched = false))
+        assertEquals(TomorrowGateResult.Defer("today_run_not_settled"), d(dispatched = false))
         assertEquals(TomorrowGateResult.Start, d(mode = AnaMode.TOMORROW, dispatched = false))  // tomorrow only has no today run to wait for
     }
 
@@ -126,6 +132,9 @@ class H14Round5TomorrowReserveTest {
         assertEquals(TomorrowKind.ALREADY_RESERVED, TomorrowReservePolicy.detail(c, free(walk2, reservedDay = target), target).kind)
         assertEquals(TomorrowKind.ALREADY_RESERVED, TomorrowReservePolicy.detail(c, free(walk2, attended = true), target).kind)
         assertEquals(TomorrowKind.MISMATCH, TomorrowReservePolicy.detail(c, free(walk2, period = "2026/12/5まで"), target).kind)
+        // Review P1-5: an unread period, or a reservation for another day, never passes as this card.
+        assertEquals(TomorrowKind.MISMATCH, TomorrowReservePolicy.detail(c, TomorrowDetail(walk2, null, false, null, 1, true, "5ptに参加予約"), target).kind)
+        assertEquals(TomorrowKind.MISMATCH, TomorrowReservePolicy.detail(c, free(walk2, reservedDay = "2026-12-05"), target).kind)
         assertEquals(TomorrowKind.JOIN_UNCLEAR, TomorrowReservePolicy.detail(c, free(walk2, joinLabel = "動画を見て8pt~に参加予約"), target).kind)
         assertEquals(TomorrowKind.JOIN_UNCLEAR, TomorrowReservePolicy.detail(c, free(walk2, joins = 2), target).kind)
     }
@@ -201,6 +210,36 @@ class H14Round5TomorrowReserveTest {
             mapOf(TomorrowReservePolicy.identity(a) to free(any5, reservedDay = target)))
         val r = run(port, settings(AnaMode.BOTH, Cat.MOV_ANY, km = 40))
         assertTrue(port.joins.isEmpty()); assertEquals(1, r.already); assertTrue(r.complete)
+    }
+
+    @Test fun aFailedOrEmptyListUnderTheLockSpendsNoVideoAndIsNotDone() {
+        val w = card(Cat.WALK, walk2)
+        val failed = FakePort(mapOf(Cat.WALK to listOf(w)), mutableSetOf(Cat.WALK), details(w), scanFails = setOf(Cat.WALK))
+        val r = run(failed, settings(AnaMode.BOTH, Cat.WALK), store("f"))
+        assertTrue(failed.unlocks.isEmpty()); assertEquals("SCAN_FAILED", r.pages.single().result); assertFalse(r.complete)
+        val empty = FakePort(emptyMap(), mutableSetOf(Cat.WALK), emptyMap())
+        val r2 = run(empty, settings(AnaMode.BOTH, Cat.WALK), store("e"))
+        assertTrue(empty.unlocks.isEmpty()); assertEquals("LOCKED_EMPTY", r2.pages.single().result); assertFalse(r2.complete)
+    }
+
+    @Test fun aStopThatArrivesWhileTheUnlockDialogIsOpenRecordsAndWatchesNothing() {
+        val w = card(Cat.WALK, walk2); val st = store()
+        val port = FakePort(mapOf(Cat.WALK to listOf(w)), mutableSetOf(Cat.WALK), details(w), stopAtUnlockDialog = true)
+        val r = run(port, settings(AnaMode.BOTH, Cat.WALK), st)
+        assertTrue(port.unlocks.isEmpty()); assertTrue(st.mayUnlock(target, Cat.WALK)); assertEquals(0, st.unlockVideos(target))
+        assertTrue(r.stoppedEarly); assertFalse(r.complete)
+    }
+
+    @Test fun aPriorSubmitIsReconciledReadOnlyAndCountsOnlyWhenTheSheetShowsTheReservation() {
+        val a = card(Cat.WALK, walk2); val id = TomorrowReservePolicy.identity(a); val st = store()
+        assertTrue(st.submit(target, id, "TM_0"))  // a tap whose outcome was never seen
+        val notYet = FakePort(mapOf(Cat.WALK to listOf(a)), mutableSetOf(), details(a))
+        val r = run(notYet, settings(AnaMode.BOTH, Cat.WALK), st)
+        assertTrue(notYet.joins.isEmpty()); assertEquals(1, r.unconfirmed); assertEquals(0, r.already); assertFalse(r.complete)
+        val seen = FakePort(mapOf(Cat.WALK to listOf(a)), mutableSetOf(), mapOf(id to free(walk2, reservedDay = target)))
+        val r2 = run(seen, settings(AnaMode.BOTH, Cat.WALK), st, "TM_2")
+        assertTrue(seen.joins.isEmpty()); assertEquals(1, r2.already); assertTrue(r2.complete)
+        assertEquals("ALREADY", st.cardState(target, id))
     }
 
     @Test fun stopAt2330EndsThePassBeforeTheNextPage() {

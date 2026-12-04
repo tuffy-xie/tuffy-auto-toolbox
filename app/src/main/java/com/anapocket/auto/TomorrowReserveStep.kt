@@ -7,17 +7,19 @@ import java.util.Calendar
 import java.util.TimeZone
 
 /** The device side of [TomorrowPort]: AutomationEngine's list, detail and free-join helpers, plus the 23:30 stop. */
-class EngineTomorrowPort(private val e: AutomationEngine, private val day: String) : TomorrowPort {
+class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: Context, private val day: String, private val run: String) : TomorrowPort {
+    /** Also the run identity (review P1-6): a pass that is no longer the service's current run never records or taps. */
     override fun stopped() = AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected() ||
+        AutoAccessibilityService.currentRunId != run || AccountSafetyStore.pending(ctx) != null ||
         TokyoDate.of() != day || TomorrowClock.nowMinute() >= TomorrowWindowPolicy.STOP_MINUTE
     private suspend fun <T> guarded(tag: String, fallback: T, block: suspend () -> T): T = runCatching { block() }
         .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; Logger.w("TOMORROW", "$tag failed: " + it.message); fallback }
     override suspend fun prepare(cat: Cat) = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
     override suspend fun locked() = guarded("locked", null) { e.tomorrowLocked() }
     override suspend fun unlock(beforeTap: () -> Boolean) = guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
-    override suspend fun scan(cat: Cat) = guarded("scan $cat", emptyList()) { e.scanTomorrowCards(cat) }
+    override suspend fun scan(cat: Cat): List<TomorrowCard>? = guarded<List<TomorrowCard>?>("scan $cat", null) { e.scanTomorrowCards(cat) }
     override suspend fun open(card: TomorrowCard) = guarded("open", false) { e.openTomorrowCard(card) }
-    override suspend fun detail() = e.tomorrowDetail()
+    override suspend fun detail() = guarded("detail", TomorrowDetail(null, null, false, null, 0, false, "")) { e.tomorrowDetail() }
     override suspend fun tapFreeJoin() = guarded("free_join", false) { e.tapLimitedPlainJoin() }
     override suspend fun reservedObserved(target: String) = guarded("receipt", false) { e.tomorrowReservedObserved(target) }
     override suspend fun close() = guarded("close", Unit) { e.closeLimitedDetail() }
@@ -59,9 +61,11 @@ object TomorrowReserveStep {
         val settings = Prefs.loadBlocking(svc); val day = TokyoDate.of()
         val engine = AutomationEngine(svc, settings)
         val summary = try {
-            TomorrowReserveRunner(EngineTomorrowPort(engine, day), TomorrowReserveStore.of(svc), settings, day, run).run()
+            TomorrowReserveRunner(EngineTomorrowPort(engine, svc, day, run), TomorrowReserveStore.of(svc), settings, day, run).run()
         } finally {
-            runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
+            // Review P1-6: only a pass that is still the current run, on ANA's own page, with no safety hold, tidies up.
+            if (AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort)
+                runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
         }
         val rows = JSONArray()
         summary.outcomes.forEach { o -> rows.put(JSONObject().put("result", o.result).put("reason", o.reason).put("page", o.card.page.name)

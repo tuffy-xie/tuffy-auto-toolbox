@@ -52,8 +52,10 @@ sealed class TomorrowGateResult {
  * (including the reward no-fill retries), or a check-in that is running or pending all defer the pass; it never cancels them.
  */
 object TomorrowGate {
+    /** Today's routine was dispatched and its stored row is no longer RUNNING. */
+    fun todaySettled(dispatched: Boolean, routineState: String?) = dispatched && routineState != null && routineState != "RUNNING"
     fun decide(mode: AnaMode, scheduleOn: Boolean, now: Int, start: Int, connected: Boolean, running: Boolean,
-               checkinBusy: Boolean, todayRetryPending: Boolean, todayDispatched: Boolean, safetyPending: Boolean): TomorrowGateResult = when {
+               checkinBusy: Boolean, todayRetryPending: Boolean, todaySettled: Boolean, safetyPending: Boolean): TomorrowGateResult = when {
         !mode.tomorrow -> TomorrowGateResult.Skip("mode_" + mode.name.lowercase())
         !scheduleOn -> TomorrowGateResult.Skip("schedule_disabled")
         safetyPending -> TomorrowGateResult.Skip("account_safety_pending")
@@ -63,7 +65,8 @@ object TomorrowGate {
         running -> TomorrowGateResult.Defer("another_run_active")
         checkinBusy -> TomorrowGateResult.Defer("checkin_pending")
         todayRetryPending -> TomorrowGateResult.Defer("today_retry_pending")
-        mode.today && !todayDispatched -> TomorrowGateResult.Defer("today_run_not_dispatched")
+        // Review P1-2: dispatched is not enough; today's run must have ended (no RUNNING row) with no retry queued.
+        mode.today && !todaySettled -> TomorrowGateResult.Defer("today_run_not_settled")
         else -> TomorrowGateResult.Start
     }
 }
@@ -108,13 +111,17 @@ object TomorrowReservePolicy {
         return TomorrowVerdict(TomorrowKind.RESERVE, "within_km", card)
     }
 
-    /** The open sheet must be this card, for the target day, not reserved yet, with exactly one free (non-video) join control. */
+    /**
+     * The open sheet must be this card (same title AND a readable period on the target day), not reserved yet, with exactly one
+     * free (non-video) join control. Codex review 12/05 P1-5: a missing period, or a reservation for another day, is a mismatch.
+     */
     fun detail(c: TomorrowCard, d: TomorrowDetail, target: String): TomorrowVerdict {
         if (d.title?.let { Dist.normalize(it).trim() } != Dist.normalize(c.title).trim()) return TomorrowVerdict(TomorrowKind.MISMATCH, "detail_title_mismatch")
-        if (d.attended || d.reservedDay != null) return TomorrowVerdict(TomorrowKind.ALREADY_RESERVED,
-            if (d.reservedDay != null) "reserved_for_" + d.reservedDay else "detail_shows_joined")
         val seen = day(d.period)
-        if (seen != null && seen != target) return TomorrowVerdict(TomorrowKind.MISMATCH, "detail_period_" + seen)
+        if (seen != target) return TomorrowVerdict(TomorrowKind.MISMATCH, "detail_period_" + (seen ?: "unread"))
+        if (d.reservedDay != null && d.reservedDay != target) return TomorrowVerdict(TomorrowKind.MISMATCH, "reserved_for_other_day_" + d.reservedDay)
+        if (d.reservedDay == target || d.attended) return TomorrowVerdict(TomorrowKind.ALREADY_RESERVED,
+            if (d.reservedDay != null) "reserved_for_" + d.reservedDay else "detail_shows_joined")
         if (d.joinButtons != 1 || !d.joinClickable || Regex("動画|広告|ＣＭ").containsMatchIn(d.joinLabel))
             return TomorrowVerdict(TomorrowKind.JOIN_UNCLEAR, "free_join_control_unclear")
         return TomorrowVerdict(TomorrowKind.RESERVE, "free_reserve")
@@ -130,27 +137,32 @@ class TomorrowReserveStore(private val p: SharedPreferences) {
     companion object {
         fun of(c: android.content.Context) = TomorrowReserveStore(c.getSharedPreferences("tomorrow_reserve_v1", android.content.Context.MODE_PRIVATE))
         val CARD_BLOCKING = setOf("SUBMITTED", "RESERVED", "UNCONFIRMED", "ALREADY")
+        /** Settled facts; SUBMITTED / UNCONFIRMED still block a tap but are not "done" (Codex review 12/05 P1-4). */
+        val CARD_SETTLED = setOf("RESERVED", "ALREADY")
+        /** One lock for every instance: [of] makes a new instance per call (Codex review 12/05). */
+        private val LOCK = Any()
     }
     private fun ck(t: String, id: String) = "C|$t|$id"
     private fun tk(t: String, cat: Cat) = "U|$t|${cat.name}"
     fun cardState(t: String, id: String): String? = p.getString(ck(t, id), null)?.substringBefore('|')
     fun cardBlocks(t: String, id: String) = cardState(t, id) in CARD_BLOCKING
-    @Synchronized fun submit(t: String, id: String, run: String): Boolean {
+    fun cardSettled(t: String, id: String) = cardState(t, id) in CARD_SETTLED
+    fun submit(t: String, id: String, run: String): Boolean = synchronized(LOCK) {
         if (cardBlocks(t, id)) return false
-        return p.edit().putString(ck(t, id), "SUBMITTED|$run|" + System.currentTimeMillis()).commit()
+        p.edit().putString(ck(t, id), "SUBMITTED|$run|" + System.currentTimeMillis()).commit()
     }
-    @Synchronized fun card(t: String, id: String, run: String, state: String, reason: String) {
+    fun card(t: String, id: String, run: String, state: String, reason: String) = synchronized(LOCK) {
         check(p.edit().putString(ck(t, id), "$state|$run|" + System.currentTimeMillis() + "|" + reason).commit()) { "tomorrow_card_write_failed" }
     }
     fun tabState(t: String, cat: Cat): String? = p.getString(tk(t, cat), null)?.substringBefore('|')
     /** One video per tab and day: only a tab never dispatched (or refused before the tap) may still get one. */
     fun mayUnlock(t: String, cat: Cat) = tabState(t, cat).let { it == null || it == "NOT_DISPATCHED" }
-    @Synchronized fun tab(t: String, cat: Cat, run: String, state: String) {
+    fun tab(t: String, cat: Cat, run: String, state: String) = synchronized(LOCK) {
         check(p.edit().putString(tk(t, cat), "$state|$run|" + System.currentTimeMillis()).commit()) { "tomorrow_tab_write_failed" }
     }
-    @Synchronized fun dispatchUnlock(t: String, cat: Cat, run: String): Boolean {
+    fun dispatchUnlock(t: String, cat: Cat, run: String): Boolean = synchronized(LOCK) {
         if (!mayUnlock(t, cat)) return false
-        return p.edit().putString(tk(t, cat), "AD_DISPATCHED|$run|" + System.currentTimeMillis()).commit()
+        p.edit().putString(tk(t, cat), "AD_DISPATCHED|$run|" + System.currentTimeMillis()).commit()
     }
     fun unlockVideos(t: String) = Cat.values().count { tabState(t, it) in setOf("AD_DISPATCHED", "UNLOCKED_BY_AD", "UNLOCK_UNCONFIRMED") }
     fun reserved(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in setOf("RESERVED", "ALREADY") }
@@ -168,7 +180,8 @@ interface TomorrowPort {
     suspend fun locked(): Boolean?
     /** 解除する → 「動画を見てロックを解除」 → watch → back on ANA. [beforeTap] persists the dispatch and may refuse it. */
     suspend fun unlock(beforeTap: () -> Boolean): UnlockTap
-    suspend fun scan(cat: Cat): List<TomorrowCard>
+    /** null when the list could not be read completely; never confused with an empty page. */
+    suspend fun scan(cat: Cat): List<TomorrowCard>?
     suspend fun open(card: TomorrowCard): Boolean
     suspend fun detail(): TomorrowDetail
     suspend fun tapFreeJoin(): Boolean
@@ -184,6 +197,7 @@ data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List
                            val stoppedEarly: Boolean = false) {
     val reserved get() = outcomes.count { it.result == "RESERVED" }
     val already get() = outcomes.count { it.result in setOf("ALREADY_RESERVED", "ALREADY_HANDLED") }
+    /** Prior taps whose reservation is still not visible: never tapped again, but the day is not "done" either. */
     val unconfirmed get() = outcomes.count { it.result == "UNCONFIRMED" }
     val videos get() = pages.sumOf { it.videos }
     val complete get() = ran && !stoppedEarly && pages.all { it.result in setOf("DONE", "NOTHING_TO_RESERVE") } &&
@@ -209,20 +223,27 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
             fun wanted(list: List<TomorrowCard>) = list.filter { c ->
                 TomorrowReservePolicy.list(c, target, settings).kind == TomorrowKind.RESERVE && !store.cardBlocks(target, TomorrowReservePolicy.identity(c)) }
             var cards = port.scan(cat)
+            if (cards == null) { pages.add(TomorrowPage(cat, "SCAN_FAILED")); port.log("TOMORROW page=$cat scan_failed"); continue }
             var videos = 0
             if (lock) {
-                if (wanted(cards).isEmpty() && cards.isNotEmpty()) { pages.add(TomorrowPage(cat, "NOTHING_TO_RESERVE")); port.log("TOMORROW page=$cat locked nothing_to_reserve no_video"); continue }
+                // An empty list under the lock may be a read problem as well as an empty day: never a video for it (review P1-4).
+                if (cards.isEmpty()) { pages.add(TomorrowPage(cat, "LOCKED_EMPTY")); port.log("TOMORROW page=$cat locked empty_list no_video"); continue }
+                if (wanted(cards).isEmpty()) { pages.add(TomorrowPage(cat, "NOTHING_TO_RESERVE")); port.log("TOMORROW page=$cat locked nothing_to_reserve no_video"); continue }
                 if (!store.mayUnlock(target, cat)) { pages.add(TomorrowPage(cat, "LOCKED_VIDEO_USED")); port.log("TOMORROW page=$cat locked state=" + store.tabState(target, cat) + " no_second_video"); continue }
                 if (port.stopped()) { stoppedEarly = true; break }
                 var dispatched = false
-                val tap = port.unlock { store.dispatchUnlock(target, cat, run).also { dispatched = it } }
+                // The stop / 23:30 / run identity check happens again at the last moment, right before the record and the tap.
+                val tap = port.unlock { (!port.stopped() && store.dispatchUnlock(target, cat, run)).also { dispatched = it } }
                 if (dispatched) videos = 1
                 when (tap) {
                     UnlockTap.NOT_OFFERED, UnlockTap.NOT_DISPATCHED -> {
                         if (dispatched) store.tab(target, cat, run, "UNLOCK_UNCONFIRMED") else store.tab(target, cat, run, "NOT_DISPATCHED")
                         pages.add(TomorrowPage(cat, "UNLOCK_NOT_STARTED", videos)); port.log("TOMORROW page=$cat unlock=$tap"); continue
                     }
-                    UnlockTap.REFUSED_BEFORE_TAP -> { pages.add(TomorrowPage(cat, "LOCKED_VIDEO_USED")); continue }
+                    UnlockTap.REFUSED_BEFORE_TAP -> {
+                        if (port.stopped()) { stoppedEarly = true; pages.add(TomorrowPage(cat, "STOPPED")); break }
+                        pages.add(TomorrowPage(cat, "LOCKED_VIDEO_USED")); continue
+                    }
                     UnlockTap.STUCK -> { store.tab(target, cat, run, "UNLOCK_UNCONFIRMED"); pages.add(TomorrowPage(cat, "UNLOCK_STUCK", videos)); stoppedEarly = true; break }
                     UnlockTap.RETURNED -> {}
                 }
@@ -232,6 +253,7 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 port.log("TOMORROW page=$cat unlock_video_returned unlocked=$again")
                 if (!again) { pages.add(TomorrowPage(cat, "UNLOCK_UNCONFIRMED", videos)); continue }
                 cards = port.scan(cat)
+                if (cards == null) { pages.add(TomorrowPage(cat, "SCAN_FAILED", videos)); port.log("TOMORROW page=$cat scan_failed_after_unlock"); continue }
             } else if (store.tabState(target, cat) == null) store.tab(target, cat, run, "OBSERVED_UNLOCKED")
             var pageResult = "DONE"
             for (c in cards) {
@@ -243,20 +265,25 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 val listed = TomorrowReservePolicy.list(c, target, settings)
                 if (listed.kind != TomorrowKind.RESERVE) continue
                 if (port.stopped()) { stoppedEarly = true; pageResult = "STOPPED"; break }
-                if (store.cardBlocks(target, id)) { record("ALREADY_HANDLED", "state=" + store.cardState(target, id)); continue }
-                if (reserves >= maxReserves) { record("DEFERRED", "reserve_budget"); continue }
+                if (store.cardSettled(target, id)) { record("ALREADY_HANDLED", "state=" + store.cardState(target, id)); continue }
+                val prior = store.cardBlocks(target, id)  // SUBMITTED / UNCONFIRMED: read-only reconcile, never a second tap
+                if (!prior && reserves >= maxReserves) { record("DEFERRED", "reserve_budget"); continue }
                 if (!port.open(c)) { record("OPEN_FAILED", "card_not_opened"); port.close(); pageResult = "PARTIAL"; if (!port.prepare(cat)) break; continue }
                 val d = TomorrowReservePolicy.detail(c, port.detail(), target)
-                when (d.kind) {
-                    TomorrowKind.ALREADY_RESERVED -> { store.card(target, id, run, "ALREADY", d.reason); record("ALREADY_RESERVED", d.reason) }
-                    TomorrowKind.RESERVE -> {
-                        if (!store.submit(target, id, run)) record("ALREADY_HANDLED", "submit_refused")
+                when {
+                    d.kind == TomorrowKind.ALREADY_RESERVED -> { store.card(target, id, run, "ALREADY", d.reason); record("ALREADY_RESERVED", d.reason) }
+                    prior -> { record("UNCONFIRMED", "prior_submit_not_visible:" + d.reason); pageResult = "PARTIAL" }
+                    d.kind == TomorrowKind.RESERVE -> {
+                        if (port.stopped()) { record("DEFERRED", "stopped_before_tap"); port.close(); stoppedEarly = true; pageResult = "STOPPED"; break }
+                        if (!store.submit(target, id, run)) { record("UNCONFIRMED", "submit_refused"); pageResult = "PARTIAL" }
                         else {
                             reserves++
                             val tapped = port.tapFreeJoin()
                             val ok = tapped && port.reservedObserved(target)
-                            store.card(target, id, run, if (ok) "RESERVED" else "UNCONFIRMED", if (!tapped) "tap_not_completed" else if (ok) "receipt" else "no_receipt")
-                            record(if (ok) "RESERVED" else "UNCONFIRMED", if (!tapped) "tap_not_completed" else if (ok) "receipt" else "no_receipt")
+                            val why = if (!tapped) "tap_not_completed" else if (ok) "receipt_and_reserved_day" else "no_receipt"
+                            store.card(target, id, run, if (ok) "RESERVED" else "UNCONFIRMED", why)
+                            record(if (ok) "RESERVED" else "UNCONFIRMED", why)
+                            if (!ok) pageResult = "PARTIAL"
                         }
                     }
                     else -> { record(d.kind.name, d.reason); pageResult = "PARTIAL" }
@@ -269,3 +296,4 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
         return TomorrowSummary(true, target, pages, out, stoppedEarly)
     }
 }
+

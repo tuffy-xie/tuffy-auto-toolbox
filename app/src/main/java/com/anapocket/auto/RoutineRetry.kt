@@ -154,6 +154,12 @@ object RoutineRetry {
         val date=TokyoDate.of();val p=sp(c);val pending=p.getString("pending_$date",null)
         if(pending==null){Logger.i("RETRY","alarm without pending retry for $date");return}
         // A run is already active; it schedules its own follow-up.
+        // H14 R5 (review P1-2): today's retry always wins over the evening tomorrow pass; stop it and fire again shortly.
+        if(AutoAccessibilityService.isRunning&&AutoAccessibilityService.currentRunId.startsWith("TM")){
+            AutoAccessibilityService.instance?.requestStop("today_retry_wins")
+            if(Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+3*60_000L)){Logger.i("RETRY","tomorrow_pass_stopped retry_in=3min sourceRun=$pending");return}
+            check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit());Logger.w("RETRY","tomorrow_pass_stopped alarm_not_set pending_withdrawn sourceRun=$pending");return
+        }
         if(AutoAccessibilityService.isRunning){Logger.i("RETRY","alarm_during_active_run left_to_active_run sourceRun=$pending");return}
         val drop=RoutineRetryPolicy.dropReason(pending,Prefs.loadBlocking(c).enabled,AnaProcessRecovery.userStoppedRun(c),
             RoutineRetryPolicy.dayFinished(RoutineStore.read(c,date)?.optString("state"),p.getBoolean("nofill_$date",false)),nowMinute())

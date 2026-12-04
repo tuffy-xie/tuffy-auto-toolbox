@@ -262,13 +262,15 @@ class AutomationEngine(
     /** R40: actual icon selection inside the native strip; never fall back to all-category scanning. */
     suspend fun prepareFilteredCategory(cat: Cat, allowLoginSubmission:Boolean=true, dayOffset:Int=0): Boolean {
         check(dayOffset==0||dayOffset==1){"bad_day_offset"}
+        // H14 R5: the evening pass (dayOffset 1) only navigates; it never writes today's login record.
+        val recordLogin=dayOffset==0
         wakeScreen(); ensureForeground()
         if(MaxBoostCoordinator.visible(svc))MaxBoostCoordinator.refuseGenericNavigation(svc)
-        check(StartupFlow(svc).prepare("NAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission).ok) { "startup_popup_blocks_category_navigation" }
+        check(StartupFlow(svc).prepare("NAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok) { "startup_popup_blocks_category_navigation" }
         clearCategoryOverlays()
         check(ensureListPage() && ensureChallengeTab()) { "filtered_list_unreachable" }
         clearCategoryOverlays()
-        check(StartupFlow(svc).prepare("CATNAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission).ok){"category_popup_blocks_navigation"}
+        check(StartupFlow(svc).prepare("CATNAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok){"category_popup_blocks_navigation"}
         // A selected joinable tab does not expand its collapsed header when tapped again.
         check(scrollToTop()) { "filtered_navigation_top_not_verified" }
         if(categoryRow()==null){
@@ -614,23 +616,29 @@ class AutomationEngine(
         val labels=limitedSheetNodes().map{ui.label(it)}
         return TomorrowDetail(d.title,d.period,d.attended,TomorrowReservePolicy.reservedDay(labels),d.joinButtons,d.joinClickable,d.joinLabel)
     }
-    /** ANA answers 「参加予約ができました！」 with an OK; the sheet then shows 参加予約日. Anything else in front stops the pass. */
+    /**
+     * ANA answers 「参加予約ができました！」 with an OK; the same sheet then shows 参加予約日. Only the sheet's own 参加予約日 for the
+     * target day counts (review P1-5): the receipt text alone is not bound to the card. Anything else in front stops the pass.
+     */
     suspend fun tomorrowReservedObserved(target:String):Boolean {
-        repeat(24){
+        var receipt=false
+        repeat(30){
             delay(500);ui.refreshCache()
             if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
                 limitedAbort=true;Logger.w("TOMORROW","unexpected_surface_after_free_reserve activity=${AutoAccessibilityService.foregroundActivity.take(80)}");return false}
-            val l=anaLabels()
-            if(TomorrowReservePolicy.reservedReceipt(l)){
-                tapLabel{it=="OK"};delay(1200)
-                return true
-            }
-            if(TomorrowReservePolicy.reservedDay(limitedSheetNodes().map{ui.label(it)})==target)return true
+            if(!receipt&&TomorrowReservePolicy.reservedReceipt(anaLabels())){receipt=true;tapLabel{it=="OK"};delay(1200);return@repeat}
+            val day=TomorrowReservePolicy.reservedDay(limitedSheetNodes().map{ui.label(it)})
+            if(day==target){Logger.i("TOMORROW","reserved_observed receipt=$receipt day=$day");return true}
+            if(day!=null){Logger.w("TOMORROW","reserved_for_other_day day=$day target=$target");return false}
         }
+        Logger.w("TOMORROW","reserved_day_not_seen receipt=$receipt")
         return false
     }
-    /** Leaves the list on 今日 so the next 00:03 run starts from the page it always starts from. */
-    suspend fun tomorrowResetToToday(){runCatching{if(ensureListPage()&&dateLabel()=="明日")selectDate(0)}}
+    /** Leaves the list on 今日 so the next 00:03 run starts from the page it always starts from. Only on ANA's own page. */
+    suspend fun tomorrowResetToToday(){
+        if(limitedAbort||ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return
+        runCatching{if(ensureListPage()&&dateLabel()=="明日")selectDate(0)}
+    }
     @Volatile var tomorrowPage:Cat?=null;private set
     suspend fun prepareTomorrowCategory(cat:Cat):Boolean {
         tomorrowPage=null
