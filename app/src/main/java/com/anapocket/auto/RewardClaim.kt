@@ -518,7 +518,13 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
         }
         ui.refreshCache()
         if(ownedReceipt(card)||ownedAfterClaim(date,card))return true
-        if(text("text_status")?.let{RewardClaimPolicy.claimed(it)}==true)Logger.i("REWARD","claimed_status_not_owned_by_card recorded=false")
+        // 12/04 review: ~30 cards joined 12/1–12/3 ended here though the sheet showed this card, 受取日 today and its 参加日時.
+        // Log what each check actually read (task titles and dates only) so the failing one can be seen; behaviour unchanged.
+        if(text("text_status")?.let{RewardClaimPolicy.claimed(it)}==true){
+            val ls=labels()
+            Logger.i("REWARD","claimed_status_not_owned_by_card recorded=false name="+text("text_name").orEmpty().take(60)+" names="+count("text_name")+
+                " title="+card.title.take(60)+" joined="+card.joined+" receipts="+ls.filter{it.contains("受取日")}.take(3)+" sheetJoined="+ls.filter{it.contains("参加日時")}.take(3))
+        }
         return false
     }
 
