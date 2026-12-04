@@ -145,6 +145,22 @@ object LimitedStepReport {
     /** This run's persisted LIMITED step state from the day row; a row of another run says nothing about this one. */
     fun persistedState(row: org.json.JSONObject?, runId: String): String? =
         row?.takeIf { it.optString("runId") == runId }?.optJSONObject("steps")?.optJSONObject("LIMITED")?.optString("state")
+    /** The day row first, then the finished-run history newest first (it may repeat the day row; that is harmless). */
+    fun rowsNewestFirst(current: org.json.JSONObject?, history: org.json.JSONArray): List<org.json.JSONObject> =
+        listOfNotNull(current) + (history.length() - 1 downTo 0).mapNotNull { history.optJSONObject(it) }
+    /**
+     * 12/04 review: the day's limited result for the daily digest and the home page. The latest run of [date] that actually
+     * checked decides; a later pass that did not start (or a travel-only rescan) does not undo it. No run of that date with a
+     * limited step at all = not started, never "nothing to do".
+     */
+    fun dayState(rowsNewestFirst: List<org.json.JSONObject>, date: String): String? {
+        val states = rowsNewestFirst.filter { it.optString("date") == date }
+            .map { it.optJSONObject("steps")?.optJSONObject("LIMITED")?.optString("state").orEmpty() }.filter { it.isNotEmpty() }
+        return states.firstOrNull { it !in setOf("NOT_STARTED", "DEFERRED") } ?: states.firstOrNull()
+    }
+    /** The day-level hold: the report label while the limited step is not started, partial or unconfirmed; null when it is settled. */
+    fun dayHold(ticked: Boolean, rowsNewestFirst: List<org.json.JSONObject>, date: String): String? =
+        line(ticked, dayState(rowsNewestFirst, date))?.takeIf { it.first == Bucket.PENDING || it.first == Bucket.UNKNOWN }?.second
     enum class Bucket { DONE, PENDING, UNKNOWN, DISABLED }
     /** The daily report's line, from the persisted step only; null when the switch is off. */
     fun line(ticked: Boolean, state: String?): Pair<Bucket, String>? = if (!ticked) null else when (state) {

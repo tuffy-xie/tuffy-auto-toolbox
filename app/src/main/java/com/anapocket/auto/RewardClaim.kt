@@ -124,7 +124,10 @@ object RewardClaimPolicy {
     fun ownedReceipt(status:String?,name:String?,period:String?,title:String,deadline:LocalDate)=
         status!=null&&claimed(status)&&name?.trim()==title&&period?.let{detailDeadline(it)}==deadline
     private val receiptDay=Regex("^受取日[：:](\\d{4})/(\\d{1,2})/(\\d{1,2})$")
-    private val joinedDay=Regex("^参加日(時)?[：:](\\d{4})/(\\d{1,2})/(\\d{1,2})")
+    // 12/04 review: [n] drops the space before the time, so 「参加日時：2026/12/2 00:28」 became …/12/200:28 and the day read
+    // as 20 — every sheet of a card joined on day 1–9 failed the 参加日時 check. The day now ends before a hh:mm, at the end or at
+    // a non-digit.
+    private val joinedDay=Regex("^参加日(時)?[：:](\\d{4})/(\\d{1,2})/(\\d{1,2})(?=\\d{2}:\\d{2}|$|\\D)")
     private fun day(m:MatchResult?,first:Int)=m?.let{runCatching{LocalDate.of(it.groupValues[first].toInt(),it.groupValues[first+1].toInt(),it.groupValues[first+2].toInt())}.getOrNull()}
     fun receiptDate(label:String)=day(receiptDay.matchEntire(n(label)),1)
     /** 「参加日：2026/11/18」 on a list card, 「参加日時：2026/11/18 07:31」 on its sheet. */
@@ -141,6 +144,19 @@ object RewardClaimPolicy {
         val joined=joinedDate(cardJoined)?:return false
         val sheetJoined=labels.filter{n(it).startsWith("参加日時")}.mapNotNull{joinedDate(it)}.toSet()
         return receipts==setOf(today)&&sheetJoined==setOf(joined)
+    }
+    /**
+     * 12/04 review: what [ownedReceiptAfterClaim] read when a claimed sheet was not this card's, as parsed facts only
+     * (match flags, counts, lengths, ISO dates). No screen text and no task title is put in the log.
+     */
+    fun notOwnedFacts(name:String?,names:Int,labels:List<String>,title:String,cardJoined:String,today:LocalDate):String {
+        val receipts=labels.mapNotNull{receiptDate(it)}.toSortedSet()
+        val sheetJoined=labels.filter{n(it).startsWith("参加日時")}.mapNotNull{joinedDate(it)}.toSortedSet()
+        val joined=joinedDate(cardJoined)
+        return "nameMatch="+(name?.trim()==title)+" names="+names+" nameLen="+(name?.trim()?.length?:-1)+" titleLen="+title.length+
+            " receipts="+receipts.joinToString(",")+" receiptToday="+(receipts==sortedSetOf(today))+
+            " cardJoined="+(joined?.toString()?:"unread")+" sheetJoined="+sheetJoined.joinToString(",")+
+            " joinedMatch="+(joined!=null&&sheetJoined==sortedSetOf(joined))
     }
     /** H14 R4f: the choice sheet slides up from below; until it settles its controls report bounds below the screen (y 2615 of 1650). */
     fun onScreen(l:Int,t:Int,r:Int,b:Int,w:Int,h:Int)=r>l&&b>t&&l>=0&&t>=0&&r<=w&&b<=h
@@ -519,11 +535,12 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
         ui.refreshCache()
         if(ownedReceipt(card)||ownedAfterClaim(date,card))return true
         // 12/04 review: ~30 cards joined 12/1–12/3 ended here though the sheet showed this card, 受取日 today and its 参加日時.
-        // Log what each check actually read (task titles and dates only) so the failing one can be seen; behaviour unchanged.
+        // Log which check failed, as parsed facts only (no screen text). Diagnostic only: any failure here is swallowed and
+        // the result stays "not owned", exactly as before.
         if(text("text_status")?.let{RewardClaimPolicy.claimed(it)}==true){
-            val ls=labels()
-            Logger.i("REWARD","claimed_status_not_owned_by_card recorded=false name="+text("text_name").orEmpty().take(60)+" names="+count("text_name")+
-                " title="+card.title.take(60)+" joined="+card.joined+" receipts="+ls.filter{it.contains("受取日")}.take(3)+" sheetJoined="+ls.filter{it.contains("参加日時")}.take(3))
+            val facts=runCatching{RewardClaimPolicy.notOwnedFacts(text("text_name"),count("text_name"),labels(),card.title,card.joined,LocalDate.parse(date))}
+                .getOrElse{"facts_unreadable="+it.javaClass.simpleName}
+            Logger.i("REWARD","claimed_status_not_owned_by_card recorded=false "+facts)
         }
         return false
     }

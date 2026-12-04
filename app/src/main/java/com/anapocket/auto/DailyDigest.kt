@@ -64,9 +64,13 @@ object DailyDigest {
         val safety=AccountSafetyStore.pending(c)
         val travelDone=cats.all{ChallengeScanStore.complete(c,date,it,s.kmOf(it))}&&rows.all{it.optString("state") in maxed}
         // An unconfirmed login ad is never replayed and nobody can act on it, so it shows in the line but does not hold the day open.
-        val done=!AutoAccessibilityService.isRunning&&safety==null&&travelDone&&(!s.adEnabled||official==25)&&login.isNotEmpty()
         val routine=RoutineStore.read(c,date)
-        val reason=when{AutoAccessibilityService.isRunning||routine?.optString("state")=="RUNNING"->"仍在执行";routine==null->"今天还没运行";else->TaskFailureText.short(routine.optString("detail"))}
+        // 12/04 review: a limited step that is not started, partial or unconfirmed keeps the day open (only when ticked).
+        val limitedHold=LimitedStepReport.dayHold(s.limitedEnabled,LimitedStepReport.rowsNewestFirst(routine,RoutineStore.history(c)),date)
+        val restDone=!AutoAccessibilityService.isRunning&&safety==null&&travelDone&&(!s.adEnabled||official==25)&&login.isNotEmpty()
+        val done=restDone&&limitedHold==null
+        val reason=when{AutoAccessibilityService.isRunning||routine?.optString("state")=="RUNNING"->"仍在执行";routine==null->"今天还没运行"
+            restDone&&limitedHold!=null->limitedHold;else->TaskFailureText.short(routine.optString("detail"))}
         return DigestAna(done,rows.count{it.optString("state") in maxed},rows.size,official,s.adEnabled,DigestPolicy.loginLabel(login),
             rows.count{ChallengeStore.unconfirmedAd(it)},DailyAdStore.counters(c,date).unconfirmed,reason,MedalVideoStore.label(c,date))
     }
