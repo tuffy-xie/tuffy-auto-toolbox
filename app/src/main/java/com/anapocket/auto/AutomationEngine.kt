@@ -260,7 +260,8 @@ class AutomationEngine(
         return moved
     }
     /** R40: actual icon selection inside the native strip; never fall back to all-category scanning. */
-    suspend fun prepareFilteredCategory(cat: Cat, allowLoginSubmission:Boolean=true): Boolean {
+    suspend fun prepareFilteredCategory(cat: Cat, allowLoginSubmission:Boolean=true, dayOffset:Int=0): Boolean {
+        check(dayOffset==0||dayOffset==1){"bad_day_offset"}
         wakeScreen(); ensureForeground()
         if(MaxBoostCoordinator.visible(svc))MaxBoostCoordinator.refuseGenericNavigation(svc)
         check(StartupFlow(svc).prepare("NAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission).ok) { "startup_popup_blocks_category_navigation" }
@@ -274,7 +275,7 @@ class AutomationEngine(
             check(selectNativeChallengeTab("参加可能"){categoryRow()!=null&&ui.activeLabels(pkg=pkg).any{it=="今日"||it=="明日"}}){"native_joinable_tab_not_verified"}
         }
         repeat(12) { if (categoryRow() == null) delay(400) }
-        check(categoryRow() != null && ensureJoinableTab() && selectDate(0)) { "native_category_strip_not_observed" }
+        check(categoryRow() != null && ensureJoinableTab() && selectDate(dayOffset)) { "native_category_strip_not_observed" }
         awaitClearCategoryFrame()
         for(reset in 0 until 4){
             val r=Rect();(categoryRow()?:error("category_strip_disappeared")).getBoundsInScreen(r)
@@ -547,6 +548,98 @@ class AutomationEngine(
         if(close!=null){val r=Rect();close.getBoundsInScreen(r);ui.tap(r.centerX(),r.centerY())}else if(limitedSheetNodes().isNotEmpty())ui.back()
         delay(1000)
     }
+
+    // ------------------------------------------------------------ H14 R5 接取明日任务 (evening pass, AnaMode TOMORROW / BOTH)
+
+    private fun anaLabels()=if(ui.currentPackage()==pkg)ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser}.map{ui.label(it)}.filter{it.isNotBlank()} else emptyList()
+    /** null when ANA's list is not what is in front. */
+    fun tomorrowLocked():Boolean? {
+        ui.refreshCache()
+        if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return null
+        val l=anaLabels();if(dateLabel()!="明日")return null
+        return TomorrowReservePolicy.locked(l)
+    }
+    private suspend fun tapLabel(match:(String)->Boolean):Boolean {
+        ui.refreshCache()
+        val n=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&match(Dist.normalize(ui.label(it)).trim())}.singleOrNull()?:return false
+        val r=Rect();n.getBoundsInScreen(r);if(r.width()<=0||r.height()<=0)return false
+        // ANA's buttons report ACTION_CLICK success without acting on some pages; tap the observed bounds.
+        return ui.tap(r.centerX(),r.centerY())
+    }
+    /**
+     * 解除する → ANA's 「ロックを解除しますか？」 → 「動画を見てロックを解除」 → the video → back on ANA. [beforeTap] is called right
+     * before the video button is touched (it persists the dispatch); nothing is retried here and nothing is replayed.
+     */
+    suspend fun tomorrowUnlock(beforeTap:()->Boolean):UnlockTap {
+        if(tomorrowLocked()!=true)return UnlockTap.NOT_OFFERED
+        if(!tapLabel{it=="解除する"})return UnlockTap.NOT_OFFERED
+        var dialog=false
+        repeat(16){if(!dialog){delay(500);ui.refreshCache();dialog=TomorrowReservePolicy.unlockDialog(anaLabels())}}
+        if(!dialog){Logger.w("TOMORROW","unlock_dialog_not_seen");return UnlockTap.NOT_OFFERED}
+        if(!beforeTap()){tapLabel{it=="今はしない"};delay(800);return UnlockTap.REFUSED_BEFORE_TAP}
+        if(!tapLabel{it.contains("動画を見てロックを解除")}){Logger.w("TOMORROW","unlock_video_tap_not_sent");return UnlockTap.NOT_DISPATCHED}
+        Logger.i("TOMORROW","unlock_video_tap_sent")
+        delay(3000)
+        val close=AdUiClose(svc);close.beginFlow()
+        val until=SystemClock.elapsedRealtime()+180_000L;var left=false
+        while(SystemClock.elapsedRealtime()<until){
+            if(stop||!AutoAccessibilityService.isConnected())return if(left)UnlockTap.STUCK else UnlockTap.NOT_DISPATCHED
+            close.restoreAdAfterStore();ui.refreshCache()
+            val inAd=ui.currentPackage()!=pkg||close.isRecoverableSurface()||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
+            if(inAd)left=true
+            if(!inAd){
+                // Back on ANA's own list (or its unlock dialog never turned into a video).
+                if(left&&dateLabel()!=null)return UnlockTap.RETURNED
+                if(!left&&SystemClock.elapsedRealtime()>until-150_000L&&TomorrowReservePolicy.unlockDialog(anaLabels())){
+                    Logger.w("TOMORROW","unlock_video_never_started");tapLabel{it=="今はしない"};return UnlockTap.NOT_DISPATCHED}
+                delay(1000);continue
+            }
+            val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
+            val resume=ui.foregroundNodes().firstOrNull{it.isVisibleToUser&&MedalVideoPolicy.resumeLabel(ui.label(it))}
+            if(resume!=null){ui.click(resume);delay(1500);continue}
+            if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
+            var x=close.identifyClose()
+            if(x==null&&close.revealIfNeeded())x=close.identifyClose()
+            if(x!=null){
+                val r=close.controlBounds(x)
+                if(close.observedTapOnly&&r!=null&&r.width()>0&&r.height()>0)ui.tap(r.centerX(),r.centerY()) else ui.click(x)
+                delay(2000)
+            }else delay(1500)
+        }
+        Logger.w("TOMORROW","unlock_video_not_closed_in_180s")
+        return if(left)UnlockTap.STUCK else UnlockTap.NOT_DISPATCHED
+    }
+    fun tomorrowDetail():TomorrowDetail {
+        val d=limitedDetail()
+        val labels=limitedSheetNodes().map{ui.label(it)}
+        return TomorrowDetail(d.title,d.period,d.attended,TomorrowReservePolicy.reservedDay(labels),d.joinButtons,d.joinClickable,d.joinLabel)
+    }
+    /** ANA answers 「参加予約ができました！」 with an OK; the sheet then shows 参加予約日. Anything else in front stops the pass. */
+    suspend fun tomorrowReservedObserved(target:String):Boolean {
+        repeat(24){
+            delay(500);ui.refreshCache()
+            if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
+                limitedAbort=true;Logger.w("TOMORROW","unexpected_surface_after_free_reserve activity=${AutoAccessibilityService.foregroundActivity.take(80)}");return false}
+            val l=anaLabels()
+            if(TomorrowReservePolicy.reservedReceipt(l)){
+                tapLabel{it=="OK"};delay(1200)
+                return true
+            }
+            if(TomorrowReservePolicy.reservedDay(limitedSheetNodes().map{ui.label(it)})==target)return true
+        }
+        return false
+    }
+    /** Leaves the list on 今日 so the next 00:03 run starts from the page it always starts from. */
+    suspend fun tomorrowResetToToday(){runCatching{if(ensureListPage()&&dateLabel()=="明日")selectDate(0)}}
+    @Volatile var tomorrowPage:Cat?=null;private set
+    suspend fun prepareTomorrowCategory(cat:Cat):Boolean {
+        tomorrowPage=null
+        val ok=prepareFilteredCategory(cat,allowLoginSubmission=false,dayOffset=1)&&dateLabel()=="明日"
+        if(ok)tomorrowPage=cat
+        return ok
+    }
+    suspend fun scanTomorrowCards(cat:Cat):List<TomorrowCard> = scanLimitedCards(cat).map{TomorrowCard(cat,it.title,it.deadline)}
+    suspend fun openTomorrowCard(card:TomorrowCard)=openLimitedCard(LimitedListCard(card.page,card.title,card.period))
 
     // ------------------------------------------------------------ 基础能力
 

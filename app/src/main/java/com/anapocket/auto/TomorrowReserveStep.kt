@@ -1,0 +1,76 @@
+package com.anapocket.auto
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Calendar
+import java.util.TimeZone
+
+/** The device side of [TomorrowPort]: AutomationEngine's list, detail and free-join helpers, plus the 23:30 stop. */
+class EngineTomorrowPort(private val e: AutomationEngine, private val day: String) : TomorrowPort {
+    override fun stopped() = AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected() ||
+        TokyoDate.of() != day || TomorrowClock.nowMinute() >= TomorrowWindowPolicy.STOP_MINUTE
+    private suspend fun <T> guarded(tag: String, fallback: T, block: suspend () -> T): T = runCatching { block() }
+        .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; Logger.w("TOMORROW", "$tag failed: " + it.message); fallback }
+    override suspend fun prepare(cat: Cat) = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
+    override suspend fun locked() = guarded("locked", null) { e.tomorrowLocked() }
+    override suspend fun unlock(beforeTap: () -> Boolean) = guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
+    override suspend fun scan(cat: Cat) = guarded("scan $cat", emptyList()) { e.scanTomorrowCards(cat) }
+    override suspend fun open(card: TomorrowCard) = guarded("open", false) { e.openTomorrowCard(card) }
+    override suspend fun detail() = e.tomorrowDetail()
+    override suspend fun tapFreeJoin() = guarded("free_join", false) { e.tapLimitedPlainJoin() }
+    override suspend fun reservedObserved(target: String) = guarded("receipt", false) { e.tomorrowReservedObserved(target) }
+    override suspend fun close() = guarded("close", Unit) { e.closeLimitedDetail() }
+    override fun log(line: String) = Logger.i("TOMORROW", line)
+}
+
+object TomorrowClock {
+    fun nowMinute(nowMs: Long = System.currentTimeMillis()) =
+        Calendar.getInstance(TimeZone.getTimeZone("Asia/Tokyo")).apply { timeInMillis = nowMs }.let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
+}
+
+/** Epoch of the next evening slot after [nowMs]: today's next slot, else tomorrow's first (the start). Pure, JST. */
+object TomorrowAlarm {
+    fun nextAt(nowMs: Long, start: Int): Long {
+        val c = Calendar.getInstance(TimeZone.getTimeZone("Asia/Tokyo")).apply { timeInMillis = nowMs }
+        val now = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+        val slot = TomorrowWindowPolicy.nextSlot(now, start)
+        if (slot == null) c.add(Calendar.DAY_OF_YEAR, 1)
+        val m = slot ?: start
+        c.set(Calendar.HOUR_OF_DAY, m / 60); c.set(Calendar.MINUTE, m % 60); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0)
+        return c.timeInMillis
+    }
+}
+
+/** Last pass per JST day, for the home page and the records page. Today's routine rows are never written here. */
+object TomorrowReserveLog {
+    private fun sp(c: Context) = c.getSharedPreferences("tomorrow_reserve_runs_v1", Context.MODE_PRIVATE)
+    fun write(c: Context, day: String, s: TomorrowSummary, run: String) {
+        sp(c).edit().putString(day, JSONObject().put("run", run).put("target", s.target).put("line", s.line()).put("complete", s.complete)
+            .put("reserved", s.reserved).put("videos", s.videos).put("at", System.currentTimeMillis()).toString()).commit()
+    }
+    fun line(c: Context, day: String = TokyoDate.of()): String? = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("line") }.getOrNull() }
+    fun complete(c: Context, day: String = TokyoDate.of()) = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optBoolean("complete") }.getOrNull() } == true
+}
+
+object TomorrowReserveStep {
+    /** One evening pass. Never changes today's routine rows, ledgers or the daily report's state. */
+    suspend fun run(svc: AutoAccessibilityService, run: String): TomorrowSummary {
+        val settings = Prefs.loadBlocking(svc); val day = TokyoDate.of()
+        val engine = AutomationEngine(svc, settings)
+        val summary = try {
+            TomorrowReserveRunner(EngineTomorrowPort(engine, day), TomorrowReserveStore.of(svc), settings, day, run).run()
+        } finally {
+            runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
+        }
+        val rows = JSONArray()
+        summary.outcomes.forEach { o -> rows.put(JSONObject().put("result", o.result).put("reason", o.reason).put("page", o.card.page.name)
+            .put("period", o.card.period.orEmpty()).put("title", o.card.title)) }
+        val pages = JSONArray(); summary.pages.forEach { pages.put(JSONObject().put("cat", it.cat.name).put("result", it.result).put("videos", it.videos)) }
+        Evidence.write(svc, "tomorrow_${run}_${System.currentTimeMillis()}.json", JSONObject().put("day", day).put("target", summary.target).put("run", run)
+            .put("ran", summary.ran).put("complete", summary.complete).put("pages", pages).put("outcomes", rows).toString(2))
+        TomorrowReserveLog.write(svc, day, summary, run)
+        Logger.i("TOMORROW", "END run=$run target=${summary.target} " + summary.line())
+        return summary
+    }
+}

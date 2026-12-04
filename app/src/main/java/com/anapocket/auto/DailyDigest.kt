@@ -56,7 +56,8 @@ object DailyDigest {
     private val maxed=setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")
 
     fun ana(c:Context,date:String):DigestAna? {
-        val s=Prefs.loadBlocking(c);if(!s.enabled)return null
+        // H14 R5: "只做明日" schedules no ANA run today, so the 11:00 digest leaves ANA out the same way as when it is off.
+        val s=Prefs.loadBlocking(c);if(!s.enabled||!s.mode.today)return null
         val cats=travel.filter{s.catOn(it)}
         val all=ChallengeStore.rows(c,date);val rows=(0 until all.length()).map{all.getJSONObject(it)}.filter{r->cats.any{it.name==r.optString("cat")}}
         val official=OfficialAdStore.counter(c,date)

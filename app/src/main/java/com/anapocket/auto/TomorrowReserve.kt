@@ -1,0 +1,271 @@
+package com.anapocket.auto
+
+import android.content.SharedPreferences
+import java.time.LocalDate
+
+/**
+ * H14 R5「接取明日任务」(user, 12/04–12/05).
+ *
+ * ANA lists tomorrow's regular travel cards under チャレンジ → 参加可能 → 「明日 ▼」. Each category tab there is covered by
+ * 「LOCKED 動画視聴で事前参加のロックを解除（各タブごとに一回のみ必要）」 until one video is watched; then a card can be reserved
+ * with its own free 「Nptに参加予約」, which answers 「参加予約ができました！」 and marks the card RESERVED / 参加予約日.
+ *
+ * User decisions:
+ *  - a three-way mode: today only (default) / tomorrow only / both; switching never touches a run already going;
+ *  - tomorrow's pass starts at 19:00 by default, today's run stays at 00:03; a pass that is not finished by 23:30 simply stops,
+ *    and whatever is left becomes an ordinary today card for the 00:03 run;
+ *  - one unlock video per category tab that is actually needed, never twice for the same tab and day;
+ *  - every step first checks whether it was already done (tab unlocked, card reserved / joined) and then skips it.
+ */
+enum class AnaMode(val label: String, val today: Boolean, val tomorrow: Boolean) {
+    TODAY("只做今日", true, false), TOMORROW("只做明日", false, true), BOTH("今日+明日", true, true);
+    companion object { fun of(name: String?) = entries.firstOrNull { it.name == name } ?: TODAY }
+}
+
+/** The evening window, in JST minutes of the day. */
+object TomorrowWindowPolicy {
+    const val DEFAULT_HOUR = 19
+    const val DEFAULT_MINUTE = 0
+    /** Second sweep for cards ANA adds later in the evening; done steps are skipped, so it costs no extra video. */
+    const val RESCAN_MINUTE = 22 * 60 + 30
+    /** Nothing new is started after this; 23:58 protection and the 00:03 run must find the phone free. */
+    const val STOP_MINUTE = 23 * 60 + 30
+    /** A pass needs at least this much room before [STOP_MINUTE] to start at all. */
+    const val MIN_ROOM_MINUTES = 10
+    const val RECHECK_MINUTES = 15
+    fun start(hour: Int, minute: Int) = (hour.coerceIn(0, 23) * 60 + minute.coerceIn(0, 59)).coerceAtMost(STOP_MINUTE - 30)
+    /** The day's alarm slots: the start and, when it is clearly later, the rescan. */
+    fun slots(start: Int) = listOfNotNull(start, RESCAN_MINUTE.takeIf { it >= start + 30 })
+    /** Next alarm slot strictly after [now] today, or null when today's slots are over (then tomorrow's first). */
+    fun nextSlot(now: Int, start: Int) = slots(start).firstOrNull { it > now }
+    fun hasRoom(now: Int) = now <= STOP_MINUTE - MIN_ROOM_MINUTES
+}
+
+sealed class TomorrowGateResult {
+    object Start : TomorrowGateResult()
+    data class Defer(val reason: String) : TomorrowGateResult()
+    data class Skip(val reason: String) : TomorrowGateResult()
+}
+
+/**
+ * Whether the evening pass may take the phone now. Today's work always wins: a running routine, a queued same-day retry
+ * (including the reward no-fill retries), or a check-in that is running or pending all defer the pass; it never cancels them.
+ */
+object TomorrowGate {
+    fun decide(mode: AnaMode, scheduleOn: Boolean, now: Int, start: Int, connected: Boolean, running: Boolean,
+               checkinBusy: Boolean, todayRetryPending: Boolean, todayDispatched: Boolean, safetyPending: Boolean): TomorrowGateResult = when {
+        !mode.tomorrow -> TomorrowGateResult.Skip("mode_" + mode.name.lowercase())
+        !scheduleOn -> TomorrowGateResult.Skip("schedule_disabled")
+        safetyPending -> TomorrowGateResult.Skip("account_safety_pending")
+        now < start -> TomorrowGateResult.Skip("before_window")
+        !TomorrowWindowPolicy.hasRoom(now) -> TomorrowGateResult.Skip("too_late")
+        !connected -> TomorrowGateResult.Defer("service_not_connected")
+        running -> TomorrowGateResult.Defer("another_run_active")
+        checkinBusy -> TomorrowGateResult.Defer("checkin_pending")
+        todayRetryPending -> TomorrowGateResult.Defer("today_retry_pending")
+        mode.today && !todayDispatched -> TomorrowGateResult.Defer("today_run_not_dispatched")
+        else -> TomorrowGateResult.Start
+    }
+}
+
+data class TomorrowCard(val page: Cat, val title: String, val period: String?)
+data class TomorrowDetail(val title: String?, val period: String?, val attended: Boolean, val reservedDay: String?,
+                          val joinButtons: Int, val joinClickable: Boolean, val joinLabel: String)
+enum class TomorrowKind { RESERVE, NOT_REGULAR, WRONG_DAY, CATEGORY_OFF, OTHER_CATEGORY, OVER_LIMIT, DISTANCE_UNREAD,
+    ALREADY_RESERVED, MISMATCH, JOIN_UNCLEAR }
+data class TomorrowVerdict(val kind: TomorrowKind, val reason: String, val card: ChallengeCard? = null)
+
+object TomorrowReservePolicy {
+    private val dateRe = Regex("(\\d{4})/(\\d{1,2})/(\\d{1,2})")
+    /** "YYYY-MM-DD" of the first "YYYY/M/D" in a label. */
+    fun day(label: String?): String? = label?.let { dateRe.find(Dist.normalize(it)) }?.let { m ->
+        "%04d-%02d-%02d".format(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt()) }
+    fun target(today: String): String = LocalDate.parse(today).plusDays(1).toString()
+    fun identity(c: TomorrowCard) = Dist.normalize(c.title).trim() + "|" + (day(c.period) ?: "?")
+
+    /** The tab is still covered by ANA's lock layer. */
+    fun locked(labels: List<String>): Boolean {
+        val n = labels.map { Dist.normalize(it).trim() }
+        return n.any { it.contains("事前参加のロックを解除") } || (n.any { it == "LOCKED" } && n.any { it == "解除する" })
+    }
+    /** ANA's own confirm dialog after 解除する, with the video button. */
+    fun unlockDialog(labels: List<String>) = labels.any { Dist.normalize(it).contains("動画を見てロックを解除") }
+    fun reservedReceipt(labels: List<String>) = labels.any { Dist.normalize(it).contains("参加予約ができました") }
+    /** 「参加予約日：2026/12/5」 on the detail: the card is reserved for that day. */
+    fun reservedDay(labels: List<String>) = labels.firstOrNull { Dist.normalize(it).contains("参加予約日") }?.let { day(it) }
+
+    /**
+     * Only tomorrow's regular daily travel cards are reserved: the same titles the 00:03 run joins, of an enabled category,
+     * within that category's km setting, ending on the target day. Anything else is left for the user or the day run.
+     */
+    fun list(c: TomorrowCard, target: String, settings: AppSettings): TomorrowVerdict {
+        val card = Cards.fromTitle(c.title) ?: return TomorrowVerdict(TomorrowKind.NOT_REGULAR, "not_regular_daily_title")
+        if (day(c.period) != target) return TomorrowVerdict(TomorrowKind.WRONG_DAY, "period=" + (day(c.period) ?: "unread"), card)
+        if (card.cat != c.page) return TomorrowVerdict(TomorrowKind.OTHER_CATEGORY, "listed_under_" + c.page + "_is_" + card.cat, card)
+        if (!settings.catOn(card.cat)) return TomorrowVerdict(TomorrowKind.CATEGORY_OFF, "category_off", card)
+        val m = card.meters ?: return TomorrowVerdict(TomorrowKind.DISTANCE_UNREAD, "distance_unread", card)
+        if (m > settings.kmOf(card.cat).toLong() * 1000) return TomorrowVerdict(TomorrowKind.OVER_LIMIT, "over_km:" + settings.kmOf(card.cat), card)
+        return TomorrowVerdict(TomorrowKind.RESERVE, "within_km", card)
+    }
+
+    /** The open sheet must be this card, for the target day, not reserved yet, with exactly one free (non-video) join control. */
+    fun detail(c: TomorrowCard, d: TomorrowDetail, target: String): TomorrowVerdict {
+        if (d.title?.let { Dist.normalize(it).trim() } != Dist.normalize(c.title).trim()) return TomorrowVerdict(TomorrowKind.MISMATCH, "detail_title_mismatch")
+        if (d.attended || d.reservedDay != null) return TomorrowVerdict(TomorrowKind.ALREADY_RESERVED,
+            if (d.reservedDay != null) "reserved_for_" + d.reservedDay else "detail_shows_joined")
+        val seen = day(d.period)
+        if (seen != null && seen != target) return TomorrowVerdict(TomorrowKind.MISMATCH, "detail_period_" + seen)
+        if (d.joinButtons != 1 || !d.joinClickable || Regex("動画|広告|ＣＭ").containsMatchIn(d.joinLabel))
+            return TomorrowVerdict(TomorrowKind.JOIN_UNCLEAR, "free_join_control_unclear")
+        return TomorrowVerdict(TomorrowKind.RESERVE, "free_reserve")
+    }
+}
+
+/**
+ * Persistent facts per target day. A card is marked SUBMITTED before the tap; SUBMITTED, RESERVED, UNCONFIRMED and ALREADY
+ * are never tapped again. A tab's unlock is marked AD_DISPATCHED before the video tap and is never offered a second video
+ * for the same day, whatever happened.
+ */
+class TomorrowReserveStore(private val p: SharedPreferences) {
+    companion object {
+        fun of(c: android.content.Context) = TomorrowReserveStore(c.getSharedPreferences("tomorrow_reserve_v1", android.content.Context.MODE_PRIVATE))
+        val CARD_BLOCKING = setOf("SUBMITTED", "RESERVED", "UNCONFIRMED", "ALREADY")
+    }
+    private fun ck(t: String, id: String) = "C|$t|$id"
+    private fun tk(t: String, cat: Cat) = "U|$t|${cat.name}"
+    fun cardState(t: String, id: String): String? = p.getString(ck(t, id), null)?.substringBefore('|')
+    fun cardBlocks(t: String, id: String) = cardState(t, id) in CARD_BLOCKING
+    @Synchronized fun submit(t: String, id: String, run: String): Boolean {
+        if (cardBlocks(t, id)) return false
+        return p.edit().putString(ck(t, id), "SUBMITTED|$run|" + System.currentTimeMillis()).commit()
+    }
+    @Synchronized fun card(t: String, id: String, run: String, state: String, reason: String) {
+        check(p.edit().putString(ck(t, id), "$state|$run|" + System.currentTimeMillis() + "|" + reason).commit()) { "tomorrow_card_write_failed" }
+    }
+    fun tabState(t: String, cat: Cat): String? = p.getString(tk(t, cat), null)?.substringBefore('|')
+    /** One video per tab and day: only a tab never dispatched (or refused before the tap) may still get one. */
+    fun mayUnlock(t: String, cat: Cat) = tabState(t, cat).let { it == null || it == "NOT_DISPATCHED" }
+    @Synchronized fun tab(t: String, cat: Cat, run: String, state: String) {
+        check(p.edit().putString(tk(t, cat), "$state|$run|" + System.currentTimeMillis()).commit()) { "tomorrow_tab_write_failed" }
+    }
+    @Synchronized fun dispatchUnlock(t: String, cat: Cat, run: String): Boolean {
+        if (!mayUnlock(t, cat)) return false
+        return p.edit().putString(tk(t, cat), "AD_DISPATCHED|$run|" + System.currentTimeMillis()).commit()
+    }
+    fun unlockVideos(t: String) = Cat.values().count { tabState(t, it) in setOf("AD_DISPATCHED", "UNLOCKED_BY_AD", "UNLOCK_UNCONFIRMED") }
+    fun reserved(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in setOf("RESERVED", "ALREADY") }
+}
+
+/** How the evening's unlock video went, from the device side. */
+enum class UnlockTap { NOT_OFFERED, REFUSED_BEFORE_TAP, NOT_DISPATCHED, RETURNED, STUCK }
+
+interface TomorrowPort {
+    /** Stop request, lost service, or the 23:30 stop. */
+    fun stopped(): Boolean
+    /** List → 参加可能 → 明日 → this category's icon selected. */
+    suspend fun prepare(cat: Cat): Boolean
+    /** null when the page cannot be read. */
+    suspend fun locked(): Boolean?
+    /** 解除する → 「動画を見てロックを解除」 → watch → back on ANA. [beforeTap] persists the dispatch and may refuse it. */
+    suspend fun unlock(beforeTap: () -> Boolean): UnlockTap
+    suspend fun scan(cat: Cat): List<TomorrowCard>
+    suspend fun open(card: TomorrowCard): Boolean
+    suspend fun detail(): TomorrowDetail
+    suspend fun tapFreeJoin(): Boolean
+    /** 「参加予約ができました！」 seen (and its OK closed), or the sheet now shows 参加予約日 for the target. */
+    suspend fun reservedObserved(target: String): Boolean
+    suspend fun close()
+    fun log(line: String)
+}
+
+data class TomorrowOutcome(val card: TomorrowCard, val id: String, val result: String, val reason: String)
+data class TomorrowPage(val cat: Cat, val result: String, val videos: Int = 0)
+data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List<TomorrowPage>, val outcomes: List<TomorrowOutcome>,
+                           val stoppedEarly: Boolean = false) {
+    val reserved get() = outcomes.count { it.result == "RESERVED" }
+    val already get() = outcomes.count { it.result in setOf("ALREADY_RESERVED", "ALREADY_HANDLED") }
+    val unconfirmed get() = outcomes.count { it.result == "UNCONFIRMED" }
+    val videos get() = pages.sumOf { it.videos }
+    val complete get() = ran && !stoppedEarly && pages.all { it.result in setOf("DONE", "NOTHING_TO_RESERVE") } &&
+        outcomes.none { it.result in setOf("UNCONFIRMED", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR") }
+    fun line() = "明日($target)预约：新约 $reserved · 已有 $already" + (if (unconfirmed > 0) " · 未确认 $unconfirmed" else "") +
+        " · 解锁视频 $videos" + (if (complete) "" else "（未全部完成）")
+}
+
+class TomorrowReserveRunner(private val port: TomorrowPort, private val store: TomorrowReserveStore, private val settings: AppSettings,
+                            private val today: String, private val run: String, private val maxReserves: Int = 40) {
+    suspend fun run(): TomorrowSummary {
+        val target = TomorrowReservePolicy.target(today)
+        val mode = AnaMode.of(settings.anaMode)
+        if (!mode.tomorrow) { port.log("TOMORROW mode=${mode.name} nothing_done"); return TomorrowSummary(false, target, emptyList(), emptyList()) }
+        val pages = mutableListOf<TomorrowPage>(); val out = mutableListOf<TomorrowOutcome>()
+        var reserves = 0; var stoppedEarly = false
+        for (cat in Cat.values().filter { settings.catOn(it) && !it.longDistance }) {
+            if (port.stopped()) { stoppedEarly = true; break }
+            if (!port.prepare(cat)) { pages.add(TomorrowPage(cat, "PREPARE_FAILED")); port.log("TOMORROW page=$cat prepare_failed"); continue }
+            val lock = port.locked()
+            if (lock == null) { pages.add(TomorrowPage(cat, "UNREADABLE")); continue }
+            // The cards stay readable under the lock layer: no video is spent on a tab with nothing left to reserve.
+            fun wanted(list: List<TomorrowCard>) = list.filter { c ->
+                TomorrowReservePolicy.list(c, target, settings).kind == TomorrowKind.RESERVE && !store.cardBlocks(target, TomorrowReservePolicy.identity(c)) }
+            var cards = port.scan(cat)
+            var videos = 0
+            if (lock) {
+                if (wanted(cards).isEmpty() && cards.isNotEmpty()) { pages.add(TomorrowPage(cat, "NOTHING_TO_RESERVE")); port.log("TOMORROW page=$cat locked nothing_to_reserve no_video"); continue }
+                if (!store.mayUnlock(target, cat)) { pages.add(TomorrowPage(cat, "LOCKED_VIDEO_USED")); port.log("TOMORROW page=$cat locked state=" + store.tabState(target, cat) + " no_second_video"); continue }
+                if (port.stopped()) { stoppedEarly = true; break }
+                var dispatched = false
+                val tap = port.unlock { store.dispatchUnlock(target, cat, run).also { dispatched = it } }
+                if (dispatched) videos = 1
+                when (tap) {
+                    UnlockTap.NOT_OFFERED, UnlockTap.NOT_DISPATCHED -> {
+                        if (dispatched) store.tab(target, cat, run, "UNLOCK_UNCONFIRMED") else store.tab(target, cat, run, "NOT_DISPATCHED")
+                        pages.add(TomorrowPage(cat, "UNLOCK_NOT_STARTED", videos)); port.log("TOMORROW page=$cat unlock=$tap"); continue
+                    }
+                    UnlockTap.REFUSED_BEFORE_TAP -> { pages.add(TomorrowPage(cat, "LOCKED_VIDEO_USED")); continue }
+                    UnlockTap.STUCK -> { store.tab(target, cat, run, "UNLOCK_UNCONFIRMED"); pages.add(TomorrowPage(cat, "UNLOCK_STUCK", videos)); stoppedEarly = true; break }
+                    UnlockTap.RETURNED -> {}
+                }
+                // Read the tab again from a fresh navigation; only a visible absence of the lock counts as unlocked.
+                val again = port.prepare(cat) && port.locked() == false
+                store.tab(target, cat, run, if (again) "UNLOCKED_BY_AD" else "UNLOCK_UNCONFIRMED")
+                port.log("TOMORROW page=$cat unlock_video_returned unlocked=$again")
+                if (!again) { pages.add(TomorrowPage(cat, "UNLOCK_UNCONFIRMED", videos)); continue }
+                cards = port.scan(cat)
+            } else if (store.tabState(target, cat) == null) store.tab(target, cat, run, "OBSERVED_UNLOCKED")
+            var pageResult = "DONE"
+            for (c in cards) {
+                val id = TomorrowReservePolicy.identity(c)
+                fun record(result: String, reason: String) {
+                    out.add(TomorrowOutcome(c, id, result, reason))
+                    port.log("TOMORROW result=$result reason=$reason page=${c.page} period=${c.period.orEmpty()} title=${c.title}")
+                }
+                val listed = TomorrowReservePolicy.list(c, target, settings)
+                if (listed.kind != TomorrowKind.RESERVE) continue
+                if (port.stopped()) { stoppedEarly = true; pageResult = "STOPPED"; break }
+                if (store.cardBlocks(target, id)) { record("ALREADY_HANDLED", "state=" + store.cardState(target, id)); continue }
+                if (reserves >= maxReserves) { record("DEFERRED", "reserve_budget"); continue }
+                if (!port.open(c)) { record("OPEN_FAILED", "card_not_opened"); port.close(); pageResult = "PARTIAL"; if (!port.prepare(cat)) break; continue }
+                val d = TomorrowReservePolicy.detail(c, port.detail(), target)
+                when (d.kind) {
+                    TomorrowKind.ALREADY_RESERVED -> { store.card(target, id, run, "ALREADY", d.reason); record("ALREADY_RESERVED", d.reason) }
+                    TomorrowKind.RESERVE -> {
+                        if (!store.submit(target, id, run)) record("ALREADY_HANDLED", "submit_refused")
+                        else {
+                            reserves++
+                            val tapped = port.tapFreeJoin()
+                            val ok = tapped && port.reservedObserved(target)
+                            store.card(target, id, run, if (ok) "RESERVED" else "UNCONFIRMED", if (!tapped) "tap_not_completed" else if (ok) "receipt" else "no_receipt")
+                            record(if (ok) "RESERVED" else "UNCONFIRMED", if (!tapped) "tap_not_completed" else if (ok) "receipt" else "no_receipt")
+                        }
+                    }
+                    else -> { record(d.kind.name, d.reason); pageResult = "PARTIAL" }
+                }
+                port.close()
+            }
+            pages.add(TomorrowPage(cat, pageResult, videos))
+            if (stoppedEarly) break
+        }
+        return TomorrowSummary(true, target, pages, out, stoppedEarly)
+    }
+}

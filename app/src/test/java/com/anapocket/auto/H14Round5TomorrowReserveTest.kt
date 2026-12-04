@@ -1,0 +1,212 @@
+package com.anapocket.auto
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.time.ZoneId
+import java.time.ZonedDateTime
+
+/** H14 R5 接取明日任务: mode, window, gate, policy, store and the production runner with only the phone UI scripted. */
+class H14Round5TomorrowReserveTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val today = "2026-12-05"; private val target = "2026-12-06"
+    private val walk500 = "徒歩で500m移動しよう！"; private val walk2 = "徒歩で2km移動しよう！"; private val walk7 = "徒歩で7km移動しよう！"
+    private val any5 = "移動手段問わず5km移動しよう！"
+
+    private class FakePort(val pages: Map<Cat, List<TomorrowCard>>, val locked: MutableSet<Cat>, val details: Map<String, TomorrowDetail>,
+                           val unlockResult: UnlockTap = UnlockTap.RETURNED, val unlockClears: Boolean = true,
+                           val receipt: Boolean = true, val stopAfterPrepares: Int = Int.MAX_VALUE) : TomorrowPort {
+        val prepared = mutableListOf<Cat>(); val unlocks = mutableListOf<Cat>(); val joins = mutableListOf<String>(); val lines = mutableListOf<String>()
+        var page: Cat? = null; var current: TomorrowCard? = null
+        override fun stopped() = prepared.size >= stopAfterPrepares
+        override suspend fun prepare(cat: Cat): Boolean { prepared.add(cat); page = cat; return true }
+        override suspend fun locked() = page in locked
+        override suspend fun unlock(beforeTap: () -> Boolean): UnlockTap {
+            if (!beforeTap()) return UnlockTap.REFUSED_BEFORE_TAP
+            unlocks.add(page!!); if (unlockResult == UnlockTap.RETURNED && unlockClears) locked.remove(page!!)
+            return unlockResult
+        }
+        override suspend fun scan(cat: Cat) = pages[cat].orEmpty()
+        override suspend fun open(card: TomorrowCard): Boolean { current = card; return details.containsKey(TomorrowReservePolicy.identity(card)) }
+        override suspend fun detail() = details.getValue(TomorrowReservePolicy.identity(current!!))
+        override suspend fun tapFreeJoin(): Boolean { joins.add(TomorrowReservePolicy.identity(current!!)); return true }
+        override suspend fun reservedObserved(target: String) = receipt
+        override suspend fun close() { current = null }
+        override fun log(line: String) { lines.add(line) }
+    }
+    private fun card(cat: Cat, title: String, period: String = "2026/12/6まで") = TomorrowCard(cat, title, period)
+    private fun free(title: String, period: String = "2026/12/6まで", reservedDay: String? = null, attended: Boolean = false, joinLabel: String = "5ptに参加予約", joins: Int = 1) =
+        TomorrowDetail(title, period, attended, reservedDay, joins, joins == 1, joinLabel)
+    private fun details(vararg c: TomorrowCard) = c.associate { TomorrowReservePolicy.identity(it) to free(it.title, it.period!!) }
+    private fun settings(mode: AnaMode = AnaMode.BOTH, vararg on: Cat = arrayOf(Cat.WALK, Cat.MOV_ANY), km: Int = 5) =
+        AppSettings(anaMode = mode.name, catEnabled = Cat.values().associate { it.name to (it in on) }, catKm = Cat.values().associate { it.name to km })
+    private fun store(name: String = "t") = TomorrowReserveStore(FileSharedPreferences(File(tmp.root, "$name.prefs")))
+    private fun run(port: FakePort, s: AppSettings, st: TomorrowReserveStore = store(), run: String = "TM_1") =
+        runBlocking { TomorrowReserveRunner(port, st, s, today, run).run() }
+    private fun jst(h: Int, m: Int, day: Int = 5) = ZonedDateTime.of(2026, 12, day, h, m, 0, 0, ZoneId.of("Asia/Tokyo")).toInstant().toEpochMilli()
+
+    @Test fun modeDefaultsToTodayOnlyAndRoundTrips() {
+        assertEquals(AnaMode.TODAY, AppSettings().mode)
+        assertEquals(AnaMode.TODAY, AppSettings.fromJson("""{"enabled":true,"hour":0,"minute":3}""").mode)  // configs saved before R5
+        assertEquals(19, AppSettings().tomorrowHour); assertEquals(0, AppSettings().tomorrowMinute)
+        val s = AppSettings.fromJson(AppSettings(anaMode = "BOTH", tomorrowHour = 20, tomorrowMinute = 15).toJson())
+        assertEquals(AnaMode.BOTH, s.mode); assertEquals(20, s.tomorrowHour); assertEquals(15, s.tomorrowMinute)
+        assertEquals(AnaMode.TODAY, AppSettings.fromJson("""{"anaMode":"garbage"}""").mode)
+        assertTrue(AnaMode.TODAY.today && !AnaMode.TODAY.tomorrow)
+        assertTrue(!AnaMode.TOMORROW.today && AnaMode.TOMORROW.tomorrow)
+        assertTrue(AnaMode.BOTH.today && AnaMode.BOTH.tomorrow)
+    }
+
+    @Test fun windowStartsAt19RescansAt2230AndNeverStartsLate() {
+        assertEquals(19 * 60, TomorrowWindowPolicy.start(19, 0))
+        assertEquals(23 * 60, TomorrowWindowPolicy.start(23, 50))  // capped: at least 30 min before 23:30
+        assertEquals(listOf(19 * 60, 22 * 60 + 30), TomorrowWindowPolicy.slots(19 * 60))
+        assertEquals(listOf(22 * 60 + 15), TomorrowWindowPolicy.slots(22 * 60 + 15))  // rescan too close to the start
+        assertEquals(22 * 60 + 30, TomorrowWindowPolicy.nextSlot(19 * 60, 19 * 60))
+        assertNull(TomorrowWindowPolicy.nextSlot(22 * 60 + 30, 19 * 60))
+        assertTrue(TomorrowWindowPolicy.hasRoom(23 * 60 + 20)); assertFalse(TomorrowWindowPolicy.hasRoom(23 * 60 + 21))
+    }
+
+    @Test fun alarmGoesToTodaysNextSlotThenTomorrowsStartInJst() {
+        val start = 19 * 60
+        assertEquals(jst(19, 0), TomorrowAlarm.nextAt(jst(0, 3), start))
+        assertEquals(jst(22, 30), TomorrowAlarm.nextAt(jst(19, 0), start))
+        assertEquals(jst(22, 30), TomorrowAlarm.nextAt(jst(20, 10), start))
+        assertEquals(jst(19, 0, day = 6), TomorrowAlarm.nextAt(jst(22, 30), start))
+        assertEquals(jst(19, 0, day = 6), TomorrowAlarm.nextAt(jst(23, 59), start))
+    }
+
+    @Test fun gateLetsTodaysWorkWinAndSkipsOutsideTheWindow() {
+        val start = 19 * 60
+        fun d(mode: AnaMode = AnaMode.BOTH, on: Boolean = true, now: Int = 19 * 60, connected: Boolean = true, running: Boolean = false,
+              checkin: Boolean = false, retry: Boolean = false, dispatched: Boolean = true, safety: Boolean = false) =
+            TomorrowGate.decide(mode, on, now, start, connected, running, checkin, retry, dispatched, safety)
+        assertEquals(TomorrowGateResult.Start, d())
+        assertEquals(TomorrowGateResult.Skip("mode_today"), d(mode = AnaMode.TODAY))
+        assertEquals(TomorrowGateResult.Skip("schedule_disabled"), d(on = false))
+        assertEquals(TomorrowGateResult.Skip("account_safety_pending"), d(safety = true))
+        assertEquals(TomorrowGateResult.Skip("before_window"), d(now = 18 * 60 + 59))
+        assertEquals(TomorrowGateResult.Skip("too_late"), d(now = 23 * 60 + 25))
+        assertEquals(TomorrowGateResult.Defer("service_not_connected"), d(connected = false))
+        assertEquals(TomorrowGateResult.Defer("another_run_active"), d(running = true))
+        assertEquals(TomorrowGateResult.Defer("checkin_pending"), d(checkin = true))
+        assertEquals(TomorrowGateResult.Defer("today_retry_pending"), d(retry = true))
+        assertEquals(TomorrowGateResult.Defer("today_run_not_dispatched"), d(dispatched = false))
+        assertEquals(TomorrowGateResult.Start, d(mode = AnaMode.TOMORROW, dispatched = false))  // tomorrow only has no today run to wait for
+    }
+
+    @Test fun policyReadsLockReceiptAndReservedDay() {
+        assertTrue(TomorrowReservePolicy.locked(listOf("LOCKED", "動画視聴で事前参加のロックを解除（各タブごとに一回のみ必要）", "解除する")))
+        assertTrue(TomorrowReservePolicy.locked(listOf("LOCKED", "解除する")))
+        assertFalse(TomorrowReservePolicy.locked(listOf("徒歩で500m移動しよう！", "解除")))
+        assertTrue(TomorrowReservePolicy.unlockDialog(listOf("ロックを解除しますか？", "動画を見てロックを解除", "今はしない")))
+        assertTrue(TomorrowReservePolicy.reservedReceipt(listOf("参加予約ができました！", "OK")))
+        assertEquals("2026-12-05", TomorrowReservePolicy.reservedDay(listOf("RESERVED", "参加予約日：2026/12/5")))
+        assertEquals(target, TomorrowReservePolicy.target(today))
+        assertEquals("2027-01-01", TomorrowReservePolicy.target("2026-12-31"))
+    }
+
+    @Test fun listTakesOnlyTomorrowsRegularCardsWithinTheUsersKm() {
+        val s = settings(km = 5)
+        assertEquals(TomorrowKind.RESERVE, TomorrowReservePolicy.list(card(Cat.WALK, walk2), target, s).kind)
+        assertEquals(TomorrowKind.OVER_LIMIT, TomorrowReservePolicy.list(card(Cat.WALK, walk7), target, s).kind)
+        assertEquals(TomorrowKind.WRONG_DAY, TomorrowReservePolicy.list(card(Cat.WALK, walk2, "2026/12/5まで"), target, s).kind)
+        assertEquals(TomorrowKind.CATEGORY_OFF, TomorrowReservePolicy.list(card(Cat.BIKE, "自転車で3km移動しよう！"), target, s).kind)
+        assertEquals(TomorrowKind.NOT_REGULAR, TomorrowReservePolicy.list(card(Cat.WALK, "ONEコラボ記念！1週間で徒歩7km移動しよう！"), target, s).kind)
+        assertEquals(TomorrowKind.OTHER_CATEGORY, TomorrowReservePolicy.list(card(Cat.MOV_ANY, walk2), target, s).kind)
+    }
+
+    @Test fun detailNeedsTheSameCardAndOneFreeJoin() {
+        val c = card(Cat.WALK, walk2)
+        assertEquals(TomorrowKind.RESERVE, TomorrowReservePolicy.detail(c, free(walk2), target).kind)
+        assertEquals(TomorrowKind.MISMATCH, TomorrowReservePolicy.detail(c, free(walk500), target).kind)
+        assertEquals(TomorrowKind.ALREADY_RESERVED, TomorrowReservePolicy.detail(c, free(walk2, reservedDay = target), target).kind)
+        assertEquals(TomorrowKind.ALREADY_RESERVED, TomorrowReservePolicy.detail(c, free(walk2, attended = true), target).kind)
+        assertEquals(TomorrowKind.MISMATCH, TomorrowReservePolicy.detail(c, free(walk2, period = "2026/12/5まで"), target).kind)
+        assertEquals(TomorrowKind.JOIN_UNCLEAR, TomorrowReservePolicy.detail(c, free(walk2, joinLabel = "動画を見て8pt~に参加予約"), target).kind)
+        assertEquals(TomorrowKind.JOIN_UNCLEAR, TomorrowReservePolicy.detail(c, free(walk2, joins = 2), target).kind)
+    }
+
+    @Test fun storeAllowsOneUnlockVideoPerTabAndDay() {
+        val st = store()
+        assertTrue(st.mayUnlock(target, Cat.WALK)); assertTrue(st.dispatchUnlock(target, Cat.WALK, "A"))
+        assertFalse(st.dispatchUnlock(target, Cat.WALK, "B")); assertFalse(st.mayUnlock(target, Cat.WALK))
+        st.tab(target, Cat.WALK, "A", "UNLOCK_UNCONFIRMED"); assertFalse(st.mayUnlock(target, Cat.WALK))
+        assertTrue(st.mayUnlock("2026-12-07", Cat.WALK)); assertTrue(st.mayUnlock(target, Cat.MOV_ANY))
+        st.tab(target, Cat.CAR, "A", "NOT_DISPATCHED"); assertTrue(st.mayUnlock(target, Cat.CAR))
+        assertEquals(1, st.unlockVideos(target))
+        assertTrue(st.submit(target, "x", "A")); assertFalse(st.submit(target, "x", "B"))
+    }
+
+    @Test fun todayOnlyModeTouchesNothing() {
+        val w = card(Cat.WALK, walk2)
+        val port = FakePort(mapOf(Cat.WALK to listOf(w)), mutableSetOf(Cat.WALK), details(w))
+        val r = run(port, settings(AnaMode.TODAY))
+        assertFalse(r.ran); assertTrue(port.prepared.isEmpty() && port.unlocks.isEmpty() && port.joins.isEmpty())
+    }
+
+    @Test fun lockedTabGetsOneVideoThenEveryWantedCardIsReservedOnce() {
+        val a = card(Cat.WALK, walk500); val b = card(Cat.WALK, walk2); val far = card(Cat.WALK, walk7)
+        val st = store()
+        val port = FakePort(mapOf(Cat.WALK to listOf(a, b, far)), mutableSetOf(Cat.WALK), details(a, b, far))
+        val r = run(port, settings(AnaMode.BOTH, Cat.WALK), st)
+        assertEquals(listOf(Cat.WALK), port.unlocks)
+        assertEquals(2, r.reserved); assertEquals(1, r.videos); assertTrue(r.complete)
+        assertEquals(setOf(TomorrowReservePolicy.identity(a), TomorrowReservePolicy.identity(b)), port.joins.toSet())
+        assertEquals("UNLOCKED_BY_AD", st.tabState(target, Cat.WALK))
+        // The 22:30 rescan: no second video, no second tap.
+        val again = FakePort(mapOf(Cat.WALK to listOf(a, b, far)), mutableSetOf(), details(a, b, far))
+        val r2 = run(again, settings(AnaMode.BOTH, Cat.WALK), st, "TM_2")
+        assertTrue(again.unlocks.isEmpty() && again.joins.isEmpty()); assertEquals(0, r2.reserved); assertEquals(2, r2.already); assertTrue(r2.complete)
+    }
+
+    @Test fun lockedTabWithNothingWantedSpendsNoVideo() {
+        val far = card(Cat.WALK, walk7)
+        val port = FakePort(mapOf(Cat.WALK to listOf(far)), mutableSetOf(Cat.WALK), details(far))
+        val r = run(port, settings(AnaMode.TOMORROW, Cat.WALK))
+        assertTrue(port.unlocks.isEmpty()); assertEquals("NOTHING_TO_RESERVE", r.pages.single().result); assertTrue(r.complete)
+    }
+
+    @Test fun anUnconfirmedUnlockIsNeverOfferedASecondVideo() {
+        val a = card(Cat.WALK, walk2); val st = store()
+        val first = FakePort(mapOf(Cat.WALK to listOf(a)), mutableSetOf(Cat.WALK), details(a), unlockClears = false)
+        val r = run(first, settings(AnaMode.BOTH, Cat.WALK), st)
+        assertEquals(1, first.unlocks.size); assertTrue(first.joins.isEmpty()); assertFalse(r.complete)
+        assertEquals("UNLOCK_UNCONFIRMED", st.tabState(target, Cat.WALK))
+        val second = FakePort(mapOf(Cat.WALK to listOf(a)), mutableSetOf(Cat.WALK), details(a))
+        val r2 = run(second, settings(AnaMode.BOTH, Cat.WALK), st, "TM_2")
+        assertTrue(second.unlocks.isEmpty()); assertEquals("LOCKED_VIDEO_USED", r2.pages.single().result)
+    }
+
+    @Test fun aStuckVideoStopsThePassAndANoReceiptIsNeverTappedAgain() {
+        val a = card(Cat.WALK, walk2); val m = card(Cat.MOV_ANY, any5)
+        val stuck = FakePort(mapOf(Cat.WALK to listOf(a), Cat.MOV_ANY to listOf(m)), mutableSetOf(Cat.MOV_ANY, Cat.WALK), details(a, m), unlockResult = UnlockTap.STUCK)
+        val r = run(stuck, settings(AnaMode.BOTH, Cat.WALK, Cat.MOV_ANY), store("s"))
+        assertTrue(r.stoppedEarly); assertEquals(1, stuck.unlocks.size); assertTrue(stuck.joins.isEmpty())
+        val st = store("n")
+        val noReceipt = FakePort(mapOf(Cat.WALK to listOf(a)), mutableSetOf(), details(a), receipt = false)
+        val r2 = run(noReceipt, settings(AnaMode.BOTH, Cat.WALK), st)
+        assertEquals(1, r2.unconfirmed); assertFalse(r2.complete)
+        val retry = FakePort(mapOf(Cat.WALK to listOf(a)), mutableSetOf(), details(a))
+        run(retry, settings(AnaMode.BOTH, Cat.WALK), st, "TM_2")
+        assertTrue(retry.joins.isEmpty())
+    }
+
+    @Test fun aCardAlreadyReservedByHandIsRecordedWithoutATap() {
+        val a = card(Cat.MOV_ANY, any5)
+        val port = FakePort(mapOf(Cat.MOV_ANY to listOf(a)), mutableSetOf(),
+            mapOf(TomorrowReservePolicy.identity(a) to free(any5, reservedDay = target)))
+        val r = run(port, settings(AnaMode.BOTH, Cat.MOV_ANY, km = 40))
+        assertTrue(port.joins.isEmpty()); assertEquals(1, r.already); assertTrue(r.complete)
+    }
+
+    @Test fun stopAt2330EndsThePassBeforeTheNextPage() {
+        val a = card(Cat.WALK, walk2); val m = card(Cat.MOV_ANY, any5)
+        val port = FakePort(mapOf(Cat.WALK to listOf(a), Cat.MOV_ANY to listOf(m)), mutableSetOf(), details(a, m), stopAfterPrepares = 1)
+        val r = run(port, settings(AnaMode.BOTH, Cat.WALK, Cat.MOV_ANY, km = 40))
+        assertTrue(r.stoppedEarly); assertFalse(r.complete); assertEquals(1, port.prepared.size)
+    }
+}

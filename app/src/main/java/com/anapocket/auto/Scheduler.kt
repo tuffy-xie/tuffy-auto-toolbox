@@ -31,6 +31,47 @@ object Scheduler {
         runCatching{AnaProcessRecovery.resumePending(ctx)}
         val st = Prefs.loadBlocking(ctx)
         schedule(ctx, st.hour, st.minute)
+        runCatching { scheduleTomorrow(ctx, st) }.onFailure { Logger.e("SCHED", "tomorrow alarm failed: ${it.message}", it) }
+    }
+
+    private const val REQ_TOMORROW = 1006
+
+    /** H14 R5: the evening pass's next slot (start, then 22:30); cancelled when the mode has no tomorrow part. */
+    fun scheduleTomorrow(ctx: Context, st: AppSettings = Prefs.loadBlocking(ctx), atOverride: Long? = null) {
+        val pi = pending(ctx, REQ_TOMORROW, Intent(ctx, AlarmReceiver::class.java).putExtra("tomorrowReserve", true))
+        val alm = am(ctx)
+        if (!st.enabled || !st.mode.tomorrow) { alm.cancel(pi); Logger.i("SCHED", "tomorrow alarm off mode=${st.mode} enabled=${st.enabled}"); return }
+        val at = atOverride ?: TomorrowAlarm.nextAt(System.currentTimeMillis(), TomorrowWindowPolicy.start(st.tomorrowHour, st.tomorrowMinute))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alm.canScheduleExactAlarms()) alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        Logger.i("SCHED", "tomorrow alarm -> ${fmt(at)}")
+    }
+
+    /** Gate for the evening pass. Today's work always wins; a deferred pass looks again in 15 minutes while there is room. */
+    @Synchronized
+    fun dispatchTomorrow(ctx: Context, reason: String) {
+        val st = Prefs.loadBlocking(ctx); val nowMs = System.currentTimeMillis(); val now = TomorrowClock.nowMinute(nowMs); val date = TokyoDate.of(nowMs)
+        val start = TomorrowWindowPolicy.start(st.tomorrowHour, st.tomorrowMinute)
+        if (TomorrowReserveLog.complete(ctx, date)) { Logger.i("TOMORROW", "skip already_complete $date"); scheduleTomorrow(ctx, st); return }
+        val dispatched = ctx.getSharedPreferences("ana_ad_schedule", Context.MODE_PRIVATE).getString("dispatched_date", "") == date
+        val r = TomorrowGate.decide(st.mode, st.enabled, now, start, AutoAccessibilityService.isConnected(), AutoAccessibilityService.isRunning,
+            CheckinRuntime.activeApp != null, RoutineRetry.pendingToday(ctx), dispatched, AccountSafetyStore.pending(ctx) != null)
+        when (r) {
+            is TomorrowGateResult.Start -> {
+                val started = AutoAccessibilityService.triggerTomorrow(reason)
+                Logger.i("TOMORROW", "gate start reason=$reason started=$started")
+                if (started) scheduleTomorrow(ctx, st) else recheckTomorrow(ctx, st, now, "start_refused")
+            }
+            is TomorrowGateResult.Defer -> recheckTomorrow(ctx, st, now, r.reason)
+            is TomorrowGateResult.Skip -> { Logger.i("TOMORROW", "gate skip ${r.reason}"); scheduleTomorrow(ctx, st) }
+        }
+    }
+
+    private fun recheckTomorrow(ctx: Context, st: AppSettings, now: Int, why: String) {
+        if (TomorrowWindowPolicy.hasRoom(now + TomorrowWindowPolicy.RECHECK_MINUTES)) {
+            Logger.i("TOMORROW", "gate defer $why recheck_in=${TomorrowWindowPolicy.RECHECK_MINUTES}min")
+            scheduleTomorrow(ctx, st, System.currentTimeMillis() + TomorrowWindowPolicy.RECHECK_MINUTES * 60_000L)
+        } else { Logger.i("TOMORROW", "gate defer $why no_room_left; left to 00:03"); scheduleTomorrow(ctx, st) }
     }
 
     fun schedule(ctx: Context, hour: Int, minute: Int) {
@@ -133,6 +174,8 @@ object Scheduler {
     fun dispatchDaily(ctx: Context, reason: String) {
         val st = Prefs.loadBlocking(ctx)
         if (!st.enabled) { RunStore.clearPendingTrigger(ctx); return }
+        // H14 R5: "明日のみ" leaves today's ANA routine unscheduled; check-ins are separate and unaffected.
+        if (!st.mode.today) { RunStore.clearPendingTrigger(ctx); Logger.i("SCHED", "daily ANA skipped mode=${st.mode}"); return }
         val now = System.currentTimeMillis()
         if (!DailySchedulePolicy.due(st.hour, st.minute, now)) return
         val date = TokyoDate.of(now)

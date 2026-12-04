@@ -51,6 +51,8 @@ class AutoAccessibilityService : AccessibilityService() {
 
         fun triggerRoutine(reason:String):Boolean { val s=instance?:return false; s.startDailyRoutine(reason); return true }
 
+        fun triggerTomorrow(reason:String):Boolean { val s=instance?:return false; return s.startTomorrowReserve(reason) }
+
         fun triggerDailyAds(reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): Boolean {
             val s = instance ?: return false
             s.startDailyAds(reason, maxAttempts, manualNew)
@@ -156,6 +158,44 @@ class AutoAccessibilityService : AccessibilityService() {
             finally{overlay.hide();if(wake.isHeld)wake.release();if(currentRunId==run){isRunning=false;stopRequested=false;RunForegroundService.stop(this@AutoAccessibilityService)}}
         }
     }
+    /**
+     * H14 R5 evening pass: reserve tomorrow's cards. Never touches today's rows; stops itself at 23:30 and is cancelled at 23:35,
+     * so the 00:03 run always finds the phone free. Returns false when something else holds the phone.
+     */
+    @Synchronized fun startTomorrowReserve(reason:String):Boolean{
+        if(isRunning){Logger.w("TOMORROW","busy, ignored $reason");return false}
+        val run="TM"+java.util.UUID.randomUUID().toString();currentRunId=run;stopRequested=false;stopReason="";isRunning=true
+        val untilStop=((TomorrowWindowPolicy.STOP_MINUTE+5-TomorrowClock.nowMinute()).coerceAtLeast(1))*60_000L
+        val main=scope.launch{
+            val overlay=OverlayKeeper(this@AutoAccessibilityService)
+            @Suppress("DEPRECATION") val wake=(getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK,"tuffy:tomorrow")
+            try{
+                wake.acquire(untilStop)
+                check(RunForegroundService.ensure(this@AutoAccessibilityService,"预约明日任务")){"foreground_execution_unavailable"}
+                overlay.show()
+                Logger.i("TOMORROW","START run=$run reason=$reason")
+                val ready=DeviceReady.ensure(this@AutoAccessibilityService,run);check(ready.ready){"device_not_ready:"+ready.reason}
+                check(AccountSafety.authorize(this@AutoAccessibilityService,"tomorrow_start")){"account_safety_blocked"}
+                val s=TomorrowReserveStep.run(this@AutoAccessibilityService,run)
+                lastSummary=s.line();RunStore.appendHistory(this@AutoAccessibilityService,run,s.line())
+                TaskExit.finish(this@AutoAccessibilityService,run,s.complete)
+            }catch(e:kotlinx.coroutines.CancellationException){Logger.w("TOMORROW","run=$run cancelled reason="+stopReason.ifBlank{"lifecycle"});throw e}
+            catch(e:Exception){Logger.e("TOMORROW","run=$run "+e.message,e);runCatching{FaultStore.capture(this@AutoAccessibilityService,run,"tomorrow",e.message.orEmpty())}}
+            finally{
+                overlay.hide();if(wake.isHeld)wake.release()
+                if(currentRunId==run){isRunning=false;stopRequested=false;RunForegroundService.stop(this@AutoAccessibilityService)}
+                runCatching{Scheduler.scheduleTomorrow(this@AutoAccessibilityService)}
+            }
+        }
+        scope.launch{
+            kotlinx.coroutines.delay(untilStop-5*60_000L)
+            if(isRunning&&currentRunId==run){Logger.w("TOMORROW","deadline 23:30 run=$run; safe stop");requestStop("tomorrow_deadline")}
+            kotlinx.coroutines.delay(5*60_000L)
+            if(isRunning&&currentRunId==run){Logger.w("TOMORROW","run=$run still active at 23:35; cancelling");main.cancel()}
+        }
+        return true
+    }
+
     fun startSafetyReview()=auxiliary("REVIEW","复核人工处理结果") { run->
         val ok=AccountSafety.review(this,run)
         Logger.i("SAFETY_REVIEW","run="+run+" cleared="+ok+" no_tasks_started")

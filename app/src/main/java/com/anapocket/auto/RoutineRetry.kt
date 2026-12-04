@@ -140,6 +140,9 @@ object RoutineRetry {
             .putBoolean("nofill_$date",w.noFillMark).apply{if(w.pendingRun==null)remove("pending_$date") else putString("pending_$date",w.pendingRun)}.commit())
     }
 
+    /** H14 R5: a same-day retry (normal or reward no-fill) is still queued; the evening tomorrow pass waits for it. */
+    fun pendingToday(c:Context)=sp(c).getString("pending_"+TokyoDate.of(),null)!=null
+
     /** Turning the schedule off withdraws today's queued retry at once, so turning it back on cannot revive it. */
     @Synchronized fun revoke(c:Context,reason:String){
         val date=TokyoDate.of();val p=sp(c);val pending=p.getString("pending_$date",null)?:return

@@ -73,8 +73,14 @@ data class AppSettings(
     /** RewardRange 名称：按受取期限筛选。 */
     val rewardRange: String = RewardRange.TODAY.name,
     /** H14 R4e「接限定任务」：默认关闭；只在用户勾选后、常规任务结束后，于已开启的分类里加入无需广告的限定移动任务。 */
-    val limitedEnabled: Boolean = false
+    val limitedEnabled: Boolean = false,
+    /** H14 R5: AnaMode name. Default today only = exactly the behaviour before R5. */
+    val anaMode: String = AnaMode.TODAY.name,
+    /** H14 R5: start of the evening pass that reserves tomorrow's cards (user 12/05: 19:00). */
+    val tomorrowHour: Int = TomorrowWindowPolicy.DEFAULT_HOUR,
+    val tomorrowMinute: Int = TomorrowWindowPolicy.DEFAULT_MINUTE
 ) {
+    val mode: AnaMode get() = AnaMode.of(anaMode)
     fun catOn(c: Cat): Boolean = catEnabled[c.name] ?: !c.longDistance
     fun kmOf(c: Cat): Int = (catKm[c.name] ?: c.defaultKm).let{if(c.longDistance && it==0)0 else it.coerceIn(1,c.maxKm)}
 
@@ -93,6 +99,9 @@ data class AppSettings(
         o.put("rewardEnabled", rewardEnabled)
         o.put("rewardRange", RewardRange.of(rewardRange).name)
         o.put("limitedEnabled", limitedEnabled)
+        o.put("anaMode", AnaMode.of(anaMode).name)
+        o.put("tomorrowHour", tomorrowHour.coerceIn(0, 23))
+        o.put("tomorrowMinute", tomorrowMinute.coerceIn(0, 59))
         val ce = JSONObject()
         val ck = JSONObject()
         for (c in Cat.values()) {
@@ -139,7 +148,10 @@ data class AppSettings(
                     allowPositionalFallback = o.optBoolean("allowPositionalFallback", d.allowPositionalFallback),
                     rewardEnabled = o.optBoolean("rewardEnabled", d.rewardEnabled),
                     rewardRange = RewardRange.of(o.optString("rewardRange", d.rewardRange)).name,
-                    limitedEnabled = o.optBoolean("limitedEnabled", false)
+                    limitedEnabled = o.optBoolean("limitedEnabled", false),
+                    anaMode = AnaMode.of(o.optString("anaMode", d.anaMode)).name,
+                    tomorrowHour = o.optInt("tomorrowHour", d.tomorrowHour).coerceIn(0, 23),
+                    tomorrowMinute = o.optInt("tomorrowMinute", d.tomorrowMinute).coerceIn(0, 59)
                 )
             } catch (t: Throwable) {
                 AppSettings()

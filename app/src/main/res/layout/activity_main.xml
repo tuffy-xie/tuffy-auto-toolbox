@@ -135,6 +135,10 @@
 </LinearLayout>
 <View style="@style/Divider"/>
 <Button android:id="@+id/btnTime" style="@style/RowNav" android:text="每日 09:05"/>
+<View style="@style/Divider"/>
+<Button android:id="@+id/btnAnaMode" style="@style/RowNav" android:text="ANA 任务：只做今日"/>
+<View style="@style/Divider"/>
+<Button android:id="@+id/btnTomorrowTime" style="@style/RowNav" android:text="明日任务预约 19:00 起"/>
 </LinearLayout>
 <TextView style="@style/SectionFooter" android:text="按手机任务时间（JST）依次执行签到、出行任务与广告。"/>
 

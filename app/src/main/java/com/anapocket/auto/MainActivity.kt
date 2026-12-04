@@ -71,6 +71,10 @@ class MainActivity:AppCompatActivity(){
   findViewById<android.widget.CheckBox>(R.id.cbLimited).setOnCheckedChangeListener{_,_->if(!applying)saveSettings(true)}
   btn(R.id.btnResetLimits).setOnClickListener{for(r in rows){r.input.setText(if(r.cat.defaultKm>0)r.cat.defaultKm.toString() else "");r.toggle.isChecked=!r.cat.longDistance};saveSettings(true);toast("已恢复日常范围，新干线与飞机保持关闭")}
   btn(R.id.btnTime).setOnClickListener{TimePickerDialog(this,{_,h,m->current=current.copy(hour=h,minute=m);saveSettings(true);refresh()},current.hour,current.minute,true).show()}
+  btn(R.id.btnAnaMode).setOnClickListener{chooseAnaMode()}
+  btn(R.id.btnTomorrowTime).setOnClickListener{TimePickerDialog(this,{_,h,m->
+   val start=TomorrowWindowPolicy.start(h,m);current=current.copy(tomorrowHour=start/60,tomorrowMinute=start%60)
+   if(start!=h*60+m)toast("最晚 23:00 开始，23:30 截止");saveSettings(true);refresh()},current.tomorrowHour,current.tomorrowMinute,true).show()}
   sw(R.id.swRoutineSchedule).setOnCheckedChangeListener{_,_->if(!applying)saveSettings(true)};sw(R.id.swAd).setOnCheckedChangeListener{_,_->if(!applying)saveSettings(true)}
   btn(R.id.btnA11y).setOnClickListener{safeStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))};btn(R.id.btnNotify).setOnClickListener{requestNotify()}
   btn(R.id.btnAlarm).setOnClickListener{if(Build.VERSION.SDK_INT>=31)safeStart(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,Uri.parse("package:"+packageName)))}
@@ -139,6 +143,15 @@ class MainActivity:AppCompatActivity(){
     if(saveSettings(true)){toast("领取报酬："+ranges[i].label);startRewardsIfOnly()}
    }.setNegativeButton("取消",null).show()
  }
+ /** H14 R5: today only / tomorrow only / both. Takes effect from the next alarm; a run already going is never touched. */
+ private fun chooseAnaMode(){
+  val modes=AnaMode.entries;val now=current.mode
+  AlertDialog.Builder(this).setTitle("ANA 任务范围")
+   .setSingleChoiceItems(modes.map{it.label}.toTypedArray(),modes.indexOf(now)){d,i->
+    d.dismiss();current=current.copy(anaMode=modes[i].name)
+    if(saveSettings(true))toast("ANA 任务："+modes[i].label+if(modes[i].tomorrow)"，明日预约 "+String.format(Locale.US,"%02d:%02d",current.tomorrowHour,current.tomorrowMinute)+" 起" else "")
+   }.setNegativeButton("取消",null).show()
+ }
  /** 只勾选了领取报酬（没有出行分类、没有每日广告）时立即开始；否则等其他任务做完后由每日流程执行。 */
  private fun startRewardsIfOnly(){
   if(!RewardClaimPolicy.rewardsOnly(current)){toast("将在其他任务完成后领取报酬");return}
@@ -155,7 +168,7 @@ class MainActivity:AppCompatActivity(){
   current=current.copy(enabled=sw(R.id.swRoutineSchedule).isChecked,adEnabled=sw(R.id.swAd).isChecked,rewardEnabled=sw(R.id.swReward).isChecked,adTarget=DAILY_AD_LIMIT,dayToday=true,dayTomorrow=false,
    limitedEnabled=findViewById<android.widget.CheckBox>(R.id.cbLimited).isChecked,
    catEnabled=rows.associate{it.cat.name to it.toggle.isChecked},catKm=rows.associate{it.cat.name to (CategoryDistancePolicy.parse(it.cat,it.input.text.toString())?:if(it.cat.longDistance)0 else it.cat.defaultKm)})
-  Prefs.saveBlocking(this,current);if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled");Scheduler.schedule(this,current.hour,current.minute);CheckinRuntime.updateAnaWindow(this);CheckinScheduler.protection(this);if(!quiet)toast("设置已保存");refresh();return true
+  Prefs.saveBlocking(this,current);if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled");Scheduler.schedule(this,current.hour,current.minute);runCatching{Scheduler.scheduleTomorrow(this,current)};CheckinRuntime.updateAnaWindow(this);CheckinScheduler.protection(this);if(!quiet)toast("设置已保存");refresh();return true
  }
 
  private fun requestChallengeScan(resetOnly:Boolean){
@@ -321,6 +334,9 @@ class MainActivity:AppCompatActivity(){
   btn(R.id.btnRescanChallenges).isEnabled=!running&&!applying;btn(R.id.btnRescanChallenges).alpha=if(running)0.4f else 1f
   btn(R.id.btnResetChallengeScan).isEnabled=!running&&!applying
   btn(R.id.btnTime).text=String.format(Locale.US,"每日 %02d:%02d（手机 JST）",current.hour,current.minute)
+  btn(R.id.btnAnaMode).text="ANA 任务："+current.mode.label
+  btn(R.id.btnTomorrowTime).visibility=if(current.mode.tomorrow)View.VISIBLE else View.GONE
+  btn(R.id.btnTomorrowTime).text=String.format(Locale.US,"明日任务预约 %02d:%02d 起（22:30 补扫，23:30 截止）",current.tomorrowHour,current.tomorrowMinute)+(TomorrowReserveLog.line(this)?.let{"\n"+it}?:"")
   if(page==2){
    fun status(view:Int,ok:Boolean,okText:String,badText:String){tv(view).text=if(ok)okText else badText;tv(view).setTextColor(color(if(ok)R.color.muted else R.color.warn))}
    status(R.id.tvA11yStatus,connected,"已开启","未开启")
