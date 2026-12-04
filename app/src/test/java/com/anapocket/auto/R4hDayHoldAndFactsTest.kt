@@ -67,7 +67,7 @@ class R4hDayHoldAndFactsTest {
         assertEquals(LocalDate.parse("2026-12-09"), RewardClaimPolicy.joinedDate("参加日時：2026/12/9 23:59"))
         assertEquals(LocalDate.parse("2026-12-02"), RewardClaimPolicy.joinedDate("参加日：2026/12/2"))
         assertEquals(LocalDate.parse("2026-11-18"), RewardClaimPolicy.joinedDate("参加日：2026/11/18"))
-        assertEquals(LocalDate.parse("2026-12-02"), RewardClaimPolicy.joinedDate("参加日：2026/12/2a3"))   // a non-digit ends the day
+        assertNull(RewardClaimPolicy.joinedDate("参加日：2026/12/2a3"))                                     // anything but a time or the end: unreadable
         assertNull(RewardClaimPolicy.joinedDate("参加日：2026/12/234"))                                     // three digits: unreadable, not 12/23
         // Codex same-version review: a single-digit hour must not move the 20th to the 2nd.
         assertEquals(LocalDate.parse("2026-12-20"), RewardClaimPolicy.joinedDate("参加日時：2026/12/20 3:20"))
@@ -78,6 +78,12 @@ class R4hDayHoldAndFactsTest {
         // Date run straight into the time: ambiguous, so unreadable (never owned) rather than guessed.
         assertNull(RewardClaimPolicy.joinedDate("参加日時：2026/12/203:20"))
         assertNull(RewardClaimPolicy.joinedDate("参加日時：2026/12/200:28"))
+        assertNull(RewardClaimPolicy.joinedDate("参加日時：2026/12/23:20"))      // round 2: 12/2 3:20 squeezed is not the 23rd
+        assertNull(RewardClaimPolicy.joinedDate("参加日時：2026/12/2 3:205"))
+        assertNull(RewardClaimPolicy.joinedDate("参加日時：2026/12/2 済"))
+        val sheet23 = sheet.map { if (it.startsWith("参加日時")) "参加日時：2026/12/23:20" else it }
+        assertFalse(RewardClaimPolicy.ownedReceiptAfterClaim("報酬受け取り済み", title, sheet23, title, "参加日：2026/12/23", LocalDate.parse("2026-12-04")))
+        assertFalse(RewardClaimPolicy.ownedReceiptAfterClaim("報酬受け取り済み", title, sheet23, title, "参加日：2026/12/2", LocalDate.parse("2026-12-04")))
         // A 20th-joined sheet never proves a 2nd-joined card, and the reverse.
         val sheet20 = sheet.map { if (it.startsWith("参加日時")) "参加日時：2026/12/20 3:20" else it }
         assertFalse(RewardClaimPolicy.ownedReceiptAfterClaim("報酬受け取り済み", title, sheet20, title, "参加日：2026/12/2", LocalDate.parse("2026-12-04")))

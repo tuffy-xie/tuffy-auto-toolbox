@@ -126,9 +126,10 @@ object RewardClaimPolicy {
     private val receiptDay=Regex("^受取日[：:](\\d{4})/(\\d{1,2})/(\\d{1,2})$")
     // 12/04 review: [n] drops the space before the time, so 「参加日時：2026/12/2 00:28」 became …/12/200:28 and the day read
     // as 20 — every sheet of a card joined on day 1–9 failed the 参加日時 check. Codex same-version review: a lookahead on the
-    // squeezed text still read 「2026/12/20 3:20」 as day 2. The day is now read with the space kept: it is the digits up to the
-    // first non-digit, and a date run straight into its time (no separator) is unreadable rather than guessed.
-    private val joinedDay=Regex("^参加日(時)?\\s?[：:]\\s?(\\d{4})/(\\d{1,2})/(\\d{1,2})(?!\\d)")
+    // squeezed text still read 「2026/12/20 3:20」 as day 2, and (round 2) 「2026/12/23:20」 as day 23. The day is now read with the
+    // space kept and must be followed by a space and an h:mm / hh:mm time, or by nothing. Anything else (a date run straight into
+    // its time, extra digits, other characters) is unreadable rather than guessed, so the sheet never proves the card.
+    private val joinedDay=Regex("^参加日(時)?\\s?[：:]\\s?(\\d{4})/(\\d{1,2})/(\\d{1,2})(?=\\s\\d{1,2}:\\d{2}(?!\\d)|$)")
     private fun spaced(s:String)=s.map{c->if(c in '０'..'９')'0'+(c-'０') else if(c=='　')' ' else c}.joinToString("").trim().replace(Regex("\\s+")," ")
     private fun day(m:MatchResult?,first:Int)=m?.let{runCatching{LocalDate.of(it.groupValues[first].toInt(),it.groupValues[first+1].toInt(),it.groupValues[first+2].toInt())}.getOrNull()}
     fun receiptDate(label:String)=day(receiptDay.matchEntire(n(label)),1)
