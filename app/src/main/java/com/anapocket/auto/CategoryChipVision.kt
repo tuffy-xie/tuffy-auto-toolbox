@@ -22,6 +22,22 @@ object CategoryChipVision {
     }
     fun selectedBackground(cat: Cat, pixels: IntArray): Boolean = pixels.isNotEmpty() &&
         pixels.count { near(it, color(cat)) } > pixels.size * .55
+    /** H14 R5c: share of [cat]'s palette colour / of neutral white in a tile (0..1), for the strict 明日 tile classes. */
+    fun fraction(cat: Cat, pixels: IntArray): Double = if (pixels.isEmpty()) 0.0 else pixels.count { near(it, color(cat)) }.toDouble() / pixels.size
+    fun whiteFraction(pixels: IntArray): Double = if (pixels.isEmpty()) 0.0 else pixels.count { p ->
+        val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255
+        minOf(r,g,b)>=220&&maxOf(r,g,b)-minOf(r,g,b)<=20 }.toDouble() / pixels.size
+    /** [centreX, centreY, height, width] of [cat]'s coloured pixels as shares of the tile, or null when there are none. */
+    fun glyphBox(cat: Cat, width: Int, height: Int, pixels: IntArray): DoubleArray? {
+        if (width <= 0 || height <= 0 || pixels.size != width * height) return null
+        var n = 0; var sx = 0L; var sy = 0L; var x0 = width; var x1 = -1; var y0 = height; var y1 = -1
+        for (i in pixels.indices) if (near(pixels[i], color(cat))) {
+            val x = i % width; val y = i / width; n++; sx += x; sy += y
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y
+        }
+        if (n == 0) return null
+        return doubleArrayOf(sx.toDouble() / n / width, sy.toDouble() / n / height, (y1 - y0 + 1).toDouble() / height, (x1 - x0 + 1).toDouble() / width)
+    }
     /** Darkened tiles behind an observed popup are not actionable icon evidence. */
     fun unobscured(pixels:IntArray):Boolean=pixels.isNotEmpty()&&(pixels.count{p->
         val r=p shr 16 and 255;val g=p shr 8 and 255;val b=p and 255

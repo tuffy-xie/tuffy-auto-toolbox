@@ -265,6 +265,31 @@ class AutomationEngine(
         return ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{n->val b=Rect();n.getBoundsInScreen(b)
             n.isVisibleToUser&&n.isScrollable&&strip.contains(b)&&b.width()>=strip.width()/2}.map{n->n.actionList.map{it.id}}
     }
+    /** H14 R5c: every square blank leaf tile of the observed strip (clickable or not), left to right, with its strict class. */
+    private suspend fun tomorrowTiles():Pair<List<AccessibilityNodeInfo>,List<TomorrowCategoryStart.Tile>> {
+        val strip=Rect();(categoryRow()?:error("category_strip_missing")).getBoundsInScreen(strip)
+        val nodes=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{n->val b=Rect();n.getBoundsInScreen(b)
+            n.isVisibleToUser&&n.childCount==0&&ui.label(n).isBlank()&&strip.contains(b)&&b.width()>0&&
+                b.height()>=strip.height()*.6&&b.width().toDouble()/b.height() in .8..1.3}.sortedBy{n->Rect().also{n.getBoundsInScreen(it)}.left}
+        val tiles=inspectCategory{bitmap->nodes.map{n->val b=Rect();n.getBoundsInScreen(b)
+            tilePixels(bitmap,b)?.let{TomorrowCategoryStart.tile(b.width(),b.height(),it)}?:TomorrowCategoryStart.UNCLEAR}}?:error("category_icon_screenshot_unavailable")
+        return nodes to tiles
+    }
+    /** H14 R5c: the 明日 page is trusted only on 明日, at the top, with a card list that does not belong to another category. */
+    private suspend fun finishTomorrowCategory(cat:Cat,how:String):Boolean {
+        check(scrollToTop()){"filtered_list_top_not_verified_"+cat}
+        delay(700)
+        check(dateLabel()=="明日"){"tomorrow_date_lost_after_category"}
+        ui.refreshCache();val(_,h)=screen()
+        val parsed=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/text_name"&&topOf(it) in 400..(h*.86).toInt()}
+            .mapNotNull{Cards.fromTitle(ui.label(it))?.cat}
+        check(TomorrowCategoryStart.listAgrees(cat,parsed)){"tomorrow_category_list_mismatch_"+cat+"_"+parsed}
+        seenDailyTitles.clear(); observedDailyTitles=0
+        activeFilteredCategory=cat
+        dumpUi("category_"+cat.name+"_verified")
+        Logger.i("CHQUEUE","category="+cat+" iconSelected=true tomorrow="+how+" listCats="+parsed)
+        return true
+    }
     /** R40: actual icon selection inside the native strip; never fall back to all-category scanning. */
     suspend fun prepareFilteredCategory(cat: Cat, allowLoginSubmission:Boolean=true, dayOffset:Int=0): Boolean {
         check(dayOffset==0||dayOffset==1){"bad_day_offset"}
@@ -298,7 +323,8 @@ class AutomationEngine(
         if(all==null){
             val actions=categoryStripActions()
             val backward=setOf(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
-            check(TomorrowCategoryStart.withoutAllChip(dayOffset,false,actions,backward)){"category_all_reset_not_observed"}
+            val forward=setOf(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id,AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            check(TomorrowCategoryStart.withoutAllChip(dayOffset,false,actions,backward,forward)){"category_all_reset_not_observed"}
             Logger.i("CHSTRIP","no_all_chip dayOffset="+dayOffset+" stripAtStart=true actions="+actions)
         } else {
             val allBounds = Rect(); all.getBoundsInScreen(allBounds)
@@ -315,22 +341,32 @@ class AutomationEngine(
                     strip.contains(b) && b.width() > 0 && b.height() >= strip.height() * .6 && b.width().toDouble() / b.height() in .8..1.3
             }
             if(noAllChip){
-                // Without a 「すべて」 reset one category is already selected; tapping it again could toggle it off.
-                val selected=inspectCategory{bitmap->candidates.filter{n->val b=Rect();n.getBoundsInScreen(b)
-                    tilePixels(bitmap,b)?.let{CategoryChipVision.selectedBackground(cat,it)}==true}}?:error("category_selected_screenshot_unavailable")
-                if(TomorrowCategoryStart.alreadySelected(selected.size)){
-                    val b=Rect();selected.single().getBoundsInScreen(b)
-                    val cards=visibleDailyCards(cat)
-                    check(scrollToTop()){"filtered_list_top_not_verified_"+cat}
-                    delay(700)
-                    seenDailyTitles.clear(); observedDailyTitles=0
-                    activeFilteredCategory=cat
-                    dumpUi("category_"+cat.name+"_verified")
-                    Logger.i("CHQUEUE","category="+cat+" iconSelected=true alreadySelected=true bounds="+b+" scan="+scan+" visibleDaily="+cards.map{it.title})
-                    return true
+                // Without a 「すべて」 reset one category is already selected: strict tile classes, no tap on anything unclear.
+                val (nodes,tiles)=tomorrowTiles()
+                val d=TomorrowCategoryStart.decide(cat,tiles)
+                Logger.i("CHSTRIP","tomorrow_tiles cat="+cat+" scan="+scan+" tiles="+tiles.map{it.kind.name+":"+it.cat}+" decision="+d)
+                when(d.action){
+                    TomorrowCategoryStart.Action.REFUSE->error("tomorrow_category_"+d.reason)
+                    TomorrowCategoryStart.Action.ACCEPT->return finishTomorrowCategory(cat,"alreadySelected")
+                    TomorrowCategoryStart.Action.TAP->{
+                        val target=nodes[d.index];val tapped=Rect();target.getBoundsInScreen(tapped)
+                        check(target.isEnabled&&target.isClickable){"tomorrow_category_target_not_clickable"}
+                        check(dateLabel()=="明日"){"tomorrow_date_lost_before_tap"}
+                        dumpUi("category_"+cat.name+"_observed_before")
+                        Logger.i("CHQUEUE","category="+cat+" tomorrowTap bounds="+tapped+" scan="+scan)
+                        check(ui.clickSemantic(target)){"category_icon_semantic_dispatch_failed"}; delay(900)
+                        repeat(10){
+                            val (after,afterTiles)=tomorrowTiles()
+                            val at=after.indexOfFirst{n->Rect().also{n.getBoundsInScreen(it)}==tapped}
+                            if(at>=0&&TomorrowCategoryStart.tappedSelected(cat,afterTiles,at))return finishTomorrowCategory(cat,"tapped")
+                            delay(400)
+                        }
+                        error("category_selection_not_verified_"+cat)
+                    }
+                    TomorrowCategoryStart.Action.SCAN_ON->{}
                 }
             }
-            val matches = inspectCategory { bitmap -> candidates.filter { n ->
+            val matches = if(noAllChip) emptyList<AccessibilityNodeInfo>() else inspectCategory { bitmap -> candidates.filter { n ->
                 val b = Rect(); n.getBoundsInScreen(b)
                 tilePixels(bitmap, b)?.let { CategoryChipVision.matches(cat, b.width(), b.height(), it) } == true
             } }?:error("category_icon_screenshot_unavailable")
