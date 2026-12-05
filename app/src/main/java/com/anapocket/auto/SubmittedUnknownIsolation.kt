@@ -19,21 +19,27 @@ object SubmittedUnknownIsolationPolicy {
     fun preDepartureError(initial:Boolean,adState:String,reason:String,departed:Boolean,dispatchCompletedAt:Long,finishedAt:Long):Boolean =
         initial&&!departed&&adState=="FAILED"&&reason==OFFICIAL_ERROR&&dispatchCompletedAt>0&&
             finishedAt>=dispatchCompletedAt&&finishedAt-dispatchCompletedAt<=PRE_DEPARTURE_ERROR_MS
-    private fun pending(a:SubmittedUnknown,today:String)=a.date==today&&a.key.isNotBlank()&&a.run.startsWith("CH")&&
-        a.startedAt>0&&a.index==a.count&&a.index>0&&!a.confirmed&&(a.departed||a.preDepartureError)&&a.phase=="DISPATCHED"&&a.pendingPerTask==1
+    /** The pre-departure shape is accepted only as the ABSENT kind (review 12/05: never as "present in 参加中"). */
+    private fun pending(a:SubmittedUnknown,today:String,absentKind:Boolean)=a.date==today&&a.key.isNotBlank()&&a.run.startsWith("CH")&&
+        a.startedAt>0&&a.index==a.count&&a.index>0&&!a.confirmed&&(a.departed||absentKind&&a.preDepartureError)&&
+        a.phase=="DISPATCHED"&&a.pendingPerTask==1
     fun mayIsolate(a:SubmittedUnknown,today:String,uniqueOfficialToday:Boolean,cleanNative:Boolean,stableMs:Long,
-        dailyPending:Boolean):Boolean = pending(a,today)&&uniqueOfficialToday&&cleanNative&&stableMs>=15_000&&!dailyPending
+        dailyPending:Boolean):Boolean = pending(a,today,false)&&uniqueOfficialToday&&cleanNative&&stableMs>=15_000&&!dailyPending
     const val KIND_ABSENT="today_native_absent_after_timed_out_initial_unknown"
     /**
      * A first-join ad that timed out and is missing from a complete read-only scan of ANA's participating list. It is set
      * aside so the rest of the day can run. The recorded attempt still blocks any re-join, so nothing is replayed.
+     * [auditEndVerified]: the participating audit stopped at a verified list end (no forward scroll), not on a stuck page.
+     * Required for the pre-departure error shape; the older timeout shapes keep their original proof.
      */
-    fun mayIsolateAbsent(a:SubmittedUnknown,today:String,initial:Boolean,reason:String,cleanNative:Boolean,stableMs:Long,dailyPending:Boolean):Boolean =
+    fun mayIsolateAbsent(a:SubmittedUnknown,today:String,initial:Boolean,reason:String,cleanNative:Boolean,stableMs:Long,
+        dailyPending:Boolean,auditEndVerified:Boolean=false):Boolean {
         // 11/27 00:34: 徒歩で5km's first-join ad stayed open the full 300 s (ad_timeout_300s) and was absent from today's
         // 参加中 list afterwards; every run then stopped for review. Same proof as the 95 s case, nothing replayed.
-        initial&&(ChallengeRecoveryPolicy.reviewableFailure(reason,true)||reason=="ad_timeout_300s"||
-            reason==OFFICIAL_ERROR&&a.preDepartureError)&&
-            mayIsolate(a,today,true,cleanNative,stableMs,dailyPending)
+        val timedOut=(ChallengeRecoveryPolicy.reviewableFailure(reason,true)||reason=="ad_timeout_300s")&&a.departed
+        val preDeparture=reason==OFFICIAL_ERROR&&a.preDepartureError&&!a.departed&&auditEndVerified
+        return initial&&(timedOut||preDeparture)&&pending(a,today,true)&&cleanNative&&stableMs>=15_000&&!dailyPending
+    }
     /** Reuse native navigation classifiers; a Boost modal still owns the screen. */
     fun cleanNativePage(pkg:String?,activity:String?,ids:Set<String>,labels:List<String>,adSurface:Boolean):Boolean =
         pkg=="us.ana_pocket.ANAPocket"&&activity=="us.ana_pocket.ANAPocket.views.home.HomeActivity"&&!adSurface&&
@@ -42,14 +48,15 @@ object SubmittedUnknownIsolationPolicy {
                 HomeNavigationPolicy.nativeHome(pkg,labels)||
                 HomeNavigationPolicy.nativeDetail(pkg,labels,ids.map{it.substringAfterLast('/')}.toSet()))
     /** Identity fence inside the existing FULL transaction, not permission to navigate or start an ad. */
-    fun commitOnce(expected:SubmittedUnknown,current:SubmittedUnknown?,today:String,alreadyIsolated:Boolean,persist:()->Unit):Boolean {
-        if(current!=expected||!pending(expected,today))return false
+    fun commitOnce(expected:SubmittedUnknown,current:SubmittedUnknown?,today:String,alreadyIsolated:Boolean,kind:String=KIND,persist:()->Unit):Boolean {
+        if(current!=expected||!pending(expected,today,kind==KIND_ABSENT))return false
         if(!alreadyIsolated)persist()
         return true
     }
     fun bound(a:SubmittedUnknown,today:String,key:String,run:String,start:Long,index:Int,count:Int,kind:String):Boolean =
         a.date==today&&a.key==key&&a.run==run&&a.startedAt==start&&a.index==index&&a.count==count&&
-            !a.confirmed&&(a.departed||a.preDepartureError)&&a.phase=="DISPATCHED"&&a.pendingPerTask==1&&kind in setOf(KIND,KIND_ABSENT)
+            !a.confirmed&&(a.departed||kind==KIND_ABSENT&&a.preDepartureError)&&a.phase=="DISPATCHED"&&a.pendingPerTask==1&&
+            kind in setOf(KIND,KIND_ABSENT)
 }
 object SubmittedUnknownIsolation {
     fun binding(row:JSONObject):SubmittedUnknown? {
@@ -70,7 +77,7 @@ object SubmittedUnknownIsolation {
         val expected=binding(row)?:return false
         val saved=ReliableLedger.updateChallenge(c,date,expected.key){current->
             if(!stillSafe())return@updateChallenge null
-            val accepted=SubmittedUnknownIsolationPolicy.commitOnce(expected,binding(current),date,isolated(current,date)){
+            val accepted=SubmittedUnknownIsolationPolicy.commitOnce(expected,binding(current),date,isolated(current,date),kind){
                 check(stillSafe()){ "isolation_page_or_daily_pending_changed" }
                 current.put("submittedUnknownIsolation",JSONObject().put("date",date).put("key",expected.key).put("runId",expected.run)
                     .put("startedAt",expected.startedAt).put("index",expected.index).put("count",expected.count).put("observedAt",System.currentTimeMillis())

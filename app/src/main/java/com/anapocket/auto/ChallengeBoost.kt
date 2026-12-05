@@ -144,14 +144,17 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val start=android.os.SystemClock.elapsedRealtime()
         while(android.os.SystemClock.elapsedRealtime()-start<15_000){delay(500);ui.refreshCache();if(!cleanIsolationPage()||TokyoDate.of()!=date)return}
         // Read-only native participating scan, with existing exact today and category filters; never a join/Boost click.
+        // The audit leaves ANA on 参加中; the next card must re-select 参加可能 and its category first (review 12/05).
+        navigationEpoch++
         val official=engine.auditParticipating(run+"_unknown_read_only",rows.map{it.getString("key")}.toSet())
+        val auditEnd=engine.lastAuditEndVerified
         if(!cleanIsolationPage())return
         for(row in rows){
             val a=SubmittedUnknownIsolation.binding(row)?:continue
             val matches=official.count{it.key==row.optString("key")&&it.meters==row.optInt("meters")&&it.title==row.optString("title")}
             val ads=row.getJSONArray("ads");val last=ads.getJSONObject(ads.length()-1)
             val absent=matches==0&&SubmittedUnknownIsolationPolicy.mayIsolateAbsent(a,date,last.optBoolean("initialJoin"),last.optString("reason"),cleanIsolationPage(),
-                android.os.SystemClock.elapsedRealtime()-start,OfficialAdStore.attempts(svc,date).any{!it.terminal})
+                android.os.SystemClock.elapsedRealtime()-start,OfficialAdStore.attempts(svc,date).any{!it.terminal},auditEnd)
             if(absent||SubmittedUnknownIsolationPolicy.mayIsolate(a,date,matches==1,cleanIsolationPage(),
                 android.os.SystemClock.elapsedRealtime()-start,OfficialAdStore.attempts(svc,date).any{!it.terminal})){
                 evidence(run,"submitted_unknown_isolation_before",row.toString())
@@ -162,6 +165,29 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 evidence(run,"submitted_unknown_isolated_never_replay",row.toString())
             }
         }
+    }
+    /**
+     * 12/05 01:47: ANA answered the dispatched first-join tap with its own 「広告表示に失敗しました。」 dialog and no ad
+     * window opened. With the dialog in front the page was not independent, so the whole run stopped instead of setting
+     * the one card aside. This presses that dialog's own OK once (same control the daily-ad review uses), only for a row
+     * whose last attempt is exactly that pre-departure shape. It never opens an ad, never retries and never re-joins.
+     */
+    private suspend fun dismissPreDepartureLoadFailure(runId:String,date:String,row:JSONObject?):Boolean {
+        row?:return false
+        val a=SubmittedUnknownIsolation.binding(row)?:return false
+        if(!a.preDepartureError||a.departed||a.date!=date)return false
+        ui.refreshCache()
+        if(TokyoDate.of()!=date||blocked()||AutoAccessibilityService.stopRequested||ui.currentPackage()!=pkg||
+            AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||closeDriver.isRecoverableSurface()||
+            // An open daily-ad attempt owns any load-failure dialog; its own review path handles it.
+            OfficialAdStore.attempts(svc,date).any{!it.terminal}||
+            !AdSignals.loadFailure(labels())||!AccountSafety.authorize(svc,"pre_departure_load_failure_ok"))return false
+        val ok=ui.foregroundNodes().singleOrNull{it.isVisibleToUser&&it.isEnabled&&it.viewIdResourceName=="android:id/button1"&&ui.label(it)=="OK"}?:return false
+        evidence(runId,"pre_departure_load_failure_before_ok",row.toString())
+        if(!ui.click(ok))return false
+        repeat(10){delay(400);ui.refreshCache();if(!AdSignals.loadFailure(labels()))return true.also{
+            Logger.i("CHBOOST","run=$runId pre_departure_load_failure_dismissed key=${row.optString("key")}")}}
+        return false
     }
     /**
      * 11/18 05:59: the timed-out ad was gone but ANA was left on that task's own detail sheet, so the read-only isolation
@@ -1153,6 +1179,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 (it.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")||ChallengeStore.navigationBlockingAd(it))&&!PendingInitialJoinStore.isolated(it,date)}
             if(unresolved.isNotEmpty()){
                 check(ui.currentPackage()==pkg||AdTaskReturn.restoreOrRelaunchIfGone(svc,date,runId)){"original_ana_task_unavailable"}
+                unresolved.forEach{dismissPreDepartureLoadFailure(runId,date,it)}
                 val pageUntil=android.os.SystemClock.elapsedRealtime()+8_000
                 while(!cleanIsolationPage()&&live()&&android.os.SystemClock.elapsedRealtime()<pageUntil){delay(250);ui.refreshCache()}
                 isolateSubmittedUnknowns(engine,runId,date,unresolved.filter{ChallengeStore.navigationBlockingAd(it)})
@@ -1291,6 +1318,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 if(t is kotlinx.coroutines.CancellationException)throw t
                                 val row=ChallengeStore.find(svc,date,card.key)
                                 val submitted= row?.let{ChallengeStore.unconfirmedAd(it)}==true
+                                if(submitted)dismissPreDepartureLoadFailure(runId,date,row)
                                 if(submitted&&cleanIsolationPage())isolateSubmittedUnknowns(engine,runId,date,listOf(row!!))
                                 // Durable/identity errors, a live SDK, Boost modal or unisolated ad remain global.
                                 val reason=t.message.orEmpty()

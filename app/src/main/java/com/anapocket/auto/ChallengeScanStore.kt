@@ -34,7 +34,8 @@ object ChallengeScanStore {
             var confirmed=0
             for(j in 0 until ads.length()){
                 val ad=ads.getJSONObject(j)
-                if(ad.optBoolean("confirmed"))confirmed++ else if(!ad.optBoolean("officialNoGain"))return false
+                // An attempt ANA proved never joined (single approved re-join) is resolved; it is not a receipt (review 12/05).
+                if(ad.optBoolean("confirmed"))confirmed++ else if(!ad.optBoolean("officialNoGain")&&!InitialRejoinPolicy.resolved(ad))return false
             }
             if(confirmed!=row.optInt("boost")+1)return false
         }
@@ -50,7 +51,11 @@ object ChallengeScanStore {
         for(i in 0 until rows.length()){
             val row=rows.getJSONObject(i)
             if(row.optString("cat")!=cat.name||row.optInt("meters")>km*1000)continue
-            if(row.optString("date")==date&&row.optInt("meters")>0&&PendingInitialJoinStore.isolated(row,date))isolated=true else active.put(row)
+            if(row.optString("date")==date&&row.optInt("meters")>0&&PendingInitialJoinStore.isolated(row,date)){
+                // Still eligible for its single approved re-join: the category needs a fresh 参加可能 scan, not reuse.
+                if(InitialRejoinPolicy.mayRejoin(row,date,true))return null
+                isolated=true
+            } else active.put(row)
         }
         if(!confirmedRows(active,date,cat,km*1000))return null
         return if(isolated)"PARTIALLY_COMPLETED" else if(complete(c,date,cat,km))"ALREADY_DONE" else null
