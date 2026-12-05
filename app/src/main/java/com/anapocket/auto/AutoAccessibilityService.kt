@@ -166,6 +166,7 @@ class AutoAccessibilityService : AccessibilityService() {
         if(isRunning){Logger.w("TOMORROW","busy, ignored $reason");return false}
         val run="TM"+java.util.UUID.randomUUID().toString();currentRunId=run;stopRequested=false;stopReason="";isRunning=true
         val untilStop=((TomorrowWindowPolicy.STOP_MINUTE+5-TomorrowClock.nowMinute()).coerceAtLeast(1))*60_000L
+        val deadlineCancel=java.util.concurrent.atomic.AtomicBoolean(false)
         val main=scope.launch{
             val overlay=OverlayKeeper(this@AutoAccessibilityService)
             @Suppress("DEPRECATION") val wake=(getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK,"tuffy:tomorrow")
@@ -179,7 +180,12 @@ class AutoAccessibilityService : AccessibilityService() {
                 val s=TomorrowReserveStep.run(this@AutoAccessibilityService,run)
                 lastSummary=s.line();RunStore.appendHistory(this@AutoAccessibilityService,run,s.line())
                 TaskExit.finish(this@AutoAccessibilityService,run,s.complete)
-            }catch(e:kotlinx.coroutines.CancellationException){Logger.w("TOMORROW","run=$run cancelled reason="+stopReason.ifBlank{"lifecycle"});throw e}
+            }catch(e:kotlinx.coroutines.CancellationException){Logger.w("TOMORROW","run=$run cancelled reason="+stopReason.ifBlank{"lifecycle"})
+                // R5b review 4: the 23:35 cancel locks (scene kept, bounded) while this pass still owns the UI, i.e. before
+                // the finally below releases ANA's ownership to a check-in.
+                if(deadlineCancel.get()&&currentRunId==run)kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
+                    runCatching{kotlinx.coroutines.withTimeoutOrNull(60_000L){TaskExit.finish(this@AutoAccessibilityService,run,false)}}}
+                throw e}
             catch(e:Exception){Logger.e("TOMORROW","run=$run "+e.message,e);runCatching{FaultStore.capture(this@AutoAccessibilityService,run,"tomorrow",e.message.orEmpty())}
                 // R5b review 2: an aborted pass still ends locked with its scene kept (the unfinished branch of TaskExit).
                 runCatching{TaskExit.finish(this@AutoAccessibilityService,run,false)}}
@@ -193,10 +199,9 @@ class AutoAccessibilityService : AccessibilityService() {
             kotlinx.coroutines.delay(untilStop-5*60_000L)
             if(isRunning&&currentRunId==run){Logger.w("TOMORROW","deadline 23:30 run=$run; safe stop");requestStop("tomorrow_deadline")}
             kotlinx.coroutines.delay(5*60_000L)
-            if(isRunning&&currentRunId==run){Logger.w("TOMORROW","run=$run still active at 23:35; cancelling");main.cancel()
-                // R5b review 3: the cancelled pass still ends locked with its scene kept (bounded), unless another run took over.
-                main.join()
-                if(!isRunning&&currentRunId==run)runCatching{kotlinx.coroutines.withTimeoutOrNull(60_000L){TaskExit.finish(this@AutoAccessibilityService,run,false)}}}
+            if(isRunning&&currentRunId==run){Logger.w("TOMORROW","run=$run still active at 23:35; cancelling")
+                // R5b review 3/4: the cancelled pass still ends locked with its scene kept (bounded), inside its own catch.
+                deadlineCancel.set(true);main.cancel()}
         }
         return true
     }

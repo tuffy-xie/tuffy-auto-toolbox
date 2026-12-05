@@ -36,7 +36,7 @@ object InitialRejoinPolicy {
     }
 
     /** An attempt ANA proved never joined is resolved; it no longer holds the day open. */
-    fun resolved(ad:JSONObject)=ad.optBoolean("officialNotJoined")
+    fun resolved(ad:JSONObject)=ad.optBoolean("officialNotJoined")||ad.optBoolean("reserveNeverSent")
     /** The failed join attempt does not use up a Boost slot. */
     fun extraStarts(row:JSONObject)=if(row.has("rejoin"))1 else 0
 }

@@ -335,6 +335,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 currentOfficial.missionId==a.getJSONObject("officialBinding").getLong("missionId")){"reserved_initial_official_identity_missing_no_dispatch"}
         }
         closeDriver.beginFlow(recovering?.optBoolean("storeSheetObserved") ?: false)
+        // R5b review 4: the official-id read above may have crossed 23:23; a reservation then writes no new attempt at all.
+        if(recovering==null&&ReserveDay.reserving(date)&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute())){
+            Logger.i("CHBOOST","run=$runId reserve_window_closed_before_persist initial=$initial");return false}
         if (recovering == null) {
             val cat=Cat.ofName(row.optString("cat"))?:error("category_missing")
             val accepted=TravelSelection.reserve(svc,cat){check(ads.length()<startLimit(row)){"per_task_ad_limit"};ads.put(a);row.put("state","AD_OPENING");ChallengeStore.save(svc,date,row);true}
@@ -483,6 +486,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             }
         }
         val dispatchRequired=recovering==null||reservedContinuation
+        var tapSent=false
         val dispatched=if(dispatchRequired&&button!=null&&!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)){
             // Persist before the gesture: a process death after this fence is never treated as unsubmitted.
             AdDispatchProtocol.dispatch({phase->
@@ -490,8 +494,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 ChallengeStore.save(svc,date,row)
             },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&
                 // R5b review 2: a reservation taps the control it has just re-verified, never the node read earlier.
-                (if(ReserveDay.reserving(date))reserveFreshKey(date,row,a,initial,previous,rewardBefore)?.let{tap(it)}==true else tap(button))})
+                (if(ReserveDay.reserving(date))reserveFreshKey(date,row,a,initial,previous,rewardBefore)?.let{k->
+                    // R5b review 4: the 23:23 stop is checked once more right at the tap.
+                    if(!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))false else {tapSent=true;tap(k)}}==true else {tapSent=true;tap(button)})})
         }else !dispatchRequired
+        // R5b review 4: a reservation gesture that was refused before any tap never reached ANA; say so durably, so the
+        // target day may join that card normally ([ReserveDay.neverSent]).
+        if(!dispatched&&!tapSent&&ReserveDay.reserving(date)&&recovering==null&&a.optString("dispatchPhase")=="ARMED"){
+            a.put("dispatchPhase","RESERVED").put("reserveGestureRefusedAt",System.currentTimeMillis());ChallengeStore.save(svc,date,row)}
         val result = try{if(!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&dispatched)
             AdInteraction(port).awaitReceipt(previous) else AdReceipt(AdState.UNCONFIRMED,reason="dispatch_interrupted")
         }finally{closeNode=null;closeDriver.releaseVisualCache()}
@@ -532,6 +542,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         else if(official.participationId==null||official.participationId!=bound.optLong("participationId",-1L))return null
         ui.refreshCache()
         if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||!ReserveDay.live(date))return null
+        // R5b review 4: the id read above may have crossed 23:23.
+        if(!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))return null
         return if(initial){
             val same=byId("text_name")?.let{ui.label(it)}==row.optString("title")&&
                 ReserveDay.detailDate(byId("text_date")?.let{ui.label(it)},labels(),date)&&byId("text_attended")==null&&joinKeyMatches(date)
@@ -728,7 +740,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val currentAds=current.getJSONArray("ads");val original=currentAds.optJSONObject(currentAds.length()-1)
         val remaining=ChallengeStore.rows(svc,date)
         val pendingCount=(0 until remaining.length()).count{val r=remaining.getJSONObject(it)
-            (ChallengeStore.navigationBlockingAd(r)||r.optString("state")=="JOINED")&&!PendingInitialJoinStore.isolated(r,date)&&!ReserveDay.handedOver(r)}
+            // R5b review 4: a handed-over reservation still mid-Boost keeps this anonymous prompt ambiguous.
+            (ChallengeStore.navigationBlockingAd(r)||r.optString("state")=="JOINED"||ReserveDay.mayOwnAnonymousResume(r,date))&&!PendingInitialJoinStore.isolated(r,date)}
         val sameAttempt=original!=null&&current.getString("date")==date&&
             original.optString("runId")==ad.getString("runId")&&ad.getString("runId")==runId&&original.optInt("index")==ad.getInt("index")&&
             original.optLong("startedAt")==ad.getLong("startedAt")&&ad.getInt("index")==currentAds.length()&&
@@ -770,7 +783,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val button = nodes().singleOrNull { ui.label(it).contains("動画を見て報酬をブースト") }
                 ?: error("observed_boost_button_missing")
             delay(2500) // Let the SDK replenish after the previous verified receipt, without refreshing the page.
+            if(ReserveDay.reserving(date)&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute())){Logger.i("CHBOOST","run=$runId reserve_boost_window_closed_after_wait boost="+row.getInt("boost"));break}
+            val adsBefore=row.getJSONArray("ads").length()
             val watched=watch(runId,date,row,button,false)
+            // R5b review 4: watch wrote nothing because 23:23 passed during its id read: same exit as the check above.
+            if(!watched&&ReserveDay.reserving(date)&&row.getJSONArray("ads").length()==adsBefore&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))break
             if(!watched&&!TravelSelection.enabled(svc,selectedCat)){TravelSelection.audit(svc,date,runId,selectedCat);return}
             check(watched) { "boost_not_confirmed_${row.getString("cat")}_$next" }
         }
@@ -785,9 +802,20 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     /** Budget used: leave ANA's own Boost prompt with its "ブーストをやめる" button, once, only for this exact task. */
     private suspend fun leaveBudgetBoostPrompt(runId:String,date:String,row:JSONObject):Boolean {
         ui.refreshCache()
+        val reserving=ReserveDay.reserving(date)&&row.optString("reserveSource")==ReserveDay.SOURCE
         val ns=nodes();val ids=ns.mapNotNull{it.viewIdResourceName}.toSet();val l=labels()
-        if(!BudgetBoostPromptPolicy.matches(ids,l,row.optString("state"),row.optInt("boost"),row.optInt("offeredReward",-1)))return false
-        val button=ns.singleOrNull{it.isEnabled&&it.viewIdResourceName==pkg+":id/button_no"}?:return false
+        if(!BudgetBoostPromptPolicy.matches(ids,l,row.optString("state"),row.optInt("boost"),row.optInt("offeredReward",-1),reserveZero=reserving))return false
+        // R5b review 4: during a reservation the prompt must be this card's by ANA's own ids (its last confirmed receipt).
+        if(reserving){
+            val ads=row.getJSONArray("ads");val last=ads.optJSONObject(ads.length()-1)
+            val receipt=last?.takeIf{it.optBoolean("confirmed")}?.optJSONObject("officialReceiptIdentity")?:return false
+            val official=ui.officialChallengeIdentity()?:return false
+            if(official.participationId==null||receipt.optLong("missionId")!=official.missionId||receipt.optLong("participationId",-1L)!=official.participationId)return false
+            ui.refreshCache()
+            if(!BudgetBoostPromptPolicy.matches(nodes().mapNotNull{it.viewIdResourceName}.toSet(),labels(),row.optString("state"),row.optInt("boost"),
+                    row.optInt("offeredReward",-1),reserveZero=true))return false
+        }
+        val button=nodes().singleOrNull{it.isEnabled&&it.viewIdResourceName==pkg+":id/button_no"}?:return false
         evidence(runId,"budget_reached_leave_official_boost_prompt",row.toString())
         row.put("budgetPromptLeftAt",System.currentTimeMillis());ChallengeStore.save(svc,date,row)
         if(!tap(button))return false
@@ -806,10 +834,20 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         repeat(12){if(ui.currentPackage()==pkg&&ChallengeSignals.nextBoost(labels())!=null)return@repeat;delay(500);ui.refreshCache()}
         if(ui.currentPackage()!=pkg||ChallengeSignals.nextBoost(labels())==null)return
         val ids=nodes().mapNotNull{it.viewIdResourceName}.toSet();val l=labels()
-        val all=ChallengeStore.rows(svc,date)
-        val hits=(0 until all.length()).map{all.getJSONObject(it)}.filter{
+        val rows=ChallengeStore.rows(svc,date);val all=(0 until rows.length()).map{rows.getJSONObject(it)}
+        // R5b review 4: last evening's reservations are never chosen or written here; their dialog goes through ReserveHandover.
+        val hits=all.filterNot{ReserveDay.handedOver(it,date)}.filter{
             BudgetBoostPromptPolicy.matches(ids,l,it.optString("state"),it.optInt("boost"),it.optInt("offeredReward",-1))}
-        if(hits.size==1)leaveBudgetBoostPrompt(runId,date,hits.single())
+        if(hits.size!=1)return
+        val hit=hits.single()
+        if(all.any{ReserveDay.handedOver(it,date)}){
+            // A reservation could show the same ordinal and amount: only ANA's own ids may pick today's row then.
+            val ads=hit.getJSONArray("ads");val last=ads.optJSONObject(ads.length()-1)
+            val bound=last?.optJSONObject("officialReceiptIdentity")?:last?.optJSONObject("officialBinding")?:return
+            val official=ui.officialChallengeIdentity()?:return
+            if(official.participationId==null||bound.optLong("missionId")!=official.missionId||bound.optLong("participationId",-1L)!=official.participationId)return
+        }
+        leaveBudgetBoostPrompt(runId,date,hit)
     }
 
     private fun officialResumePrompt():AccessibilityNodeInfo? {
@@ -992,7 +1030,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val steps=(0 until stepsJson.length()).map{stepsJson.getInt(it)}
         val pending=ChallengeStore.rows(svc,date)
         val count=(0 until pending.length()).count{val r=pending.getJSONObject(it)
-            r.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")&&!PendingInitialJoinStore.isolated(r,date)&&!ReserveDay.handedOver(r)}
+            // R5b review 4: handed-over reservations still count here (an anonymous prompt could be theirs).
+            (r.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")||ReserveDay.mayOwnAnonymousResume(r,date))&&!PendingInitialJoinStore.isolated(r,date)}
         fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&AccountSafety.authorize(svc,"official_boost_resume")
         check(safe()&&row.getString("date")==date&&row.optInt("offeredReward")==ad.optInt("offeredBefore")){"official_resume_binding_changed"}
         val restarted=count==1&&OfficialChallengeBinding.valid(row,ad)&&ad.optString("dispatchPhase")=="DISPATCHED"&&ad.optBoolean("adDepartureObserved")&&
@@ -1354,8 +1393,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             val existing=ChallengeStore.find(svc,date,card.key)
                             var rejoinRow:JSONObject?=null
                             // R5b review 2: last evening's reservation of this same card is history: never re-joined, never a category issue.
-                            if(existing!=null&&ReserveDay.handedOver(existing)){record(card,"SKIPPED","reserved_last_evening_no_dispatch");continue}
-                            if(existing?.optJSONArray("ads")?.length()?.let{it>0}==true){
+                            if(existing!=null&&ReserveDay.handedOver(existing)){
+                                // R5b review 4: a reservation whose gesture never left the phone joins once, normally, today.
+                                if(!ReserveDay.neverSent(existing)){record(card,"SKIPPED","reserved_last_evening_no_dispatch");continue}
+                                rejoinRow=ReserveDay.handBack(existing,runId,System.currentTimeMillis())
+                                ChallengeStore.save(svc,date,rejoinRow)
+                                evidence(runId,"reserve_never_sent_joined_today",rejoinRow.toString())
+                                Logger.i("ACQUIRE","run=$runId key=${card.key} reserve_never_sent_handed_back=true")
+                            } else if(existing?.optJSONArray("ads")?.length()?.let{it>0}==true){
                                 // The card is in this fresh 参加可能 list; the user allows one re-join when 参加中 also proved it absent.
                                 if(InitialRejoinPolicy.mayRejoin(existing,date,true)){
                                     rejoinRow=InitialRejoinPolicy.prepare(existing,runId,System.currentTimeMillis())

@@ -146,6 +146,8 @@ object MaxBoostCoordinator {
     fun hasPending(svc:AutoAccessibilityService,date:String)=MaxBoostCompletionStore.pending(svc,date)!=null
     suspend fun recover(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,date:String){
         val journal=MaxBoostCompletionStore.pending(svc,date)
+        // R5b review 4: last evening's reservation may have left an ordinary Boost prompt (not a max dialog): close it first.
+        if(journal==null&&ReserveHandover.dialogVisible(svc)&&ReserveHandover.closeLeftover(svc,run))return
         if(journal==null&&!visible(svc))return
         if(journal!=null&&Ui(svc).currentPackage()!=MaxBoostDialogPolicy.PACKAGE){
             // Restore the existing system task only; a failed completion never grants a blind launcher reset.
@@ -186,8 +188,18 @@ object MaxBoostCoordinator {
         // ids, the reservations must not make the choice ambiguous either (the old all-rows rule).
         val all=list(ChallengeStore.rows(svc,date))
         val official=Ui(svc).officialChallengeIdentity()
-        if(official!=null){if(ReserveHandover.owner(all,official.missionId,official.participationId,date)!=null)return null}
-        else if(LateMaxDialogPolicy.pick(all.map{lateRow(it,date)},TokyoDate.of(),frame.reward)!=key)return null
+        // R5b review 4: complete ids must positively name today's own row (its last ad's dispatch binding); partial or
+        // unreadable ids fall back to the old all-rows uniqueness, where reservations still make the choice ambiguous.
+        val bound=all.singleOrNull{it.optString("key")==key}?.optJSONArray("ads")?.let{it.optJSONObject(it.length()-1)}?.optJSONObject("officialBinding")
+        if(official?.participationId!=null&&bound!=null){
+            if(bound.optLong("missionId")!=official.missionId||bound.optLong("participationId",-1L)!=official.participationId)return null
+        }else{
+            if(official!=null&&ReserveHandover.owner(all,official.missionId,official.participationId,date)!=null)return null
+            if(LateMaxDialogPolicy.pick(all.map{lateRow(it,date)},TokyoDate.of(),frame.reward)!=key)return null
+        }
+        // The same max dialog window and amount again before anything is written.
+        val again=MaxBoostUi(svc).capture(null).frame
+        if(again.page!=MaxBoostPage.MAX_DIALOG||!again.trusted||again.windowId!=frame.windowId||again.reward!=frame.reward)return null
         val saved=ReliableLedger.updateChallenge(svc,date,key){current->
             // Re-check inside the same transaction: nothing else may have changed since the dialog was read.
             if(pick(ReliableLedger.challenges(svc,date))!=key)return@updateChallenge null

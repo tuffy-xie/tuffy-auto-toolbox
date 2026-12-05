@@ -86,7 +86,8 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
         }
         // R5b review 3: before today's check-in, a Boost dialog left by last evening's reservation (bound by ANA's own ids)
         // is only closed; anything it cannot bind is left to the flow below exactly as before.
-        if(recordLogin&&ReserveDay.active==null&&ChallengeStore.rows(svc,date).let{a->(0 until a.length()).any{ReserveDay.handedOver(a.getJSONObject(it))}}){delay(1200);if(ReserveHandover.closeLeftover(svc,run))proof(run,"reserve_handover_dialog_closed","close_only;ledger_unchanged")}
+        val handover=recordLogin&&ReserveDay.active==null&&ChallengeStore.rows(svc,date).let{a->(0 until a.length()).any{ReserveDay.handedOver(a.getJSONObject(it))}}
+        if(handover){delay(1200);if(ReserveHandover.closeLeftover(svc,run))proof(run,"reserve_handover_dialog_closed","close_only;ledger_unchanged")}
         var until=SystemClock.elapsedRealtime()+35_000L
         var closed=0;var stable=0
         while(SystemClock.elapsedRealtime()<until){
@@ -209,6 +210,12 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                     if(r.width()/d in 12f..64f && r.height()/d in 12f..64f){proof(run,"native_popup_before_close","observed_native_image_close");if(!tap(x))return StartupResult(false,"BLOCKED",closed,"宣传弹窗关闭失败");closed++;stable=0;delay(800);if(closed>=6)return StartupResult(false,"BLOCKED",closed,"启动弹窗超过有界关闭次数");continue}}
             }
             if(ui.currentPackage()==pkg && AdSignals.error(ls)){proof(run,"startup_error","official_error");return StartupResult(false,"BLOCKED",closed,"ANA Pocket显示网络或广告错误")}
+            // R5b review 4: a reservation's Boost dialog that shows up late (after a startup ad, say) is closed the same bound way.
+            if(handover&&ReserveHandover.dialogVisible(svc)&&ReserveHandover.closeLeftover(svc,run)){
+                proof(run,"reserve_handover_dialog_closed_late","close_only;ledger_unchanged")
+                closed++;if(closed>=6)return StartupResult(false,"BLOCKED",closed,"预约遗留Boost弹窗超过有界关闭次数")
+                stable=0;continue
+            }
             if(normal()){stable++;if(stable>=6){
                 val old=LoginBonusStore.read(svc,date)
                 if(recordLogin&&(old==null||old.optString("state")=="NOT_PRESENT"))LoginBonusStore.save(svc,date,JSONObject().put("date",date).put("runId",run).put("state","NOT_PRESENT").put("checkedAt",System.currentTimeMillis()).put("completed",false).put("rewardConfirmed",false))

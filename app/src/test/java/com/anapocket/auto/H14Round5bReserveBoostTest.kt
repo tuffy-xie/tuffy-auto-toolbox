@@ -214,4 +214,57 @@ class H14Round5bReserveBoostTest {
         val r = runBlocking { TomorrowReserveRunner(marked, st, settings(), runDay, "TM_3").run() }
         assertEquals("PARTIAL", st.cardState(target, TomorrowReservePolicy.identity(a))); assertEquals(1, r.partial); assertFalse(r.complete)
     }
+
+    // ---- R5b review (Codex 12/05 round 4)
+    private fun firstOnly(phase: String, joined: Boolean = false, runDay: String = "2000-01-01", departed: Boolean = phase == "DISPATCHED") =
+        JSONObject().put("key", "WALK|n").put("date", target).put("joined", joined).put("boost", 0).put("state", "UNCONFIRMED")
+            .put("reserveSource", ReserveDay.SOURCE).put("reserveRunDay", runDay)
+            .put("ads", JSONArray().put(JSONObject().put("initialJoin", true).put("confirmed", false).put("dispatchPhase", phase)
+                .put("adDepartureObserved", departed).put("officialBinding", JSONObject().put("missionId", 3970).put("participationId", JSONObject.NULL))))
+    @Test fun aReservationWhoseGestureNeverLeftThePhoneJoinsOnceNormallyOnTheTargetDay() {
+        val never = firstOnly("RESERVED")
+        assertTrue(ReserveDay.neverSent(never)); assertTrue(ReserveDay.handedOver(never, target))
+        assertFalse(ReserveDay.neverSent(firstOnly("ARMED")))          // armed: it may have been sent
+        assertFalse(ReserveDay.neverSent(firstOnly("DISPATCHED")))
+        assertFalse(ReserveDay.neverSent(firstOnly("RESERVED", joined = true)))
+        val back = ReserveDay.handBack(JSONObject(never.toString()), "CH_today", 1L)
+        assertFalse(ReserveDay.handedOver(back, target))              // an ordinary today row again
+        assertFalse(ReserveDay.neverSent(back))                       // once only
+        assertTrue(InitialRejoinPolicy.resolved(back.getJSONArray("ads").getJSONObject(0)))
+        assertFalse(ChallengeStore.unconfirmedAd(back))
+        assertEquals(1, InitialRejoinPolicy.extraStarts(back)); assertEquals("READY", back.optString("state"))
+    }
+    @Test fun anUnsavedReserveReceiptIsOwnedOnlyThroughAnasReservationCopyAndTheDispatchedMission() {
+        val receipt = listOf("参加予約ができました！", "1回目のブーストをしますか？", "ブーストをやめる")
+        val unsaved = firstOnly("DISPATCHED")
+        assertEquals("WALK|n", ReserveHandover.owner(listOf(unsaved), 3970, 77L, target, receipt)?.optString("key"))
+        assertNull(ReserveHandover.owner(listOf(unsaved), 3970, 77L, target))                                         // no reserve copy
+        assertNull(ReserveHandover.owner(listOf(unsaved), 3970, 77L, target, listOf("参加予約ができました！", "2回目のブーストをしますか？")))
+        assertNull(ReserveHandover.owner(listOf(unsaved), 3971, 77L, target, receipt))                                 // another mission
+        assertNull(ReserveHandover.owner(listOf(firstOnly("ARMED")), 3970, 77L, target, receipt))                     // never dispatched
+        assertNull(ReserveHandover.owner(listOf(firstOnly("DISPATCHED", departed = false)), 3970, 77L, target, receipt))
+        assertNull(ReserveHandover.owner(listOf(firstOnly("DISPATCHED", runDay = target)), 3970, 77L, target, receipt)) // pass day
+    }
+    @Test fun aDisabledCloseIsNotAGoneDialog() {
+        val p = "us.ana_pocket.ANAPocket:id/"
+        assertTrue(ReserveHandover.dialogTrace(setOf(p + "title_count"), listOf("ホーム")))
+        assertTrue(ReserveHandover.dialogTrace(setOf(p + "button_no"), listOf("ホーム")))
+        assertTrue(ReserveHandover.dialogTrace(emptySet(), listOf("3回目のブーストをしますか？")))
+        assertFalse(ReserveHandover.dialogTrace(setOf(p + "text_name"), listOf("ホーム", "ためる")))
+    }
+    @Test fun anAnonymousResumeStillCountsAMidBoostReservation() {
+        assertTrue(ReserveDay.mayOwnAnonymousResume(row("JOINED", 3, true, runDay = "2000-01-01"), target))
+        assertTrue(ReserveDay.mayOwnAnonymousResume(row("AD_BUDGET_REACHED", 0, true, runDay = "2000-01-01"), target))
+        assertFalse(ReserveDay.mayOwnAnonymousResume(row("BOOST_MAX_CONFIRMED", 5, true, runDay = "2000-01-01"), target))
+        assertFalse(ReserveDay.mayOwnAnonymousResume(row("JOINED", 3, true, runDay = target), target))
+        assertFalse(ReserveDay.mayOwnAnonymousResume(row("JOINED", 3, true, source = null), target))
+    }
+    @Test fun aReservationStoppedAtZeroLeavesItsPromptButATodayCardNever() {
+        val p = "us.ana_pocket.ANAPocket:id/"
+        val ids = setOf("title_count", "current_point", "button_no", "button_no_text").map { p + it }.toSet()
+        val ls = listOf("参加予約ができました！", "1回目のブーストをしますか？", "現在のチャレンジ達成後の報酬：50pt", "ブーストをやめる")
+        assertTrue(BudgetBoostPromptPolicy.matches(ids, ls, "AD_BUDGET_REACHED", 0, 50, reserveZero = true))
+        assertFalse(BudgetBoostPromptPolicy.matches(ids, ls, "AD_BUDGET_REACHED", 0, 50))
+        assertFalse(BudgetBoostPromptPolicy.matches(ids, ls, "AD_BUDGET_REACHED", 1, 50, reserveZero = true))
+    }
 }

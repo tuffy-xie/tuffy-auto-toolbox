@@ -9,8 +9,12 @@ package com.anapocket.auto
  */
 object BudgetBoostPromptPolicy {
     private const val P="us.ana_pocket.ANAPocket:id/"
-    fun matches(ids:Set<String>,labels:List<String>,state:String,boost:Int,offeredReward:Int):Boolean =
-        state=="AD_BUDGET_REACHED"&&boost in 1..4&&offeredReward>0&&
+    /**
+     * [reserveZero] (R5b review 4): a reservation stopped by 23:23 right after its video reserve, at 0/5, leaves ANA's
+     * 「参加予約ができました！ 1回目のブーストをしますか？」 the same way; the caller binds it by ANA's own ids first.
+     */
+    fun matches(ids:Set<String>,labels:List<String>,state:String,boost:Int,offeredReward:Int,reserveZero:Boolean=false):Boolean =
+        state=="AD_BUDGET_REACHED"&&(boost in 1..4||reserveZero&&boost==0)&&offeredReward>0&&
             listOf("title_count","current_point","button_no","button_no_text").all{P+it in ids}&&
             labels.any{it.trim()=="ブーストをやめる"}&&
             ChallengeSignals.nextBoost(labels)==boost+1&&
