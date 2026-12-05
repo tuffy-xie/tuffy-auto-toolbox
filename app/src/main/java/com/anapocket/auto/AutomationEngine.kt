@@ -160,14 +160,14 @@ class AutomationEngine(
         val read = TodayColumnFilter.read(entries, TokyoDate.of(), selectedCategory, columnMaxMeters)
         // 11/12: a campaign card (【LIVE配信前に1km🚶で最大400pt】＋アンケート回答で3,000pt🎁) stopped the whole WALK category.
         // An unknown card is never joined; it stays 待核实 for the column (never a PASS) while the known daily cards still run.
-        if(read.unclear.isNotEmpty())Logger.w("CHPLAN","same_day_card_not_placed_pending_review:"+read.unclear.joinToString())
-        columnUnclear.addAll(read.unclear);columnSettled.addAll(read.settled)
+        if(read.unclear.isNotEmpty()||read.fixed.isNotEmpty())Logger.w("CHPLAN","same_day_card_not_placed_pending_review:"+(read.fixed+read.unclear).joinToString())
+        columnUnclear.addAll(read.unclear);columnFixed.addAll(read.fixed)
         return read.cards
     }
     /** Filled only by [scanFilteredColumn]; other readers ignore them. */
     private var columnMaxMeters:Int?=null
     private val columnUnclear=linkedSetOf<String>()
-    private val columnSettled=linkedSetOf<String>()
+    private val columnFixed=linkedSetOf<String>()
     private fun dailyPositionSignature(): String {
         ui.refreshCache()
         return ui.activeNodes(pkg = pkg,foregroundOnly=true).filter { it.isVisibleToUser }
@@ -461,7 +461,8 @@ class AutomationEngine(
             for(n in ns.filter{it.viewIdResourceName=="$pkg:id/text_name"}){
                 val fields=nativeCardFields(n)
                 val deadline=fields.singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)}
-                val card=Cards.fromTitle(ui.label(n))
+                // Codex review round 3 (B-C): a tagged card joined from today's list is found by the same reading.
+                val card=Cards.fromTodayTitle(ui.label(n))
                 if(card!=null&&ParticipatingDayPolicy.inspect(deadline,scanDate,card.key,st.catOn(card.cat),card.meters,st.kmOf(card.cat)*1000,requiredKeys))found[card.key]=card
             }
             dumpUi("participating_in_progress_"+run+"_"+page)
@@ -482,10 +483,10 @@ class AutomationEngine(
     suspend fun scanFilteredChallenges(cat:Cat,maxMeters:Int):List<ChallengeCard> = scanFilteredColumn(cat,maxMeters).cards
     /** The complete joinable read of one column: eligible cards plus same-day candidates it could not place (待核实). */
     suspend fun scanFilteredColumn(cat:Cat,maxMeters:Int):ColumnScan<ChallengeCard> {
-        columnMaxMeters=maxMeters;columnUnclear.clear();columnSettled.clear()
+        columnMaxMeters=maxMeters;columnUnclear.clear();columnFixed.clear()
         try{
             val cards=scanFilteredCards(cat,maxMeters)
-            return ColumnScan(cards,TodayColumnFilter.stillUnclear(columnUnclear,columnSettled,placedInScan))
+            return ColumnScan(cards,TodayColumnFilter.stillUnclear(columnUnclear,columnFixed,placedInScan))
         }finally{columnMaxMeters=null}
     }
     private val placedInScan=linkedSetOf<String>()
@@ -2151,11 +2152,11 @@ class AutomationEngine(
      * 是否真的进入了详情页。
      */
     /** 12/06 Codex review C + acceptance 1: the opener reads titles like the scan (fromTodayTitle) and matches the full normalized title. */
-    private fun sameCardTitle(label: String, title: String, meters: Int, cat: Cat, applyFilter: Boolean): Boolean {
-        val c = Cards.fromTodayTitle(label) ?: return false
-        if ((applyFilter && c.cat != cat) || c.meters != meters) return false
-        return Cards.sameListTitle(label, title)
-    }
+    /** Codex review round 3 (1B): on the today path the node's own deadline is part of the match, so tomorrow's twin is skipped. */
+    private fun sameCardTitle(n: AccessibilityNodeInfo, label: String, title: String, meters: Int, cat: Cat, applyFilter: Boolean): Boolean =
+        ListCardMatch.opens(label, title, meters, cat, applyFilter, scanDate) {
+            nativeCardFields(n).singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }?.let { ui.label(it) }
+        }
     private suspend fun openCardFromTop(cat: Cat, meters: Int, title: String, applyFilter: Boolean = true, resetToTop: Boolean = true): Boolean {
         val (w, h) = screen()
         lastOpenError = "card_open_failed"
@@ -2182,7 +2183,7 @@ class AutomationEngine(
                 if (l.isEmpty()) return@firstOrNull false
                 val t = topOf(n)
                 if (t < 300 || t > (h * 0.90).toInt()) return@firstOrNull false
-                sameCardTitle(l, title, meters, cat, applyFilter)
+                sameCardTitle(n, l, title, meters, cat, applyFilter)
             }
             if (hit != null) {
                 delay(320)
@@ -2199,7 +2200,7 @@ class AutomationEngine(
                             if (l.isEmpty()) return@firstOrNull false
                             val t = topOf(n)
                             if (t < 300 || t > (h * 0.90).toInt()) return@firstOrNull false
-                            sameCardTitle(l, title, meters, cat, applyFilter)
+                            sameCardTitle(n, l, title, meters, cat, applyFilter)
                         }
                         if (again != null) {
                             r = Rect()
@@ -2215,7 +2216,7 @@ class AutomationEngine(
                         ui.refreshCache()
                         val fresh = ui.activeNodes(pkg = pkg,foregroundOnly=true).firstOrNull { n ->
                             val l = ui.label(n)
-                            n.isVisibleToUser && n.isEnabled && l.isNotEmpty() && sameCardTitle(l, title, meters, cat, applyFilter)
+                            n.isVisibleToUser && n.isEnabled && l.isNotEmpty() && sameCardTitle(n, l, title, meters, cat, applyFilter)
                         }
                         if(fresh==null)return@repeat
                         if(!applyFilter&&!DailyCardDeadline.matches(nativeCardFields(fresh).singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)},scanDate))return false

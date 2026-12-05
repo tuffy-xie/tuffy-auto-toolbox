@@ -133,35 +133,84 @@ class ColumnSweepRunner<C>(private val key:(C)->String) {
 
 /** One native card of the list as read: its title, its own deadline text, a native km/m unit, its mode icon count. */
 data class NativeCardText(val title:String,val deadline:String?,val distanceUnit:Boolean=true,val modeIcons:Int=1)
-/** Today's cards of one read, titles that look like an in-range same-day card but could not be placed, and titles settled by their own readable deadline. */
-data class TodayColumnRead(val cards:List<ChallengeCard>,val unclear:List<String>,val settled:List<String>)
+/**
+ * Today's cards of one read, and the in-range same-day-looking titles it could not place: [unclear] had no deadline node
+ * at all (a later read of the same card may place it), [fixed] showed a deadline text that does not parse or a title
+ * that cannot be placed (no later read changes that card).
+ */
+data class TodayColumnRead(val cards:List<ChallengeCard>,val unclear:List<String>,val fixed:List<String> = emptyList())
 /**
  * 12/06 user acceptance + Codex review A: today's cards of the selected column on the selected date only. A card whose
  * deadline is another day (tomorrow's same title included) is not today's; a same-day-looking card that cannot be
- * placed (deadline unreadable, title not parsable) is kept as 待核实 and never silently dropped.
+ * placed (deadline unreadable or unparsable, title not parsable) is kept as 待核实 and never silently dropped.
+ * Codex review round 3 (B-A): another day's card never settles a title; only placing today's card of it does.
  */
 object TodayColumnFilter {
     fun read(entries:List<NativeCardText>,date:String,selected:Cat?,maxMeters:Int?):TodayColumnRead {
-        val cards=ArrayList<ChallengeCard>();val unclear=ArrayList<String>();val settled=ArrayList<String>()
+        val cards=ArrayList<ChallengeCard>();val unclear=ArrayList<String>();val fixed=ArrayList<String>()
         for(e in entries){
             val title=Dist.normalize(e.title).trim()
             val card=Cards.fromTodayTitle(e.title)
-            val readable=!e.deadline.isNullOrBlank()
-            val today=DailyCardDeadline.matches(e.deadline,date)
-            // Settled: placed as today's card, or its own deadline says another day. An unplaced same-day card is not.
-            if(readable&&(!today||card!=null))settled.add(title)
+            val readable=DailyCardDeadline.readable(e.deadline)
+            val today=readable&&DailyCardDeadline.matches(e.deadline,date)
             if(today&&card!=null){cards.add(if(selected==null)card else card.copy(cat=selected));continue}
+            if(readable&&!today)continue // another day: not this column's card, and not a proof about any other card
             val meters=card?.meters?:Dist.parse(e.title)?.meters
-            val inRange=maxMeters==null||meters==null||meters<=maxMeters
-            val unreadableDaily=!readable&&card!=null
-            val unplacedToday=today&&UnknownDailyCardPolicy.mustReview(e.title,e.distanceUnit,e.modeIcons)
-            if(inRange&&(unreadableDaily||unplacedToday))unclear.add(title)
+            if(maxMeters!=null&&meters!=null&&meters>maxMeters)continue
+            val absent=e.deadline.isNullOrBlank()
+            when{
+                card!=null&&absent->unclear.add(title)
+                card!=null->fixed.add(title) // a deadline text that is not a day
+                UnknownDailyCardPolicy.mustReview(e.title,e.distanceUnit,e.modeIcons)->fixed.add(title)
+            }
         }
-        return TodayColumnRead(Cards.dedupe(cards),unclear.distinct(),settled.distinct())
+        return TodayColumnRead(Cards.dedupe(cards),unclear.distinct(),fixed.distinct())
     }
-    /** Over a whole scan: a title is unclear only if no read of it ever settled it (a card cut at the screen edge is read later). */
-    fun stillUnclear(unclearSeen:Collection<String>,settledSeen:Collection<String>,placedTitles:Collection<String>)=
-        unclearSeen.filter{it !in settledSeen&&it !in placedTitles}.distinct()
+    /**
+     * Over a whole scan: a title whose deadline was absent is cleared only by placing today's card of that title (a card
+     * cut at the screen edge is read later); a fixed one is never cleared; another day's same title clears nothing.
+     */
+    fun stillUnclear(unclearSeen:Collection<String>,fixedSeen:Collection<String>,placedTitles:Collection<String>)=
+        (fixedSeen+unclearSeen.filter{it !in placedTitles}).distinct()
+}
+
+/**
+ * Codex review round 3 (B-B): a previous run's LOCAL_FAILURE/UNCERTAIN card that this run's complete fresh joinable list
+ * of a verified column no longer shows is not inferred as joined: it is carried as 未完成/待核实 (the run is PARTIAL). A
+ * row whose title cannot be placed (a 未能识别 card) is kept by its recorded column, never dropped.
+ */
+object PreviousPendingPolicy {
+    fun carried(old:org.json.JSONArray,seenInPlans:Set<String>,listed:Set<String>,verified:(Cat)->Boolean):List<ChallengeCard> {
+        // A key's last outcome decides (a failure later JOINED on its retry is not carried); INSPECTING is only a step.
+        val last=LinkedHashMap<String,org.json.JSONObject>()
+        for(i in 0 until old.length()){
+            val r=old.optJSONObject(i)?:continue
+            if(r.optString("outcome")!="INSPECTING")last[r.optString("key")]=r
+        }
+        val out=LinkedHashMap<String,ChallengeCard>()
+        for(r in last.values){
+            if(r.optString("outcome") !in setOf("LOCAL_FAILURE","UNCERTAIN"))continue
+            val t=r.optString("key").substringAfter('|').trim().takeIf{it.isNotEmpty()}?:continue
+            val cat=Cat.ofName(r.optString("cat"))?:Cards.fromTodayTitle(t)?.cat?:continue
+            val card=Cards.fromTodayTitle(t)?.copy(cat=cat)?:ChallengeCard(cat,Dist.normalize(t).trim(),Dist.parse(t)?.meters,t)
+            if(card.key in seenInPlans||card.key in listed||card.key in out||!verified(cat))continue
+            out[card.key]=card
+        }
+        return out.values.toList()
+    }
+}
+
+/**
+ * Codex review round 3 (1B): the production opener takes a list node only when it is the target card: same full title
+ * and distance (and column when filtering), and on the today path its own deadline must be the scan day, so tomorrow's
+ * twin above today's card is passed over instead of ending the open.
+ */
+object ListCardMatch {
+    fun opens(label:String,title:String,meters:Int,cat:Cat,applyFilter:Boolean,date:String,deadline:()->String?):Boolean {
+        val c=Cards.fromTodayTitle(label)?:return false
+        if((applyFilter&&c.cat!=cat)||c.meters!=meters||!Cards.sameListTitle(label,title))return false
+        return applyFilter||DailyCardDeadline.matches(deadline(),date)
+    }
 }
 
 /** Equality to today's native task date, never <= today or the in-progress total. */

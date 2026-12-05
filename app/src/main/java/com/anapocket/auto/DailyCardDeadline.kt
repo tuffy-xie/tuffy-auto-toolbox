@@ -12,6 +12,12 @@ object AnaCalendarDate {
 object DailyCardDeadline {
     fun matches(deadline: String?, date: String): Boolean = deadline?.trim()?.takeIf { it.endsWith("まで") }
         ?.removeSuffix("まで")?.let { AnaCalendarDate.same(it, date) } == true
+    /**
+     * Codex review 12/06 round 3 (B-A): the deadline names a calendar day (「yyyy/m/dまで」). Non-blank text that does not
+     * parse is not a read deadline: it is neither today nor another day, so its card stays 待核实.
+     */
+    fun readable(deadline: String?): Boolean = Regex("^(\\d{4})/(\\d{1,2})/(\\d{1,2})まで$").matchEntire(deadline?.trim().orEmpty())
+        ?.groupValues?.drop(1)?.map { it.toInt() }?.let { (y, m, d) -> runCatching { java.time.LocalDate.of(y, m, d) }.isSuccess } == true
 }
 /**
  * H14 R4d (missed-item record): why a visible card that looks like a distance task is not taken. Null means it is a

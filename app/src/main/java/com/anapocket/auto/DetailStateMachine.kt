@@ -136,7 +136,12 @@ class DetailStateEvaluator(private val anaPackage: String) {
 
         val labels = foreground.labels.map { it.trim() }.filter { it.isNotEmpty() }
         val backgroundList = ana.filter { it !== foreground }.any { hasListTabs(it.labels) }
-        val cards = labels.mapNotNull { Cards.fromTitle(it) }.distinctBy { it.key }
+        // Codex review round 3 (B-C): a tagged card of today's list (【クーポン】…) is read through its tag, only as the exact
+        // target title; every other title keeps the strict reading.
+        val tagged = target?.takeIf { Cards.fromTitle(it.title) == null && Cards.fromTodayTitle(it.title) != null }
+        val cards = labels.mapNotNull { l -> Cards.fromTitle(l)
+            ?: tagged?.let { want -> Cards.fromTodayTitle(l)?.takeIf { Cards.sameListTitle(l, want.title) }?.copy(cat = want.cat) } }
+            .distinctBy { it.key }
         val actual = target?.let { want -> cards.firstOrNull { sameCard(it, want) } }
             ?: cards.firstOrNull()
         val detailTitle = actual?.title ?: cards.firstOrNull()?.title.orEmpty()

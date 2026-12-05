@@ -61,7 +61,7 @@ class ColumnSweepAcceptanceTest {
                 scan={
                     val entries=ana.scan(cat)?:error("filtered_scan_budget_exhausted_$cat")
                     val read=TodayColumnFilter.read(entries,onDate,cat,maxMeters)
-                    ColumnScan(CategoryRunSelection.plan(read.cards,maxMeters),TodayColumnFilter.stillUnclear(read.unclear,read.settled,read.cards.map{it.title}))
+                    ColumnScan(CategoryRunSelection.plan(read.cards,maxMeters),TodayColumnFilter.stillUnclear(read.unclear,read.fixed,read.cards.map{it.title}))
                 },
                 mayRetry={it.key !in ana.ledgerWithAds},
                 exempt={it.key in handedOver},

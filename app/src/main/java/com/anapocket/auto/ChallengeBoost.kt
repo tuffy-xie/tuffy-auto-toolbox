@@ -1528,6 +1528,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val seenInPlans=mutableSetOf<String>()
             /** Per card/column: what this run leaves unfinished or 待核实 (12/06 acceptance ③), shown in the summary. */
             val pendingLines=mutableListOf<String>()
+            /** Keys already listed as 待核实 by this run's column re-checks (never listed twice). */
+            val listedPending=mutableSetOf<String>()
             for(cat in categories){
                 if(!TravelSelection.enabled(svc,cat)){TravelSelection.audit(svc,date,runId,cat);continue}
                 if(!live())break
@@ -1615,6 +1617,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 for(k in step.pendingReview){
                                     val card=lastPlan.firstOrNull{it.key==k}?:k.removePrefix(ColumnSweepPolicy.UNCLEAR_PREFIX).let{t->ChallengeCard(cat,t,Dist.parse(t)?.meters,t)}
                                     record(card,"UNCERTAIN","column_recheck_"+(if(k.startsWith(ColumnSweepPolicy.UNCLEAR_PREFIX))"not_placed_" else "still_joinable_")+step.verdict.name)
+                                    listedPending.add(card.key)
                                     pendingLines.add(cat.name+" · "+card.title+(if(k.startsWith(ColumnSweepPolicy.UNCLEAR_PREFIX))"（未能识别，待核实）" else "（仍可接取，待核实）"))
                                 }
                             }
@@ -1646,13 +1649,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             }
             // A previous local failure missing from a complete fresh list is not inferred as joined: it stays 待核实
             // (Codex review 12/06 B), listed in the journal.
-            val old=previousJournal?.optJSONArray("outcomes")?:JSONArray()
-            for(i in 0 until old.length()){
-                val r=old.getJSONObject(i);val card=Cards.fromTodayTitle(r.optString("key").substringAfter('|'))?.let{c->Cat.ofName(r.optString("cat"))?.let{c.copy(cat=it)}?:c}?:continue
-                if(r.optString("outcome") in setOf("LOCAL_FAILURE","UNCERTAIN")&&card.key !in seenInPlans&&
-                    TravelSelection.enabled(svc,card.cat)&&ChallengeScanStore.read(svc,date,card.cat)?.optString("runId")==runId&&
-                    ChallengeScanStore.sourceComplete(ChallengeScanStore.read(svc,date,card.cat)))
-                    record(card,"UNCERTAIN","absent_from_fresh_joinable_list_state_unverified")
+            // Codex review round 3 (B-B): it is also listed as 未完成/待核实 and the run is PARTIAL; an old row whose title
+            // cannot be placed (a 未能识别 card) is kept by its recorded column instead of being dropped.
+            val carried=PreviousPendingPolicy.carried(previousJournal?.optJSONArray("outcomes")?:JSONArray(),seenInPlans,listedPending){c->
+                TravelSelection.enabled(svc,c)&&ChallengeScanStore.read(svc,date,c)?.optString("runId")==runId&&
+                    ChallengeScanStore.sourceComplete(ChallengeScanStore.read(svc,date,c))}
+            for(card in carried){
+                record(card,"UNCERTAIN","absent_from_fresh_joinable_list_state_unverified")
+                listedPending.add(card.key);partial=true
+                pendingLines.add(card.cat.name+" · "+card.title+"（上次未完成，本次列表未出现，待核实）")
             }
             check(live()){"stopped_or_date_changed"}
             check(independentPage()){"challenge_exit_not_safe"}
