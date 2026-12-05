@@ -1261,7 +1261,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return ChallengeStore.find(svc,date,card.key)?:row
     }
 
-    suspend fun run(runId: String, categories: List<Cat>, allCards: Boolean = false, adBudget: Int = 6, pilot: Boolean = false, settingsOverride:AppSettings?=null, reuseCompleted:Boolean=false): RoutineStepResult {
+    suspend fun run(runId: String, categories: List<Cat>, allCards: Boolean = false, adBudget: Int = 6, pilot: Boolean = false, settingsOverride:AppSettings?=null, reuseCompleted:Boolean=false,
+            /** R5b review 9: only the full daily routine may submit a check-in found in front of a pending max journal. */
+            allowLogin:Boolean=false): RoutineStepResult {
         val date = TokyoDate.of()
         val settings = settingsOverride ?: Prefs.loadBlocking(svc)
         val engine = AutomationEngine(svc, settings)
@@ -1297,7 +1299,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             check(readiness.ready){readiness.reason}
             check(AccountSafety.authorize(svc,"challenge_start")){"account_safety_human_required"}
             check(!blocked()) { "accessibility_or_keyguard" }
-            MaxBoostCoordinator.recover(svc,engine,runId,date)
+            MaxBoostCoordinator.recover(svc,engine,runId,date,allowLogin)
             // A pending ad from a killed process cannot be repeated or inferred successful.
             var prior = ChallengeStore.rows(svc, date)
             val unresolved=(0 until prior.length()).map{prior.getJSONObject(it)}.filter{

@@ -92,14 +92,14 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     return RoutineStepResult(if(partialReuse)"PARTIALLY_COMPLETED" else "ALREADY_DONE",
                         if(partialReuse)"完整扫描已保存；隔离项仍UNKNOWN，未重复扫描或观看" else "已开启的交通任务范围已处理，未重复观看")
                 }
-                var result=ChallengeTaskController(svc).run("CH"+java.util.UUID.randomUUID().toString(),selected,allCards=true,reuseCompleted=!challengesOnly)
+                var result=ChallengeTaskController(svc).run("CH"+java.util.UUID.randomUUID().toString(),selected,allCards=true,reuseCompleted=!challengesOnly,allowLogin=!challengesOnly)
                 // 11/24 00:03: ANA stayed open across midnight, STARTUP saw no login offer for 23 s, then the offer appeared and
                 // blocked the travel scan. The ADS gate later handled the same offer; do that here once and scan again.
                 if(LateLoginPolicy.retry(result.detail,LoginBonusStore.read(svc,date)?.optString("state"),
                         OfficialAdStore.attempts(svc,date).any{!it.terminal},challengesOnly)){
                     val gate=StartupFlow(svc).prepare(run+"_late_login",launch=false)
                     Logger.i("ROUTINE","run=$run late_login_offer ok="+gate.ok+" login="+gate.loginState+" "+gate.reason)
-                    if(gate.ok)result=ChallengeTaskController(svc).run("CH"+java.util.UUID.randomUUID().toString(),selected,allCards=true,reuseCompleted=true)
+                    if(gate.ok)result=ChallengeTaskController(svc).run("CH"+java.util.UUID.randomUUID().toString(),selected,allCards=true,reuseCompleted=true,allowLogin=!challengesOnly)
                 }
                 val maxBoost=MaxBoostDialogPolicy.blocksRoutine(result.detail,MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc))
                 val independent=ChallengeStore.blocksIndependentNavigation(svc,date)

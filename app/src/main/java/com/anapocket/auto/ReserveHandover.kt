@@ -110,14 +110,19 @@ object ReserveHandover {
     private fun handedOverRows(svc: AutoAccessibilityService, today: String) =
         ChallengeStore.rows(svc, today).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
 
+    /** Pure: titles whose open detail is a reservation's (handed-over rows and the last closed one), never the journal's. */
+    fun reservationTitles(rows: List<JSONObject>, today: String, lastClosed: String?, journalTitle: String?) =
+        (rows.filter { ReserveDay.handedOver(it, today) }.map { it.optString("title") } + listOfNotNull(lastClosed))
+            .filter { it.isNotBlank() && it != journalTitle }.toSet()
+
     /**
-     * After a CLOSED handover with today's journal still pending: if the reservation's own detail is what is left on
-     * screen, close that detail once with its native 「close」 (navigation only), so today's journal starts from ANA's list.
-     * True when no reservation detail is left.
+     * Before today's journal is driven (after a CLOSED handover, after check-in, at recovery entry): if a reservation's own
+     * detail is what is left on screen, close it once with its native 「close」 (navigation only), so the journal starts
+     * from ANA's list. True when no reservation detail is left (or ANA is not in front: checked again after restore).
      */
-    suspend fun leaveReservationDetail(svc: AutoAccessibilityService): Boolean {
-        val title = lastClosedTitle ?: return true
-        if (!reservationDetailOpen(svc, title)) return true
+    suspend fun leaveReservationDetail(svc: AutoAccessibilityService, today: String, journalTitle: String?): Boolean {
+        val title = reservationTitles(handedOverRows(svc, today), today, lastClosedTitle, journalTitle)
+            .firstOrNull { reservationDetailOpen(svc, it) } ?: return true
         val (_, ns) = window(svc) ?: return false
         val close = ns.filter { it.isEnabled && it.isClickable && it.viewIdResourceName == "$PKG:id/close" }.singleOrNull() ?: return false
         if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested) || !AccountSafety.authorize(svc, "reserve_handover_detail_close")) return false

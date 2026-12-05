@@ -146,43 +146,43 @@ object MaxBoostCoordinator {
         return listOf("current_point","boost_list").all{name->root.findAccessibilityNodeInfosByViewId(prefix+name).count{relevant(it)}==1}
     }
     fun hasPending(svc:AutoAccessibilityService,date:String)=MaxBoostCompletionStore.pending(svc,date)!=null
-    suspend fun recover(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,date:String){
+    suspend fun recover(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,date:String,allowLogin:Boolean=false){
         val journal=MaxBoostCompletionStore.pending(svc,date)
         // R5b review 4/5/6: last evening's reservation may have left an ordinary Boost prompt or its max dialog: a dialog
         // bound to it by ANA's own ids is only closed, before today's journal or any other binding looks at the screen.
         // Proven to be the reservation's but not verified closed: nobody else acts on it (stop, scene kept).
-        // R5b review 7/8: on a day after a reservation pass, ANA's check-in offer in front (left under a closed reservation
-        // dialog, or shown when ANA comes back) is handled once through the normal startup gate before today's journal is
-        // driven; the journal never runs over it.
-        suspend fun checkinBeforeJournal(){
-            if(journal==null||ReserveDay.active!=null||!ReserveHandover.hasHandover(svc,date)||!ReserveHandover.checkinInFront(svc))return
-            val allow=OfficialAdStore.attempts(svc,date).none{!it.terminal||it.state==AdState.UNCONFIRMED}&&!TravelSelection.hasUnresolvedAd(svc,date)&&
-                !RewardClaimPolicy.loginOpen(LoginBonusStore.read(svc,date)?.optString("state"))
-            val gate=StartupFlow(svc).prepare(run+"_handover_login",launch=false,allowLoginSubmission=allow)
-            if(!gate.ok||ReserveHandover.checkinInFront(svc))
-                throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_checkin_unresolved")
+        // R5b review 7/8/9: on a day after a reservation pass, before today's journal is driven: (1) ANA's check-in offer in
+        // front is handled once through the normal startup gate, submitted only by the full daily routine ([allowLogin]) and
+        // within the usual login gate; (2) then a reservation's own detail left under it is closed natively. The journal never
+        // runs over either.
+        suspend fun readyForJournal(){
+            if(journal==null||ReserveDay.active!=null||!ReserveHandover.hasHandover(svc,date))return
+            if(ReserveHandover.checkinInFront(svc)){
+                val allow=allowLogin&&OfficialAdStore.attempts(svc,date).none{!it.terminal||it.state==AdState.UNCONFIRMED}&&
+                    !TravelSelection.hasUnresolvedAd(svc,date)&&!RewardClaimPolicy.loginOpen(LoginBonusStore.read(svc,date)?.optString("state"))
+                val gate=StartupFlow(svc).prepare(run+"_handover_login",launch=false,allowLoginSubmission=allow)
+                if(!gate.ok||ReserveHandover.checkinInFront(svc))
+                    throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_checkin_unresolved")
+            }
+            if(!ReserveHandover.leaveReservationDetail(svc,date,journal.title))
+                throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_detail_left_open")
         }
         suspend fun handover():Boolean {
             if(!ReserveHandover.dialogVisible(svc))return false
             return when(ReserveHandover.closeLeftover(svc,run)){
                 ReserveHandover.Close.NOT_OURS->false
                 ReserveHandover.Close.OWNED_OPEN->throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_dialog_close_unverified")
-                ReserveHandover.Close.CLOSED->{
-                    // Today's journal then starts from ANA's list, not from the reservation's own detail.
-                    if(journal!=null&&!ReserveHandover.leaveReservationDetail(svc))
-                        throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_detail_left_open")
-                    checkinBeforeJournal()
-                    true}
+                ReserveHandover.Close.CLOSED->{readyForJournal();true}
             }
         }
         if(handover()&&journal==null)return
-        checkinBeforeJournal()
+        readyForJournal()
         if(journal==null&&!visible(svc))return
         if(journal!=null&&Ui(svc).currentPackage()!=MaxBoostDialogPolicy.PACKAGE){
             // Restore the existing system task only; a failed completion never grants a blind launcher reset.
             if(!AdTaskReturn.restore(svc,date,run))throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","existing_completion_task_unavailable")
             handover()
-            checkinBeforeJournal()
+            readyForJournal()
         }
         val snapshot=MaxBoostUi(svc).capture(journal)
         val rows=ChallengeStore.rows(svc,date)

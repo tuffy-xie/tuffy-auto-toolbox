@@ -275,6 +275,14 @@ class H14Round5bReserveBoostTest {
         assertFalse(ReserveHandover.anonymousResumeIsReservations(listOf(res, todayMax), target) { false })
         assertTrue(ReserveHandover.anonymousResumeIsReservations(listOf(res, todayMax), target) { it.optString("key") == "WALK|today" })
     }
+    @Test fun onlyAReservationsOwnDetailIsLeftBeforeTheJournal() {
+        val res = row("JOINED", 3, true, runDay = "2000-01-01").put("title", "徒歩で1km移動しよう！")
+        val today = row("BOOST_MAX_CONFIRMED", 5, true, source = null).put("title", "電車で5km移動しよう！")
+        assertEquals(setOf("徒歩で1km移動しよう！"), ReserveHandover.reservationTitles(listOf(res, today), target, null, "電車で5km移動しよう！"))
+        assertEquals(setOf("徒歩で1km移動しよう！", "X"), ReserveHandover.reservationTitles(listOf(res, today), target, "X", null))
+        // Never the journal's own detail, even if it was the last closed title.
+        assertEquals(emptySet<String>(), ReserveHandover.reservationTitles(listOf(today), target, "電車で5km移動しよう！", "電車で5km移動しよう！"))
+    }
     @Test fun todaysJournalActsOnAMaxDialogOnlyWithItsOwnIds() {
         fun ad(m: Long, p: Long?) = JSONObject().put("officialBinding", JSONObject().put("missionId", m).also { if (p != null) it.put("participationId", p) })
         val res = row("BOOST_MAX_CONFIRMED", 5, true, runDay = "2000-01-01").put("key", "WALK|res")
