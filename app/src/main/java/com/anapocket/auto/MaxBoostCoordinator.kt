@@ -127,21 +127,6 @@ private class MaxBoostUi(private val svc:AutoAccessibilityService) {
         val result=ui.tapObserved(rect.centerX(),rect.centerY())
         return MaxBoostClick("FRESH_BOUNDS_GESTURE",result.dispatched,result.completed,result.detail)
     }
-    /**
-     * R5b review 2: close-only for a reservation's leftover max dialog. One native ACTION_CLICK on the same window's own
-     * button_no / OK, after a fresh capture equal to [expected]; nothing is written to any ledger.
-     */
-    fun closeOnly(expected:MaxBoostFrame):Boolean {
-        val latest=capture()
-        if(latest.frame!=expected||!latest.frame.ready||latest.frame.page!=MaxBoostPage.MAX_DIALOG)return false
-        ui.refreshCache();val ns=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==expected.windowId}
-        val text=ns.singleOrNull{it.isEnabled&&it.viewIdResourceName==pkg+":id/button_no_text"&&ui.label(it)=="OK"}?:return false
-        val button=ns.singleOrNull{it.isEnabled&&it.viewIdResourceName==pkg+":id/button_no"}?:return false
-        if(!hasNativeContainer(text,expected.windowId))return false
-        if(UiStopGate.refuses(AutoAccessibilityService.isRunning,AutoAccessibilityService.stopRequested)||!AccountSafety.authorize(svc,"max_boost_ok"))return false
-        val target=if(button.isClickable)button else if(text.isClickable)text else return false
-        return target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-    }
 }
 
 object MaxBoostCoordinator {
@@ -166,44 +151,21 @@ object MaxBoostCoordinator {
             // Restore the existing system task only; a failed completion never grants a blind launcher reset.
             if(!AdTaskReturn.restore(svc,date,run))throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","existing_completion_task_unavailable")
         }
+        // R5b review 3: last evening's reservation dialog, bound by ANA's own ids, is only closed, before any other binding.
+        if(journal==null&&ReserveHandover.closeLeftover(svc,run))return
         val snapshot=MaxBoostUi(svc).capture(journal)
         val rows=ChallengeStore.rows(svc,date)
-        val visibleBinding=if(journal==null)(0 until rows.length()).mapNotNull{MaxBoostCompletionStore.fromRow(rows.getJSONObject(it),date)}.singleOrNull{
+        val visibleBinding=if(journal==null)(0 until rows.length()).map{rows.getJSONObject(it)}.filterNot{ReserveDay.handedOver(it)}
+            .mapNotNull{MaxBoostCompletionStore.fromRow(it,date)}.singleOrNull{
             snapshot.fields["text_name"]==it.title&&AnaCalendarDate.same(snapshot.fields["text_date"],it.date)&&
                 ChallengeDetailReceipt.attendedOn(snapshot.fields["text_attended"],it.date)
         } else null
         val binding=journal?:visibleBinding?:if(journal==null)confirmLateMax(svc,run,date,snapshot) else null
-        if(binding==null&&journal==null&&closeLeftoverReserve(svc,run,date,snapshot))return
         if(binding==null){
             FaultStore.maxBoostFailure(svc,run,"MAX_BOOST_DIALOG_DISMISS_FAILED:binding_required_no_reward_amount_guess",snapshot.trace)
             throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","binding_required_no_reward_amount_guess")
         }
         finish(svc,engine,run,binding)
-    }
-    /**
-     * R5b review 2: last evening's reservation left ANA's max dialog open (its 5th receipt came after 23:30). Bound to that
-     * single reservation by ANA's own mission + participation ids (and the title / amount when shown), it is only closed:
-     * no resume, no receipt, no ledger write. Returns true once the dialog is gone.
-     */
-    private suspend fun closeLeftoverReserve(svc:AutoAccessibilityService,run:String,date:String,snapshot:MaxBoostUiSnapshot):Boolean {
-        val frame=snapshot.frame
-        if(ReserveDay.active!=null||frame.page!=MaxBoostPage.MAX_DIALOG||!frame.trusted||!frame.ready)return false
-        val official=Ui(svc).officialChallengeIdentity()?:return false
-        val rows=ChallengeStore.rows(svc,date)
-        val hits=(0 until rows.length()).map{rows.getJSONObject(it)}.filter{row->
-            val ads=row.optJSONArray("ads");val ad=ads?.optJSONObject(ads.length()-1)
-            val bound=ad?.optJSONObject("officialBinding")
-            ReserveDay.handedOver(row)&&ad!=null&&!ad.optBoolean("confirmed")&&bound!=null&&
-                bound.optLong("missionId")==official.missionId&&official.participationId!=null&&bound.optLong("participationId")==official.participationId&&
-                (snapshot.fields["text_name"]==null||snapshot.fields["text_name"]==row.optString("title"))&&
-                (frame.reward==null||frame.reward==ad.optInt("expectedOfferedAfter",-1))
-        }
-        if(hits.size!=1)return false
-        Evidence.write(svc,"leftover_reserve_max_close_"+run+".txt","key="+hits.single().optString("key")+";reward="+frame.reward+";JST="+TokyoDate.time()+
-            ";close_only;no_resume;no_receipt;ledger_unchanged\n"+snapshot.trace)
-        if(!MaxBoostUi(svc).closeOnly(frame))return false
-        repeat(12){delay(500);if(!visible(svc)){Logger.i("MAXBOOST","run=$run leftover_reserve_dialog_closed key="+hits.single().optString("key"));return true}}
-        return false
     }
     private fun lateRow(row:JSONObject,date:String):LateMaxRow {
         val ads=row.optJSONArray("ads");val ad=ads?.optJSONObject(ads.length()-1)
@@ -213,14 +175,19 @@ object MaxBoostCoordinator {
             ad?.optString("reason").orEmpty(),ad?.optInt("expectedOfferedAfter",-1)?:-1,row.optInt("offeredReward",-1))
     }
     /** User-approved 11/19 (see LateMaxDialogPolicy): bind ANA's own max dialog to the single matching late 5th Boost. */
-    private fun confirmLateMax(svc:AutoAccessibilityService,run:String,date:String,snapshot:MaxBoostUiSnapshot):MaxBoostBinding? {
+    private suspend fun confirmLateMax(svc:AutoAccessibilityService,run:String,date:String,snapshot:MaxBoostUiSnapshot):MaxBoostBinding? {
         val frame=snapshot.frame
         if(frame.page!=MaxBoostPage.MAX_DIALOG||!frame.trusted||TokyoDate.of()!=date)return null
-        fun pick(rows:org.json.JSONArray)=LateMaxDialogPolicy.pick((0 until rows.length()).map{lateRow(rows.getJSONObject(it),date)},TokyoDate.of(),frame.reward)
+        // R5b review 3: last evening's reservations never take part in today's late-receipt uniqueness, and are never written.
+        fun list(rows:org.json.JSONArray)=(0 until rows.length()).map{rows.getJSONObject(it)}
+        fun pick(rows:org.json.JSONArray)=LateMaxDialogPolicy.pick(list(rows).filterNot{ReserveDay.handedOver(it)}.map{lateRow(it,date)},TokyoDate.of(),frame.reward)
         val key=pick(ChallengeStore.rows(svc,date))?:return null
-        // R5b review 2: every row still takes part in the same-amount ambiguity check; a reservation itself is never the one
-        // a late receipt is written to (its leftover dialog is only closed, see [closeLeftoverReserve]).
-        if(ChallengeStore.find(svc,date,key)?.optString("reserveSource")==ReserveDay.SOURCE)return null
+        // ANA's own ids decide first: a dialog of a handed-over reservation is never bound to a today row. Without readable
+        // ids, the reservations must not make the choice ambiguous either (the old all-rows rule).
+        val all=list(ChallengeStore.rows(svc,date))
+        val official=Ui(svc).officialChallengeIdentity()
+        if(official!=null){if(ReserveHandover.owner(all,official.missionId,official.participationId,date)!=null)return null}
+        else if(LateMaxDialogPolicy.pick(all.map{lateRow(it,date)},TokyoDate.of(),frame.reward)!=key)return null
         val saved=ReliableLedger.updateChallenge(svc,date,key){current->
             // Re-check inside the same transaction: nothing else may have changed since the dialog was read.
             if(pick(ReliableLedger.challenges(svc,date))!=key)return@updateChallenge null

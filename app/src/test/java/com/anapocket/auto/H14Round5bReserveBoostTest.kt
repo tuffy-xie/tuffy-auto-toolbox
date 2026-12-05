@@ -161,6 +161,29 @@ class H14Round5bReserveBoostTest {
         assertEquals("UNROUTED", st.cardState(target, TomorrowReservePolicy.identity(a))); assertEquals(1, r.held)
     }
 
+    // ---- R5b review 3: leftover dialog close-only binding
+    private fun reservedRow(key: String, pid: Long, runDay: String = "2000-01-01", joined: Boolean = true, dispatched: Boolean = true,
+                            source: String? = ReserveDay.SOURCE) = JSONObject().put("key", key).put("date", target).put("joined", joined)
+        .apply { if (source != null) put("reserveSource", source).put("reserveRunDay", runDay) }
+        .put("ads", JSONArray().put(JSONObject().put("dispatchPhase", if (dispatched) "DISPATCHED" else "ARMED").put("adDepartureObserved", dispatched)
+            .put("confirmed", dispatched).put("officialReceiptIdentity", JSONObject().put("missionId", 3960).put("participationId", pid))))
+    @Test fun aLeftoverDialogBindsOnlyToOneHandedOverJoinedReservationByAnaIds() {
+        val a = reservedRow("WALK|a", 11L); val b = reservedRow("WALK|b", 22L)
+        assertEquals("WALK|a", ReserveHandover.owner(listOf(a, b), 3960, 11L, target)?.optString("key"))
+        assertNull(ReserveHandover.owner(listOf(a, b), 3960, null, target))                      // ids unreadable
+        assertNull(ReserveHandover.owner(listOf(a, b), 3961, 11L, target))                       // another mission
+        assertNull(ReserveHandover.owner(listOf(a, reservedRow("WALK|c", 11L)), 3960, 11L, target)) // ambiguous
+        assertNull(ReserveHandover.owner(listOf(reservedRow("WALK|a", 11L, runDay = target)), 3960, 11L, target)) // pass not over
+        assertNull(ReserveHandover.owner(listOf(reservedRow("WALK|a", 11L, source = null)), 3960, 11L, target))   // a today row
+        assertNull(ReserveHandover.owner(listOf(reservedRow("WALK|a", 11L, joined = false)), 3960, 11L, target))
+        assertNull(ReserveHandover.owner(listOf(reservedRow("WALK|a", 11L, dispatched = false)), 3960, 11L, target)) // only ARMED
+    }
+    @Test fun onlyAnasOwnBoostDialogShapesAreLeftovers() {
+        assertTrue(ReserveHandover.boostDialog(1, listOf("2回目のブーストをしますか？")))
+        assertFalse(ReserveHandover.boostDialog(0, listOf("2回目のブーストをしますか？")))
+        assertFalse(ReserveHandover.boostDialog(1, listOf("ホーム", "参加可能")))
+    }
+
     @Test fun noReservationAdStartsWithinSevenMinutesOf2330() {
         assertTrue(ReserveDay.mayDispatch(23 * 60 + 22)); assertFalse(ReserveDay.mayDispatch(23 * 60 + 23)); assertFalse(ReserveDay.mayDispatch(23 * 60 + 30))
     }

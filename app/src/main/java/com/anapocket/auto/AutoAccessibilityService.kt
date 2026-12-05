@@ -193,7 +193,10 @@ class AutoAccessibilityService : AccessibilityService() {
             kotlinx.coroutines.delay(untilStop-5*60_000L)
             if(isRunning&&currentRunId==run){Logger.w("TOMORROW","deadline 23:30 run=$run; safe stop");requestStop("tomorrow_deadline")}
             kotlinx.coroutines.delay(5*60_000L)
-            if(isRunning&&currentRunId==run){Logger.w("TOMORROW","run=$run still active at 23:35; cancelling");main.cancel()}
+            if(isRunning&&currentRunId==run){Logger.w("TOMORROW","run=$run still active at 23:35; cancelling");main.cancel()
+                // R5b review 3: the cancelled pass still ends locked with its scene kept (bounded), unless another run took over.
+                main.join()
+                if(!isRunning&&currentRunId==run)runCatching{kotlinx.coroutines.withTimeoutOrNull(60_000L){TaskExit.finish(this@AutoAccessibilityService,run,false)}}}
         }
         return true
     }

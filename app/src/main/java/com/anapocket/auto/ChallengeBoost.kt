@@ -490,7 +490,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 ChallengeStore.save(svc,date,row)
             },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&
                 // R5b review 2: a reservation taps the control it has just re-verified, never the node read earlier.
-                (if(ReserveDay.reserving(date))reserveFreshKey(date,initial)?.let{tap(it)}==true else tap(button))})
+                (if(ReserveDay.reserving(date))reserveFreshKey(date,row,a,initial,previous,rewardBefore)?.let{tap(it)}==true else tap(button))})
         }else !dispatchRequired
         val result = try{if(!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&dispatched)
             AdInteraction(port).awaitReceipt(previous) else AdReceipt(AdState.UNCONFIRMED,reason="dispatch_interrupted")
@@ -520,14 +520,27 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
      * R5b review: right before a reservation tap, ANA is in front, the pass window is still open, and the key is read again;
      * returns that fresh, single control (the video reserve key, or the one Boost key), else null (nothing is tapped).
      */
-    private fun reserveFreshKey(date:String,initial:Boolean):AccessibilityNodeInfo? {
+    private suspend fun reserveFreshKey(date:String,row:JSONObject,a:JSONObject,initial:Boolean,previous:Int,rewardBefore:Int?):AccessibilityNodeInfo? {
         if(!ReserveDay.reserving(date))return null
-        ui.refreshCache()
-        if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||!ReserveDay.live(date))return null
         // An ad (300 s observation cap) started now must have its receipt before 23:30, so no dialog outlives the pass.
         if(!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))return null
-        return if(initial){if(byId("text_attended")==null&&joinKeyMatches(date))byId("button_join_boost")?.takeIf{it.isEnabled&&it.isClickable} else null}
+        // R5b review 3: the same card, read again in the same ANA window: ANA's own ids first (dumpsys), then a fresh tree.
+        val bound=a.optJSONObject("officialBinding")?:return null
+        val official=ui.officialChallengeIdentity()?:return null
+        if(official.missionId!=bound.optLong("missionId"))return null
+        if(initial){if(official.participationId!=null)return null}
+        else if(official.participationId==null||official.participationId!=bound.optLong("participationId",-1L))return null
+        ui.refreshCache()
+        if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||!ReserveDay.live(date))return null
+        return if(initial){
+            val same=byId("text_name")?.let{ui.label(it)}==row.optString("title")&&
+                ReserveDay.detailDate(byId("text_date")?.let{ui.label(it)},labels(),date)&&byId("text_attended")==null&&joinKeyMatches(date)
+            if(same)byId("button_join_boost")?.takeIf{it.isEnabled&&it.isClickable} else null
+        }else{
+            val ls=labels()
+            if(ChallengeSignals.nextBoost(ls)!=previous||ChallengeSignals.offeredReward(ls)!=rewardBefore)null
             else nodes().filter{ui.label(it).contains("動画を見て報酬をブースト")}.singleOrNull()
+        }
     }
 
     private suspend fun recoverBlankGoogle(runId:String,date:String,row:JSONObject,ad:JSONObject):Boolean {
@@ -564,7 +577,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(initial){
                 val rows=ChallengeStore.rows(svc,date)
                 val pending=(0 until rows.length()).count{val r=rows.getJSONObject(it)
-                    NativeChallengeReceiptPolicy.pendingForReview(r.optString("state"),PendingInitialJoinStore.isolated(r,date))}
+                    NativeChallengeReceiptPolicy.pendingForReview(r.optString("state"),PendingInitialJoinStore.isolated(r,date))&&!ReserveDay.handedOver(r)}
                 if(reconcileRecordedInitialReceipt(runId,date,row,ad,pending,liveBlankReturn=true))return true
                 continue // No replacement ad, guessed reward, anonymous resume or ordinary Boost confirmation.
             }
@@ -715,7 +728,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val currentAds=current.getJSONArray("ads");val original=currentAds.optJSONObject(currentAds.length()-1)
         val remaining=ChallengeStore.rows(svc,date)
         val pendingCount=(0 until remaining.length()).count{val r=remaining.getJSONObject(it)
-            (ChallengeStore.navigationBlockingAd(r)||r.optString("state")=="JOINED")&&!PendingInitialJoinStore.isolated(r,date)}
+            (ChallengeStore.navigationBlockingAd(r)||r.optString("state")=="JOINED")&&!PendingInitialJoinStore.isolated(r,date)&&!ReserveDay.handedOver(r)}
         val sameAttempt=original!=null&&current.getString("date")==date&&
             original.optString("runId")==ad.getString("runId")&&ad.getString("runId")==runId&&original.optInt("index")==ad.getInt("index")&&
             original.optLong("startedAt")==ad.getLong("startedAt")&&ad.getInt("index")==currentAds.length()&&
@@ -750,6 +763,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         while (row.getInt("boost") < 5 && row.getJSONArray("ads").length() < minOf(adBudget + (startLimit(row)-6).coerceAtLeast(0), startLimit(row))) {
             check(!AutoAccessibilityService.stopRequested && !blocked() && ReserveDay.live(date)) { "stopped_or_date_changed" }
             if(!TravelSelection.enabled(svc,selectedCat)){TravelSelection.audit(svc,date,runId,selectedCat);return}
+            // R5b review 3: from 23:23 a reservation starts no Boost; nothing is recorded, and ANA's prompt is left below.
+            if(ReserveDay.reserving(date)&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute())){Logger.i("CHBOOST","run=$runId reserve_boost_window_closed boost="+row.getInt("boost"));break}
             val next = ChallengeSignals.nextBoost(labels())
             check(next == row.getInt("boost") + 1) { "boost_baseline_ordinal_mismatch" }
             val button = nodes().singleOrNull { ui.label(it).contains("動画を見て報酬をブースト") }
@@ -836,7 +851,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val saved=ReliableLedger.updateChallenge(svc,date,row.getString("key")){current->
                 val rows=ReliableLedger.challenges(svc,date)
                 val pending=(0 until rows.length()).count{val r=rows.getJSONObject(it)
-                    NativeChallengeReceiptPolicy.pendingForReview(r.optString("state"),PendingInitialJoinStore.isolated(r,date))}
+                    NativeChallengeReceiptPolicy.pendingForReview(r.optString("state"),PendingInitialJoinStore.isolated(r,date))&&!ReserveDay.handedOver(r)}
                 if(!valid(current,second,pending))return@updateChallenge null
                 val originalAd=current.getJSONArray("ads").getJSONObject(0);val now=System.currentTimeMillis()
                 originalAd.put("officialReceiptIdentity",JSONObject().put("missionId",second.missionId).put("participationId",second.participationId)
@@ -887,7 +902,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(!safe())return@updateChallenge null
             val rows=ReliableLedger.challenges(svc,date)
             val pending=(0 until rows.length()).count{val r=rows.getJSONObject(it)
-                r.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")&&!PendingInitialJoinStore.isolated(r,date)}
+                r.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")&&!PendingInitialJoinStore.isolated(r,date)&&!ReserveDay.handedOver(r)}
             val ok=NativeChallengeReceiptPolicy.commitInitialOnce(expected,PendingInitialJoinStore.binding(current),date,pending,
                 startProof,receiptProof!=null,receiptProof==null&&boundNativeIdentity(current),
                 closeDriver.isNativeChallengeReceipt(),reward,steps,labels(),operatorIdentity=reviewedInitialIdentity(current),liveIdentity=liveIdentity(current)){
@@ -977,7 +992,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val steps=(0 until stepsJson.length()).map{stepsJson.getInt(it)}
         val pending=ChallengeStore.rows(svc,date)
         val count=(0 until pending.length()).count{val r=pending.getJSONObject(it)
-            r.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")&&!PendingInitialJoinStore.isolated(r,date)}
+            r.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")&&!PendingInitialJoinStore.isolated(r,date)&&!ReserveDay.handedOver(r)}
         fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&AccountSafety.authorize(svc,"official_boost_resume")
         check(safe()&&row.getString("date")==date&&row.optInt("offeredReward")==ad.optInt("offeredBefore")){"official_resume_binding_changed"}
         val restarted=count==1&&OfficialChallengeBinding.valid(row,ad)&&ad.optString("dispatchPhase")=="DISPATCHED"&&ad.optBoolean("adDepartureObserved")&&
@@ -1161,6 +1176,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     suspend fun reserveCard(engine:AutomationEngine,runId:String,pass:ReserveDay.Pass,card:ChallengeCard,adBudget:Int=6):JSONObject {
         val date=pass.target
         check(ReserveDay.active==pass&&ReserveDay.live(date)&&!AutoAccessibilityService.stopRequested&&!blocked()){"tomorrow_reserve_stopped"}
+        // R5b review 3: the 23:23 stop comes before any row or ad is written, so a card it stops keeps its next-day join.
+        check(ReserveDay.mayDispatch(TomorrowClock.nowMinute())){"tomorrow_reserve_dispatch_window_closed"}
         check(runId.startsWith("CH")){"reserve_child_run_id_invalid"}
         check(TravelSelection.enabled(svc,card.cat)){"category_off"}
         // One attempt per card and target day, whatever happened to it: never a second reservation video.

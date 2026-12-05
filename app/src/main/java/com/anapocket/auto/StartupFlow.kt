@@ -84,6 +84,9 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             }
             else Logger.i("STARTUP","run=$run ANA already foreground; launch skipped")
         }
+        // R5b review 3: before today's check-in, a Boost dialog left by last evening's reservation (bound by ANA's own ids)
+        // is only closed; anything it cannot bind is left to the flow below exactly as before.
+        if(recordLogin&&ReserveDay.active==null&&ChallengeStore.rows(svc,date).let{a->(0 until a.length()).any{ReserveDay.handedOver(a.getJSONObject(it))}}){delay(1200);if(ReserveHandover.closeLeftover(svc,run))proof(run,"reserve_handover_dialog_closed","close_only;ledger_unchanged")}
         var until=SystemClock.elapsedRealtime()+35_000L
         var closed=0;var stable=0
         while(SystemClock.elapsedRealtime()<until){

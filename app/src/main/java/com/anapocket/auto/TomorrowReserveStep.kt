@@ -10,12 +10,17 @@ import java.util.TimeZone
 class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoAccessibilityService, private val day: String, private val run: String,
                          private val pass: ReserveDay.Pass) : TomorrowPort {
     private val controller = ChallengeTaskController(ctx)
-    /** Also the run identity (review P1-6): a pass that is no longer the service's current run never records or taps. */
+    /** R5b review 3: some navigation step failed with an exception; the pass then never tidies up to 今日 afterwards. */
+    @Volatile var failed = false; private set
+    /**
+     * Also the run identity (review P1-6): a pass that is no longer the service's current run never records or taps.
+     * R5b review 3: from 23:23 ([ReserveDay.mayDispatch]) nothing new is started either (no unlock video, no submit).
+     */
     override fun stopped() = AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected() ||
         AutoAccessibilityService.currentRunId != run || AccountSafetyStore.pending(ctx) != null ||
-        TokyoDate.of() != day || TomorrowClock.nowMinute() >= TomorrowWindowPolicy.STOP_MINUTE
+        TokyoDate.of() != day || TomorrowClock.nowMinute() >= TomorrowWindowPolicy.STOP_MINUTE || !ReserveDay.mayDispatch(TomorrowClock.nowMinute())
     private suspend fun <T> guarded(tag: String, fallback: T, block: suspend () -> T): T = runCatching { block() }
-        .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; Logger.w("TOMORROW", "$tag failed: " + it.message); fallback }
+        .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; failed = true; Logger.w("TOMORROW", "$tag failed: " + it.message); fallback }
     override suspend fun prepare(cat: Cat) = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
     override suspend fun locked() = guarded("locked", null) { e.tomorrowLocked() }
     override suspend fun unlock(beforeTap: () -> Boolean) = guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
@@ -87,15 +92,17 @@ object TomorrowReserveStep {
         val engine = AutomationEngine(svc, settings)
         // R5b: [ReserveDay] lets the challenge flow record under the target day while every action is gated by today and 23:30.
         val pass = ReserveDay.begin(day, run)
+        val port = EngineTomorrowPort(engine, svc, day, run, pass)
         val summary = try {
             check(!MaxBoostCoordinator.visible(svc)) { "max_boost_dialog_open_before_tomorrow_pass" }
-            TomorrowReserveRunner(EngineTomorrowPort(engine, svc, day, run, pass), TomorrowReserveStore.of(svc), settings, day, run).run()
+            TomorrowReserveRunner(port, TomorrowReserveStore.of(svc), settings, day, run).run()
         } finally {
             ReserveDay.end(pass)
         }
-        // Review P1-6 + R5b review 2: only a pass that ended normally (no early stop, no exception), is still the current run,
-        // on ANA's own page and with no safety hold, tidies up; an unfinished pass keeps its scene for the lock-only exit.
-        if (summary.ran && !summary.stoppedEarly && AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort)
+        // Review P1-6 + R5b review 2/3: only a pass that ended normally (no early stop, no exception, no swallowed navigation
+        // failure), is still the current run, on ANA's own page and with no safety hold, tidies up; an unfinished pass keeps
+        // its scene for the lock-only exit.
+        if (summary.ran && !summary.stoppedEarly && !port.failed && AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort)
             runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
         val rows = JSONArray()
         summary.outcomes.forEach { o -> rows.put(JSONObject().put("result", o.result).put("reason", o.reason).put("page", o.card.page.name)
