@@ -107,12 +107,12 @@ object ReserveHandover {
     fun listOrHome(ids: Set<String>, labels: List<String>) = !dialogTrace(ids, labels) && ids.none { it == "android:id/message" } &&
         (HomeNavigationPolicy.nativeHome(PKG, labels) ||
             labels.any { it in setOf("参加可能", "参加中", "履歴") } && ids.any { it == "$PKG:id/list" || it == "$PKG:id/category_filter_compose_view" })
-    private class Frame(val ids: Set<String>, val labels: List<String>, val name: String?, val date: String?, val close: List<AccessibilityNodeInfo>)
+    private class Frame(val windowId: Int, val ids: Set<String>, val labels: List<String>, val name: String?, val date: String?, val close: List<AccessibilityNodeInfo>)
     private fun frame(svc: AutoAccessibilityService): Frame? {
         val ui = Ui(svc)
-        val (_, ns) = window(svc, staleController = true) ?: return null
+        val (wid, ns) = window(svc, staleController = true) ?: return null
         fun field(id: String) = ns.filter { it.viewIdResourceName == "$PKG:id/$id" }.singleOrNull()?.let { ui.label(it) }
-        return Frame(ns.mapNotNull { it.viewIdResourceName }.toSet(), ns.map { ui.label(it) }, field("text_name"), field("text_date"),
+        return Frame(wid, ns.mapNotNull { it.viewIdResourceName }.toSet(), ns.map { ui.label(it) }, field("text_name"), field("text_date"),
             ns.filter { it.isEnabled && it.isClickable && it.viewIdResourceName == "$PKG:id/close" })
     }
 
@@ -123,9 +123,10 @@ object ReserveHandover {
     private fun handedOverRows(svc: AutoAccessibilityService, today: String) =
         ChallengeStore.rows(svc, today).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
 
-    /** Pure: titles whose open detail is a reservation's (handed-over rows and the last closed one), never the journal's. */
-    fun reservationTitles(rows: List<JSONObject>, today: String, lastClosed: String?, journalTitle: String?) =
-        (rows.filter { ReserveDay.handedOver(it, today) }.map { it.optString("title") } + listOfNotNull(lastClosed))
+    /** Pure: titles whose open detail is a reservation's: only today's ledger's handed-over rows (R5b review 11: no cached
+     *  title from another day), never the journal's. */
+    fun reservationTitles(rows: List<JSONObject>, today: String, journalTitle: String?) =
+        rows.filter { ReserveDay.handedOver(it, today) }.map { it.optString("title") }
             .filter { it.isNotBlank() && it != journalTitle }.toSet()
 
     /**
@@ -137,13 +138,16 @@ object ReserveHandover {
      */
     suspend fun leaveReservationDetail(svc: AutoAccessibilityService, today: String, journalTitle: String?): Boolean {
         if (svc.rootInActiveWindow?.packageName?.toString() != PKG) return true
-        val titles = reservationTitles(handedOverRows(svc, today), today, lastClosedTitle, journalTitle)
+        val titles = reservationTitles(handedOverRows(svc, today), today, journalTitle)
         if (titles.isEmpty()) return true
         var f: Frame? = null
         for (i in 0 until 6) { f = frame(svc); if (f != null) break; delay(500) }
         val now = f ?: return false
         val open = titles.filter { detailOf(now.ids, now.labels, now.name, now.date, it, today) }
-        if (open.isEmpty()) return true
+        if (open.isEmpty()) {
+            if (listOrHome(now.ids, now.labels)) verifiedClean = Clean(now.windowId, today, android.os.SystemClock.elapsedRealtime())
+            return true
+        }
         val title = open.singleOrNull() ?: return false
         val close = now.close.singleOrNull() ?: return false
         if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested) || !AccountSafety.authorize(svc, "reserve_handover_detail_close")) return false
@@ -152,7 +156,8 @@ object ReserveHandover {
         repeat(10) {
             delay(500)
             val g = frame(svc)
-            if (g != null && !detailOf(g.ids, g.labels, g.name, g.date, title, today) && listOrHome(g.ids, g.labels)) return true
+            if (g != null && !detailOf(g.ids, g.labels, g.name, g.date, title, today) && listOrHome(g.ids, g.labels)) {
+                verifiedClean = Clean(g.windowId, today, android.os.SystemClock.elapsedRealtime()); return true }
         }
         return false
     }
@@ -223,8 +228,22 @@ object ReserveHandover {
     }
     fun hasHandover(svc: AutoAccessibilityService, today: String = TokyoDate.of()) = handedOverRows(svc, today).any { ReserveDay.handedOver(it, today) }
 
-    /** Last closed reservation's title (for [leaveReservationDetail]); value only. */
-    @Volatile var lastClosedTitle: String? = null; private set
+    /**
+     * R5b review 11: the ANA window [leaveReservationDetail] just verified as ANA's clean list or home after closing a
+     * reservation's detail (day + window + time). Today's max journal may take that same clean window as LIST/HOME even
+     * while the last event class is still our stale MainActivity (2 minutes, same day, same window, still clean).
+     */
+    private class Clean(val windowId: Int, val day: String, val at: Long)
+    @Volatile private var verifiedClean: Clean? = null
+    /** Pure. */
+    fun cleanWindowAccepted(verifiedWindow: Int?, verifiedDay: String?, verifiedAt: Long?, windowId: Int, today: String, now: Long,
+                            ids: Set<String>, labels: List<String>) =
+        verifiedWindow != null && verifiedWindow == windowId && verifiedDay == today && verifiedAt != null && now - verifiedAt in 0..120_000 &&
+            listOrHome(ids, labels)
+    fun acceptsStaleCleanWindow(windowId: Int, ids: Set<String>, labels: List<String>): Boolean {
+        val v = verifiedClean
+        return cleanWindowAccepted(v?.windowId, v?.day, v?.at, windowId, TokyoDate.of(), android.os.SystemClock.elapsedRealtime(), ids, labels)
+    }
 
     /**
      * CLOSED only when a bound leftover dialog was closed and ANA's clean page stayed for 1.5 s. Once the dialog is proven
@@ -255,7 +274,6 @@ object ReserveHandover {
         repeat(16) {
             delay(500)
             if (cleanAfterClose(svc)) { stable++; if (stable >= 3) {
-                lastClosedTitle = row.optString("title")
                 Logger.i("RESERVE", "run=$run handover_dialog_closed key=" + row.optString("key")); return Close.CLOSED } } else stable = 0
         }
         Logger.w("RESERVE", "run=$run handover_dialog_close_not_verified key=" + row.optString("key"))

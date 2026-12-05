@@ -94,9 +94,14 @@ private class MaxBoostUi(private val svc:AutoAccessibilityService) {
             hasNativeContainer(ok.singleOrNull(),rootId)&&textRect.width()>0&&textRect.height()>0&&windowRect.contains(rect)&&rect.contains(textRect)&&rect.left>=0&&rect.top>=0&&rect.right<=svc.resources.displayMetrics.widthPixels&&rect.bottom<=svc.resources.displayMetrics.heightPixels
         val core=home&&fields["title_count"]?.contains("チャレンジ達成後の報酬が")==true&&listOf("title_count","current_point","boost_list").all{pkg+":id/"+it in ids}&&ns.count{it.viewIdResourceName==pkg+":id/title_count"}==1
         val reward=fields["current_point"]?.removeSuffix("pt")?.replace(",","")?.toIntOrNull()
-        val page=MaxBoostDialogPolicy.classify(root?.packageName?.toString(),AutoAccessibilityService.foregroundActivity,same,ids,labels,fields,binding)
+        val classified=MaxBoostDialogPolicy.classify(root?.packageName?.toString(),AutoAccessibilityService.foregroundActivity,same,ids,labels,fields,binding)
+        // R5b review 11: the clean ANA list/home that closing last evening's reservation detail just verified (same window,
+        // same day, 2 min) is taken as LIST/HOME even while the last event class is still our stale MainActivity.
+        val staleClean=classified==MaxBoostPage.OTHER&&same&&binding!=null&&AutoAccessibilityService.foregroundActivity=="com.anapocket.auto.MainActivity"&&
+            ReserveHandover.acceptsStaleCleanWindow(rootId,ids,labels)
+        val page=if(!staleClean)classified else if(HomeNavigationPolicy.nativeHome(pkg,labels))MaxBoostPage.HOME else MaxBoostPage.LIST
         val signature="$page:${root?.windowId}:$rect:${ok.size}:$reward:${fields["text_name"]}:${fields["text_date"]}"
-        val trusted=if(page==MaxBoostPage.MAX_DIALOG)core else same&&(home||page==MaxBoostPage.DETAIL)
+        val trusted=if(page==MaxBoostPage.MAX_DIALOG)core else same&&(home||page==MaxBoostPage.DETAIL||staleClean)
         val frame=MaxBoostFrame(page,root?.windowId?:-1,signature,trusted,ok.size,controlReady&&MaxBoostDialogPolicy.nativeShape(root?.packageName?.toString(),AutoAccessibilityService.foregroundActivity,same,ids,labels),reward)
         val trace="activity=${AutoAccessibilityService.foregroundActivity};window=${root?.windowId};active=${window?.isActive};focused=${window?.isFocused};page=$page;trusted=$trusted;OKs=${ok.size};bounds=$rect;ready=$controlReady;reward=$reward;button_no_clickable=${container?.isClickable};OK_clickable=${ok.singleOrNull()?.isClickable};text_bounds=$textRect;title_count=${fields["title_count"]};button_class=${container?.className};OK_class=${ok.singleOrNull()?.className};native_boost_list=${pkg+":id/boost_list" in ids}"
         return MaxBoostUiSnapshot(frame,fields,trace)

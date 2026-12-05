@@ -278,10 +278,21 @@ class H14Round5bReserveBoostTest {
     @Test fun onlyAReservationsOwnDetailIsLeftBeforeTheJournal() {
         val res = row("JOINED", 3, true, runDay = "2000-01-01").put("title", "徒歩で1km移動しよう！")
         val today = row("BOOST_MAX_CONFIRMED", 5, true, source = null).put("title", "電車で5km移動しよう！")
-        assertEquals(setOf("徒歩で1km移動しよう！"), ReserveHandover.reservationTitles(listOf(res, today), target, null, "電車で5km移動しよう！"))
-        assertEquals(setOf("徒歩で1km移動しよう！", "X"), ReserveHandover.reservationTitles(listOf(res, today), target, "X", null))
-        // Never the journal's own detail, even if it was the last closed title.
-        assertEquals(emptySet<String>(), ReserveHandover.reservationTitles(listOf(today), target, "電車で5km移動しよう！", "電車で5km移動しよう！"))
+        assertEquals(setOf("徒歩で1km移動しよう！"), ReserveHandover.reservationTitles(listOf(res, today), target, "電車で5km移動しよう！"))
+        assertEquals(setOf("徒歩で1km移動しよう！"), ReserveHandover.reservationTitles(listOf(res, today), target, null))
+        // Only today's ledger's handed-over rows; never the journal's own title.
+        assertEquals(emptySet<String>(), ReserveHandover.reservationTitles(listOf(today), target, null))
+        assertEquals(emptySet<String>(), ReserveHandover.reservationTitles(listOf(res), target, "徒歩で1km移動しよう！"))
+    }
+    @Test fun aStaleControllerEventIsAcceptedOnlyForTheCleanWindowJustVerified() {
+        val p = "us.ana_pocket.ANAPocket:id/"
+        val ids = setOf(p + "list"); val labels = listOf("参加可能")
+        assertTrue(ReserveHandover.cleanWindowAccepted(7, target, 1_000, 7, target, 60_000, ids, labels))
+        assertFalse(ReserveHandover.cleanWindowAccepted(null, null, null, 7, target, 60_000, ids, labels))
+        assertFalse(ReserveHandover.cleanWindowAccepted(7, target, 1_000, 8, target, 60_000, ids, labels))       // another window
+        assertFalse(ReserveHandover.cleanWindowAccepted(7, runDay, 1_000, 7, target, 60_000, ids, labels))       // another day
+        assertFalse(ReserveHandover.cleanWindowAccepted(7, target, 1_000, 7, target, 200_000, ids, labels))      // too late
+        assertFalse(ReserveHandover.cleanWindowAccepted(7, target, 1_000, 7, target, 60_000, ids + (p + "title_count"), labels)) // not clean
     }
     @Test fun aReservationDetailIsBoundByItsNameAndDayAndLeftOnlyForAListOrHome() {
         val p = "us.ana_pocket.ANAPocket:id/"

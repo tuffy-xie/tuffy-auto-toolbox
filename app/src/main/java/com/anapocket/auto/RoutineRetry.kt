@@ -106,8 +106,10 @@ object RoutineRetry {
     }
 
     /** Called when a routine run ends; schedules the next retry or records why there is none. */
-    /** [challengesOnly] (R5b review 10): a 「仅重新扫描出行」 run's retry keeps that scope; it never widens to the full routine. */
+    /** [challengesOnly] (R5b review 10/11): a manual 「仅重新扫描出行」 run never queues, replaces or withdraws a retry: the
+     *  day's own retry state (a queued full retry, its no-fill mark, counts) stays exactly as the last full run left it. */
     @Synchronized fun afterRun(c:Context,run:String,state:String,detail:String,challengesOnly:Boolean=false) {
+        if(challengesOnly){Logger.i("RETRY","run=$run challenges_only_scan state=$state retry_state_untouched");return}
         try {
             val date=TokyoDate.of();val p=sp(c)
             val fp=progress(c,date);val last=p.getString("fp_$date",null)
@@ -125,7 +127,7 @@ object RoutineRetry {
             // Review I7 + R2: maintenance mark, fingerprint, stall count, no-fill mark and pending retry are ONE commit.
             // The retry that follows a maintenance stop does not take one of the day's attempts (see fire).
             val commit=RoutineRetryPolicy.afterRunCommit(run,maintenance,fp,stalls,delay,noFill!=null)
-            write(p,date,commit,challengesOnly)
+            write(p,date,commit)
             if(delay==null){Logger.i("RETRY","run=$run state=$state no_retry attempts=$attempts stalls=$stalls");return}
             if(noFill!=null)Logger.i("RETRY","run=$run reward_no_fill retry="+(p.getInt("nofill_count_$date",0)+1))
             val at=System.currentTimeMillis()+delay*60_000L
@@ -136,8 +138,8 @@ object RoutineRetry {
             Logger.i("RETRY","run=$run state=$state next_in=${delay}min attempt=${attempts+1} stalls=$stalls")
         }catch(e:Exception){Logger.w("RETRY","schedule failed: "+e.javaClass.simpleName)}
     }
-    private fun write(p:android.content.SharedPreferences,date:String,w:RoutineRetryPolicy.AfterRunCommit,challengesOnly:Boolean=false){
-        check(p.edit().putBoolean("only_$date",challengesOnly&&w.pendingRun!=null).putBoolean("maint_$date",w.maintenance).putString("fp_$date",w.fingerprint).putInt("stall_$date",w.stalls)
+    private fun write(p:android.content.SharedPreferences,date:String,w:RoutineRetryPolicy.AfterRunCommit){
+        check(p.edit().putBoolean("maint_$date",w.maintenance).putString("fp_$date",w.fingerprint).putInt("stall_$date",w.stalls)
             .putBoolean("nofill_$date",w.noFillMark).apply{if(w.pendingRun==null)remove("pending_$date") else putString("pending_$date",w.pendingRun)}.commit())
     }
 
@@ -176,10 +178,9 @@ object RoutineRetry {
         val waitingForService=p.getBoolean("maint_$date",false)
         // A no-fill retry takes one of its own three, never one of the day's normal attempts.
         val noFill=p.getBoolean("nofill_$date",false)
-        val only=p.getBoolean("only_$date",false)
-        check(p.edit().remove("pending_$date").remove("only_$date").putInt("count_$date",p.getInt("count_$date",0)+if(waitingForService||noFill)0 else 1)
+        check(p.edit().remove("pending_$date").putInt("count_$date",p.getInt("count_$date",0)+if(waitingForService||noFill)0 else 1)
             .putInt("nofill_count_$date",p.getInt("nofill_count_$date",0)+if(noFill)1 else 0).putBoolean("nofill_$date",false).commit())
         Logger.i("RETRY","start attempt="+p.getInt("count_$date",0)+if(noFill)" reward_no_fill="+p.getInt("nofill_count_$date",0) else "")
-        AutoAccessibilityService.triggerRoutine("auto_retry",if(only)RoutineRunMode(manual=false,challengesOnly=true) else null)
+        AutoAccessibilityService.triggerRoutine("auto_retry")
     }
 }
