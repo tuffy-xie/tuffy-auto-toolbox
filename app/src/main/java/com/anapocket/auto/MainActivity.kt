@@ -35,8 +35,11 @@ class MainActivity:AppCompatActivity(){
  private var refreshJob:Job?=null;private var snapJob:Job?=null;private var current=AppSettings();private var page=0;private var applying=true
  /** H14 R5b UI review 2: true only once the saved settings are loaded and shown; nothing saves or opens a settings dialog before. */
  private var settingsReady=false
- /** A home category tile write is in flight (it holds the settings store lock): whole-form saves wait (no main-thread deadlock). */
- private var categoryWriting=false;private var showResultsOnly=false;private var primaryState:HomeStatusPolicy.Primary?=null
+ /**
+  * Home category tile writes in flight (each queues on the settings store lock, as installed): while any is pending, whole-form
+  * saves are refused (no main-thread deadlock); no tile click is dropped (Codex UI review 5).
+  */
+ private var categoryWrites=0;private var showResultsOnly=false;private var primaryState:HomeStatusPolicy.Primary?=null
  private data class CatRow(val cat:Cat,val input:EditText,val status:TextView,val toggle:SwitchCompat)
  private data class Tile(val cat:Cat,val range:TextView,val status:TextView,val card:View,val check:ImageView)
  private var checkinPanel:CheckinPanel?=null
@@ -131,10 +134,10 @@ class MainActivity:AppCompatActivity(){
  private fun hairline()=resources.getDimensionPixelSize(R.dimen.hairline).coerceAtLeast(1)
  private fun buildHome(){val host=findViewById<LinearLayout>(R.id.homeCategories)
   for(group in modes.chunked(3)){val line=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;layoutParams=LinearLayout.LayoutParams(-1,-2)}
-   for(cat in group){val card=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundResource(R.drawable.bg_tile);setPadding(dp(12),dp(12),dp(12),dp(10));minimumHeight=dp(112);layoutParams=LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.MATCH_PARENT,1f).apply{setMargins(dp(5),dp(5),dp(5),dp(5))};isClickable=true;isFocusable=true;contentDescription=cat.jp;setOnClickListener{if(settingsReady&&!categoryWriting){categoryWriting=true;scope.launch{
+   for(cat in group){val card=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundResource(R.drawable.bg_tile);setPadding(dp(12),dp(12),dp(12),dp(10));minimumHeight=dp(112);layoutParams=LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.MATCH_PARENT,1f).apply{setMargins(dp(5),dp(5),dp(5),dp(5))};isClickable=true;isFocusable=true;contentDescription=cat.jp;setOnClickListener{if(settingsReady){categoryWrites++;scope.launch{
      try{current=Prefs.toggleCategory(this@MainActivity,cat);applySettings();refresh();if(current.catOn(cat)&&current.kmOf(cat)==0)toast("已选中，请设置"+cat.title+"公里上限")}
      catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;Logger.w("SETTINGS","category save failed "+e.javaClass.simpleName);toast("分类保存失败，未生效")}
-     finally{categoryWriting=false}}}}}
+     finally{categoryWrites--}}}}}
     val top=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL};top.addView(badge(cat))
     top.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
     val check=ImageView(this).apply{importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO};top.addView(check,LinearLayout.LayoutParams(dp(22),dp(22)));card.addView(top)
@@ -194,7 +197,7 @@ class MainActivity:AppCompatActivity(){
  /** [base]: the candidate settings (e.g. a new mode or time); it becomes `current` only after validation and the durable save. */
  private fun saveSettings(quiet:Boolean=false,base:AppSettings=current):Boolean{
   if(!settingsReady){toast("设置加载中，请稍候");return false}
-  if(categoryWriting){toast("正在保存分类，请稍候");return false}
+  if(categoryWrites>0){toast("正在保存分类，请稍候");return false}
   val bad=rows.firstOrNull{it.toggle.isChecked&&CategoryDistancePolicy.parse(it.cat,it.input.text.toString())==null}
   if(bad!=null){bad.input.error="请输入1至"+bad.cat.maxKm+"的整数公里";toast("请先设置"+bad.cat.title+"公里上限");return false}
   val next=base.copy(enabled=sw(R.id.swRoutineSchedule).isChecked,adEnabled=sw(R.id.swAd).isChecked,rewardEnabled=sw(R.id.swReward).isChecked,adTarget=DAILY_AD_LIMIT,dayToday=true,dayTomorrow=false,
@@ -204,7 +207,9 @@ class MainActivity:AppCompatActivity(){
   try{Prefs.saveBlocking(this,next)}catch(e:Exception){Logger.w("SETTINGS","save failed "+e.javaClass.simpleName);toast("设置保存失败，未生效");return false}
   // Codex UI review 4: the evening alarm is re-armed only when its own inputs change, so re-confirming the same mode or saving
   // an unrelated setting never moves a pending 15-minute recheck.
-  val old=current;current=next;if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled");Scheduler.schedule(this,current.hour,current.minute)
+  // Codex UI review 5: likewise the daily alarm, so an unrelated save never replaces a 00:03 alarm not yet delivered.
+  val old=current;current=next;if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled")
+  if(old.enabled!=next.enabled||old.hour!=next.hour||old.minute!=next.minute)Scheduler.schedule(this,current.hour,current.minute)
   if(old.enabled!=next.enabled||old.mode!=next.mode||old.tomorrowHour!=next.tomorrowHour||old.tomorrowMinute!=next.tomorrowMinute)runCatching{Scheduler.scheduleTomorrow(this,current)};CheckinRuntime.updateAnaWindow(this);CheckinScheduler.protection(this);if(!quiet)toast("设置已保存");refresh();return true
  }
 
@@ -338,8 +343,8 @@ class MainActivity:AppCompatActivity(){
   findViewById<View>(R.id.homeNotice).visibility=View.VISIBLE
   tv(R.id.tvHomeResult).text="任务账本暂不可用"
   tv(R.id.tvHomeReason).text="未提交新广告。请保留现场并重新打开应用；如仍失败，请导出诊断核对存储状态。"
-  // A running routine keeps its stop (the click handler stops before anything else); starting stays disabled.
-  btn(R.id.btnStartRoutine).isEnabled=AutoAccessibilityService.isRunning;btn(R.id.btnRescanChallenges).isEnabled=false;btn(R.id.btnResetChallengeScan).isEnabled=false
+  // Codex UI review 5: as installed (f7d8ce8) — with the ledger failed, a stop would itself write to it, so all three stay off.
+  btn(R.id.btnStartRoutine).isEnabled=false;btn(R.id.btnRescanChallenges).isEnabled=false;btn(R.id.btnResetChallengeScan).isEnabled=false
  }
  private fun applySnap(s:Snap,diagnostics:Boolean){val connected=AutoAccessibilityService.isConnected();val running=s.running;val c=s.c;val official=s.official;val routine=s.routine;val login=s.login;val safety=s.safety
   tv(R.id.tvPhoneDate).text=phoneDate(s.date);val finished=routine?.has("finishedAt")==true;tv(R.id.tvHomeTitle).text=if(finished)"今日结果" else "今日任务"
