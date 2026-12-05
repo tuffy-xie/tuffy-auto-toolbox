@@ -271,6 +271,7 @@ class AutomationEngine(
         val nodes=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{n->val b=Rect();n.getBoundsInScreen(b)
             n.isVisibleToUser&&n.childCount==0&&ui.label(n).isBlank()&&strip.contains(b)&&b.width()>0&&
                 b.height()>=strip.height()*.6&&b.width().toDouble()/b.height() in .8..1.3}.sortedBy{n->Rect().also{n.getBoundsInScreen(it)}.left}
+            .let{all->TomorrowCategoryStart.fullTiles(all.map{n->Rect().also{n.getBoundsInScreen(it)}.width()}).map{all[it]}}
         val tiles=inspectCategory{bitmap->nodes.map{n->val b=Rect();n.getBoundsInScreen(b)
             tilePixels(bitmap,b)?.let{TomorrowCategoryStart.tile(b.width(),b.height(),it)}?:TomorrowCategoryStart.UNCLEAR}}?:error("category_icon_screenshot_unavailable")
         return nodes to tiles

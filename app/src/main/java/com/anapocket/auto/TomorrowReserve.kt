@@ -270,7 +270,15 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 if (!again) { pages.add(TomorrowPage(cat, "UNLOCK_UNCONFIRMED", videos)); continue }
                 cards = port.scan(cat)
                 if (cards == null) { pages.add(TomorrowPage(cat, "SCAN_FAILED", videos)); port.log("TOMORROW page=$cat scan_failed_after_unlock"); continue }
-            } else if (store.tabState(target, cat) == null) store.tab(target, cat, run, "OBSERVED_UNLOCKED")
+            } else {
+                // H14 R5c (Codex review R5c-2): "no lock text" read before the list loaded is not proof. The lock is read
+                // again after the scan; a lock that is not clearly absent then, or an empty list, records nothing about the
+                // tab (a later slot may still unlock it) and the page is not done.
+                val after = port.locked()
+                if (after != false) { pages.add(TomorrowPage(cat, "UNREADABLE")); port.log("TOMORROW page=$cat lock_after_scan=$after no_tab_record"); continue }
+                if (cards.isEmpty()) { pages.add(TomorrowPage(cat, "EMPTY_UNCONFIRMED")); port.log("TOMORROW page=$cat unlocked_empty_list no_tab_record"); continue }
+                if (store.tabState(target, cat) == null) store.tab(target, cat, run, "OBSERVED_UNLOCKED")
+            }
             var pageResult = "DONE"
             for (c in cards) {
                 val id = TomorrowReservePolicy.identity(c)

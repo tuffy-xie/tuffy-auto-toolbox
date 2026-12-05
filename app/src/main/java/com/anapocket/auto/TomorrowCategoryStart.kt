@@ -17,6 +17,14 @@ object TomorrowCategoryStart {
         dayOffset==1 && !allVisible && backward.isNotEmpty() && forward.isNotEmpty() && stripActions.isNotEmpty() &&
             stripActions.none { ids -> ids.any { it in backward } } && stripActions.any { ids -> ids.any { it in forward } }
 
+    /**
+     * Indexes of the tiles to classify. ANA's chips all have one width; a narrower one is clipped by an end of the visible
+     * strip, so it is neither counted nor tapped until the strip has moved it fully into view (Codex review R5c-2).
+     */
+    fun fullTiles(widths:List<Int>):List<Int> {
+        val widest=widths.maxOrNull()?:return emptyList()
+        return widths.indices.filter{widths[it]>=widest*.9}
+    }
     enum class Kind { SELECTED, UNSELECTED, UNCLEAR }
     /** SELECTED: [cat] is the selected one. UNSELECTED: [cat] is the icon shown, null for a non-travel tile (train, …). */
     data class Tile(val kind:Kind, val cat:Cat?=null)

@@ -104,6 +104,53 @@ class H14TomorrowCategoryStartTest {
         assertTrue(TomorrowCategoryStart.listAgrees(Cat.WALK,listOf(Cat.BIKE,Cat.WALK)))
         assertFalse(TomorrowCategoryStart.listAgrees(Cat.WALK,listOf(Cat.BIKE,Cat.BIKE)))
     }
+    @Test fun clippedEdgeTilesAreIgnoredNotRefused() {
+        // 12/05 strip: full chips 96 wide; the right end shows 32 px (already cut by the aspect filter) or e.g. 77 px.
+        assertEquals(listOf(0,1,2,3),TomorrowCategoryStart.fullTiles(listOf(96,96,96,96,77)))
+        assertEquals(listOf(1,2),TomorrowCategoryStart.fullTiles(listOf(80,96,95)))
+        assertEquals(emptyList<Int>(),TomorrowCategoryStart.fullTiles(emptyList()))
+        // Codex R5c-2 example: MOV_ANY cut by 19 px on the right is unclear, so it must not be classified at all.
+        val cut=image("any").let{p->IntArray(77*96){i->p[(i/77)*96+i%77]}}
+        assertEquals(Kind.UNCLEAR,TomorrowCategoryStart.tile(77,96,cut).kind)
+    }
+
+    private class LockPort(val cards:List<TomorrowCard>, val lockAfterScan:Boolean?) : TomorrowPort {
+        var scanned=false; val lines=mutableListOf<String>()
+        override fun stopped()=false
+        override suspend fun prepare(cat:Cat)=true
+        override suspend fun locked():Boolean? = if(scanned) lockAfterScan else false
+        override suspend fun unlock(beforeTap:()->Boolean)=UnlockTap.NOT_OFFERED
+        override suspend fun scan(cat:Cat):List<TomorrowCard>? { scanned=true; return cards }
+        override suspend fun open(card:TomorrowCard)=false
+        override suspend fun detail():TomorrowDetail=error("unused")
+        override suspend fun reserveAndBoost(card:TomorrowCard, regular:ChallengeCard):ReserveOutcome=error("unused")
+        override suspend fun close(){}
+        override fun log(line:String){lines.add(line)}
+    }
+    @get:org.junit.Rule val tmp=org.junit.rules.TemporaryFolder()
+    private fun runLock(port:LockPort):Pair<TomorrowSummary,TomorrowReserveStore> {
+        val st=TomorrowReserveStore(FileSharedPreferences(java.io.File(tmp.root,"l${System.nanoTime()}.prefs")))
+        val s=AppSettings(anaMode="BOTH",catEnabled=Cat.values().associate{it.name to (it==Cat.WALK)},catKm=Cat.values().associate{it.name to 5})
+        return kotlinx.coroutines.runBlocking{TomorrowReserveRunner(port,st,s,"2026-12-05","TM_1").run()} to st
+    }
+    @Test fun noLockTextBeforeTheListLoadedRecordsNothingAboutTheTab() {
+        // Codex review R5c-2: the lock layer appears only after the scan.
+        val (r,st)=runLock(LockPort(listOf(TomorrowCard(Cat.WALK,"徒歩で2km移動しよう！","2026/12/6まで")),true))
+        assertEquals("UNREADABLE",r.pages.single().result); assertFalse(r.complete)
+        assertEquals(null,st.tabState("2026-12-06",Cat.WALK)); assertTrue(st.mayUnlock("2026-12-06",Cat.WALK))
+        val (r2,st2)=runLock(LockPort(listOf(TomorrowCard(Cat.WALK,"徒歩で2km移動しよう！","2026/12/6まで")),null))
+        assertEquals("UNREADABLE",r2.pages.single().result); assertEquals(null,st2.tabState("2026-12-06",Cat.WALK))
+    }
+    @Test fun anUnlockedEmptyListRecordsNothingAndIsNotDone() {
+        val (r,st)=runLock(LockPort(emptyList(),false))
+        assertEquals("EMPTY_UNCONFIRMED",r.pages.single().result); assertFalse(r.complete)
+        assertEquals(null,st.tabState("2026-12-06",Cat.WALK)); assertTrue(st.mayUnlock("2026-12-06",Cat.WALK))
+    }
+    @Test fun aStillUnlockedListWithCardsIsRecordedAsObservedUnlocked() {
+        val (r,st)=runLock(LockPort(listOf(TomorrowCard(Cat.WALK,"徒歩で7km移動しよう！","2026/12/6まで")),false))
+        assertEquals("DONE",r.pages.single().result)
+        assertEquals("OBSERVED_UNLOCKED",st.tabState("2026-12-06",Cat.WALK))
+    }
     @Test fun realTomorrowWalkTitlesParseAsWalk() {
         // Titles on the 12/05 明日 WALK page.
         for(t in listOf("徒歩で1km移動しよう！","徒歩で2km移動しよう！","徒歩で3km移動しよう！"))
