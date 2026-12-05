@@ -19,9 +19,12 @@ class ResumeTapLimitAcceptanceTest {
     class Ledger { var count=0; var tapsSent=0; var abandoned=false; val asides=mutableListOf<Pair<Boolean,String>>() }
 
     class Port(val l:Ledger, val prompt:()->Boolean={true}, val resolvesAtTap:Int?=null, val restartOk:()->Boolean={true},
-        val killAfterConsume:Boolean=false, val retryAtRestart:Int?=null, val otherWriter:((Ledger,Int)->Unit)?=null):ResumeTapPort {
+        val killAfterConsume:Boolean=false, val retryAtRestart:Int?=null, val otherWriter:((Ledger,Int)->Unit)?=null,
+        val other:()->Boolean={false}, val stop:()->Boolean={false}, val writeOk:Boolean=true):ResumeTapPort {
         var restarts=0; var promptChecks=0; val notes=mutableListOf<String>()
         override fun used()=l.count
+        override fun otherAtLimit()=other()
+        override fun stopped()=stop()
         override suspend fun promptShown():Boolean{promptChecks++;return prompt()}
         override fun consume(used:Int):Boolean{otherWriter?.invoke(l,used)
             if(l.count!=used)return false
@@ -37,7 +40,7 @@ class ResumeTapLimitAcceptanceTest {
         override suspend fun restart():Boolean{restarts++
             if(retryAtRestart==restarts)throw IllegalStateException("routine_retry")
             return restartOk()}
-        override suspend fun setAside(restart:Boolean,why:String){l.abandoned=true;l.asides+=restart to why}
+        override suspend fun setAside(restart:Boolean,why:String):Boolean{if(!writeOk)return false;l.abandoned=true;l.asides+=restart to why;return true}
         override fun note(tag:String,detail:String){notes+=tag}
     }
     private fun run(p:Port)=runBlocking{ResumeTapLoop.run(p)}
@@ -134,13 +137,81 @@ class ResumeTapLimitAcceptanceTest {
         assertEquals(5,l.tapsSent);assertTrue(l.abandoned)
     }
 
-    @Test fun aPromptOverAJoinedCardNeverGivesASetAsideCardASixthTap(){
-        // A card set aside today may own the anonymous prompt: close it, never 「再開する」.
-        assertEquals(JoinedPromptAction.CLOSE_FOR_SET_ASIDE,ChallengeRecoveryPolicy.joinedPromptAction(true,true))
-        assertEquals(JoinedPromptAction.CLOSE_FOR_SET_ASIDE,ChallengeRecoveryPolicy.joinedPromptAction(true,false))
-        // Over this card's own detail it is resumed; otherwise only this card is set aside (no run stop).
-        assertEquals(JoinedPromptAction.RESUME_BOUND,ChallengeRecoveryPolicy.joinedPromptAction(false,true))
-        assertEquals(JoinedPromptAction.SET_ASIDE,ChallengeRecoveryPolicy.joinedPromptAction(false,false))
+    /** Codex review round 3: the JOINED entry is counted and held to the same five; a card at its limit is never tapped again. */
+    @Test fun aPromptOverAJoinedCardIsCountedAndNeverGivesAnyCardASixthTap(){
+        // Another card at its limit may own the anonymous prompt: neither its sixth 「再開する」 nor a close.
+        for(used in 0..6)for(bound in listOf(true,false))for(tried in listOf(true,false))
+            assertEquals(JoinedPromptAction.SET_ASIDE,ChallengeRecoveryPolicy.joinedPromptAction(true,bound,used,tried))
+        // Not over this card's own detail: only this card is set aside (no run stop, nothing tapped).
+        assertEquals(JoinedPromptAction.SET_ASIDE,ChallengeRecoveryPolicy.joinedPromptAction(false,false,0,false))
+        // Over its own detail, run after run (the count lives on the row): five taps, one close at the limit, then nothing.
+        var used=0;var tried=false;var taps=0;var closes=0
+        repeat(9){
+            when(ChallengeRecoveryPolicy.joinedPromptAction(false,true,used,tried)){
+                JoinedPromptAction.RESUME_BOUND->{used++;taps++} // counted on the row first, then tapped
+                JoinedPromptAction.CLOSE_AT_LIMIT->{tried=true;closes++}
+                JoinedPromptAction.SET_ASIDE->{}
+            }
+        }
+        assertEquals(5,taps);assertEquals(1,closes)
+        // A joined card at five is itself a card at its limit for every other card's anonymous prompt.
+        assertTrue(ChallengeRecoveryPolicy.atResumeLimit(JSONObject().put("key","CAR|j").put("state","JOINED").put("joinedPromptResumeRequests",5)))
         assertTrue(ChallengeRecoveryPolicy.resumeCloseLabel("やめる"));assertFalse(ChallengeRecoveryPolicy.resumeCloseLabel("再開する"))
+    }
+
+    /** Codex review round 3: A used its five, B is the only card left to recover, the prompt on screen is still A's. */
+    @Test fun aCardAtItsLimitNeverLendsItsPromptToAnotherCard(){
+        val a=row("CAR|a",failedAd().put("resumeAbandoned",true).put("resumeAbandonReason","tap_limit_reached"))
+        val b=row("CAR|b",failedAd().put("officialPromptResumeRequests",0))
+        assertTrue(ChallengeRecoveryPolicy.otherAtLimit(listOf(a,b),"CAR|b"))
+        assertFalse(ChallengeRecoveryPolicy.otherAtLimit(listOf(a,b),"CAR|a")) // A's own loop goes by its own count
+        // Even before A's set-aside was written (a failed write), five unresolved taps hold every other card.
+        assertTrue(ChallengeRecoveryPolicy.otherAtLimit(listOf(row("CAR|a",failedAd()),b),"CAR|b"))
+        // A resolved on its fifth tap (receipt or ANA's no-gain) no longer owns any prompt.
+        assertFalse(ChallengeRecoveryPolicy.otherAtLimit(listOf(row("CAR|a",failedAd().put("confirmed",true)),b),"CAR|b"))
+        assertFalse(ChallengeRecoveryPolicy.otherAtLimit(listOf(row("CAR|a",failedAd().put("officialNoGain",true)),b),"CAR|b"))
+        // B's loop: nothing is looked for, counted or tapped; only B is set aside, without a restart or a close.
+        val la=Ledger().apply{count=5;tapsSent=5;abandoned=true};val lb=Ledger()
+        val p=Port(lb,other={ChallengeRecoveryPolicy.otherAtLimit(listOf(a,b),"CAR|b")})
+        assertEquals(ResumeEnd.SET_ASIDE,run(p))
+        assertEquals(0,lb.count);assertEquals(0,lb.tapsSent);assertEquals(0,p.promptChecks);assertEquals(0,p.restarts)
+        assertEquals(listOf(false to "prompt_may_belong_to_card_at_limit"),lb.asides)
+        assertEquals(5,la.count);assertEquals(5,la.tapsSent) // no sixth tap reached A through B
+        // A's own later entries: set aside at the limit before any prompt is looked for.
+        val pa=Port(la);assertEquals(ResumeEnd.SET_ASIDE,run(pa));assertEquals(0,pa.promptChecks);assertEquals(5,la.tapsSent)
+    }
+
+    /** Codex review round 3: a stop while waiting for the prompt (or before any set-aside) is a stop, never a set-aside. */
+    @Test fun aStopIsNeverRecordedAsASetAside(){
+        var stop=false
+        val l=Ledger()
+        assertThrows(IllegalStateException::class.java){run(Port(l,prompt={stop=true;false},stop={stop}))}
+        assertTrue(l.asides.isEmpty());assertFalse(l.abandoned)
+        // A stop at the limit leaves the final restart and close for the next run; nothing is written now.
+        val l5=Ledger().apply{count=5;tapsSent=5}
+        assertThrows(IllegalStateException::class.java){run(Port(l5,stop={true}))}
+        assertTrue(l5.asides.isEmpty())
+        // A stop between taps (restart refused because of it) is not "restart_failed".
+        var stopped=false;val l2=Ledger()
+        assertThrows(IllegalStateException::class.java){run(Port(l2,restartOk={stopped=true;false},stop={stopped}))}
+        assertEquals(1,l2.tapsSent);assertTrue(l2.asides.isEmpty())
+    }
+
+    /** Codex review round 3: only this interruption's own limit restarts ANA and closes its prompt. */
+    @Test fun onlyTheTapLimitClosesThePrompt(){
+        val l=Ledger();run(Port(l));assertEquals(listOf(true to "tap_limit_reached"),l.asides)
+        for((port,why) in listOf(Port(Ledger(),prompt={false}) to "prompt_absent",Port(Ledger(),restartOk={false}) to "restart_failed",
+                Port(Ledger(),other={true}) to "prompt_may_belong_to_card_at_limit")){
+            run(port);assertEquals(listOf(false to why),port.l.asides)
+        }
+    }
+
+    /** Codex review round 3: a set-aside that could not be written is its own named outcome, and still never a sixth tap. */
+    @Test fun aSetAsideThatCannotBeWrittenIsReportedByName(){
+        val l=Ledger()
+        assertEquals(ResumeEnd.SET_ASIDE_NOT_RECORDED,run(Port(l,writeOk=false)))
+        assertEquals(5,l.tapsSent);assertFalse(l.abandoned)
+        // The next entry (a retry) still stops at the count: no tap, and the write is tried again.
+        val p=Port(l);assertEquals(ResumeEnd.SET_ASIDE,run(p));assertEquals(5,l.tapsSent);assertEquals(0,p.promptChecks)
     }
 }
