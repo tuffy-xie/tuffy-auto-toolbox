@@ -76,14 +76,28 @@ object TomorrowAlarm {
 
 /** Last pass per JST day, for the home page and the records page. Today's routine rows are never written here. */
 object TomorrowReserveLog {
-    private fun sp(c: Context) = c.getSharedPreferences("tomorrow_reserve_runs_v1", Context.MODE_PRIVATE)
+    private const val NAME = "tomorrow_reserve_runs_v1"
+    private fun sp(c: Context) = c.getSharedPreferences(NAME, Context.MODE_PRIVATE)
     fun write(c: Context, day: String, s: TomorrowSummary, run: String) {
         sp(c).edit().putString(day, JSONObject().put("run", run).put("target", s.target).put("line", s.line()).put("complete", s.complete)
             .put("reserved", s.reserved).put("videos", s.videos).put("at", System.currentTimeMillis()).toString()).commit()
     }
     fun line(c: Context, day: String = TokyoDate.of()): String? = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("line") }.getOrNull() }
-    /** Display only: the stored entry as is (null = none). Throws if the stored value is not a string; see [TomorrowHome.pass]. */
-    fun raw(c: Context, day: String): String? = sp(c).getString(day, null)
+    /**
+     * Display only (H14 R5b UI, Codex UI review 3): the preferences file parsed as it is on disk, without loading it through
+     * SharedPreferences (so no backup recovery or any other file change). Null = cannot be read reliably: a backup file is
+     * present (a write in progress or an interrupted one), or the file cannot be read or parsed. Writes ([commit]) and the
+     * scheduler keep using [sp]. See [TomorrowHome.passOf].
+     */
+    fun displaySnapshot(c: Context): Map<String, String?>? = runCatching {
+        val dir = java.io.File(c.applicationInfo.dataDir, "shared_prefs")
+        val file = java.io.File(dir, "$NAME.xml")
+        when {
+            java.io.File(dir, "$NAME.xml.bak").exists() -> null
+            !file.exists() -> emptyMap()
+            else -> TomorrowHome.parsePrefsXml(file.readText(Charsets.UTF_8))
+        }
+    }.getOrNull()
     fun complete(c: Context, day: String = TokyoDate.of()) = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optBoolean("complete") }.getOrNull() } == true
 }
 

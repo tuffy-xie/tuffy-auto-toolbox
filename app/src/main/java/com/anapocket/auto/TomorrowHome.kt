@@ -44,11 +44,36 @@ object TomorrowHome {
     data class Pass(val failed: Boolean, val line: String?, val target: String?) {
         companion object { val FAILED = Pass(true, null, null); val NONE = Pass(false, null, null) }
     }
-    /** Pure: the stored JSON of one day ([raw] null = no entry). Unparseable or without a line → [Pass.FAILED]. */
+    /** Pure: the stored JSON of one day ([raw] null = no entry). Unparseable, or no non-blank string line → [Pass.FAILED]. */
     fun pass(raw: String?): Pass = if (raw == null) Pass.NONE else runCatching {
-        val o = JSONObject(raw); val line = o.optString("line").ifBlank { null }
-        if (line == null) Pass.FAILED else Pass(false, line, o.optString("target").ifBlank { null })
+        val o = JSONObject(raw); val line = (o.opt("line") as? String)?.ifBlank { null }
+        if (line == null) Pass.FAILED else Pass(false, line, (o.opt("target") as? String)?.ifBlank { null })
     }.getOrDefault(Pass.FAILED)
+
+    /** Pure: one run day from a [TomorrowReserveLog.displaySnapshot] (null = unreadable; a non-string value maps to null). */
+    fun passOf(snapshot: Map<String, String?>?, day: String?): Pass = when {
+        snapshot == null || day == null -> Pass.FAILED
+        !snapshot.containsKey(day) -> Pass.NONE
+        else -> snapshot[day]?.let { pass(it) } ?: Pass.FAILED
+    }
+
+    /**
+     * Pure: an Android preferences XML file → key to string value; a key of any other type (int, boolean, set, null) maps to
+     * null so it is shown as a read failure. Null when the text is not such a file.
+     */
+    fun parsePrefsXml(text: String): Map<String, String?>? = runCatching {
+        val f = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = false; isExpandEntityReferences = false }
+        val root = f.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(text))).documentElement
+        if (root.tagName != "map") null else {
+            val out = LinkedHashMap<String, String?>(); val nodes = root.childNodes
+            for (i in 0 until nodes.length) {
+                val n = nodes.item(i) as? org.w3c.dom.Element ?: continue
+                val key = n.getAttribute("name"); if (key.isEmpty()) continue
+                out[key] = if (n.tagName == "string") n.textContent else null
+            }
+            out
+        }
+    }.getOrNull()
 
     /** Pure: the card's right-hand value. [c] null: the counts could not be read (shown as such, never as zero). */
     fun value(mode: AnaMode, enabled: Boolean, c: Counts?): String = when {

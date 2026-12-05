@@ -4,7 +4,6 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.content.ContentValues
-import android.database.DatabaseErrorHandler
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -20,9 +19,11 @@ object ReliableLedger {
     }
     @Volatile private var helper:Db?=null
     @Volatile private var failed=false
+    /** The connection the business paths last opened (display reads reuse it; they never open one). */
+    @Volatile private var opened:SQLiteDatabase?=null
     private fun db(c:Context):SQLiteDatabase {
         check(!failed){"durable_ledger_unavailable_restart_required"}
-        return try{(helper?:synchronized(this){helper?:Db(c).also{helper=it}}).writableDatabase}
+        return try{(helper?:synchronized(this){helper?:Db(c).also{helper=it}}).writableDatabase.also{opened=it}}
         catch(t:Exception){failed=true;throw IllegalStateException("durable_ledger_open_failed",t)}
     }
     private inline fun <T> transaction(c:Context,body:(SQLiteDatabase)->T):T {
@@ -53,16 +54,17 @@ object ReliableLedger {
         };return out
     }
     /**
-     * Display only (H14 R5b UI, Codex UI reviews 1–2): the day's challenge rows through a separate OPEN_READONLY connection
-     * with a no-op corruption handler. Never touches [helper] or the shared connection, never imports, creates, configures,
-     * migrates, writes or deletes anything, and never sets [failed]. Null when the file is absent or anything cannot be read.
-     * A scope with no import marker has had no row saved through this ledger (every save imports first), and the legacy
-     * per-day rows predate tomorrow reservations, so that scope is read as empty without loading the legacy preferences.
+     * Display only (H14 R5b UI, Codex UI reviews 1–3): the day's challenge rows read through the business connection that is
+     * already open, under the same lock as every business read and write (so no second connection, no new journal/WAL/SHM
+     * file, no lock contention between connections). Never opens or reopens a connection, never imports, writes or migrates,
+     * and never sets [failed]; null when the business connection is not open (or failed) or anything cannot be read. The two
+     * SELECTs are the same kind the home page already runs for today's rows through this connection every refresh.
+     * A scope with no import marker has had no row saved through this ledger (every save imports first, in one transaction
+     * with its marker), and no code writes the legacy per-day rows any more, so that scope is read as empty.
      */
-    fun challengesPeek(c:Context,date:String):JSONArray? = try {
-        val f=c.getDatabasePath("tuffy_ledger_v14.db")
-        if(failed||!f.isFile)null
-        else SQLiteDatabase.openDatabase(f.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,DatabaseErrorHandler{}).use{d->
+    @Synchronized fun challengesPeek(date:String):JSONArray? = try {
+        val d=opened
+        if(failed||d==null||!d.isOpen)null else {
             val imported=d.rawQuery("SELECT 1 FROM imports WHERE area='challenge' AND scope=?",arrayOf(date)).use{it.moveToFirst()}
             JSONArray().also{out->if(imported)d.rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? ORDER BY ordinal",arrayOf(date)).use{cursor->
                 while(cursor.moveToNext())out.put(JSONObject(cursor.getString(0)))}}

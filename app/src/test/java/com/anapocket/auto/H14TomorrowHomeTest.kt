@@ -45,6 +45,29 @@ class H14TomorrowHomeTest {
         assertEquals(TomorrowHome.Pass(false, "L", null), TomorrowHome.pass("""{"line":"L"}"""))
         assertEquals(TomorrowHome.Pass.FAILED, TomorrowHome.pass("not json"))
         assertEquals(TomorrowHome.Pass.FAILED, TomorrowHome.pass("""{"target":"2026-12-06"}"""))
+        // The line must be a non-blank string, never a coerced number/boolean.
+        assertEquals(TomorrowHome.Pass.FAILED, TomorrowHome.pass("""{"line":5}"""))
+        assertEquals(TomorrowHome.Pass.FAILED, TomorrowHome.pass("""{"line":true}"""))
+        assertEquals(TomorrowHome.Pass.FAILED, TomorrowHome.pass("""{"line":" "}"""))
+        assertEquals(TomorrowHome.Pass(false, "L", null), TomorrowHome.pass("""{"line":"L","target":7}"""))
+    }
+    @Test fun prefsXmlSnapshotIsParsedWithoutSharedPreferences() {
+        val xml = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n" +
+            "    <string name=\"2026-12-05\">{&quot;line&quot;:&quot;明日预约 &lt;2&gt;&quot;,&quot;target&quot;:&quot;2026-12-06&quot;}</string>\n" +
+            "    <int name=\"2026-12-04\" value=\"3\" />\n    <null name=\"2026-12-03\" />\n</map>\n"
+        val snap = TomorrowHome.parsePrefsXml(xml)!!
+        assertEquals(TomorrowHome.Pass(false, "明日预约 <2>", "2026-12-06"), TomorrowHome.passOf(snap, "2026-12-05"))
+        // A value of another type is a read failure, an absent day is 「none」.
+        assertEquals(TomorrowHome.Pass.FAILED, TomorrowHome.passOf(snap, "2026-12-04"))
+        assertEquals(TomorrowHome.Pass.FAILED, TomorrowHome.passOf(snap, "2026-12-03"))
+        assertEquals(TomorrowHome.Pass.NONE, TomorrowHome.passOf(snap, "2026-12-02"))
+        // Unreadable snapshot or unknown day: failure, never 「none」.
+        assertEquals(TomorrowHome.Pass.FAILED, TomorrowHome.passOf(null, "2026-12-05"))
+        assertEquals(TomorrowHome.Pass.FAILED, TomorrowHome.passOf(snap, null))
+        assertEquals(TomorrowHome.Pass.NONE, TomorrowHome.passOf(emptyMap(), "2026-12-05"))
+        assertNull(TomorrowHome.parsePrefsXml("<map><string name=\"a\">x</str"))
+        assertNull(TomorrowHome.parsePrefsXml("<other/>"))
+        assertNull(TomorrowHome.parsePrefsXml(""))
     }
     @Test fun slotsAndNextFollowTheWindowPolicy() {
         assertEquals("19:00 / 22:30（23:30 截止）", TomorrowHome.slots(19, 0))

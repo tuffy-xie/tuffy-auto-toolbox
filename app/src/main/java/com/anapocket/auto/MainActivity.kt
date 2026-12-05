@@ -71,7 +71,8 @@ class MainActivity:AppCompatActivity(){
   btn(R.id.btnChallenges).setOnClickListener{showChallenges()};tv(R.id.tvChalSummary).setOnClickListener{showChallenges()};btn(R.id.btnAdHistory).setOnClickListener{showAdHistory()}
   btn(R.id.btnSave).setOnClickListener{saveSettings()}
   findViewById<android.widget.CheckBox>(R.id.cbLimited).setOnCheckedChangeListener{_,_->if(!applying)saveSettings(true)}
-  btn(R.id.btnResetLimits).setOnClickListener{for(r in rows){r.input.setText(if(r.cat.defaultKm>0)r.cat.defaultKm.toString() else "");r.toggle.isChecked=!r.cat.longDistance};saveSettings(true);toast("已恢复日常范围，新干线与飞机保持关闭")}
+  btn(R.id.btnResetLimits).setOnClickListener{if(settingsReady){for(r in rows){r.input.setText(if(r.cat.defaultKm>0)r.cat.defaultKm.toString() else "");r.toggle.isChecked=!r.cat.longDistance}
+   if(saveSettings(true))toast("已恢复日常范围，新干线与飞机保持关闭") else applySettings()}}
   // Candidate values reach `current` only through a successful saveSettings (a rejected save leaves the shown plan unchanged).
   btn(R.id.btnTime).setOnClickListener{if(settingsReady)TimePickerDialog(this,{_,h,m->saveSettings(true,current.copy(hour=h,minute=m));refresh()},current.hour,current.minute,true).show()}
   btn(R.id.btnAnaMode).setOnClickListener{chooseAnaMode()}
@@ -99,8 +100,9 @@ class MainActivity:AppCompatActivity(){
  }
  /** The entries that open a settings dialog are enabled exactly when the saved settings are loaded (not tied to a refresh). */
  private fun setSettingsEntries(on:Boolean){
-  for(id in listOf(R.id.btnHomeAnaMode,R.id.btnAnaMode,R.id.btnTomorrowTime,R.id.btnTime))btn(id).isEnabled=on
-  findViewById<View>(R.id.homeRewardRow).isEnabled=on
+  for(id in listOf(R.id.btnHomeAnaMode,R.id.btnAnaMode,R.id.btnTomorrowTime,R.id.btnTime,R.id.btnSave,R.id.btnResetLimits,R.id.btnRun))btn(id).isEnabled=on
+  for(id in listOf(R.id.swRoutineSchedule,R.id.swAd,R.id.swReward,R.id.cbLimited,R.id.homeRewardRow))findViewById<View>(id).isEnabled=on
+  for(r in rows){r.input.isEnabled=on;r.toggle.isEnabled=on};for(t in tiles)t.card.isEnabled=on
  }
  // The hero artwork is only needed while the screen is visible; dropping it lets a long background run reclaim the bitmap.
  override fun onStart(){super.onStart();findViewById<ImageView>(R.id.heroImage).setImageResource(R.drawable.tuffy_hero)}
@@ -120,7 +122,7 @@ class MainActivity:AppCompatActivity(){
  private fun hairline()=resources.getDimensionPixelSize(R.dimen.hairline).coerceAtLeast(1)
  private fun buildHome(){val host=findViewById<LinearLayout>(R.id.homeCategories)
   for(group in modes.chunked(3)){val line=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;layoutParams=LinearLayout.LayoutParams(-1,-2)}
-   for(cat in group){val card=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundResource(R.drawable.bg_tile);setPadding(dp(12),dp(12),dp(12),dp(10));minimumHeight=dp(112);layoutParams=LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.MATCH_PARENT,1f).apply{setMargins(dp(5),dp(5),dp(5),dp(5))};isClickable=true;isFocusable=true;contentDescription=cat.jp;setOnClickListener{scope.launch{current=Prefs.toggleCategory(this@MainActivity,cat);applySettings();refresh();if(current.catOn(cat)&&current.kmOf(cat)==0)toast("已选中，请设置"+cat.title+"公里上限")}}}
+   for(cat in group){val card=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundResource(R.drawable.bg_tile);setPadding(dp(12),dp(12),dp(12),dp(10));minimumHeight=dp(112);layoutParams=LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.MATCH_PARENT,1f).apply{setMargins(dp(5),dp(5),dp(5),dp(5))};isClickable=true;isFocusable=true;contentDescription=cat.jp;setOnClickListener{if(settingsReady)scope.launch{current=Prefs.toggleCategory(this@MainActivity,cat);applySettings();refresh();if(current.catOn(cat)&&current.kmOf(cat)==0)toast("已选中，请设置"+cat.title+"公里上限")}}}
     val top=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL};top.addView(badge(cat))
     top.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
     val check=ImageView(this).apply{importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO};top.addView(check,LinearLayout.LayoutParams(dp(22),dp(22)));card.addView(top)
@@ -179,13 +181,15 @@ class MainActivity:AppCompatActivity(){
  private fun applySettings(){applying=true;sw(R.id.swRoutineSchedule).isChecked=current.enabled;sw(R.id.swAd).isChecked=current.adEnabled;sw(R.id.swReward).isChecked=current.rewardEnabled;findViewById<android.widget.CheckBox>(R.id.cbLimited).isChecked=current.limitedEnabled;for(r in rows){r.input.setText(current.kmOf(r.cat).takeIf{it>0}?.toString().orEmpty());r.toggle.isChecked=current.catOn(r.cat)};applying=false}
  /** [base]: the candidate settings (e.g. a new mode or time); it becomes `current` only after validation and the durable save. */
  private fun saveSettings(quiet:Boolean=false,base:AppSettings=current):Boolean{
-  if(!settingsReady)return false
+  if(!settingsReady){toast("设置加载中，请稍候");return false}
   val bad=rows.firstOrNull{it.toggle.isChecked&&CategoryDistancePolicy.parse(it.cat,it.input.text.toString())==null}
   if(bad!=null){bad.input.error="请输入1至"+bad.cat.maxKm+"的整数公里";toast("请先设置"+bad.cat.title+"公里上限");return false}
   val next=base.copy(enabled=sw(R.id.swRoutineSchedule).isChecked,adEnabled=sw(R.id.swAd).isChecked,rewardEnabled=sw(R.id.swReward).isChecked,adTarget=DAILY_AD_LIMIT,dayToday=true,dayTomorrow=false,
    limitedEnabled=findViewById<android.widget.CheckBox>(R.id.cbLimited).isChecked,
    catEnabled=rows.associate{it.cat.name to it.toggle.isChecked},catKm=rows.associate{it.cat.name to (CategoryDistancePolicy.parse(it.cat,it.input.text.toString())?:if(it.cat.longDistance)0 else it.cat.defaultKm)})
-  Prefs.saveBlocking(this,next);current=next;if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled");Scheduler.schedule(this,current.hour,current.minute);runCatching{Scheduler.scheduleTomorrow(this,current)};CheckinRuntime.updateAnaWindow(this);CheckinScheduler.protection(this);if(!quiet)toast("设置已保存");refresh();return true
+  // A failed durable write is a refused save (callers restore their switches), never a crash or a half-applied `current`.
+  try{Prefs.saveBlocking(this,next)}catch(e:Exception){Logger.w("SETTINGS","save failed "+e.javaClass.simpleName);toast("设置保存失败，未生效");return false}
+  current=next;if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled");Scheduler.schedule(this,current.hour,current.minute);runCatching{Scheduler.scheduleTomorrow(this,current)};CheckinRuntime.updateAnaWindow(this);CheckinScheduler.protection(this);if(!quiet)toast("设置已保存");refresh();return true
  }
 
  private fun requestChallengeScan(resetOnly:Boolean){
@@ -293,9 +297,9 @@ class MainActivity:AppCompatActivity(){
   // An invalid target day is unknown (never queried); each run day's log is read once, in three states (entry/none/failed).
   val tomorrowTarget=runCatching{TomorrowReservePolicy.target(date)}.getOrNull()?.takeIf{TomorrowHome.validDay(it)}
   val yesterday=runCatching{java.time.LocalDate.parse(date).minusDays(1).toString()}.getOrNull()
-  val tomorrowCounts=tomorrowTarget?.let{target->runCatching{ReliableLedger.challengesPeek(this,target)?.let{t->TomorrowHome.counts((0 until t.length()).map{t.getJSONObject(it)},target)}}.getOrNull()}
-  fun pass(d:String?)=if(d==null)TomorrowHome.Pass.FAILED else runCatching{TomorrowHome.pass(TomorrowReserveLog.raw(this,d))}.getOrDefault(TomorrowHome.Pass.FAILED)
-  val passToday=pass(date);val passYesterday=pass(yesterday)
+  val tomorrowCounts=tomorrowTarget?.let{target->runCatching{ReliableLedger.challengesPeek(target)?.let{t->TomorrowHome.counts((0 until t.length()).map{t.getJSONObject(it)},target)}}.getOrNull()}
+  val logSnapshot=TomorrowReserveLog.displaySnapshot(this)
+  val passToday=TomorrowHome.passOf(logSnapshot,date);val passYesterday=TomorrowHome.passOf(logSnapshot,yesterday)
   val tomorrowRecord=if(records)runCatching{TomorrowHome.record(listOf(date to passToday,yesterday to passYesterday))}.getOrDefault("记录读取失败") else null
   return Snap(date,running,c,official,tiles,login,routine,AccountSafetyStore.pending(this),AnaProcessRecovery.describe(this),incomplete,hasTodayWork,
    if(records)ChallengeStore.summary(this,date) else null,history,if(diagnostics)"下次计划："+Scheduler.describeNext(s.hour,s.minute) else null,if(settings)TelegramSettingsStore(this).status() else null,
@@ -352,15 +356,17 @@ class MainActivity:AppCompatActivity(){
   val hero=tv(R.id.tvHeroStatus);val heroText=when{running->"运行中";safety!=null->"已暂停";showResultsOnly->"全部完成";failed->"已停止";else->""}
   hero.text=heroText;hero.visibility=if(heroText.isEmpty())View.GONE else View.VISIBLE
   hero.setTextColor(color(when{running->R.color.brand;showResultsOnly->R.color.accent;else->R.color.warn}))
-  val start=btn(R.id.btnStartRoutine);start.isEnabled=!applying
+  // Stop stays available while running; starting waits for the saved settings (shown as loading, not a silent no-op).
+  val start=btn(R.id.btnStartRoutine);start.isEnabled=running||(!applying&&settingsReady)
   val state=HomeStatusPolicy.primary(running,safety!=null,showResultsOnly,s.hasTodayWork)
-  if(state!=primaryState){primaryState=state
+  if(!running&&!settingsReady){primaryState=null;start.text="设置加载中…"}
+  else if(state!=primaryState){primaryState=state
    start.text=when(state){HomeStatusPolicy.Primary.STOP->"停止任务";HomeStatusPolicy.Primary.SAFETY->"查看并处理账号保护";HomeStatusPolicy.Primary.DONE->"✓  今日任务已全部完成";HomeStatusPolicy.Primary.CONTINUE->"继续未完成任务";HomeStatusPolicy.Primary.START->"开始今日任务"}
    start.setBackgroundResource(when(state){HomeStatusPolicy.Primary.STOP->R.drawable.bg_stop;HomeStatusPolicy.Primary.DONE->R.drawable.bg_done;else->R.drawable.bg_primary})
    start.setTextColor(if(state==HomeStatusPolicy.Primary.DONE)color(R.color.accent) else android.graphics.Color.WHITE)
   }
-  btn(R.id.btnRescanChallenges).isEnabled=!running&&!applying;btn(R.id.btnRescanChallenges).alpha=if(running)0.4f else 1f
-  btn(R.id.btnResetChallengeScan).isEnabled=!running&&!applying
+  btn(R.id.btnRescanChallenges).isEnabled=!running&&!applying&&settingsReady;btn(R.id.btnRescanChallenges).alpha=if(running)0.4f else 1f
+  btn(R.id.btnResetChallengeScan).isEnabled=!running&&!applying&&settingsReady
   btn(R.id.btnTime).text=String.format(Locale.US,"每日 %02d:%02d（手机 JST）",current.hour,current.minute)
   btn(R.id.btnAnaMode).text="ANA 任务："+current.mode.label
   btn(R.id.btnTomorrowTime).visibility=if(current.mode.tomorrow)View.VISIBLE else View.GONE
