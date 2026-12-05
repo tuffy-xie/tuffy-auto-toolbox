@@ -68,6 +68,8 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             if(ui.currentPackage()!=pkg){
                 val prior=LoginBonusStore.read(svc,date)
                 if(prior?.optString("state")=="UNCONFIRMED"){
+                    // R5b review 2: an evening reservation pass never runs today's login recovery.
+                    if(ReserveDay.active!=null)return StartupResult(false,"UNCONFIRMED",0,"reserve_pass_no_login_recovery")
                     if(StalledAdRestart.mayRelaunchLogin(svc,date)){
                         if(!ui.launchApp(pkg))return StartupResult(false,"UNCONFIRMED",0,"stalled_restart_relaunch_failed_no_replay")
                         delay(1800)
@@ -182,6 +184,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             if(sdkSurface() || AdSignals.playSheet(ui.currentPackage(),ls)){
                 val prior=LoginBonusStore.read(svc,date)
                 if(prior?.optString("state")=="UNCONFIRMED"){
+                    if(ReserveDay.active!=null)return StartupResult(false,"UNCONFIRMED",closed,"reserve_pass_no_login_recovery")
                     val confirmed=returnTimedOutBlankLogin(run,date,prior)
                     return StartupResult(confirmed,if(confirmed)"REWARD_CONFIRMED" else "UNCONFIRMED",closed,
                         if(confirmed)"" else "login_blank_or_original_scene_unconfirmed_no_replay")

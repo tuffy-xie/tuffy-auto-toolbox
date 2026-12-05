@@ -233,7 +233,8 @@ class H14Round5TomorrowReserveTest {
         assertTrue(r.stoppedEarly); assertFalse(r.complete)
     }
 
-    @Test fun aPriorSubmitIsReconciledReadOnlyAndCountsOnlyWhenTheSheetShowsTheReservation() {
+    // R5b review: a reservation mark proves the reservation, not its five Boosts; a prior tap is never upgraded to ALREADY.
+    @Test fun aPriorSubmitIsReconciledReadOnlyAndNeverUpgradedByAReservationMark() {
         val a = card(Cat.WALK, walk2); val id = TomorrowReservePolicy.identity(a); val st = store()
         assertTrue(st.submit(target, id, "TM_0"))  // a tap whose outcome was never seen
         val notYet = FakePort(mapOf(Cat.WALK to listOf(a)), mutableSetOf(), details(a))
@@ -241,8 +242,8 @@ class H14Round5TomorrowReserveTest {
         assertTrue(notYet.joins.isEmpty()); assertEquals(1, r.unconfirmed); assertEquals(0, r.already); assertFalse(r.complete)
         val seen = FakePort(mapOf(Cat.WALK to listOf(a)), mutableSetOf(), mapOf(id to free(walk2, reservedDay = target)))
         val r2 = run(seen, settings(AnaMode.BOTH, Cat.WALK), st, "TM_2")
-        assertTrue(seen.joins.isEmpty()); assertEquals(1, r2.already); assertTrue(r2.complete)
-        assertEquals("ALREADY", st.cardState(target, id))
+        assertTrue(seen.joins.isEmpty()); assertEquals(0, r2.already); assertEquals(1, r2.unconfirmed); assertFalse(r2.complete)
+        assertEquals("SUBMITTED", st.cardState(target, id)); assertEquals(1, r2.held)
     }
 
     @Test fun stopAt2330EndsThePassBeforeTheNextPage() {
