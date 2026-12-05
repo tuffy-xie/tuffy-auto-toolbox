@@ -810,10 +810,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             override fun stopped()=AutoAccessibilityService.stopRequested||blocked()||!ReserveDay.live(date)
             override fun needsRestart()=ResumeQuota.needsRestart(ledgerRow())
             override suspend fun promptShown():Boolean{check(safe()){"official_resume_stopped"};return awaitResumePrompt(15)!=null}
-            override fun consume(used:Int)=consumeResumeRequest(date,row,ad,runId,"OFFICIAL_RESUME_OBSERVED",used)
+            // Codex review A6 (2): the ordinal this entry counted is the one its tap records (never a later re-read count).
+            var ordinal=0
+            override fun consume(used:Int)=consumeResumeRequest(date,row,ad,runId,"OFFICIAL_RESUME_OBSERVED",used).also{if(it)ordinal=used+1}
             override suspend fun tapResume():Boolean{
                 ui.refreshCache()
-                val counted=ResumeQuota.counted(ledgerRow())
+                val counted=ordinal
                 val button=officialResumePrompt()?:run{evidence(runId,"relaxed_resume_prompt_changed","used=$counted");return false}
                 evidence(runId,"relaxed_resume_tap","try=$counted/"+ChallengeRecoveryPolicy.RESUME_TAP_LIMIT)
                 check(safe()){"official_resume_stopped"} // a stop is never a set-aside
@@ -833,7 +835,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 return row.getJSONArray("ads").length()!=ad.getInt("index")||ad.optBoolean("confirmed")||ad.optBoolean("officialNoGain")
             }
             override suspend fun restart():Boolean{check(safe()){"official_resume_stopped"}
-                return restartAnaForResume(runId,date)&&markResumeRestarted(date,row)}
+                val covers=ResumeQuota.counted(ledgerRow())
+                return restartAnaForResume(runId,date)&&markResumeRestarted(date,row,covers)}
             override suspend fun setAside(restart:Boolean,why:String):Boolean=abandonResume(runId,date,row,ad,restart,why)
             override fun note(tag:String,detail:String){Logger.i("CHBOOST","run=$runId relaxed_resume_$tag $detail")}
         }
@@ -846,12 +849,21 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     }
     /** Codex review A5: an in-process set-aside only when no stop came (a stop is a stop, never a set-aside). */
     private fun holdAside(date:String,row:JSONObject){
-        check(!AutoAccessibilityService.stopRequested){"official_resume_stopped"}
-        ResumeSetAsideMemory.add(date,row.getString("key"))
+        // Codex review A6 (4): the stop check and the in-process set-aside under the lock requestStop takes.
+        synchronized(ReliableLedger){
+            check(!AutoAccessibilityService.stopRequested){"official_resume_stopped"}
+            ResumeSetAsideMemory.add(date,row.getString("key"))
+        }
     }
-    /** Another card's interruption may own ANA's anonymous prompt (Codex review A5: with today's max journal phases). */
-    private fun resumeOthersOpen(date:String,key:String)=
-        ChallengeRecoveryPolicy.otherOpen(todayRows(date),key,date){MaxBoostCompletionStore.phase(svc,date,it.optString("key"))}
+    /**
+     * Another card's interruption may own ANA's anonymous prompt (Codex review A5: with today's max journal phases).
+     * Codex review A6 (1): read through ReliableLedger only (no ChallengeStore monitor), so it may run inside a ledger
+     * transaction without taking the two locks in the opposite order of ChallengeStore.rows.
+     */
+    private fun resumeOthersOpen(date:String,key:String):Boolean{
+        val a=ReliableLedger.challenges(svc,date)
+        return ChallengeRecoveryPolicy.otherOpen((0 until a.length()).map{a.getJSONObject(it)},key,date){MaxBoostCompletionStore.phase(svc,date,it.optString("key"))}
+    }
     /** Codex review A5: a tap whose last stop check and dispatch share the requestStop lock; true once Android accepted it. */
     private fun tapSent(n:AccessibilityNodeInfo):Boolean {
         if(!n.refresh()||!n.isVisibleToUser||!n.isEnabled)return false
@@ -859,9 +871,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return r.width()>0&&r.height()>0&&ui.tapSent(r.centerX(),r.centerY()){!AutoAccessibilityService.stopRequested}
     }
     /** The account's restart after its last counted tap, written in the ledger transaction (refused after a stop). */
-    private fun markResumeRestarted(date:String,row:JSONObject):Boolean=
+    private fun markResumeRestarted(date:String,row:JSONObject,covers:Int):Boolean=
         ReliableLedger.updateChallenge(svc,date,row.getString("key")){cur->
-            if(!ResumeQuota.markRestarted(cur,AutoAccessibilityService.stopRequested))return@updateChallenge null;cur}
+            if(!ResumeQuota.markRestarted(cur,AutoAccessibilityService.stopRequested,covers))return@updateChallenge null;cur}
             ?.also{row.put(ResumeQuota.FIELD,it.optJSONObject(ResumeQuota.FIELD))}!=null
     /** A resolved resume ends this interruption's account (a later prompt is a new interruption). */
     private fun settleResumeQuota(date:String,row:JSONObject){
@@ -971,7 +983,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(close==null||!messageShown()||AutoAccessibilityService.stopRequested||blocked()||!ReserveDay.live(date))return false
         if(!authorize())return false
         if(!tapSent(close))return false
-        repeat(8){delay(600);ui.refreshCache();if(!messageShown())return true}
+        // Codex review A6 (3): closed only on a stable ANA page without the prompt (three reads in a row, ANA in front);
+        // one frame without the text, or another app in front, proves nothing.
+        var clean=0
+        repeat(12){delay(600);ui.refreshCache()
+            clean=if(ui.currentPackage()==pkg&&!messageShown()&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))clean+1 else 0
+            if(clean>=3)return true}
         return false
     }
     /**
@@ -1585,8 +1602,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val recoverablePending=pending.filter{ChallengeStore.navigationBlockingAd(it)||!cleanIsolationPage()}
                 .filterNot{ResumeSetAsideMemory.has(date,it.optString("key"))}
             if (recoverablePending.isNotEmpty()) {
-                check(recoverablePending.size == 1) { "multiple_unconfirmed_challenges_require_review" }
-                val row = recoverablePending.single()
+                // Codex review A6: several recoverable rows under ANA's anonymous prompt: the prompt's sole open owner (if
+                // exactly one interruption may own it) is recovered first; otherwise the shared modal is reported by name.
+                val row = recoverablePending.singleOrNull() ?: run{
+                    ui.refreshCache()
+                    val owner=if(officialResumePrompt()!=null)ChallengeRecoveryPolicy.soleOpenOwner(todayRows(date),date){MaxBoostCompletionStore.phase(svc,date,it.optString("key"))} else null
+                    recoverablePending.firstOrNull{it.optString("key")==owner}
+                        ?:error(if(officialResumePrompt()!=null)"shared_resume_prompt_owner_ambiguous" else "multiple_unconfirmed_challenges_require_review")
+                }
                 // Existing submitted ads may finish even after their category is disabled. No new Boost is allowed.
                 if(ui.currentPackage()!=pkg)ui.launchApp(pkg)
                 repeat(15) { ui.refreshCache();if (!closeDriver.isRecoverableSurface() && observedJoinedMax(row) == null && !AdSignals.loadFailure(labels()) &&
@@ -1616,7 +1639,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     // 02:30 rule: ANA is restarted between two taps, proved on the account across entries and
                                     // runs; this run restarts and only waits, a later entry over this card's own detail may tap.
                                     check(!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)){"official_resume_stopped"}
-                                    val restarted=restartAnaForResume(runId,date)&&markResumeRestarted(date,row)
+                                    val restarted=restartAnaForResume(runId,date)&&markResumeRestarted(date,row,used)
                                     evidence(runId,"known_joined_resume_restart_between_taps","restarted=$restarted "+row.toString());setAside=true
                                 }else{
                                     // Counted before the tap (ownership, limit, restart and stop inside the transaction): a kill
@@ -1634,7 +1657,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                         // a sent tap is recorded by its ordinal on the account.
                                         val sent=resume!=null&&tapSent(resume)
                                         if(!sent){evidence(runId,"known_joined_resume_not_sent_set_aside",row.toString());setAside=true}
-                                        else{markJoinedResume(date,row,ordinal){cur->ResumeQuota.markSent(cur,ordinal);true}
+                                        else{
+                                            // Codex review A6 (2): a sent tap is a fact: recorded on this attempt's account even if a
+                                            // stop came after the dispatch (no stop or state gate on this record).
+                                            val attempt=ResumeQuota.attempt(ChallengeStore.find(svc,date,row.getString("key"))?:row)
+                                            runCatching{ReliableLedger.updateChallenge(svc,date,row.getString("key")){cur->
+                                                if(ResumeQuota.attempt(cur)!=attempt)return@updateChallenge null
+                                                ResumeQuota.markSent(cur,ordinal);cur}}.getOrNull()?.let{row.put(ResumeQuota.FIELD,it.optJSONObject(ResumeQuota.FIELD))}
                                             joinedTapped=true;delay(1800)}
                                     }
                                 }
@@ -1820,6 +1849,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 // while other cards are processed never loses it; a later placement closes it (CLEARED below).
                                 for(k in step.pendingReview.filter{it.startsWith(ColumnSweepPolicy.UNCLEAR_PREFIX)})
                                     provisionalUnplaced(k.removePrefix(ColumnSweepPolicy.UNCLEAR_PREFIX))
+                                // Codex review B6 (1): every card this step will process is written down one by one before the
+                                // first is opened, so a stop or abort before its turn leaves it listed as unfinished.
+                                for(k in step.process)lastPlan.firstOrNull{it.key==k}?.let{record(it,PreviousPendingPolicy.PLANNED)}
                             }else{
                                 // Still joinable after its attempt(s), or a same-day card that could not be placed: listed one by
                                 // one as unfinished in the journal and the summary, never dropped or invented.
@@ -1834,7 +1866,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 }
                             }
                         })
-                    pilotResult?.let{return it}
+                    // Codex review B6 (1): the pilot's early return still lists every open card of today's journal.
+                    pilotResult?.let{p->val open=runCatching{ChallengeScanStore.journalOpenTitles(svc,date)}.getOrElse{listOf("接取记录无法读取，状态待核实")}
+                        return RoutineStepResult(p.state,p.detail+(if(open.isEmpty())"" else "\n未完成/待核实：\n"+open.distinct().joinToString("\n")),p.continueRun)}
                     val result=sweep!!
                     eligible=result.firstAttempts
                     val known=ChallengeStore.rows(svc,date)
@@ -1853,16 +1887,20 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     fun ledgerJoined(c:ChallengeCard)=ChallengeStore.find(svc,date,c.key).let{r->
                         r?.optBoolean("joined")==true||r?.optString("state") in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}
                     val exclude=lastPlan.map{it.key}.toSet()+listedPending
+                    // Codex review B6 (3): a structural row (an unplaced title: its date, so its instance, unknown) never borrows
+                    // the ledger's proof of today's same-key card; only a row of today's placed card is closed by it.
+                    val structuralKeys=PreviousPendingPolicy.open(outcomes).filter{PreviousPendingPolicy.structural(it)}
+                        .mapNotNull{PreviousPendingPolicy.card(it)?.key}.toSet()
                     if(allCards&&result.verdict!=null){
                         // Codex review B5 (3): an open row of this column that ANA's own proof on the ledger shows joined (or
                         // Boost max observed/confirmed) is closed in the journal as JOINED (join state only; Boost stays on
                         // its own row), so resumeState/TaskExit never see a column open that this run let pass.
-                        for(c in PreviousPendingPolicy.carried(outcomes,exclude){c->c.cat==cat&&(c.meters==null||c.meters<=scopeMeters)&&ledgerJoined(c)})
+                        for(c in PreviousPendingPolicy.carried(outcomes,exclude){c->c.cat==cat&&(c.meters==null||c.meters<=scopeMeters)&&ledgerJoined(c)&&c.key !in structuralKeys})
                             record(c,"JOINED","ledger_joined_or_max_observed")
                     }
                     val carriedHere=if(allCards&&result.verdict!=null)PreviousPendingPolicy.carried(outcomes,exclude){c->
                         // Codex review B4: out-of-scope history stays in the journal without holding the column.
-                        c.cat==cat&&(c.meters==null||c.meters<=scopeMeters)&&!ledgerJoined(c)} else emptyList()
+                        c.cat==cat&&(c.meters==null||c.meters<=scopeMeters)&&(!ledgerJoined(c)||c.key in structuralKeys)} else emptyList()
                     for(card in carriedHere){
                         record(card,"UNCERTAIN","absent_from_fresh_joinable_list_state_unverified")
                         listedPending.add(card.key)
@@ -1871,21 +1909,30 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     // allCards: the final complete re-scan decides; a card still joinable, an unclear one, or an open one
                     // that left the list unverified keeps the column open. Codex review B4: a single-card scan never
                     // completes a column (it does not read unclear cards); its status stays partial and is never reused.
-                    val joinIssues=(if(allCards)ColumnSweepPolicy.pending(result.verdict) else true)||carriedHere.isNotEmpty()
+                    // Codex review B6 (3): whatever is still open in this column's scope after every write above (a plan card
+                    // exempted as last evening's reservation, an INSPECTING left by an error, anything not listed yet) holds
+                    // the column: listed one by one, never a PASS or a coverage.
+                    val openFinal=PreviousPendingPolicy.openInScope(outcomes,listOf(Triple(cat,true,scopeMeters)))
+                    for(r in openFinal){val c=PreviousPendingPolicy.card(r)?:continue
+                        if(listedPending.add(c.key))pendingLines.add(cat.name+" · "+c.title+"（"+r.optString("outcome")+"，待核实）")}
+                    val joinIssues=(if(allCards)ColumnSweepPolicy.pending(result.verdict) else true)||carriedHere.isNotEmpty()||openFinal.isNotEmpty()
                     // Codex review B5 (4): one stop/date snapshot decides the result line, the status and the coverage together.
                     val snap=ColumnFinishSnapshot.take(AutoAccessibilityService.stopRequested,TokyoDate.of()==date,blocked())
                     val complete=scanned&&snap.live&&(!allCards||result.verdict!=null)
                     val status=ChallengeScanPolicy.finish(complete,true,snap.stopped,snap.sameDay,eligible,joinIssues||boostPending)
-                    val columnPass=ColumnFinishSnapshot.pass(complete,allCards,result.verdict,carriedHere.size)
-                    Logger.i("CHSWEEP","run=$runId category=$cat column_result=${if(columnPass)"PASS" else "NOT_PASS("+(result.verdict?.name?:"NOT_FINISHED")+(if(carriedHere.isEmpty())"" else "+CARRIED_PENDING")+(if(snap.live)"" else "+STOPPED")+")"} carried=${carriedHere.size}")
+                    val columnPass=ColumnFinishSnapshot.pass(complete,allCards,result.verdict,carriedHere.size+openFinal.size)
+                    // Codex review B6 (4): the status (with this run's id) and the coverage are committed first (a failed write
+                    // throws into the column's failure path, which zeroes the coverage); the PASS line is logged only after.
                     ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,status,eligible=eligible,basis="JOINABLE",
                         reason=when{!allCards->"single_card_scan_not_column_complete"
                             allCards&&result.verdict!=ColumnSweepPolicy.Verdict.PASS->"column_recheck_"+(result.verdict?.name?:"NOT_FINISHED")
-                            carriedHere.isNotEmpty()->"open_cards_absent_unverified";categoryIssues>0->"local_acquisition_issues_kept_in_journal";else->""},
+                            carriedHere.isNotEmpty()->"open_cards_absent_unverified";openFinal.isNotEmpty()->"journal_open_in_scope"
+                            categoryIssues>0->"local_acquisition_issues_kept_in_journal";else->""},
                         sweep=if(complete&&allCards)"FULL" else "")
                     // Codex review 12/06 B / B3: the column's km coverage (read by TaskExit) is written only for a verified
                     // complete column (never by the single-card pilot, which does not read unclear cards).
                     if(columnPass)ChallengeStore.setCoverage(svc,date,cat,settings.kmOf(cat))
+                    Logger.i("CHSWEEP","run=$runId category=$cat column_result=${if(columnPass)"PASS" else "NOT_PASS("+(result.verdict?.name?:"NOT_FINISHED")+(if(carriedHere.isEmpty())"" else "+CARRIED_PENDING")+(if(openFinal.isEmpty())"" else "+JOURNAL_OPEN")+(if(snap.live)"" else "+STOPPED")+")"} carried=${carriedHere.size} open=${openFinal.size}")
                     if(allCards&&result.verdict==null)pendingLines.add(cat.name+" · 栏目复查未完成（中途停止）")
                     partial=partial||joinIssues||boostPending
                 }catch(t:Exception){

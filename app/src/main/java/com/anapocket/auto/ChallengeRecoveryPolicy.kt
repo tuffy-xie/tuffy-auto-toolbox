@@ -129,20 +129,27 @@ object ChallengeRecoveryPolicy {
     fun openInterruption(row:org.json.JSONObject,date:String?=null,maxPhase:(org.json.JSONObject)->String? ={null}):Boolean {
         // An account that counted a tap and was neither settled nor closed at its limit (any entry, the Max one included).
         if(ResumeQuota.stored(row)&&ResumeQuota.counted(row)>0)return !ResumeQuota.closedAtLimit(row)
+        // Codex review A6 (6): this attempt's own account, settled or closed, ends it; older fields never reopen it.
+        val ownEnded=ResumeQuota.ended(row)
         // Older builds: a joined card is open from its first counted tap until its own bound panel was seen settled.
-        if(row.optString("state")=="JOINED"&&row.optInt("joinedPromptResumeRequests")>row.optInt("joinedPromptResumeSettled"))return true
+        if(!ownEnded&&row.optString("state")=="JOINED"&&row.optInt("joinedPromptResumeRequests")>row.optInt("joinedPromptResumeSettled"))return true
         if(date!=null){
             val phase=maxPhase(row)
             if(ReserveDay.handedOver(row,date)&&ReserveDay.mayOwnAnonymousResume(row,date,phase=="ROUTED"))return true
-            if(!ReserveDay.handedOver(row,date)&&row.optBoolean("joined")&&row.optInt("boost")>=5&&phase!=null&&phase!="ROUTED")return true
+            // Codex review A6 (6): a today 5/5 whose final max dialog was never verified closed, its journal possibly not
+            // created yet (a crash before it): open until ROUTED, unless the row itself already records the max as settled.
+            if(!ReserveDay.handedOver(row,date)&&row.optBoolean("joined")&&row.optInt("boost")>=5&&phase!="ROUTED"&&
+                (phase!=null||row.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")))return true
         }
         val ads=row.optJSONArray("ads")?:return false
         val last=ads.optJSONObject(ads.length()-1)?:return false
         if(last.optBoolean("confirmed")||last.optBoolean("officialNoGain")||InitialRejoinPolicy.resolved(last))return false
         if(last.optBoolean("resumeCloseTapped"))return false
-        // Written but provably never dispatched (no departure either): ANA has nothing of it to resume.
+        if(ownEnded)return false
+        // Codex review A6 (6): only RESERVED (written before the dispatch was armed) with no departure proves that nothing was
+        // dispatched; ARMED is written before the gesture and may have gone out.
         val phase=last.optString("dispatchPhase")
-        if(phase.isNotEmpty()&&phase!="DISPATCHED"&&!last.optBoolean("adDepartureObserved"))return false
+        if(phase=="RESERVED"&&!last.optBoolean("adDepartureObserved"))return false
         if(date!=null&&(PendingInitialJoinStore.isolated(row,date)||SubmittedUnknownIsolation.isolated(row,date)))return false
         return true
     }
@@ -244,6 +251,9 @@ object ResumeQuota {
     }
     /** This interruption's own account is on the row (written by this build, same attempt, not settled). */
     fun stored(row:org.json.JSONObject)=row.optJSONObject(FIELD)?.let{it.optString("attempt")==attempt(row)&&!it.optBoolean("settled")}==true
+    /** Codex review A6 (6): this attempt's account was settled (its resume verified) or closed at its limit. */
+    fun ended(row:org.json.JSONObject)=row.optJSONObject(FIELD)?.let{it.optString("attempt")==attempt(row)&&
+        (it.optBoolean("settled")||it.optBoolean("closeConfirmed"))}==true
     fun counted(row:org.json.JSONObject)=view(row).optInt("counted")
     fun sent(row:org.json.JSONObject)=view(row).optJSONArray("sent")?.length()?:0
     fun needsRestart(row:org.json.JSONObject)=view(row).let{it.optInt("counted")>=1&&it.optInt("restartedAfter")<it.optInt("counted")}
@@ -269,9 +279,10 @@ object ResumeQuota {
         row.put(FIELD,v);return s.length()
     }
     /** An ANA restart after the last counted tap (inside the ledger transaction). */
-    fun markRestarted(row:org.json.JSONObject,stopped:Boolean):Boolean {
+    fun markRestarted(row:org.json.JSONObject,stopped:Boolean,covers:Int=view(row).optInt("counted")):Boolean {
         if(stopped)return false
-        val v=view(row);v.put("restartedAfter",v.optInt("counted"));row.put(FIELD,v);return true
+        // Codex review A6 (2): the restart covers the taps counted before it began ([covers]), never one counted meanwhile.
+        val v=view(row);v.put("restartedAfter",maxOf(v.optInt("restartedAfter"),minOf(covers,v.optInt("counted"))));row.put(FIELD,v);return true
     }
     /** The single close of this interruption: only after five sent taps, never twice, never after a stop. */
     fun markCloseIntent(row:org.json.JSONObject,stopped:Boolean,otherOpen:Boolean):Boolean {

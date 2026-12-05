@@ -117,9 +117,10 @@ class ColumnSweepRunner<C>(private val key:(C)->String) {
                 if(card!=null&&live()){attempted.add(key(card));first++;process(card)}
                 return ColumnSweepResult(null,emptyList(),pass,first)
             }
+            // Codex review B6 (2): a title one scan of the sweep left unclear stays 待核実 for the whole sweep; a later scan
+            // placing a card of the same title may be another instance, so it clears nothing (only the scan itself can, per
+            // instance, see [ScanInstanceTrace]).
             unclearSeen.addAll(s.unclear)
-            // Codex review B4–B5: cleared only by a later read that placed the title as today's card.
-            unclearSeen.removeAll(s.cards.map{key(it).substringAfter('|')}.toSet()-s.unclear.toSet())
             val exemptKeys=s.cards.filter(exempt).map(key).toSet()
             val retry=s.cards.filter{key(it) in attempted&&key(it) !in retried&&key(it) !in exemptKeys&&mayRetry(it)}.map(key).toSet()
             val step=ColumnSweepPolicy.decide(pass,s.cards.map(key),attempted,retry,exemptKeys,unclearSeen.toList())
@@ -181,11 +182,53 @@ object TodayColumnFilter {
         return TodayColumnRead(Cards.dedupe(cards),unclear.distinct(),fixed.distinct())
     }
     /**
-     * Over a whole scan: a title whose deadline was absent is cleared only by placing today's card of that title (a card
-     * cut at the screen edge is read later); a fixed one is never cleared; another day's same title clears nothing.
+     * One read (one frame): a title placed and a title unclear in the same frame are two nodes, so two instances; the placed
+     * one never clears the unclear one (Codex review B6 (2)). Across the frames of one scan, use [ScanInstanceTrace].
      */
+    @Suppress("UNUSED_PARAMETER")
     fun stillUnclear(unclearSeen:Collection<String>,fixedSeen:Collection<String>,placedTitles:Collection<String>)=
-        (fixedSeen+unclearSeen.filter{it !in placedTitles}).distinct()
+        (fixedSeen+unclearSeen).distinct()
+}
+
+/**
+ * Codex review B6 (2): 待核実 is cleared per instance, never per title. Within one scan (frames in scroll order) a card cut
+ * at the bottom edge (deadline unread) is the same instance as a later read of that title only when:
+ * - the title is placed as today's card in a later frame, and first placed after it was first unclear (a card already
+ *   placed above it is another instance), and last placed after it was last unclear;
+ * - no frame of the scan ever showed two nodes of that title at once (two instances on screen: none is proved).
+ * A fixed title (unparsable deadline, no verified own structure) is never cleared. Titles seen on screen inside the list
+ * but never read in the reading band (a scroll that jumped past them) are kept 待核実 as well. Nothing carries over to
+ * another scan: a re-scan never clears what an earlier scan of the sweep left unclear.
+ */
+class ScanInstanceTrace {
+    private val unclearFrames=LinkedHashMap<String,MutableList<Int>>()
+    private val placedFrames=HashMap<String,MutableList<Int>>()
+    private val multi=HashSet<String>()
+    private val fixed=linkedSetOf<String>()
+    private val read=HashSet<String>()
+    private val seen=linkedSetOf<String>()
+    /**
+     * Frame [no] (increasing): its filtered [r], the normalized titles of every card node read in the band ([bandTitles],
+     * other days' included) and of every title node visible inside the list ([listTitles]).
+     */
+    fun frame(no:Int,r:TodayColumnRead,bandTitles:List<String>,listTitles:List<String> = bandTitles){
+        for(t in r.unclear)unclearFrames.getOrPut(t){ArrayList()}.add(no)
+        for(c in r.cards)placedFrames.getOrPut(c.title){ArrayList()}.add(no)
+        fixed.addAll(r.fixed)
+        bandTitles.groupingBy{it}.eachCount().filter{it.value>1}.keys.let{multi.addAll(it)}
+        listTitles.groupingBy{it}.eachCount().filter{it.value>1}.keys.let{multi.addAll(it)}
+        read.addAll(bandTitles);seen.addAll(listTitles)
+    }
+    private fun cleared(t:String):Boolean {
+        if(t in multi)return false
+        val u=unclearFrames[t]?:return true
+        val p=placedFrames[t]?:return false
+        return p.minOrNull()!!>u.minOrNull()!!&&p.maxOrNull()!!>u.maxOrNull()!!
+    }
+    /** Seen inside the list, never read in the band; [relevant] keeps only titles that could be this column's daily card. */
+    fun neverRead(relevant:(String)->Boolean)=seen.filter{it !in read&&relevant(it)}
+    fun stillUnclear(relevant:(String)->Boolean={true}):List<String> =
+        (fixed+unclearFrames.keys.filter{!cleared(it)}+neverRead(relevant)).distinct()
 }
 
 /**
@@ -209,21 +252,32 @@ data class ColumnFinishSnapshot(val stopped:Boolean,val sameDay:Boolean,val bloc
  * cannot be placed (a 未能识别 card) keeps its recorded column, never dropped.
  */
 object PreviousPendingPolicy {
-    private val OPEN=setOf("LOCAL_FAILURE","UNCERTAIN")
+    /** Business-open outcomes: an attempt failed or its state is unverified. */
+    private val BUSINESS=setOf("LOCAL_FAILURE","UNCERTAIN")
+    /**
+     * Codex review B6 (1): a card read into a column's plan (PLANNED) or whose processing started (INSPECTING) and that has
+     * no later outcome is unfinished too: a stop or an abort between the read and the result never drops it.
+     */
+    const val PLANNED="PLANNED"
+    private val STEP=setOf(PLANNED,"INSPECTING")
+    private val OPEN=BUSINESS+STEP
     /** A provisional 待核実 written when a scan first finds an unplaced title; [CLEARED] closes it after a later placement. */
     const val PROVISIONAL="column_scan_not_placed_provisional"
     const val CLEARED="CLEARED"
     /**
-     * Each key's last outcome. INSPECTING is only a step; SKIPPED dispatched nothing (Codex review B4), so it never closes an
-     * earlier open outcome of that key. A failure JOINED on its retry is not open.
+     * Each key's last outcome. A plan or processing step (PLANNED / INSPECTING) never supersedes an earlier business-open
+     * outcome (the failure keeps its reason), but stays open itself until a result follows (Codex review B6 (1)). SKIPPED
+     * dispatched nothing (Codex review B4), so it never closes an earlier business-open outcome; after a plain step it is the
+     * card's result. A failure JOINED on its retry is not open.
      */
     private fun lastByKey(journal:org.json.JSONArray?):Collection<org.json.JSONObject>{
         val last=LinkedHashMap<String,org.json.JSONObject>()
         for(i in 0 until (journal?.length()?:0)){
             val r=journal!!.optJSONObject(i)?:continue
             val o=r.optString("outcome")
-            if(o=="INSPECTING")continue
-            if(o=="SKIPPED"&&last[r.optString("key")]?.optString("outcome") in OPEN)continue
+            val prev=last[r.optString("key")]?.optString("outcome")
+            if(o in STEP&&prev in BUSINESS)continue
+            if(o=="SKIPPED"&&prev in BUSINESS)continue
             last[r.optString("key")]=r
         }
         return last.values
@@ -244,7 +298,8 @@ object PreviousPendingPolicy {
     fun mayClear(last:org.json.JSONObject?):Boolean = structural(last)
     /** Open rows of one column that carry no dispatch-free reason: kept for the summary, one by one. */
     fun openTitles(journal:org.json.JSONArray?,scope:List<Triple<Cat,Boolean,Int>>):List<String> =
-        openInScope(journal,scope).map{r->(card(r)?.let{it.cat.name+" · "+it.title}?:r.optString("key"))+"（"+r.optString("outcome")+"，待核实）"}
+        openInScope(journal,scope).map{r->(card(r)?.let{it.cat.name+" · "+it.title}?:r.optString("key"))+"（"+
+            when(r.optString("outcome")){PLANNED->"已识别未处理";"INSPECTING"->"处理中断";else->r.optString("outcome")}+"，待核实）"}
     /**
      * Codex review B4: an open row counts for a column only while it is in the user's current scope (the column on, its
      * distance within the current limit, or unknown). Out-of-scope history stays in the journal but holds nothing.
@@ -322,6 +377,36 @@ object ParticipatingKeyPolicy {
         if(!DailyCardDeadline.matches(deadline,date))return emptySet()
         return if(c.size>1)c else emptySet()
     }
+}
+
+/**
+ * Codex review B6 (a): which ancestor of a card title owns its fields, from ANA's own semantics and without assuming a
+ * fixed depth. Walking up from the title:
+ * - the native list itself, or a node containing it, owns nothing (a common ancestor of several cards): NONE;
+ * - more than one title below the node: NONE (two cards);
+ * - a node ANA marks as a list item, or one holding exactly one deadline: CARD (its fields are this card's; an item with no
+ *   deadline is a card cut at the edge, its deadline absent);
+ * - more than one deadline: NONE; otherwise UP (keep walking).
+ */
+object CardOwnershipPolicy {
+    enum class Owner { CARD, NONE, UP }
+    fun owner(nodeId:String?,collectionItem:Boolean,subtreeIds:List<String?>,pkg:String):Owner {
+        val list="$pkg:id/list"
+        if(nodeId==list||subtreeIds.any{it==list})return Owner.NONE
+        if(subtreeIds.count{it=="$pkg:id/text_name"}!=1)return Owner.NONE
+        val periods=subtreeIds.count{it=="$pkg:id/text_period"}
+        if(periods>1)return Owner.NONE
+        return if(collectionItem||periods==1)Owner.CARD else Owner.UP
+    }
+}
+
+/**
+ * Codex review B6 (5): a 参加中 read proves an absence only when the list was loaded (card nodes rendered), its top was
+ * proved by ANA's own list (no backward scroll) and its end too (stable, nothing loading, no forward scroll).
+ */
+object ParticipatingReadPolicy {
+    fun exhausted(topVerified:Boolean,anyCard:Boolean,stable:Int,loading:Boolean,canForward:Boolean)=
+        topVerified&&anyCard&&stable>=3&&!loading&&!canForward
 }
 
 /** Preserving reconciliation is distinct from resetting a disposable scan projection. */

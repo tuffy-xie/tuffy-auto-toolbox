@@ -155,10 +155,12 @@ class ColumnSweepAcceptanceTest {
         assertEquals(listOf(ColumnSweepPolicy.UNCLEAR_PREFIX+hidden),r.pendingReview)
         assertEquals(1,ana.processed["自転車で2km移動しよう！"]) // the independent card was still joined
         assertNull(ana.processed[hidden])                     // never joined while its date is unknown
-        // A card cut at the screen edge whose deadline reads on a later scan is placed and handled normally.
+        // A card whose deadline reads only on a later scan is placed and processed then; but (Codex review B6 (2)) that
+        // later scan's card may be another instance of the title, so the first scan's unclear one stays 待核実 (never a PASS).
         val ana2=FakeAna(mapOf(Cat.BIKE to listOf(e(hidden),e("自転車で2km移動しよう！"))),deadlineReadableFromScan=mapOf(hidden to 2))
         val r2=sweepColumn(ana2,Cat.BIKE,km5)
-        assertEquals(ColumnSweepPolicy.Verdict.PASS,r2.verdict);assertEquals(1,ana2.processed[hidden])
+        assertEquals(ColumnSweepPolicy.Verdict.PENDING_REVIEW,r2.verdict);assertEquals(1,ana2.processed[hidden])
+        assertEquals(listOf(ColumnSweepPolicy.UNCLEAR_PREFIX+hidden),r2.pendingReview)
         // A same-day card whose title cannot be placed is 待核实, not dropped (old behaviour: warning only).
         val odd="ANAで5km移動して最大200pt"
         val ana3=FakeAna(mapOf(Cat.WALK to listOf(e(odd),e("徒歩で1km移動しよう！"))))

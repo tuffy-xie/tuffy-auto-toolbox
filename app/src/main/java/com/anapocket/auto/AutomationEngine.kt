@@ -131,10 +131,12 @@ class AutomationEngine(
                 for (i in 0 until n.childCount) n.getChild(i)?.let { visit(it, depth + 1) }
             }
             visit(p, 0)
-            if (fields.any { it.viewIdResourceName == "$pkg:id/text_period" }) return fields.takeIf {
-                it.count { n -> n.viewIdResourceName == "$pkg:id/text_period" } == 1 &&
-                it.count { n -> n.viewIdResourceName == "$pkg:id/text_name" } == 1
-            } ?: emptyList()
+            // Codex review B6 (a): the owner is one list item, never the list or anything above it (the common ancestor of
+            // two cut cards may hold exactly one title and one deadline, each of another card). A node ANA marks as a list
+            // item (collection item) is the card's own root: its fields are this card's, with or without a deadline.
+            val owner=CardOwnershipPolicy.owner(p.viewIdResourceName,p.collectionItemInfo!=null,fields.map{it.viewIdResourceName},pkg)
+            if(owner==CardOwnershipPolicy.Owner.NONE)return emptyList()
+            if(owner==CardOwnershipPolicy.Owner.CARD)return fields
             parent = p.parent
         }
         return emptyList()
@@ -165,16 +167,24 @@ class AutomationEngine(
         // 11/12: a campaign card (【LIVE配信前に1km🚶で最大400pt】＋アンケート回答で3,000pt🎁) stopped the whole WALK category.
         // An unknown card is never joined; it stays 待核实 for the column (never a PASS) while the known daily cards still run.
         if(read.unclear.isNotEmpty()||read.fixed.isNotEmpty())Logger.w("CHPLAN","same_day_card_not_placed_pending_review:"+(read.fixed+read.unclear).joinToString())
-        columnUnclear.addAll(read.unclear);columnFixed.addAll(read.fixed)
+        // Codex review B6 (2): this frame of the column scan, in scroll order, for per-instance clearing; titles visible
+        // inside the list but outside the band are recorded too (a scroll that jumps past a card never loses it).
+        if(columnMaxMeters!=null){
+            val listNode=ui.activeNodes(pkg=pkg,foregroundOnly=true).firstOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}
+            val lb=Rect().also{r->listNode?.getBoundsInScreen(r)}
+            val inList=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/text_name"&&
+                listNode!=null&&Rect().also{r->it.getBoundsInScreen(r)}.let{r->r.top>=lb.top&&r.bottom<=lb.bottom}}
+            columnTrace.frame(columnFrame++,read,visible.map{Dist.normalize(ui.label(it.first)).trim()},inList.map{Dist.normalize(ui.label(it)).trim()})
+        }
         // Codex review B5: during a column scan every unplaced title is handed out the moment it is read, before the scan
-        // can still fail, time out or stop (the caller writes it down as 待核実).
+        // can still fail, time out or stop (the caller writes it down as 待核実; a later instance-proven read closes it).
         if(columnMaxMeters!=null)(read.fixed+read.unclear).distinct().forEach{t->onUnplaced?.invoke(t)}
         return read.cards
     }
     /** Filled only by [scanFilteredColumn]; other readers ignore them. */
     private var columnMaxMeters:Int?=null
-    private val columnUnclear=linkedSetOf<String>()
-    private val columnFixed=linkedSetOf<String>()
+    private var columnTrace=ScanInstanceTrace()
+    private var columnFrame=0
     /** Set by the column sweep: called with each unplaced title as soon as a column read finds it. */
     var onUnplaced:((String)->Unit)?=null
     private fun dailyPositionSignature(): String {
@@ -461,6 +471,11 @@ class AutomationEngine(
         check(selectNativeChallengeTab("参加中",filters)||(scrollToTop().also{ui.refreshCache()}&&filters())){"participating_tab_not_verified"}
         check(selectNativeChallengeTab("進行中"){ui.activeNodes(pkg=pkg,foregroundOnly=true).any{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}}){"in_progress_tab_not_verified"}
         check(scrollToTop()){"participating_top_not_verified"}
+        // Codex review B6 (5): the top is proved by ANA's own list (it offers no backward scroll), not by a still signature.
+        ui.refreshCache()
+        val topVerified=ui.activeNodes(pkg=pkg,foregroundOnly=true).firstOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}
+            ?.actionList?.none{it.id==AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD}==true
+        var anyCard=false
         val found=linkedMapOf<String,ChallengeCard>();var previous="";var stable=0
         participatingAmbiguous.clear();participatingExhausted=false
         repeat(40){page->
@@ -468,6 +483,7 @@ class AutomationEngine(
             ui.refreshCache()
             val ns=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser}
             val list=ns.firstOrNull{it.viewIdResourceName=="$pkg:id/list"}?:error("participating_native_list_missing")
+            if(ns.any{it.viewIdResourceName=="$pkg:id/text_name"})anyCard=true
             for(n in ns.filter{it.viewIdResourceName=="$pkg:id/text_name"}){
                 val fields=nativeCardFields(n)
                 val deadline=fields.singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)}
@@ -486,7 +502,12 @@ class AutomationEngine(
             // a stalled signature still returns what was found, but nothing missing from it proves an absence.
             val loading=ChallengeScanPolicy.listLoading(ns.map{n->val r=Rect();n.getBoundsInScreen(r)
                 ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)})
-            if(stable>=3&&!loading&&!list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}){participatingExhausted=true;return found.values.toList()}
+            if(stable>=3&&!loading&&!list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}){
+                // Codex review B6 (5): an absence needs a loaded list (cards rendered on the verified 進行中 sub-page), its top
+                // proved by ANA, and its end; an empty shell or an unproved top returns what was found and proves nothing.
+                participatingExhausted=ParticipatingReadPolicy.exhausted(topVerified,anyCard,stable,loading,false)
+                Logger.i("CHPART","run=$run end top=$topVerified cards=$anyCard exhausted=$participatingExhausted")
+                return found.values.toList()}
             val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(500)
             if(!moved||dailyPositionSignature()==signature){val(w,h)=screen();swipeListWithFallback(w,h,false)}
             if(stable>=5&&dailyPositionSignature()==signature)return found.values.toList()
@@ -505,15 +526,17 @@ class AutomationEngine(
     suspend fun scanFilteredChallenges(cat:Cat,maxMeters:Int):List<ChallengeCard> = scanFilteredColumn(cat,maxMeters).cards
     /** The complete joinable read of one column: eligible cards plus same-day candidates it could not place (待核实). */
     suspend fun scanFilteredColumn(cat:Cat,maxMeters:Int):ColumnScan<ChallengeCard> {
-        columnMaxMeters=maxMeters;columnUnclear.clear();columnFixed.clear()
+        columnMaxMeters=maxMeters;columnTrace=ScanInstanceTrace();columnFrame=0
         try{
             val cards=scanFilteredCards(cat,maxMeters)
-            return ColumnScan(cards,TodayColumnFilter.stillUnclear(columnUnclear,columnFixed,placedInScan))
+            // Codex review B6 (2): per instance within this scan only; a title seen in the list but never read is kept too.
+            val unclear=columnTrace.stillUnclear{t->Cards.fromTodayTitle(t)?.let{c->c.meters==null||c.meters<=maxMeters}?:
+                UnknownDailyCardPolicy.mustReview(t,true,1)}
+            unclear.forEach{t->onUnplaced?.invoke(t)}
+            return ColumnScan(cards,unclear)
         }finally{columnMaxMeters=null}
     }
-    private val placedInScan=linkedSetOf<String>()
     private suspend fun scanFilteredCards(cat:Cat,maxMeters:Int):List<ChallengeCard> {
-        placedInScan.clear()
         check(activeFilteredCategory==cat&&ensureListPage()) { "filtered_category_context_lost" }
         val found=linkedMapOf<String,ChallengeCard>();val observedInScan=mutableSetOf<String>();var stable=0;var previous=""
         var emptyEndRefusedLogged=false;var loadingWaitLogged=false
@@ -522,7 +545,6 @@ class AutomationEngine(
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"filtered_scan_cancelled_or_date_changed"}
             check(SystemClock.elapsedRealtime()<until){"filtered_scan_time_budget_exhausted_"+cat}
             val cards=visibleDailyCards(cat)
-            placedInScan.addAll(cards.map{it.title})
             seenDailyTitles.addAll(cards.map{it.key});observedDailyTitles=seenDailyTitles.size;observedInScan.addAll(cards.map{it.key})
             CategoryRunSelection.plan(cards,maxMeters).forEach{found[it.key]=it}
             check(found.size<=256){"joinable_plan_capacity_exceeded"}
@@ -535,6 +557,13 @@ class AutomationEngine(
             val loading=ChallengeScanPolicy.listLoading(ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser}.map{n->
                 val r=Rect();n.getBoundsInScreen(r);ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)})
             if(loading&&stable>=3&&!canForward&&!loadingWaitLogged){loadingWaitLogged=true;Logger.i("CHPLAN","category=$cat end_waits_on_list_loading")}
+            // Codex review B6 (2): once the list has stopped (stable, nothing to scroll, nothing loading) the cards below the
+            // usual band are read before the end is judged, so a column whose only card sits low on the screen still ends.
+            if(stable>=3&&!canForward&&!loading){
+                val tailCards=visibleDailyCards(cat,tail=true)
+                seenDailyTitles.addAll(tailCards.map{it.key});observedDailyTitles=seenDailyTitles.size;observedInScan.addAll(tailCards.map{it.key})
+                CategoryRunSelection.plan(tailCards,maxMeters).forEach{found[it.key]=it}
+            }
             val nativeTitles=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/text_name"}.map{ui.label(it)}
             val onlyNonDaily=observedInScan.isEmpty()&&ChallengeScanPolicy.onlyKnownNonDaily(nativeTitles)
             if(observedInScan.isEmpty()&&!officialEmpty&&nativeTitles.isNotEmpty()&&!onlyNonDaily&&!emptyEndRefusedLogged&&stable>=3){
@@ -543,11 +572,7 @@ class AutomationEngine(
             }
             val end=ChallengeScanPolicy.verifiedJoinableEnd(stable,canForward,loading,observedInScan.size,officialEmpty,onlyNonDaily)
             if(end){
-                // Codex review B5: at the verified end, the cards the list can no longer scroll into the reading band are read
-                // as well; an unread bottom card is never left out of the column's plan or its 待核実.
-                val tailCards=visibleDailyCards(cat,tail=true)
-                placedInScan.addAll(tailCards.map{it.title});observedInScan.addAll(tailCards.map{it.key})
-                CategoryRunSelection.plan(tailCards,maxMeters).forEach{found[it.key]=it}
+                // Codex review B5–B6: the tail below the band was read above, before the end was judged.
                 check(observedInScan.isNotEmpty()||officialEmpty||onlyNonDaily){"empty_scan_without_native_official_proof"}
                 Logger.i("CHPLAN","category=$cat pages=${page+1} complete=true eligible=${found.size} source=JOINABLE")
                 return found.values.toList()

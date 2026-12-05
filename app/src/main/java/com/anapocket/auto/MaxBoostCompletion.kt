@@ -64,7 +64,9 @@ object MaxBoostDialogPolicy {
         val localIds=ids.map{it.substringAfterLast('/')}.toSet()
         // Codex review B5 (6): ANA's detail sheet of the bound card whose title carries a tag (e.g. 【クーポン】…), which the
         // strict list title reader does not accept, is the same sheet when its full normalized title is the bound one.
-        val detail=HomeNavigationPolicy.nativeDetail(pkg,labels,localIds)||binding!=null&&boundDetailShape(ids,labels,fields,binding)
+        // Codex review B6 (6): with a binding, only the bound gate (bound title, no system dialog, no receipt) decides; the
+        // older list-title reader alone never makes a sheet with a system dialog over it this card's DETAIL.
+        val detail=if(binding!=null)boundDetailShape(ids,labels,fields,binding) else HomeNavigationPolicy.nativeDetail(pkg,labels,localIds)
         // Restoring an existing ANA task may leave our MainActivity as the last event class.
         // Only the exact saved native detail can override that stale controller event.
         if(!nativeHost(activity))return if(activity=="com.anapocket.auto.MainActivity"&&binding!=null&&detail&&

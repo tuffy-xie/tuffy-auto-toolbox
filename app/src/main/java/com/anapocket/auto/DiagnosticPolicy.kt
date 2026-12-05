@@ -80,6 +80,15 @@ object TaskExitPolicy {
     fun routineFinished(state:String)=state=="DONE"
 }
 
+/**
+ * Codex review B6 (4): a debug challenge entry finishes only on its own DONE, with the column's current scan state written by
+ * this same run; coverage from an earlier run (kept after this one stopped before its sweep) never finishes it.
+ */
+object DebugExitPolicy {
+    fun finished(state:String,scanRun:String?,run:String,noPending:Boolean,journalClosed:Boolean,covered:Boolean)=
+        state=="DONE"&&scanRun==run&&noPending&&journalClosed&&covered
+}
+
 /** A notification can wake a locked phone shortly after the system lock action. */
 class LockScreenConfirmation(private val stableMillis:Long=2500L) {
     private var since:Long?=null

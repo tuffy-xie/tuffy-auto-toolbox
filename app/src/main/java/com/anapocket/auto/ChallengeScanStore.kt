@@ -40,6 +40,8 @@ object ChallengeScanStore {
     }
     /** Codex review B5 (4): only a finished all-cards sweep (this build's [record] with sweep FULL) may be reused or complete. */
     fun fullSweep(row:JSONObject?)=row?.optString("sweep")=="FULL"
+    /** Codex review B6 (4): the run that wrote this column's current scan state (a debug exit checks it is its own). */
+    fun runOf(c:Context,date:String,cat:Cat):String?=runCatching{read(c,date,cat)}.getOrNull()?.takeIf{it.optString("date")==date}?.optString("runId")
     /** Every column the user has on, at its current limit. */
     fun journalOpenAny(c:Context,date:String):Boolean { val st=Prefs.loadBlocking(c)
         return journalOpen(c,date,Cat.values().map{Triple(it,st.catOn(it),st.kmOf(it)*1000)}) }

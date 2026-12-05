@@ -199,6 +199,8 @@ object ReserveHandover {
         return journalOwns(handedOverRows(svc, date), key, id?.missionId, id?.participationId, date)
     }
 
+    /** Codex review A6 (b): the early decline is disabled; the prompt is left pending (see [declineAnonymousResume]). */
+    val earlyDeclineDisabled = true
     /** Declines ANA's anonymous resume prompt with its native 「やめる」 only when [anonymousResumeIsReservations]; verified gone. */
     suspend fun declineAnonymousResume(svc: AutoAccessibilityService, run: String): Boolean {
         if (ReserveDay.active != null) return false
@@ -210,10 +212,15 @@ object ReserveHandover {
         if (!anonymousResumeIsReservations(rows, today) { MaxBoostCompletionStore.routed(svc, today, it.optString("key")) }) return false
         val no = ns.filter { it.viewIdResourceName == "android:id/button2" && it.isEnabled && it.isClickable && ui.label(it).contains("やめる") }.singleOrNull() ?: return false
         if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested) || !AccountSafety.authorize(svc, "reserve_handover_resume_decline")) return false
-        // Codex review A5: at most one decline per day, its intent committed before the tap and kept across restarts, so a
-        // prompt that comes back is never declined in a loop (it is left for the reserved tasks' own Max flow instead).
-        val once = svc.getSharedPreferences("reserve_handover_decline_v1", android.content.Context.MODE_PRIVATE)
-        if (once.getBoolean("declined_$today", false) || !once.edit().putBoolean("declined_$today", true).commit()) return false
+        // Codex review A6 (b): the anonymous prompt cannot tell a reservation's final dialog from an interruption of the same
+        // card, so it is never declined early (no 「やめる」 here): it is left as 待核実 with the scene kept, for the bound
+        // completion flow (R5b) or the 02:30 resume quota. Only the observation is written.
+        if (earlyDeclineDisabled) {
+            Evidence.write(svc, "reserve_handover_resume_left_" + run + "_" + System.currentTimeMillis() + ".txt",
+                "window=" + id + ";JST=" + TokyoDate.time() + ";anonymous_resume_only_reservation_could_own;left_pending;no_tap;ledger_unchanged")
+            Logger.i("RESERVE", "run=$run handover_anonymous_resume_left_pending no=${no.isEnabled}")
+            return false
+        }
         Evidence.write(svc, "reserve_handover_resume_decline_" + run + "_" + System.currentTimeMillis() + ".txt",
             "window=" + id + ";JST=" + TokyoDate.time() + ";anonymous_resume_only_reservation_could_own;declined;no_resume;ledger_unchanged")
         if (!no.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false

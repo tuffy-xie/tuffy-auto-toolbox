@@ -57,8 +57,9 @@ class ColumnRecheckRound3Test {
         }
         // Across reads of one scan as well: tomorrow's twin read later clears nothing.
         assertEquals(listOf(t),TodayColumnFilter.stillUnclear(listOf(t),emptyList(),emptyList()))
-        // Only placing today's card of that title clears an absent deadline (a card cut at the screen edge is read later).
-        assertTrue(TodayColumnFilter.stillUnclear(listOf(t),emptyList(),listOf(t)).isEmpty())
+        // Codex review B6 (2): in one read a placed node and an unclear node of one title are two instances: nothing cleared
+        // (a card cut at the screen edge is cleared per instance by a later frame of the same scan, ScanInstanceTrace).
+        assertEquals(listOf(t),TodayColumnFilter.stillUnclear(listOf(t),emptyList(),listOf(t)))
         // A deadline text that is not a day is never cleared, even by a placed same title.
         assertEquals(listOf(t),TodayColumnFilter.stillUnclear(emptyList(),listOf(t),listOf(t)))
         // Tomorrow's twin alone, readable: not today's card and not 待核実 (nothing to do today).
@@ -150,12 +151,14 @@ class ColumnRecheckRound3Test {
             mayRetry={false},exempt={false},live={true},process={CardStep.NEXT},recheck={})}
         assertEquals(ColumnSweepPolicy.Verdict.PENDING_REVIEW,r.verdict)
         assertEquals(listOf(ColumnSweepPolicy.UNCLEAR_PREFIX+"自転車で5km移動しよう！"),r.pendingReview)
-        // Placed as today's card by a later scan: it is a card again, handled normally.
+        // Placed as today's card by a later scan: processed as a card, but (Codex review B6 (2)) that later scan's same title
+        // may be another instance, so the earlier unclear one stays 待核実: never a PASS.
         var m=0;val seen=mutableListOf<String>()
         val r2=runBlocking{ColumnSweepRunner<String>{it}.run(true,mutableSetOf(),
             scan={m++;when(m){1->ColumnScan(listOf("BIKE|自転車で2km移動しよう！"),listOf("自転車で5km移動しよう！"));2->ColumnScan(listOf("BIKE|自転車で5km移動しよう！"));else->ColumnScan(emptyList())}},
             mayRetry={false},exempt={false},live={true},process={seen.add(it);CardStep.NEXT},recheck={})}
-        assertEquals(ColumnSweepPolicy.Verdict.PASS,r2.verdict);assertEquals(listOf("BIKE|自転車で2km移動しよう！","BIKE|自転車で5km移動しよう！"),seen)
+        assertEquals(ColumnSweepPolicy.Verdict.PENDING_REVIEW,r2.verdict);assertEquals(listOf("BIKE|自転車で2km移動しよう！","BIKE|自転車で5km移動しよう！"),seen)
+        assertEquals(listOf(ColumnSweepPolicy.UNCLEAR_PREFIX+"自転車で5km移動しよう！"),r2.pendingReview)
     }
 
     /** B3 review (B-C): the stored normalized title matches ANA's own text, tagged or full-width; nothing else does. */

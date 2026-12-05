@@ -327,7 +327,8 @@ object MaxBoostCoordinator {
                 ReliableLedger.updateChallenge(svc,binding.date,binding.key){cur->
                     val ad=cur.optJSONArray("ads")?.optJSONObject(binding.adIndex-1)?:return@updateChallenge null
                     if(ad.optLong("startedAt")!=binding.adStarted||cur.optJSONArray("ads")?.length()!=binding.adIndex)return@updateChallenge null
-                    if(others(ChallengeStore.rows(svc,binding.date).let{a->(0 until a.length()).map{a.getJSONObject(it)}}))return@updateChallenge null
+                    // Codex review A6 (1): ReliableLedger only inside its own transaction (never the ChallengeStore monitor).
+                    if(others(ReliableLedger.challenges(svc,binding.date).let{a->(0 until a.length()).map{a.getJSONObject(it)}}))return@updateChallenge null
                     ordinal=ResumeQuota.consume(cur,ResumeQuota.counted(cur),AutoAccessibilityService.stopRequested)?:return@updateChallenge null
                     cur
                 }?:run{quotaHeld=!AutoAccessibilityService.stopRequested;return false}

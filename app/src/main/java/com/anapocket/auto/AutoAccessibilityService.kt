@@ -234,11 +234,13 @@ class AutoAccessibilityService : AccessibilityService() {
             val pending=(0 until a.length()).map{a.getJSONObject(it)}.filter{it.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")}.single()
             val cat=Cat.ofName(pending.getString("cat"))!!;val km=(pending.getInt("meters")+999)/1000
             val settings=Prefs.loadBlocking(this).copy(catKm=Prefs.loadBlocking(this).catKm+(cat.name to km))
-            val result=ChallengeTaskController(this).run(run,listOf(cat),allCards=true,settingsOverride=settings).detail
+            val step=ChallengeTaskController(this).run(run,listOf(cat),allCards=true,settingsOverride=settings);val result=step.detail
             Evidence.write(this,"r44_existing_challenge_"+run+".txt",result)
             Notifier.challengeSummary(this,run,result)
             Logger.i("RECOVER_TEST","run="+run+" "+result.lineSequence().firstOrNull())
-            TaskExit.finish(this,run,!ChallengeStore.hasPending(this,date)&&!ChallengeScanStore.journalOpen(this,date,cat,km)&&CategoryCompletionPolicy.covers(ChallengeStore.coverage(this,date,cat),km))
+            // Codex review B6 (4): this run's own result decides first; an older coverage never finishes it.
+            TaskExit.finish(this,run,DebugExitPolicy.finished(step.state,ChallengeScanStore.runOf(this,date,cat),run,!ChallengeStore.hasPending(this,date),
+                !ChallengeScanStore.journalOpen(this,date,cat,km),CategoryCompletionPolicy.covers(ChallengeStore.coverage(this,date,cat),km)))
         }
     }
 
@@ -269,12 +271,14 @@ class AutoAccessibilityService : AccessibilityService() {
                 Evidence.write(this@AutoAccessibilityService,"r43_category_"+cat.name+"_"+run+".json",meta.toString(2))
                 if(!navigateOnly){
                     check(meters!=null&&meters>0){"no_real_today_remote_card"};val km=(meters+999)/1000
-                    val result=ChallengeTaskController(this@AutoAccessibilityService).run(run,listOf(cat),allCards=true,adBudget=6,settingsOverride=settings.copy(catKm=settings.catKm+(cat.name to km))).detail
+                    val step=ChallengeTaskController(this@AutoAccessibilityService).run(run,listOf(cat),allCards=true,adBudget=6,settingsOverride=settings.copy(catKm=settings.catKm+(cat.name to km)))
+                    val result=step.detail
                     Evidence.write(this@AutoAccessibilityService,"challenge_result_"+run+".txt",result)
                     RunStore.appendHistory(this@AutoAccessibilityService,run,result);Notifier.challengeSummary(this@AutoAccessibilityService,run,result)
                     Logger.i("REMOTE_TEST","END run="+run+" cat="+cat+" "+result.lineSequence().firstOrNull())
-                    TaskExit.finish(this@AutoAccessibilityService,run,CategoryCompletionPolicy.covers(ChallengeStore.coverage(this@AutoAccessibilityService,date,cat),km)&&!ChallengeStore.hasPending(this@AutoAccessibilityService,date)&&
-                        !ChallengeScanStore.journalOpen(this@AutoAccessibilityService,date,cat,km))
+                    TaskExit.finish(this@AutoAccessibilityService,run,DebugExitPolicy.finished(step.state,ChallengeScanStore.runOf(this@AutoAccessibilityService,date,cat),run,
+                        !ChallengeStore.hasPending(this@AutoAccessibilityService,date),!ChallengeScanStore.journalOpen(this@AutoAccessibilityService,date,cat,km),
+                        CategoryCompletionPolicy.covers(ChallengeStore.coverage(this@AutoAccessibilityService,date,cat),km)))
                 }
             }catch(e:Exception){Logger.e("REMOTE_TEST","run="+run+" "+e.message,e);Evidence.write(this@AutoAccessibilityService,"r43_category_error_"+run+".txt",e.toString());FaultStore.capture(this@AutoAccessibilityService,run,"category",e.message.orEmpty())}
             finally{overlay.hide();if(wake.isHeld)wake.release();if(currentRunId==run){isRunning=false;stopRequested=false;RunForegroundService.stop(this@AutoAccessibilityService)}}
