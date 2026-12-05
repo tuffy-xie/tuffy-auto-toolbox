@@ -160,6 +160,10 @@ object MaxBoostCoordinator {
                     // Today's journal then starts from ANA's list, not from the reservation's own detail.
                     if(journal!=null&&!ReserveHandover.leaveReservationDetail(svc))
                         throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_detail_left_open")
+                    // R5b review 7: a check-in offer under it belongs to today's startup (DailyRoutine runs it first on the
+                    // next attempt); today's journal is not driven over it.
+                    if(journal!=null&&ReserveHandover.checkinInFront(svc))
+                        throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_checkin_first")
                     true}
             }
         }
@@ -206,10 +210,19 @@ object MaxBoostCoordinator {
         fun idRow(rows:org.json.JSONArray)=if(official?.participationId==null)null else list(rows).filterNot{ReserveDay.handedOver(it)}.filter{r->
             lastBinding(r)?.let{it.optLong("missionId")==official.missionId&&it.optLong("participationId",-1L)==official.participationId}==true}.singleOrNull()
         val byIds=official?.participationId!=null
-        fun choose(rows:org.json.JSONArray):String? =
-            if(byIds)idRow(rows)?.let{LateMaxDialogPolicy.pick(listOf(lateRow(it,date)),TokyoDate.of(),frame.reward)}
-            else if(official!=null&&ReserveHandover.owner(list(rows),official.missionId,official.participationId,date)!=null)null
-            else allRowsPick(rows)
+        // R5b review 7: the all-rows rule keeps reservations in the ambiguity check but never selects (or writes) one.
+        fun todayOnly(rows:org.json.JSONArray,k:String?)=k?.takeIf{key->list(rows).none{it.optString("key")==key&&ReserveDay.handedOver(it)}}
+        fun choose(rows:org.json.JSONArray):String? {
+            if(byIds){
+                val bound=idRow(rows)
+                if(bound!=null)return LateMaxDialogPolicy.pick(listOf(lateRow(bound,date)),TokyoDate.of(),frame.reward)
+                // Old rows saved before dispatch bindings existed: the old all-rows rule, only with no reservation around.
+                if(list(rows).any{ReserveDay.handedOver(it)})return null
+                return todayOnly(rows,allRowsPick(rows))?.takeIf{k->list(rows).firstOrNull{it.optString("key")==k}?.let{lastBinding(it)}==null}
+            }
+            if(official!=null&&ReserveHandover.owner(list(rows),official.missionId,official.participationId,date)!=null)return null
+            return todayOnly(rows,allRowsPick(rows))
+        }
         val key=choose(ChallengeStore.rows(svc,date))?:return null
         // The same max dialog window and amount again before anything is written.
         val again=MaxBoostUi(svc).capture(null).frame
@@ -217,7 +230,7 @@ object MaxBoostCoordinator {
         val saved=ReliableLedger.updateChallenge(svc,date,key){current->
             // Re-check inside the same transaction: nothing else may have changed since the dialog was read (without
             // complete ids, still the all-rows rule, reservations included).
-            if(choose(ReliableLedger.challenges(svc,date))!=key)return@updateChallenge null
+            if(choose(ReliableLedger.challenges(svc,date))!=key||ReserveDay.handedOver(current,date))return@updateChallenge null
             val ads=current.getJSONArray("ads");val ad=ads.getJSONObject(ads.length()-1);val now=System.currentTimeMillis()
             ad.put("previousFailure",ad.optString("reason")).put("state",AdState.REWARD_CONFIRMED.name).put("confirmed",true)
                 .put("afterSerial",current.getInt("boost")+2).put("offeredAfter",ad.getInt("expectedOfferedAfter"))

@@ -263,6 +263,15 @@ class H14Round5bReserveBoostTest {
         assertFalse(ReserveDay.mayOwnAnonymousResume(row("JOINED", 3, true, runDay = target), target))
         assertFalse(ReserveDay.mayOwnAnonymousResume(row("JOINED", 3, true, source = null), target))
     }
+    @Test fun anAnonymousResumeIsDeclinedOnlyWhenOnlyOneReservationCouldOwnIt() {
+        val res = row("BOOST_MAX_CONFIRMED", 5, true, runDay = "2000-01-01")
+        assertTrue(ReserveHandover.anonymousResumeIsReservations(listOf(res), target) { false })
+        assertFalse(ReserveHandover.anonymousResumeIsReservations(listOf(res), target) { true })            // its close was verified
+        val todayPending = row("JOINED", 2, true, source = null)
+        assertFalse(ReserveHandover.anonymousResumeIsReservations(listOf(res, todayPending), target) { false }) // a today row could own it
+        assertFalse(ReserveHandover.anonymousResumeIsReservations(listOf(res, JSONObject(res.toString()).put("key", "WALK|b")), target) { false })
+        assertTrue(ReserveHandover.anonymousResumeIsReservations(listOf(res, row("BOOST_MAX_CONFIRMED", 5, true, source = null)), target) { false })
+    }
     @Test fun aReservationStoppedAtZeroLeavesItsPromptButATodayCardNever() {
         val p = "us.ana_pocket.ANAPocket:id/"
         val ids = setOf("title_count", "current_point", "button_no", "button_no_text").map { p + it }.toSet()

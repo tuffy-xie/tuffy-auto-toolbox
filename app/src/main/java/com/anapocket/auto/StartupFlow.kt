@@ -98,6 +98,23 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             if(!AccountSafety.authorize(svc,"startup"))return StartupResult(false,"BLOCKED",closed,AccountSafety.message(svc))
             val observed=nodes();val ls=observed.map{ui.label(it)}
             val ii=observed.mapNotNull{it.viewIdResourceName?.takeIf{v->v.startsWith(pkg+":id/")}?.substringAfterLast('/')}.toSet()
+            // R5b review 4/7: before the check-in, ad and receipt branches, a reservation's Boost dialog that shows up late is
+            // closed the same bound way; a proven one that is not yet closed is retried here (bounded) and nothing else acts
+            // on it. ANA's anonymous 「再開する」 that only a reservation can own is declined with its own 「やめる」.
+            if(handover&&ReserveHandover.dialogVisible(svc)){
+                val r=ReserveHandover.closeLeftover(svc,run)
+                if(r!=ReserveHandover.Close.NOT_OURS){
+                    if(r==ReserveHandover.Close.CLOSED)proof(run,"reserve_handover_dialog_closed_late","close_only;ledger_unchanged")
+                    closed++;if(closed>=6)return StartupResult(false,"BLOCKED",closed,"预约遗留Boost弹窗超过有界关闭次数")
+                    // The close and its verification used part of the window: recognise the check-in again, bounded.
+                    stable=0;until=SystemClock.elapsedRealtime()+15_000L;delay(650);continue
+                }
+            }
+            if(handover&&ls.contains(ReserveHandover.RESUME_MESSAGE)&&ReserveHandover.declineAnonymousResume(svc,run)){
+                proof(run,"reserve_handover_anonymous_resume_declined","only_reservation_could_own;no_resume;ledger_unchanged")
+                closed++;if(closed>=6)return StartupResult(false,"BLOCKED",closed,"预约遗留续接提示超过有界关闭次数")
+                stable=0;until=SystemClock.elapsedRealtime()+15_000L;continue
+            }
             if(StartupPolicy.maintenance(ui.currentPackage(),ls,ii)){
                 proof(run,"ana_maintenance","official_maintenance_page;nothing_tapped;retry_waits_for_service")
                 FaultStore.capture(svc,run,"startup","ana_maintenance")
@@ -212,17 +229,6 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                     if(r.width()/d in 12f..64f && r.height()/d in 12f..64f){proof(run,"native_popup_before_close","observed_native_image_close");if(!tap(x))return StartupResult(false,"BLOCKED",closed,"宣传弹窗关闭失败");closed++;stable=0;delay(800);if(closed>=6)return StartupResult(false,"BLOCKED",closed,"启动弹窗超过有界关闭次数");continue}}
             }
             if(ui.currentPackage()==pkg && AdSignals.error(ls)){proof(run,"startup_error","official_error");return StartupResult(false,"BLOCKED",closed,"ANA Pocket显示网络或广告错误")}
-            // R5b review 4: a reservation's Boost dialog that shows up late (after a startup ad, say) is closed the same bound way.
-            // An unverified close of a proven reservation dialog is retried here (bounded); nothing else acts on it.
-            if(handover&&ReserveHandover.dialogVisible(svc)){
-                val r=ReserveHandover.closeLeftover(svc,run)
-                if(r!=ReserveHandover.Close.NOT_OURS){
-                    if(r==ReserveHandover.Close.CLOSED)proof(run,"reserve_handover_dialog_closed_late","close_only;ledger_unchanged")
-                    closed++;if(closed>=6)return StartupResult(false,"BLOCKED",closed,"预约遗留Boost弹窗超过有界关闭次数")
-                    // The close and its verification used part of the window: recognise the check-in again, bounded.
-                    stable=0;until=SystemClock.elapsedRealtime()+15_000L;continue
-                }
-            }
             if(normal()){stable++;if(stable>=6){
                 val old=LoginBonusStore.read(svc,date)
                 if(recordLogin&&(old==null||old.optString("state")=="NOT_PRESENT"))LoginBonusStore.save(svc,date,JSONObject().put("date",date).put("runId",run).put("state","NOT_PRESENT").put("checkedAt",System.currentTimeMillis()).put("completed",false).put("rewardConfirmed",false))

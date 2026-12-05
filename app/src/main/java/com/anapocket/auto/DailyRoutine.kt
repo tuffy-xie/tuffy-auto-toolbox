@@ -53,7 +53,11 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 Logger.i("ROUTINE","run=$run stage=$stage state="+result.state+" "+result.detail)
             }
             override suspend fun startup():RoutineStepResult{
-                if(MaxBoostCoordinator.visible(svc)||MaxBoostCoordinator.hasPending(svc,date))return RoutineStepResult("DEFERRED","先完成已升满挑战的确认和分类恢复，不重新观看广告")
+                // R5b review 7: closing last evening's reservation dialog can leave ANA's check-in offer in front while today's
+                // max journal waits (its dialog no longer on screen): the check-in goes first, the journal continues after it.
+                val checkinFirst=!MaxBoostCoordinator.visible(svc)&&ReserveHandover.hasHandover(svc,date)&&!ReserveHandover.dialogVisible(svc)&&
+                    ReserveHandover.checkinInFront(svc)
+                if(!checkinFirst&&(MaxBoostCoordinator.visible(svc)||MaxBoostCoordinator.hasPending(svc,date)))return RoutineStepResult("DEFERRED","先完成已升满挑战的确认和分类恢复，不重新观看广告")
                 val existingChallenge=TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date)
                 if(RoutineRecoveryNavigation.reviewChallengeFirst(challengesOnly,existingChallenge))return RoutineStepResult("DEFERRED","先核对原出行观看及官方续接入口，未启动新的签到广告")
                 if(challengesOnly){val r=StartupFlow(svc).prepare(run,allowLoginSubmission=false);return RoutineStepResult(if(r.ok)"REVIEW_ONLY" else "BLOCKED",if(r.ok)"仅重新核对出行任务；签到记录保留" else r.reason,r.ok)}

@@ -53,7 +53,8 @@ object ReserveHandover {
         listOf("title_count", "button_no", "button_no_text", "boost_list").any { "$PKG:id/$it" in ids } ||
             ChallengeSignals.nextBoost(labels) != null || MaxBoostDialogPolicy.hasCopy(labels)
 
-    private data class Seen(val windowId: Int, val labels: List<String>, val button: AccessibilityNodeInfo, val text: AccessibilityNodeInfo?)
+    /** [button] is null while ANA has it disabled: ownership is still decided on the frame (R5b review 7). */
+    private data class Seen(val windowId: Int, val labels: List<String>, val button: AccessibilityNodeInfo?, val text: AccessibilityNodeInfo?)
 
     private fun window(svc: AutoAccessibilityService): Pair<Int, List<AccessibilityNodeInfo>>? {
         val ui = Ui(svc); ui.refreshCache()
@@ -69,7 +70,9 @@ object ReserveHandover {
         val (id, ns) = window(svc) ?: return null
         val labels = ns.map { ui.label(it) }
         if (!boostDialog(ns.count { it.viewIdResourceName == "$PKG:id/title_count" }, labels)) return null
-        val button = ns.filter { it.isEnabled && it.viewIdResourceName == "$PKG:id/button_no" }.singleOrNull() ?: return null
+        val no = ns.filter { it.viewIdResourceName == "$PKG:id/button_no" }
+        if (no.size > 1) return null
+        val button = no.singleOrNull()?.takeIf { it.isEnabled }
         val text = ns.filter { it.viewIdResourceName == "$PKG:id/button_no_text" }.singleOrNull()
         return Seen(id, labels, button, text)
     }
@@ -123,6 +126,51 @@ object ReserveHandover {
         return false
     }
 
+    const val RESUME_MESSAGE = "ブーストが中断されているチャレンジが存在します。ブーストを再開しますか？"
+
+    /**
+     * Pure (R5b review 7): ANA's anonymous 「再開する」 prompt may only be declined for a reservation when exactly one
+     * handed-over reservation could own it and no today row could: then its own negative button is the only exit.
+     */
+    fun anonymousResumeIsReservations(rows: List<JSONObject>, today: String, routed: (JSONObject) -> Boolean): Boolean {
+        val reservations = rows.count { ReserveDay.mayOwnAnonymousResume(it, today, routed(it)) }
+        val todays = rows.count { !ReserveDay.handedOver(it, today) &&
+            (it.optString("state") in setOf("AD_OPENING", "UNCONFIRMED", "JOINED") || it.optBoolean("joined") && it.optInt("boost") < 5) }
+        return reservations == 1 && todays == 0
+    }
+
+    /** Declines ANA's anonymous resume prompt with its native 「やめる」 only when [anonymousResumeIsReservations]; verified gone. */
+    suspend fun declineAnonymousResume(svc: AutoAccessibilityService, run: String): Boolean {
+        if (ReserveDay.active != null) return false
+        val today = TokyoDate.of()
+        val (id, ns) = window(svc) ?: return false
+        val ui = Ui(svc)
+        if (ns.none { it.viewIdResourceName == "android:id/message" && ui.label(it) == RESUME_MESSAGE }) return false
+        val rows = handedOverRows(svc, today)
+        if (!anonymousResumeIsReservations(rows, today) { MaxBoostCompletionStore.routed(svc, today, it.optString("key")) }) return false
+        val no = ns.filter { it.viewIdResourceName == "android:id/button2" && it.isEnabled && it.isClickable && ui.label(it).contains("やめる") }.singleOrNull() ?: return false
+        if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested) || !AccountSafety.authorize(svc, "reserve_handover_resume_decline")) return false
+        Evidence.write(svc, "reserve_handover_resume_decline_" + run + "_" + System.currentTimeMillis() + ".txt",
+            "window=" + id + ";JST=" + TokyoDate.time() + ";anonymous_resume_only_reservation_could_own;declined;no_resume;ledger_unchanged")
+        if (!no.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false
+        repeat(10) {
+            delay(500)
+            val w = window(svc)
+            if (w != null && w.second.none { it.viewIdResourceName == "android:id/message" && ui.label(it) == RESUME_MESSAGE }) {
+                Logger.i("RESERVE", "run=$run handover_anonymous_resume_declined"); return true }
+        }
+        return false
+    }
+
+    /** ANA's check-in offer is what is in front, with no Boost dialog (for the routine's startup ordering). */
+    fun checkinInFront(svc: AutoAccessibilityService): Boolean {
+        val ui = Ui(svc)
+        val (_, ns) = window(svc) ?: return false
+        val labels = ns.map { ui.label(it) }
+        return !dialogTrace(ns.mapNotNull { it.viewIdResourceName }.toSet(), labels) && StartupPolicy.loginContext(PKG, labels)
+    }
+    fun hasHandover(svc: AutoAccessibilityService, today: String = TokyoDate.of()) = handedOverRows(svc, today).any { ReserveDay.handedOver(it, today) }
+
     /** Last closed reservation's title (for [reservationDetailOpen]); value only. */
     @Volatile var lastClosedTitle: String? = null; private set
 
@@ -145,7 +193,7 @@ object ReserveHandover {
         if (owner(handedOverRows(svc, today), again.missionId, again.participationId, today, second.labels)?.optString("key") != row.optString("key")) return Close.OWNED_OPEN
         if (TokyoDate.of() != today) return Close.OWNED_OPEN
         if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested) || !AccountSafety.authorize(svc, "reserve_handover_close")) return Close.OWNED_OPEN
-        val target = when { second.button.isClickable -> second.button; second.text?.isClickable == true -> second.text; else -> return Close.OWNED_OPEN }
+        val target = when { second.button?.isClickable == true -> second.button; second.button != null && second.text?.isClickable == true -> second.text; else -> return Close.OWNED_OPEN }
         Evidence.write(svc, "reserve_handover_close_" + run + "_" + System.currentTimeMillis() + ".txt",
             "key=" + row.optString("key") + ";reserveRunDay=" + row.optString("reserveRunDay") + ";joined=" + row.optBoolean("joined") +
                 ";missionId=" + official.missionId + ";participationId=" + official.participationId + ";JST=" + TokyoDate.time() +
