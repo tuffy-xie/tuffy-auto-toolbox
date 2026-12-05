@@ -70,6 +70,14 @@ object TaskExitPolicy {
      * only the user's own stop leaves the screen on.
      */
     fun lockUnfinished(stopReason:String,sameRun:Boolean,lockAfter:Boolean)=lockAfter&&sameRun&&stopReason!="user"
+    /** Codex review B5 (4): why an exit kept the scene (never "finished"). */
+    fun keptDecision(finished:Boolean,stopped:Boolean,pending:Boolean)=when{
+        !finished->"run_not_finished";stopped->"stop_requested";pending->"open_or_unverified_state";else->"unsafe_scene"}
+    /**
+     * Codex review B5 (4): only DONE finishes a routine for exit; PARTIALLY_COMPLETED (an unfinished column, a 待核実 card,
+     * an unverified count) keeps the scene for the retry instead of being cleaned up as finished.
+     */
+    fun routineFinished(state:String)=state=="DONE"
 }
 
 /** A notification can wake a locked phone shortly after the system lock action. */

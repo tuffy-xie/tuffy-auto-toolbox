@@ -25,6 +25,8 @@ object RoutineSummary {
    if(rr.any{ChallengeStore.unconfirmedAd(it)})unknown.add(cat.title+"广告回执")
    when{!s.catOn(cat)->disabled.add(cat.title);unresolved->pending.add(cat.title);ChallengeScanStore.complete(c,date,cat,s.kmOf(cat))->done.add(cat.title+if(rr.isEmpty())"（可接取列表范围内无候选）" else "（本机记录均5/5）");else->pending.add(cat.title)}
   }
+  // Codex review B5 (1): every open 未完成/待核実 card of today's journal (current scope) is listed by name, not only its column.
+  runCatching{ChallengeScanStore.journalOpenTitles(c,date)}.getOrElse{listOf("接取记录无法读取，状态待核实")}.distinct().forEach{unknown.add(it)}
   // 12/03 review: the limited step, read back from this run's persisted steps (absent = this run never reached it).
   LimitedStepReport.line(s.limitedEnabled,LimitedStepReport.persistedState(RoutineStore.read(c,date),runId))?.let{(b,t)->
    when(b){LimitedStepReport.Bucket.DONE->done.add(t);LimitedStepReport.Bucket.PENDING->pending.add(t);LimitedStepReport.Bucket.UNKNOWN->unknown.add(t);LimitedStepReport.Bucket.DISABLED->disabled.add(t)}}

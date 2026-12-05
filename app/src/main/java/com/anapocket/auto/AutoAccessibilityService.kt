@@ -238,7 +238,7 @@ class AutoAccessibilityService : AccessibilityService() {
             Evidence.write(this,"r44_existing_challenge_"+run+".txt",result)
             Notifier.challengeSummary(this,run,result)
             Logger.i("RECOVER_TEST","run="+run+" "+result.lineSequence().firstOrNull())
-            TaskExit.finish(this,run,!ChallengeStore.hasPending(this,date)&&CategoryCompletionPolicy.covers(ChallengeStore.coverage(this,date,cat),km))
+            TaskExit.finish(this,run,!ChallengeStore.hasPending(this,date)&&!ChallengeScanStore.journalOpen(this,date,cat,km)&&CategoryCompletionPolicy.covers(ChallengeStore.coverage(this,date,cat),km))
         }
     }
 
@@ -273,7 +273,8 @@ class AutoAccessibilityService : AccessibilityService() {
                     Evidence.write(this@AutoAccessibilityService,"challenge_result_"+run+".txt",result)
                     RunStore.appendHistory(this@AutoAccessibilityService,run,result);Notifier.challengeSummary(this@AutoAccessibilityService,run,result)
                     Logger.i("REMOTE_TEST","END run="+run+" cat="+cat+" "+result.lineSequence().firstOrNull())
-                    TaskExit.finish(this@AutoAccessibilityService,run,CategoryCompletionPolicy.covers(ChallengeStore.coverage(this@AutoAccessibilityService,date,cat),km)&&!ChallengeStore.hasPending(this@AutoAccessibilityService,date))
+                    TaskExit.finish(this@AutoAccessibilityService,run,CategoryCompletionPolicy.covers(ChallengeStore.coverage(this@AutoAccessibilityService,date,cat),km)&&!ChallengeStore.hasPending(this@AutoAccessibilityService,date)&&
+                        !ChallengeScanStore.journalOpen(this@AutoAccessibilityService,date,cat,km))
                 }
             }catch(e:Exception){Logger.e("REMOTE_TEST","run="+run+" "+e.message,e);Evidence.write(this@AutoAccessibilityService,"r43_category_error_"+run+".txt",e.toString());FaultStore.capture(this@AutoAccessibilityService,run,"category",e.message.orEmpty())}
             finally{overlay.hide();if(wake.isHeld)wake.release();if(currentRunId==run){isRunning=false;stopRequested=false;RunForegroundService.stop(this@AutoAccessibilityService)}}
@@ -323,7 +324,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 Notifier.routineSummary(this@AutoAccessibilityService,run,summary)
                 Logger.i("ROUTINE","END run=$run state="+outcome.state)
                 if(outcome.state!="DONE")FaultStore.capture(this@AutoAccessibilityService,run,"routine",outcome.detail)
-                TaskExit.finish(this@AutoAccessibilityService,run,outcome.state in setOf("DONE","PARTIALLY_COMPLETED"))
+                TaskExit.finish(this@AutoAccessibilityService,run,TaskExitPolicy.routineFinished(outcome.state))
             }catch(e:kotlinx.coroutines.CancellationException){
                 // Cancellation is not a business failure: record it, let finally release the run, then propagate.
                 cancelled=true;endDetail="cancelled:"+stopReason.ifBlank{"lifecycle"}

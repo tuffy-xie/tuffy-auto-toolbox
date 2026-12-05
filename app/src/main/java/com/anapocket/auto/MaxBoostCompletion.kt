@@ -28,6 +28,16 @@ object MaxBoostDialogPolicy {
         sameDay&&bound&&!unresolved&&!sdk&&!used&&daily<3&&live
     /** Codex review B4: ANA's own title of the bound card, compared as the full normalized title (full-width digits too). */
     fun sameTitle(fields:Map<String,String>,binding:MaxBoostBinding)=fields["text_name"]?.let{Cards.sameListTitle(it,binding.title)}==true
+    /**
+     * The native detail sheet's ids (same set as [HomeNavigationPolicy.nativeDetail]) showing the bound card's own title
+     * as a visible label, with no system dialog over it.
+     */
+    fun boundDetailShape(ids:Set<String>,labels:List<String>,fields:Map<String,String>,binding:MaxBoostBinding):Boolean {
+        val localIds=ids.map{it.substringAfterLast('/')}.toSet()
+        return localIds.containsAll(setOf("design_bottom_sheet","text_name","text_date","close"))&&!localIds.contains("image_close")&&
+            ids.none{it=="android:id/message"||it.startsWith("android:id/button")}&&
+            !AdSignals.receipt(labels)&&sameTitle(fields,binding)&&labels.any{Cards.sameListTitle(it,binding.title)}
+    }
     fun resumeIdentity(fields:Map<String,String>,binding:MaxBoostBinding)=
         sameTitle(fields,binding)&&AnaCalendarDate.same(fields["text_date"],binding.date)&&
             ChallengeDetailReceipt.attendedOn(fields["text_attended"],binding.date)
@@ -52,7 +62,9 @@ object MaxBoostDialogPolicy {
     fun classify(pkg:String?,activity:String,foreground:Boolean,ids:Set<String>,labels:List<String>,fields:Map<String,String>,binding:MaxBoostBinding?):MaxBoostPage {
         if(pkg!=PACKAGE||!foreground)return MaxBoostPage.OTHER
         val localIds=ids.map{it.substringAfterLast('/')}.toSet()
-        val detail=HomeNavigationPolicy.nativeDetail(pkg,labels,localIds)
+        // Codex review B5 (6): ANA's detail sheet of the bound card whose title carries a tag (e.g. 【クーポン】…), which the
+        // strict list title reader does not accept, is the same sheet when its full normalized title is the bound one.
+        val detail=HomeNavigationPolicy.nativeDetail(pkg,labels,localIds)||binding!=null&&boundDetailShape(ids,labels,fields,binding)
         // Restoring an existing ANA task may leave our MainActivity as the last event class.
         // Only the exact saved native detail can override that stale controller event.
         if(!nativeHost(activity))return if(activity=="com.anapocket.auto.MainActivity"&&binding!=null&&detail&&

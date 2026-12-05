@@ -141,7 +141,9 @@ object TaskExit {
         if(!TaskExitPolicy.allowed(finished,AutoAccessibilityService.stopRequested,pending(),!native&&AdUiClose(svc).isAdSurface(),ui.currentPackage()==StartupPolicy.ANA)){
             fun mayLock()=TaskExitPolicy.lockUnfinished(AutoAccessibilityService.stopReason,AutoAccessibilityService.currentRunId==run,lockAfter)
             if(!mayLock())return
-            val kept=JSONObject().put("runId",run).put("date",date).put("startedAt",System.currentTimeMillis()).put("finished",finished)
+            // Codex review B5 (4): a kept scene is never recorded as finished; the decision names why it was kept.
+            val kept=JSONObject().put("runId",run).put("date",date).put("startedAt",System.currentTimeMillis()).put("finished",false)
+                .put("decision",TaskExitPolicy.keptDecision(finished,AutoAccessibilityService.stopRequested,pending()))
                 .put("scenePreserved",true).put("returnedHome",false).put("foregroundAtExit",ui.currentPackage())
             Logger.i("EXIT","run=$run unfinished; scene kept, screen lock only")
             lockScreen(svc,run,kept,{Evidence.write(svc,"exit_"+run+".json",kept.toString(2))},{mayLock()})

@@ -27,6 +27,19 @@ object ChallengeScanStore {
         return PreviousPendingPolicy.openInScope(journal.optJSONArray("outcomes"),scope).isNotEmpty()
     }
     fun journalOpen(c:Context,date:String,cat:Cat,km:Int)=journalOpen(c,date,listOf(Triple(cat,true,km*1000)))
+    /**
+     * Codex review B5 (1): the open rows of today's journal in the user's current scope, one line each, for summaries that
+     * end early (abort) or are built from the stores (routine summary). An unreadable journal is one explicit line.
+     */
+    fun journalOpenTitles(c:Context,date:String):List<String> {
+        val st=Prefs.loadBlocking(c)
+        val journal=runCatching{ReliableLedger.read(c,"acquisition",date,"last_run"){null}?.let{JSONObject(it)}}
+            .getOrElse{return listOf("接取记录无法读取，状态待核实")}?:return emptyList()
+        if(journal.optString("date",date)!=date)return emptyList()
+        return PreviousPendingPolicy.openTitles(journal.optJSONArray("outcomes"),Cat.values().map{Triple(it,st.catOn(it),st.kmOf(it)*1000)})
+    }
+    /** Codex review B5 (4): only a finished all-cards sweep (this build's [record] with sweep FULL) may be reused or complete. */
+    fun fullSweep(row:JSONObject?)=row?.optString("sweep")=="FULL"
     /** Every column the user has on, at its current limit. */
     fun journalOpenAny(c:Context,date:String):Boolean { val st=Prefs.loadBlocking(c)
         return journalOpen(c,date,Cat.values().map{Triple(it,st.catOn(it),st.kmOf(it)*1000)}) }
@@ -36,7 +49,7 @@ object ChallengeScanStore {
         // R5b review: last evening's reservations are history for the target day; they neither complete nor hold a category.
         val pending=(0 until rows.length()).map{rows.getJSONObject(it)}.any{it.optString("cat")==cat.name&&!ReserveDay.handedOver(it)&&it.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}||
             journalOpen(c,date,cat,km)
-        return ChallengeScanPolicy.reusable(status(c,date,cat,km),r.optInt("maxKm"),km,sourceComplete(r),pending)
+        return ChallengeScanPolicy.reusable(status(c,date,cat,km),r.optInt("maxKm"),km,sourceComplete(r)&&fullSweep(r),pending)
     }
     fun confirmedRows(rows:JSONArray,date:String,cat:Cat,maxMeters:Int):Boolean {
         for(i in 0 until rows.length()){
@@ -61,7 +74,7 @@ object ChallengeScanStore {
     /** Reuse only a complete matching scan. An isolated UNKNOWN stays PARTIALLY_COMPLETED. */
     fun resumeState(c:Context,date:String,cat:Cat,km:Int):String? {
         val scan=read(c,date,cat)?:return null
-        if(scan.optString("date")!=date||scan.optString("cat")!=cat.name||scan.optInt("maxKm")!=km||!sourceComplete(scan))return null
+        if(scan.optString("date")!=date||scan.optString("cat")!=cat.name||scan.optInt("maxKm")!=km||!sourceComplete(scan)||!fullSweep(scan))return null
         if(scan.optString("state")=="PARTIALLY_COMPLETED"&&scan.optString("reason").isNotBlank())return null
         // Codex review B4: an open journal row of this column (B3's NO_ELIGIBLE_TASK days included) needs a fresh sweep.
         if(journalOpen(c,date,cat,km))return null
@@ -79,9 +92,10 @@ object ChallengeScanStore {
         return if(isolated)"PARTIALLY_COMPLETED" else if(complete(c,date,cat,km))"ALREADY_DONE" else null
     }
 
-    @Synchronized fun record(c:Context,date:String,cat:Cat,km:Int,run:String,state:ChallengeScanStatus,both:Boolean=false,eligible:Int=0,reason:String="",basis:String="") {
+    @Synchronized fun record(c:Context,date:String,cat:Cat,km:Int,run:String,state:ChallengeScanStatus,both:Boolean=false,eligible:Int=0,reason:String="",basis:String="",sweep:String="") {
         val row=JSONObject().put("date",date).put("cat",cat.name).put("maxKm",km).put("runId",run).put("state",state.name)
             .put("eligible",eligible).put("reason",reason).put("at",System.currentTimeMillis())
+        if(sweep.isNotBlank())row.put("sweep",sweep)
         if(basis.isBlank())row.put("bothLists",both) else row.put("scanBasis",basis)
         val a=JSONArray(sp(c).getString("history_"+date,"[]"));a.put(row)
         check(sp(c).edit().putString(date+":"+cat.name,row.toString()).putString("history_"+date,a.toString()).commit()){"scan_state_write_failed"}

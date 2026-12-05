@@ -92,7 +92,7 @@ object ColumnSweepPolicy {
 }
 
 /** A complete snapshot of one column: the eligible cards (distance only) and the same-day candidates it could not place. */
-data class ColumnScan<C>(val cards:List<C>,val unclear:List<String> = emptyList(),val settled:List<String> = emptyList())
+data class ColumnScan<C>(val cards:List<C>,val unclear:List<String> = emptyList())
 /** [verdict] null = no final complete re-scan (stopped, column left early): never a PASS. */
 data class ColumnSweepResult(val verdict:ColumnSweepPolicy.Verdict?,val pendingReview:List<String>,val passes:Int,val firstAttempts:Int)
 enum class CardStep { NEXT, STOP_COLUMN }
@@ -118,9 +118,8 @@ class ColumnSweepRunner<C>(private val key:(C)->String) {
                 return ColumnSweepResult(null,emptyList(),pass,first)
             }
             unclearSeen.addAll(s.unclear)
-            // Codex review B4: cleared only by a later read that placed the title as today's card, or that read the same
-            // unknown title with its own verified card structure and today's deadline (settled).
-            unclearSeen.removeAll((s.cards.map{key(it).substringAfter('|')}+s.settled).toSet()-s.unclear.toSet())
+            // Codex review B4–B5: cleared only by a later read that placed the title as today's card.
+            unclearSeen.removeAll(s.cards.map{key(it).substringAfter('|')}.toSet()-s.unclear.toSet())
             val exemptKeys=s.cards.filter(exempt).map(key).toSet()
             val retry=s.cards.filter{key(it) in attempted&&key(it) !in retried&&key(it) !in exemptKeys&&mayRetry(it)}.map(key).toSet()
             val step=ColumnSweepPolicy.decide(pass,s.cards.map(key),attempted,retry,exemptKeys,unclearSeen.toList())
@@ -146,11 +145,10 @@ class ColumnSweepRunner<C>(private val key:(C)->String) {
 data class NativeCardText(val title:String,val deadline:String?,val distanceUnit:Boolean=true,val modeIcons:Int=1,val structureVerified:Boolean=true)
 /**
  * Today's cards of one read, and the in-range same-day-looking titles it could not place: [unclear] had no deadline node
- * at all or no verified structure (a later read of the same card may place or settle it), [fixed] showed a deadline text
- * that does not parse or a title that cannot be placed (no later read changes that card). [settled]: unknown titles read
- * with their own verified structure and today's deadline that are not daily-like (they clear an earlier unclear read).
+ * at all (a later read of the same card may place it), [fixed] showed a deadline text that does not parse, a title that
+ * cannot be placed, or no verified own structure (Codex review B5: no later read of a same title clears it).
  */
-data class TodayColumnRead(val cards:List<ChallengeCard>,val unclear:List<String>,val fixed:List<String> = emptyList(),val settled:List<String> = emptyList())
+data class TodayColumnRead(val cards:List<ChallengeCard>,val unclear:List<String>,val fixed:List<String> = emptyList())
 /**
  * 12/06 user acceptance + Codex review A: today's cards of the selected column on the selected date only. A card whose
  * deadline is another day (tomorrow's same title included) is not today's; a same-day-looking card that cannot be
@@ -159,7 +157,7 @@ data class TodayColumnRead(val cards:List<ChallengeCard>,val unclear:List<String
  */
 object TodayColumnFilter {
     fun read(entries:List<NativeCardText>,date:String,selected:Cat?,maxMeters:Int?):TodayColumnRead {
-        val cards=ArrayList<ChallengeCard>();val unclear=ArrayList<String>();val fixed=ArrayList<String>();val settled=ArrayList<String>()
+        val cards=ArrayList<ChallengeCard>();val unclear=ArrayList<String>();val fixed=ArrayList<String>()
         for(e in entries){
             val title=Dist.normalize(e.title).trim()
             val card=Cards.fromTodayTitle(e.title)
@@ -175,12 +173,12 @@ object TodayColumnFilter {
                 card!=null->fixed.add(title) // a deadline text that is not a day
                 // Codex review B4: without a verified own container the unit/icons are not this card's: judged by title only,
                 // and kept clearable (a later verified read of today's card settles it).
-                !e.structureVerified->if(UnknownDailyCardPolicy.mustReview(e.title,true,1))unclear.add(title)
+                // Codex review B5: never cleared by another read of the same title (another instance may be the one read).
+                !e.structureVerified->if(UnknownDailyCardPolicy.mustReview(e.title,true,1))fixed.add(title)
                 UnknownDailyCardPolicy.mustReview(e.title,e.distanceUnit,e.modeIcons)->fixed.add(title)
-                today->settled.add(title)
             }
         }
-        return TodayColumnRead(Cards.dedupe(cards),unclear.distinct(),fixed.distinct(),settled.distinct())
+        return TodayColumnRead(Cards.dedupe(cards),unclear.distinct(),fixed.distinct())
     }
     /**
      * Over a whole scan: a title whose deadline was absent is cleared only by placing today's card of that title (a card
@@ -188,6 +186,20 @@ object TodayColumnFilter {
      */
     fun stillUnclear(unclearSeen:Collection<String>,fixedSeen:Collection<String>,placedTitles:Collection<String>)=
         (fixedSeen+unclearSeen.filter{it !in placedTitles}).distinct()
+}
+
+/**
+ * Codex review B5 (4): one reading of stop/date/blocked for a column's end, so its `column_result`, its scan status and
+ * its km coverage never disagree (a stop between two separate readings could log PASS yet write a stopped status).
+ */
+data class ColumnFinishSnapshot(val stopped:Boolean,val sameDay:Boolean,val blocked:Boolean){
+    val live get()=!stopped&&sameDay&&!blocked
+    companion object {
+        fun take(stopped:Boolean,sameDay:Boolean,blocked:Boolean)=ColumnFinishSnapshot(stopped,sameDay,blocked)
+        /** PASS only for a complete all-cards sweep whose final re-scan passed with nothing carried. */
+        fun pass(complete:Boolean,allCards:Boolean,verdict:ColumnSweepPolicy.Verdict?,carried:Int)=
+            complete&&allCards&&verdict==ColumnSweepPolicy.Verdict.PASS&&carried==0
+    }
 }
 
 /**
@@ -220,6 +232,19 @@ object PreviousPendingPolicy {
     fun open(journal:org.json.JSONArray?):List<org.json.JSONObject> = lastByKey(journal).filter{it.optString("outcome") in OPEN}
     /** The key's last outcome row (same reading as [open]), or null. */
     fun last(journal:org.json.JSONArray?,key:String):org.json.JSONObject? = lastByKey(journal).firstOrNull{it.optString("key")==key}
+    /** Codex review B5 (3): an open row written only because a scan could not place the title (no dispatch behind it). */
+    fun structural(r:org.json.JSONObject?):Boolean = r!=null&&r.optString("outcome")=="UNCERTAIN"&&
+        r.optString("reason").let{it==PROVISIONAL||it.startsWith("column_recheck_not_placed_")}
+    /**
+     * Codex review B5 (3): a structural 待核実 may be written over nothing or over another structural row, never over a
+     * business-open one (a LOCAL_FAILURE, a kept attempt): that one keeps its own reason, so [CLEARED] can never close it.
+     */
+    fun mayWriteStructural(last:org.json.JSONObject?):Boolean = last==null||last.optString("outcome") !in OPEN||structural(last)
+    /** [CLEARED] closes only a structural row (an unplaced title later placed), never a business-open one. */
+    fun mayClear(last:org.json.JSONObject?):Boolean = structural(last)
+    /** Open rows of one column that carry no dispatch-free reason: kept for the summary, one by one. */
+    fun openTitles(journal:org.json.JSONArray?,scope:List<Triple<Cat,Boolean,Int>>):List<String> =
+        openInScope(journal,scope).map{r->(card(r)?.let{it.cat.name+" · "+it.title}?:r.optString("key"))+"（"+r.optString("outcome")+"，待核实）"}
     /**
      * Codex review B4: an open row counts for a column only while it is in the user's current scope (the column on, its
      * distance within the current limit, or unknown). Out-of-scope history stays in the journal but holds nothing.

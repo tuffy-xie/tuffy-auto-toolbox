@@ -139,10 +139,11 @@ class AutomationEngine(
         }
         return emptyList()
     }
-    private fun visibleDailyCards(selectedCategory:Cat?=null): List<ChallengeCard> {
+    /** [tail]: the verified end of a column: cards below the usual reading band (the list cannot bring them up) are read too. */
+    private fun visibleDailyCards(selectedCategory:Cat?=null,tail:Boolean=false): List<ChallengeCard> {
         ui.refreshCache()
         val (_, h) = screen()
-        val visible = ui.activeNodes(pkg = pkg,foregroundOnly=true).filter { it.isVisibleToUser && topOf(it) in 400..(h * .86).toInt() &&
+        val visible = ui.activeNodes(pkg = pkg,foregroundOnly=true).filter { it.isVisibleToUser && topOf(it) in 400..(if(tail) h else (h * .86).toInt()) &&
             it.viewIdResourceName == "$pkg:id/text_name" }.map { it to nativeCardFields(it) }
         // H14 R4d: every distance-like card that is not taken is written down once per run, with its reason.
         for ((title, fields) in visible) {
@@ -164,14 +165,18 @@ class AutomationEngine(
         // 11/12: a campaign card (【LIVE配信前に1km🚶で最大400pt】＋アンケート回答で3,000pt🎁) stopped the whole WALK category.
         // An unknown card is never joined; it stays 待核实 for the column (never a PASS) while the known daily cards still run.
         if(read.unclear.isNotEmpty()||read.fixed.isNotEmpty())Logger.w("CHPLAN","same_day_card_not_placed_pending_review:"+(read.fixed+read.unclear).joinToString())
-        columnUnclear.addAll(read.unclear);columnFixed.addAll(read.fixed);columnSettled.addAll(read.settled)
+        columnUnclear.addAll(read.unclear);columnFixed.addAll(read.fixed)
+        // Codex review B5: during a column scan every unplaced title is handed out the moment it is read, before the scan
+        // can still fail, time out or stop (the caller writes it down as 待核実).
+        if(columnMaxMeters!=null)(read.fixed+read.unclear).distinct().forEach{t->onUnplaced?.invoke(t)}
         return read.cards
     }
     /** Filled only by [scanFilteredColumn]; other readers ignore them. */
     private var columnMaxMeters:Int?=null
     private val columnUnclear=linkedSetOf<String>()
     private val columnFixed=linkedSetOf<String>()
-    private val columnSettled=linkedSetOf<String>()
+    /** Set by the column sweep: called with each unplaced title as soon as a column read finds it. */
+    var onUnplaced:((String)->Unit)?=null
     private fun dailyPositionSignature(): String {
         ui.refreshCache()
         return ui.activeNodes(pkg = pkg,foregroundOnly=true).filter { it.isVisibleToUser }
@@ -457,7 +462,7 @@ class AutomationEngine(
         check(selectNativeChallengeTab("進行中"){ui.activeNodes(pkg=pkg,foregroundOnly=true).any{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}}){"in_progress_tab_not_verified"}
         check(scrollToTop()){"participating_top_not_verified"}
         val found=linkedMapOf<String,ChallengeCard>();var previous="";var stable=0
-        participatingAmbiguous.clear()
+        participatingAmbiguous.clear();participatingExhausted=false
         repeat(40){page->
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"participating_scan_cancelled"}
             ui.refreshCache()
@@ -477,7 +482,11 @@ class AutomationEngine(
             dumpUi("participating_in_progress_"+run+"_"+page)
             val signature=dailyPositionSignature()
             stable=if(signature==previous)stable+1 else 0;previous=signature
-            if(stable>=3&&!list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD})return found.values.toList()
+            // Codex review B5: only an end ANA itself shows (no forward scroll, nothing loading) proves the list was read whole;
+            // a stalled signature still returns what was found, but nothing missing from it proves an absence.
+            val loading=ChallengeScanPolicy.listLoading(ns.map{n->val r=Rect();n.getBoundsInScreen(r)
+                ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)})
+            if(stable>=3&&!loading&&!list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}){participatingExhausted=true;return found.values.toList()}
             val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(500)
             if(!moved||dailyPositionSignature()==signature){val(w,h)=screen();swipeListWithFallback(w,h,false)}
             if(stable>=5&&dailyPositionSignature()==signature)return found.values.toList()
@@ -487,6 +496,8 @@ class AutomationEngine(
     private val scanDate=TokyoDate.of()
     /** Filled by [auditParticipating]: required keys it could neither find nor rule out. */
     val participatingAmbiguous=linkedSetOf<String>()
+    /** Set by [auditParticipating] only when ANA's own list end was reached with nothing loading (Codex review B5). */
+    var participatingExhausted=false;private set
     var observedDailyTitles=0;private set
     private val seenDailyTitles=mutableSetOf<String>()
 
@@ -494,10 +505,10 @@ class AutomationEngine(
     suspend fun scanFilteredChallenges(cat:Cat,maxMeters:Int):List<ChallengeCard> = scanFilteredColumn(cat,maxMeters).cards
     /** The complete joinable read of one column: eligible cards plus same-day candidates it could not place (待核实). */
     suspend fun scanFilteredColumn(cat:Cat,maxMeters:Int):ColumnScan<ChallengeCard> {
-        columnMaxMeters=maxMeters;columnUnclear.clear();columnFixed.clear();columnSettled.clear()
+        columnMaxMeters=maxMeters;columnUnclear.clear();columnFixed.clear()
         try{
             val cards=scanFilteredCards(cat,maxMeters)
-            return ColumnScan(cards,TodayColumnFilter.stillUnclear(columnUnclear,columnFixed,placedInScan+columnSettled),columnSettled.toList())
+            return ColumnScan(cards,TodayColumnFilter.stillUnclear(columnUnclear,columnFixed,placedInScan))
         }finally{columnMaxMeters=null}
     }
     private val placedInScan=linkedSetOf<String>()
@@ -532,6 +543,11 @@ class AutomationEngine(
             }
             val end=ChallengeScanPolicy.verifiedJoinableEnd(stable,canForward,loading,observedInScan.size,officialEmpty,onlyNonDaily)
             if(end){
+                // Codex review B5: at the verified end, the cards the list can no longer scroll into the reading band are read
+                // as well; an unread bottom card is never left out of the column's plan or its 待核実.
+                val tailCards=visibleDailyCards(cat,tail=true)
+                placedInScan.addAll(tailCards.map{it.title});observedInScan.addAll(tailCards.map{it.key})
+                CategoryRunSelection.plan(tailCards,maxMeters).forEach{found[it.key]=it}
                 check(observedInScan.isNotEmpty()||officialEmpty||onlyNonDaily){"empty_scan_without_native_official_proof"}
                 Logger.i("CHPLAN","category=$cat pages=${page+1} complete=true eligible=${found.size} source=JOINABLE")
                 return found.values.toList()

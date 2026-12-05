@@ -24,39 +24,42 @@ class ColumnRecheckRound4Test {
         ColumnSweepRunner<ChallengeCard>{it.key}.run(true,mutableSetOf(),
             scan={val first=n==0;val i=minOf(n++,reads.size-1)
                 val read=TodayColumnFilter.read(reads[i]+(if(first)listOf(NativeCardText("自転車で2km移動しよう！",today)) else emptyList()),date,Cat.BIKE,km5)
-                ColumnScan(CategoryRunSelection.plan(read.cards,km5),TodayColumnFilter.stillUnclear(read.unclear,read.fixed,read.cards.map{it.title}+read.settled),read.settled)},
+                ColumnScan(CategoryRunSelection.plan(read.cards,km5),TodayColumnFilter.stillUnclear(read.unclear,read.fixed,read.cards.map{it.title}))},
             mayRetry={false},exempt={false},live={true},process={CardStep.NEXT},recheck={})
     }
 
-    /** B-A: unit/icons read outside a verified own container never drop a candidate; it stays clearable 待核実. */
+    /** B-A / B5 (2): unit/icons read outside a verified own container never drop a candidate; it stays 待核実 (fixed). */
     @Test fun anUnknownTitleWithoutItsOwnStructureIsKept(){
         // A neighbour's second icon or missing unit used to drop it (modeIcons != 1 / no unit).
         for((unit,icons) in listOf(false to 1,true to 2,false to 0)){
             val read=TodayColumnFilter.read(listOf(NativeCardText(odd,null,unit,icons,structureVerified=false)),date,Cat.WALK,km5)
-            assertEquals("unit=$unit icons=$icons",listOf(odd),read.unclear);assertTrue(read.settled.isEmpty())
+            assertEquals("unit=$unit icons=$icons",listOf(odd),read.fixed);assertTrue(read.unclear.isEmpty())
         }
         // Weekly/compound titles stay out by their title even without structure.
-        assertTrue(TodayColumnFilter.read(listOf(NativeCardText("徒歩や自転車で合計2kmのエコ移動をしよう！",null,false,2,structureVerified=false)),date,Cat.WALK,km5).unclear.isEmpty())
+        TodayColumnFilter.read(listOf(NativeCardText("徒歩や自転車で合計2kmのエコ移動をしよう！",null,false,2,structureVerified=false)),date,Cat.WALK,km5).let{
+            assertTrue(it.unclear.isEmpty());assertTrue(it.fixed.isEmpty())}
         // Unclear in every read of the sweep: never a PASS.
         assertEquals(ColumnSweepPolicy.Verdict.PENDING_REVIEW,sweep(listOf(listOf(NativeCardText(odd,null,false,2,structureVerified=false)))).verdict)
         // A sweep without it (the control): the joinable card is processed and the column passes.
         assertEquals(ColumnSweepPolicy.Verdict.PASS,sweep(listOf(emptyList())).verdict)
     }
 
-    /** A later read of the same title with its own verified structure and today's deadline settles or fixes it. */
-    @Test fun aVerifiedTodayReadSettlesOrFixesTheTitle(){
+    /**
+     * Codex review B5 (2): another read of the same title (another instance may be the one read) never clears an unverified
+     * one; the column stays 待核実 whatever the later read shows.
+     */
+    @Test fun aSameTitleReadNeverClearsAnUnverifiedOne(){
         val cut=NativeCardText(odd,null,false,2,structureVerified=false)
-        // Verified and not daily-like (no distance unit): settled, the column may pass.
-        assertEquals(ColumnSweepPolicy.Verdict.PASS,sweep(listOf(listOf(cut),listOf(NativeCardText(odd,today,false,1)))).verdict)
-        // Verified and daily-like: fixed 待核実.
-        val fixed=sweep(listOf(listOf(cut),listOf(NativeCardText(odd,today,true,1))))
-        assertEquals(ColumnSweepPolicy.Verdict.PENDING_REVIEW,fixed.verdict);assertEquals(listOf(ColumnSweepPolicy.UNCLEAR_PREFIX+odd),fixed.pendingReview)
-        // Tomorrow's verified twin settles nothing; a later scan that simply misses it proves nothing.
-        assertEquals(ColumnSweepPolicy.Verdict.PENDING_REVIEW,sweep(listOf(listOf(cut),listOf(NativeCardText(odd,tomorrow,false,1)))).verdict)
-        assertEquals(ColumnSweepPolicy.Verdict.PENDING_REVIEW,sweep(listOf(listOf(cut),emptyList())).verdict)
-        // Within one read: settled only for today's verified reading.
-        assertEquals(listOf(odd),TodayColumnFilter.read(listOf(NativeCardText(odd,today,false,1)),date,Cat.WALK,km5).settled)
-        assertTrue(TodayColumnFilter.read(listOf(NativeCardText(odd,tomorrow,false,1)),date,Cat.WALK,km5).settled.isEmpty())
+        for(later in listOf(NativeCardText(odd,today,false,1),NativeCardText(odd,today,true,1),NativeCardText(odd,tomorrow,false,1),null)){
+            val r=sweep(listOf(listOf(cut),listOfNotNull(later)))
+            assertEquals("later=$later",ColumnSweepPolicy.Verdict.PENDING_REVIEW,r.verdict)
+            assertEquals(listOf(ColumnSweepPolicy.UNCLEAR_PREFIX+odd),r.pendingReview)
+        }
+        // Within one read: today's verified non-daily-like reading is not a candidate; a daily-like one is fixed 待核実.
+        TodayColumnFilter.read(listOf(NativeCardText(odd,today,false,1)),date,Cat.WALK,km5).let{assertTrue(it.unclear.isEmpty()&&it.fixed.isEmpty())}
+        assertEquals(listOf(odd),TodayColumnFilter.read(listOf(NativeCardText(odd,today,true,1)),date,Cat.WALK,km5).fixed)
+        // Control: the verified non-daily-like reading alone lets the column pass.
+        assertEquals(ColumnSweepPolicy.Verdict.PASS,sweep(listOf(listOf(NativeCardText(odd,today,false,1)))).verdict)
     }
 
     private fun row(key:String,outcome:String,reason:String="")=JSONObject().put("key",key).put("cat",key.substringBefore('|')).put("outcome",outcome).put("reason",reason)
