@@ -5,20 +5,11 @@ import java.util.Locale
 
 /**
  * H14 R5b UI (user 12/05: 「明日任务和今日任务的 UI 怎么摆放」; Codex UI research a1): the home 「明日预约」 card and the
- * records page section. Display only: reads the ledger rows and [TomorrowReserveLog]; never writes, never schedules, never
- * changes the user's settings.
+ * records page section. Display only: reads nothing but a file-level snapshot of [TomorrowReserveLog] (the summary each
+ * evening pass already writes). Never reads or opens the business ledger (Codex UI review 4), never writes, never
+ * schedules, never changes the user's settings.
  */
 object TomorrowHome {
-    data class Counts(val reserved: Int, val maxed: Int, val open: Int)
-
-    private fun maxed(r: JSONObject) = r.optBoolean("joined") && r.optInt("boost") >= 5 && r.optString("state") == "BOOST_MAX_CONFIRMED"
-
-    /** Pure: the rows an evening pass wrote for [target]: reserved (joined), confirmed 5/5, and not yet at a confirmed 5/5. */
-    fun counts(rows: List<JSONObject>, target: String): Counts {
-        val res = rows.filter { it.optString("reserveSource") == ReserveDay.SOURCE && it.optString("date", target) == target }
-        return Counts(res.count { it.optBoolean("joined") }, res.count { maxed(it) }, res.count { !maxed(it) })
-    }
-
     private fun hm(m: Int) = String.format(Locale.US, "%02d:%02d", m / 60, m % 60)
 
     /** Pure: the evening slots for the user's start time, e.g. 「19:00 / 22:30（23:30 截止）」. */
@@ -39,15 +30,15 @@ object TomorrowHome {
 
     /**
      * One run day's [TomorrowReserveLog] entry as read for display, in three states: [failed] (could not be read; never shown
-     * as 「none」), no entry ([line] null), or an entry.
+     * as 「none」), no entry ([line] null), or an entry with the pass's own [complete] flag.
      */
-    data class Pass(val failed: Boolean, val line: String?, val target: String?) {
+    data class Pass(val failed: Boolean, val line: String?, val target: String?, val complete: Boolean = false) {
         companion object { val FAILED = Pass(true, null, null); val NONE = Pass(false, null, null) }
     }
     /** Pure: the stored JSON of one day ([raw] null = no entry). Unparseable, or no non-blank string line → [Pass.FAILED]. */
     fun pass(raw: String?): Pass = if (raw == null) Pass.NONE else runCatching {
         val o = JSONObject(raw); val line = (o.opt("line") as? String)?.ifBlank { null }
-        if (line == null) Pass.FAILED else Pass(false, line, (o.opt("target") as? String)?.ifBlank { null })
+        if (line == null) Pass.FAILED else Pass(false, line, (o.opt("target") as? String)?.ifBlank { null }, o.opt("complete") == true)
     }.getOrDefault(Pass.FAILED)
 
     /** Pure: one run day from a [TomorrowReserveLog.displaySnapshot] (null = unreadable; a non-string value maps to null). */
@@ -59,9 +50,10 @@ object TomorrowHome {
 
     /**
      * Pure: an Android preferences XML file → key to string value; a key of any other type (int, boolean, set, null) maps to
-     * null so it is shown as a read failure. Null when the text is not such a file.
+     * null so it is shown as a read failure. Null when the text is not such a file. A document type declaration (the only
+     * way to bring in entities or external resources) is refused before parsing.
      */
-    fun parsePrefsXml(text: String): Map<String, String?>? = runCatching {
+    fun parsePrefsXml(text: String): Map<String, String?>? = if (text.contains("<!")) null else runCatching {
         val f = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = false; isExpandEntityReferences = false }
         val root = f.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(text))).documentElement
         if (root.tagName != "map") null else {
@@ -75,13 +67,16 @@ object TomorrowHome {
         }
     }.getOrNull()
 
-    /** Pure: the card's right-hand value. [c] null: the counts could not be read (shown as such, never as zero). */
-    fun value(mode: AnaMode, enabled: Boolean, c: Counts?): String = when {
-        c == null -> "—"
-        c.reserved > 0 || c.open > 0 -> "已约 ${c.reserved} · 5/5 ${c.maxed}" + if (c.open > 0) " · 未结 ${c.open}" else ""
+    /**
+     * Pure: the card's right-hand value, from tonight's pass for [target] only. A pass for another day is not this target's;
+     * an unreadable log is 「—」, never 「none」.
+     */
+    fun value(mode: AnaMode, enabled: Boolean, target: String?, today: Pass): String = when {
+        today.failed -> "—"
+        today.line != null && target != null && today.target == target -> if (today.complete) "今晚已完成" else "今晚未全部完成"
         !mode.tomorrow -> "未开启"
         !enabled -> "自动预约已关闭"
-        else -> "暂无本机预约记录"
+        else -> "今晚尚未运行"
     }
 
     /** Pure: the card's detail lines: the plan (both switches named when both are off), then the latest pass. */

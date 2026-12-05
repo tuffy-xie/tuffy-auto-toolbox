@@ -91,11 +91,11 @@ object TomorrowReserveLog {
      */
     fun displaySnapshot(c: Context): Map<String, String?>? = runCatching {
         val dir = java.io.File(c.applicationInfo.dataDir, "shared_prefs")
-        val file = java.io.File(dir, "$NAME.xml")
-        when {
-            java.io.File(dir, "$NAME.xml.bak").exists() -> null
-            !file.exists() -> emptyMap()
-            else -> TomorrowHome.parsePrefsXml(file.readText(Charsets.UTF_8))
+        val file = java.io.File(dir, "$NAME.xml"); val bak = java.io.File(dir, "$NAME.xml.bak")
+        // The backup is checked before and after the read, so a commit in progress reads as a failure, never as 「none」.
+        if (bak.exists()) null else {
+            val text = if (file.exists()) file.readText(Charsets.UTF_8) else null
+            if (bak.exists()) null else if (text == null) emptyMap() else TomorrowHome.parsePrefsXml(text)
         }
     }.getOrNull()
     fun complete(c: Context, day: String = TokyoDate.of()) = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optBoolean("complete") }.getOrNull() } == true

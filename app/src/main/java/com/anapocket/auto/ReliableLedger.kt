@@ -19,11 +19,9 @@ object ReliableLedger {
     }
     @Volatile private var helper:Db?=null
     @Volatile private var failed=false
-    /** The connection the business paths last opened (display reads reuse it; they never open one). */
-    @Volatile private var opened:SQLiteDatabase?=null
     private fun db(c:Context):SQLiteDatabase {
         check(!failed){"durable_ledger_unavailable_restart_required"}
-        return try{(helper?:synchronized(this){helper?:Db(c).also{helper=it}}).writableDatabase.also{opened=it}}
+        return try{(helper?:synchronized(this){helper?:Db(c).also{helper=it}}).writableDatabase}
         catch(t:Exception){failed=true;throw IllegalStateException("durable_ledger_open_failed",t)}
     }
     private inline fun <T> transaction(c:Context,body:(SQLiteDatabase)->T):T {
@@ -53,23 +51,6 @@ object ReliableLedger {
             while(cursor.moveToNext())out.put(JSONObject(cursor.getString(0)))
         };return out
     }
-    /**
-     * Display only (H14 R5b UI, Codex UI reviews 1–3): the day's challenge rows read through the business connection that is
-     * already open, under the same lock as every business read and write (so no second connection, no new journal/WAL/SHM
-     * file, no lock contention between connections). Never opens or reopens a connection, never imports, writes or migrates,
-     * and never sets [failed]; null when the business connection is not open (or failed) or anything cannot be read. The two
-     * SELECTs are the same kind the home page already runs for today's rows through this connection every refresh.
-     * A scope with no import marker has had no row saved through this ledger (every save imports first, in one transaction
-     * with its marker), and no code writes the legacy per-day rows any more, so that scope is read as empty.
-     */
-    @Synchronized fun challengesPeek(date:String):JSONArray? = try {
-        val d=opened
-        if(failed||d==null||!d.isOpen)null else {
-            val imported=d.rawQuery("SELECT 1 FROM imports WHERE area='challenge' AND scope=?",arrayOf(date)).use{it.moveToFirst()}
-            JSONArray().also{out->if(imported)d.rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? ORDER BY ordinal",arrayOf(date)).use{cursor->
-                while(cursor.moveToNext())out.put(JSONObject(cursor.getString(0)))}}
-        }
-    } catch(t:Exception){null}
     @Synchronized fun challenge(c:Context,date:String,key:String):JSONObject? {
         importChallenges(c,date)
         return db(c).rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? AND identity=?",arrayOf(date,key)).use{if(it.moveToFirst())JSONObject(it.getString(0)) else null}

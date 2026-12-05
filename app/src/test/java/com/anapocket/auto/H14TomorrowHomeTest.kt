@@ -1,33 +1,34 @@
 package com.anapocket.auto
 
-import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
-/** H14 R5b UI: the home 「明日预约」 card and records section (display only). */
+/** H14 R5b UI: the home 「明日预约」 card and records section (display only; never the business ledger). */
 class H14TomorrowHomeTest {
     private val target = "2026-12-06"
-    private fun row(state: String, boost: Int, joined: Boolean, source: String? = ReserveDay.SOURCE, date: String = target) =
-        JSONObject().put("date", date).put("state", state).put("boost", boost).put("joined", joined)
-            .apply { if (source != null) put("reserveSource", source) }
+    private fun done(t: String? = target, complete: Boolean = true) = TomorrowHome.Pass(false, "L", t, complete)
 
-    @Test fun countsOnlyTheEveningPassesRowsForTheTarget() {
-        val rows = listOf(row("BOOST_MAX_CONFIRMED", 5, true), row("BOOST_MAX_CONFIRMED", 5, true), row("JOINED", 3, true),
-            row("UNCONFIRMED", 0, false), row("BOOST_MAX_CONFIRMED", 5, true, source = null), row("BOOST_MAX_CONFIRMED", 5, true, date = "2026-12-05"))
-        assertEquals(TomorrowHome.Counts(3, 2, 2), TomorrowHome.counts(rows, target))
-        assertEquals(TomorrowHome.Counts(0, 0, 0), TomorrowHome.counts(emptyList(), target))
+    @Test fun valueComesFromTonightsPassForTheTargetOnly() {
+        val none = TomorrowHome.Pass.NONE
+        assertEquals("未开启", TomorrowHome.value(AnaMode.TODAY, true, target, none))
+        assertEquals("今晚尚未运行", TomorrowHome.value(AnaMode.BOTH, true, target, none))
+        assertEquals("自动预约已关闭", TomorrowHome.value(AnaMode.BOTH, false, target, none))
+        assertEquals("今晚已完成", TomorrowHome.value(AnaMode.BOTH, true, target, done()))
+        assertEquals("今晚未全部完成", TomorrowHome.value(AnaMode.BOTH, true, target, done(complete = false)))
+        // Tonight's result stays visible after the mode or the master switch is turned off.
+        assertEquals("今晚已完成", TomorrowHome.value(AnaMode.TODAY, false, target, done()))
+        // A pass for another target day, or an unknown target, is not this target's result.
+        assertEquals("今晚尚未运行", TomorrowHome.value(AnaMode.BOTH, true, target, done("2026-12-05")))
+        assertEquals("今晚尚未运行", TomorrowHome.value(AnaMode.BOTH, true, null, done()))
+        // An unreadable log is shown as unknown, never as 「not run」.
+        assertEquals("—", TomorrowHome.value(AnaMode.BOTH, true, target, TomorrowHome.Pass.FAILED))
+        assertEquals("—", TomorrowHome.value(AnaMode.TODAY, false, target, TomorrowHome.Pass.FAILED))
     }
-    @Test fun valueTellsOffNothingYetAndProgress() {
-        assertEquals("未开启", TomorrowHome.value(AnaMode.TODAY, true, TomorrowHome.Counts(0, 0, 0)))
-        assertEquals("暂无本机预约记录", TomorrowHome.value(AnaMode.BOTH, true, TomorrowHome.Counts(0, 0, 0)))
-        assertEquals("自动预约已关闭", TomorrowHome.value(AnaMode.BOTH, false, TomorrowHome.Counts(0, 0, 0)))
-        assertEquals("已约 3 · 5/5 3", TomorrowHome.value(AnaMode.BOTH, true, TomorrowHome.Counts(3, 3, 0)))
-        // Rows already written stay visible after the mode or the master switch is turned off.
-        assertEquals("已约 3 · 5/5 2 · 未结 1", TomorrowHome.value(AnaMode.TODAY, true, TomorrowHome.Counts(3, 2, 1)))
-        assertEquals("已约 1 · 5/5 1", TomorrowHome.value(AnaMode.BOTH, false, TomorrowHome.Counts(1, 1, 0)))
-        // An unreadable block is shown as unknown, never as zero.
-        assertEquals("—", TomorrowHome.value(AnaMode.BOTH, true, null))
-        assertEquals("—", TomorrowHome.value(AnaMode.TODAY, false, null))
+    @Test fun passReadsTheCompleteFlagStrictly() {
+        assertTrue(TomorrowHome.pass("""{"line":"L","target":"2026-12-06","complete":true}""").complete)
+        assertFalse(TomorrowHome.pass("""{"line":"L","target":"2026-12-06","complete":false}""").complete)
+        assertFalse(TomorrowHome.pass("""{"line":"L","target":"2026-12-06","complete":"true"}""").complete)
+        assertFalse(TomorrowHome.pass("""{"line":"L","target":"2026-12-06"}""").complete)
     }
     @Test fun shortDayNeverThrows() {
         assertEquals("12/06", TomorrowHome.shortDay("2026-12-06"))
@@ -68,6 +69,8 @@ class H14TomorrowHomeTest {
         assertNull(TomorrowHome.parsePrefsXml("<map><string name=\"a\">x</str"))
         assertNull(TomorrowHome.parsePrefsXml("<other/>"))
         assertNull(TomorrowHome.parsePrefsXml(""))
+        // A document type declaration (entities / external resources) is refused before parsing.
+        assertNull(TomorrowHome.parsePrefsXml("<?xml version='1.0'?><!DOCTYPE map [<!ENTITY e \"x\">]><map><string name=\"a\">&e;</string></map>"))
     }
     @Test fun slotsAndNextFollowTheWindowPolicy() {
         assertEquals("19:00 / 22:30（23:30 截止）", TomorrowHome.slots(19, 0))
