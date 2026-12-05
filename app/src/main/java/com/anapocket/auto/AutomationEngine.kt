@@ -152,17 +152,22 @@ class AutomationEngine(
                 if (skippedLogged.add(text + "|" + r)) Logger.i("CHPLAN", "skipped_distance_card reason=$r page=${selectedCategory?.name} deadline=${deadline.orEmpty()} title=$text")
             }
         }
-        val today = visible.filter { (_, fields) ->
-            DailyCardDeadline.matches(fields.singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }?.let { ui.label(it) }, TokyoDate.of())
-        }
-        val unknown = today.filter { (title, fields) -> UnknownDailyCardPolicy.mustReview(ui.label(title),
+        // 12/06 acceptance: one pure read (TodayColumnFilter) of the selected date and column; tomorrow's same title is not today's.
+        val entries = visible.map { (title, fields) -> NativeCardText(ui.label(title),
+            fields.singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }?.let { ui.label(it) },
             fields.any { it.viewIdResourceName == "$pkg:id/unit" && ui.label(it) in setOf("km", "m") },
             fields.count { it.viewIdResourceName == "$pkg:id/icon" }) }
+        val read = TodayColumnFilter.read(entries, TokyoDate.of(), selectedCategory, columnMaxMeters)
         // 11/12: a campaign card (【LIVE配信前に1km🚶で最大400pt】＋アンケート回答で3,000pt🎁) stopped the whole WALK category.
-        // An unknown card is never joined; it is logged and skipped so the known daily cards still run.
-        if(unknown.isNotEmpty())Logger.w("CHPLAN","unsupported_same_day_distance_card_skipped:"+unknown.joinToString{ui.label(it.first)})
-        return Cards.dedupe(today.mapNotNull { Cards.fromTitle(ui.label(it.first))?.let{card->if(selectedCategory==null)card else card.copy(cat=selectedCategory)} })
+        // An unknown card is never joined; it stays 待核实 for the column (never a PASS) while the known daily cards still run.
+        if(read.unclear.isNotEmpty())Logger.w("CHPLAN","same_day_card_not_placed_pending_review:"+read.unclear.joinToString())
+        columnUnclear.addAll(read.unclear);columnSettled.addAll(read.settled)
+        return read.cards
     }
+    /** Filled only by [scanFilteredColumn]; other readers ignore them. */
+    private var columnMaxMeters:Int?=null
+    private val columnUnclear=linkedSetOf<String>()
+    private val columnSettled=linkedSetOf<String>()
     private fun dailyPositionSignature(): String {
         ui.refreshCache()
         return ui.activeNodes(pkg = pkg,foregroundOnly=true).filter { it.isVisibleToUser }
@@ -292,10 +297,11 @@ class AutomationEngine(
         return true
     }
     /** R40: actual icon selection inside the native strip; never fall back to all-category scanning. */
-    suspend fun prepareFilteredCategory(cat: Cat, allowLoginSubmission:Boolean=true, dayOffset:Int=0): Boolean {
+    suspend fun prepareFilteredCategory(cat: Cat, allowLoginSubmission:Boolean=true, dayOffset:Int=0,
+        /** 12/06 Codex review C: the column re-check only navigates; it never writes the login record. */
+        recordLogin:Boolean=dayOffset==0): Boolean {
         check(dayOffset==0||dayOffset==1){"bad_day_offset"}
         // H14 R5: the evening pass (dayOffset 1) only navigates; it never writes today's login record.
-        val recordLogin=dayOffset==0
         wakeScreen(); ensureForeground()
         if(MaxBoostCoordinator.visible(svc))MaxBoostCoordinator.refuseGenericNavigation(svc)
         check(StartupFlow(svc).prepare("NAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok) { "startup_popup_blocks_category_navigation" }
@@ -473,7 +479,18 @@ class AutomationEngine(
     private val seenDailyTitles=mutableSetOf<String>()
 
     /** Complete native joinable discovery before any acquisition. No participating-list scan. */
-    suspend fun scanFilteredChallenges(cat:Cat,maxMeters:Int):List<ChallengeCard> {
+    suspend fun scanFilteredChallenges(cat:Cat,maxMeters:Int):List<ChallengeCard> = scanFilteredColumn(cat,maxMeters).cards
+    /** The complete joinable read of one column: eligible cards plus same-day candidates it could not place (待核实). */
+    suspend fun scanFilteredColumn(cat:Cat,maxMeters:Int):ColumnScan<ChallengeCard> {
+        columnMaxMeters=maxMeters;columnUnclear.clear();columnSettled.clear()
+        try{
+            val cards=scanFilteredCards(cat,maxMeters)
+            return ColumnScan(cards,TodayColumnFilter.stillUnclear(columnUnclear,columnSettled,placedInScan))
+        }finally{columnMaxMeters=null}
+    }
+    private val placedInScan=linkedSetOf<String>()
+    private suspend fun scanFilteredCards(cat:Cat,maxMeters:Int):List<ChallengeCard> {
+        placedInScan.clear()
         check(activeFilteredCategory==cat&&ensureListPage()) { "filtered_category_context_lost" }
         val found=linkedMapOf<String,ChallengeCard>();val observedInScan=mutableSetOf<String>();var stable=0;var previous=""
         var emptyEndRefusedLogged=false;var loadingWaitLogged=false
@@ -482,6 +499,7 @@ class AutomationEngine(
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"filtered_scan_cancelled_or_date_changed"}
             check(SystemClock.elapsedRealtime()<until){"filtered_scan_time_budget_exhausted_"+cat}
             val cards=visibleDailyCards(cat)
+            placedInScan.addAll(cards.map{it.title})
             seenDailyTitles.addAll(cards.map{it.key});observedDailyTitles=seenDailyTitles.size;observedInScan.addAll(cards.map{it.key})
             CategoryRunSelection.plan(cards,maxMeters).forEach{found[it.key]=it}
             check(found.size<=256){"joinable_plan_capacity_exceeded"}
@@ -2132,6 +2150,12 @@ class AutomationEngine(
      * v9 就出现过点「10pt」却拉起广告。这里一律用坐标点击，并在点击后校验
      * 是否真的进入了详情页。
      */
+    /** 12/06 Codex review C + acceptance 1: the opener reads titles like the scan (fromTodayTitle) and matches the full normalized title. */
+    private fun sameCardTitle(label: String, title: String, meters: Int, cat: Cat, applyFilter: Boolean): Boolean {
+        val c = Cards.fromTodayTitle(label) ?: return false
+        if ((applyFilter && c.cat != cat) || c.meters != meters) return false
+        return Cards.sameListTitle(label, title)
+    }
     private suspend fun openCardFromTop(cat: Cat, meters: Int, title: String, applyFilter: Boolean = true, resetToTop: Boolean = true): Boolean {
         val (w, h) = screen()
         lastOpenError = "card_open_failed"
@@ -2158,9 +2182,7 @@ class AutomationEngine(
                 if (l.isEmpty()) return@firstOrNull false
                 val t = topOf(n)
                 if (t < 300 || t > (h * 0.90).toInt()) return@firstOrNull false
-                val c = Cards.fromTitle(l) ?: return@firstOrNull false
-                val sameTitle = l == title || l.contains(title) || title.contains(l)
-                (!applyFilter || c.cat == cat) && c.meters == meters && sameTitle
+                sameCardTitle(l, title, meters, cat, applyFilter)
             }
             if (hit != null) {
                 delay(320)
@@ -2177,9 +2199,7 @@ class AutomationEngine(
                             if (l.isEmpty()) return@firstOrNull false
                             val t = topOf(n)
                             if (t < 300 || t > (h * 0.90).toInt()) return@firstOrNull false
-                            val c = Cards.fromTitle(l) ?: return@firstOrNull false
-                            (!applyFilter || c.cat == cat) && c.meters == meters &&
-                                (l == title || l.contains(title) || title.contains(l))
+                            sameCardTitle(l, title, meters, cat, applyFilter)
                         }
                         if (again != null) {
                             r = Rect()
@@ -2195,9 +2215,7 @@ class AutomationEngine(
                         ui.refreshCache()
                         val fresh = ui.activeNodes(pkg = pkg,foregroundOnly=true).firstOrNull { n ->
                             val l = ui.label(n)
-                            val c = Cards.fromTitle(l)
-                            n.isVisibleToUser && n.isEnabled && l.isNotEmpty() && c != null && (!applyFilter || c.cat == cat) && c.meters == meters &&
-                                (l == title || l.contains(title) || title.contains(l))
+                            n.isVisibleToUser && n.isEnabled && l.isNotEmpty() && sameCardTitle(l, title, meters, cat, applyFilter)
                         }
                         if(fresh==null)return@repeat
                         if(!applyFilter&&!DailyCardDeadline.matches(nativeCardFields(fresh).singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)},scanDate))return false

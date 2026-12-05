@@ -20,10 +20,10 @@ object DailyCardDeadline {
 object SkippedCardPolicy {
     fun reason(title: String, deadline: String?, date: String): String? {
         if (Dist.parse(title) == null) return null
-        if (Cards.fromTitle(title) == null) return when {
-            Regex("週間|毎週").containsMatchIn(title) -> "weekly"
+        if (Cards.fromTodayTitle(title) == null) return when {
+            Cards.NON_DAILY.containsMatchIn(title) -> "weekly"
             Regex("アンケート|LIVE|ライブ").containsMatchIn(title) -> "needs_survey_or_live"
-            title.contains("徒歩や自転車") || title.contains("合計") -> "compound"
+            title.contains("徒歩や自転車") || title.contains("合計") || Cards.fromTitle(title) != null -> "compound"
             else -> "title_not_recognized"
         }
         if (deadline.isNullOrBlank()) return "deadline_unreadable"
@@ -32,6 +32,6 @@ object SkippedCardPolicy {
 }
 object UnknownDailyCardPolicy {
     fun mustReview(title: String, hasDistance: Boolean, modeIcons: Int): Boolean =
-        hasDistance && modeIcons == 1 && !Regex("週間|毎週").containsMatchIn(title) &&
-            !title.contains("徒歩や自転車") && Cards.fromTitle(title) == null
+        hasDistance && modeIcons == 1 && !Cards.NON_DAILY.containsMatchIn(title) &&
+            !title.contains("徒歩や自転車") && Cards.fromTodayTitle(title) == null
 }

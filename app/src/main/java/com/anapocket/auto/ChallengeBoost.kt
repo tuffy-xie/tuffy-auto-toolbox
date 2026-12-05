@@ -1304,7 +1304,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if (rejoinRow==null&&ChallengeStore.find(svc,date,card.key)?.optJSONArray("ads")?.length()?.let{it>0}==true) return false
         check(!AutoAccessibilityService.stopRequested && !blocked() && ReserveDay.live(date)) { "stopped_or_date_changed" }
         check(withTimeoutOrNull(20_000L){engine.openChallenge(card)}==true) { "target_detail_unreachable_" + card.cat }
-        check(nodes().any { ui.label(it)==card.title && Dist.parse(ui.label(it))?.meters==card.meters }) { "detail_identity_mismatch" }
+        // 12/06 Codex review C: the detail title's distance is read like the scan read it (a tag's own number is not it).
+        check(nodes().any { ui.label(it)==card.title && Cards.fromTodayTitle(ui.label(it))?.meters==card.meters }) { "detail_identity_mismatch" }
         check(labels().any { AnaCalendarDate.same(it, date) }) { "detail_date_mismatch" }
         val join = byId("button_join_boost") ?: error("observed_video_join_button_missing")
         val row = rejoinRow ?: JSONObject().put("key", card.key).put("date", date).put("cat", card.cat.name).put("title", card.title)
@@ -1488,6 +1489,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             Evidence.write(svc,"challenge_"+runId+"_settings.json",settings.toJson())
             var partial=pending.isNotEmpty()
             val seenInPlans=mutableSetOf<String>()
+            /** Per card/column: what this run leaves unfinished or 待核实 (12/06 acceptance ③), shown in the summary. */
+            val pendingLines=mutableListOf<String>()
             for(cat in categories){
                 if(!TravelSelection.enabled(svc,cat)){TravelSelection.audit(svc,date,runId,cat);continue}
                 if(!live())break
@@ -1500,42 +1503,28 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     continue
                 }
                 var eligible=0;var categoryIssues=0;var scanned=false
-                var sweep:ColumnSweepPolicy.Verdict?=null
+                var sweep:ColumnSweepResult?=null
+                var pilotResult:RoutineStepResult?=null
                 try{
                     ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,ChallengeScanStatus.SCANNING)
                     ChallengeStore.setCoverage(svc,date,cat,0)
                     check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false)){"category_filter_unreachable_"+cat}
                     var categoryEpoch=navigationEpoch
-                    // 12/06 user acceptance: complete joinable snapshot → process → complete re-scan, until the re-scan
-                    // leaves nothing actionable (ColumnSweepPolicy). No persistent cursor; local records never gate it.
-                    val retried=mutableSetOf<String>()
-                    var pass=0
-                    while(true){
-                        val plan=engine.scanFilteredChallenges(cat,settings.kmOf(cat)*1000)
-                        scanned=true;seenInPlans.addAll(plan.map{it.key})
-                        // Pilot/single card (!allCards): unchanged, the first fresh card of one snapshot, no sweep verdict.
-                        val exempt=plan.filter{c->ChallengeStore.find(svc,date,c.key)?.let{ReserveDay.handedOver(it)}==true}.map{it.key}.toSet()
-                        val retryable=plan.filter{c->c.key in attemptedKeys&&c.key !in retried&&ChallengeStore.find(svc,date,c.key).let{r->
-                            r==null||(r.optJSONArray("ads")?.length()?:0)==0||InitialRejoinPolicy.mayRejoin(r,date,true)}}.map{it.key}.toSet()
-                        val step=ColumnSweepPolicy.decide(pass,plan.map{it.key},attemptedKeys,retryable,exempt)
-                        if(allCards){
-                            sweep=step.verdict
-                            Logger.i("CHSWEEP","run=$runId category=$cat pass=$pass verdict=${step.verdict} process=${step.process.size} pending_review=${step.pendingReview.size}")
-                            // Still joinable after its attempt(s): listed as unfinished in the journal, never dropped or invented.
-                            if(step.verdict!=ColumnSweepPolicy.Verdict.PROCESS){
-                                plan.filter{it.key in step.pendingReview}.forEach{record(it,"UNCERTAIN","column_recheck_still_joinable_"+step.verdict.name)}
-                                break
-                            }
-                        }
-                        val fresh=(if(allCards)plan.filter{it.key in step.process} else plan.filter{it.key !in attemptedKeys}.take(1))
-                        if(fresh.isEmpty())break
-                        for(card in fresh){
-                            if(!live()||!TravelSelection.enabled(svc,cat))break
-                            if(card.key in attemptedKeys)retried.add(card.key) else {attemptedKeys.add(card.key);eligible++}
+                    // 12/06 user acceptance + Codex review D: the shared ColumnSweepRunner (the acceptance tests run the same one):
+                    // complete joinable snapshot → process → complete re-scan until nothing actionable remains. Local records
+                    // never gate the column; ANA's joinable list does. Pilot (!allCards) keeps one card of one snapshot.
+                    var lastPlan=emptyList<ChallengeCard>()
+                    sweep=ColumnSweepRunner<ChallengeCard>{it.key}.run(allCards,attemptedKeys,
+                        scan={engine.scanFilteredColumn(cat,settings.kmOf(cat)*1000).also{s->scanned=true;lastPlan=s.cards;seenInPlans.addAll(s.cards.map{it.key})}},
+                        mayRetry={c->ChallengeStore.find(svc,date,c.key).let{r->r==null||(r.optJSONArray("ads")?.length()?:0)==0||InitialRejoinPolicy.mayRejoin(r,date,true)}},
+                        exempt={c->ChallengeStore.find(svc,date,c.key)?.let{ReserveDay.handedOver(it)}==true},
+                        live={live()},
+                        process=process@{card->
+                            if(!TravelSelection.enabled(svc,cat))return@process CardStep.STOP_COLUMN
                             val existing=ChallengeStore.find(svc,date,card.key)
                             var rejoinRow:JSONObject?=null
                             // R5b review 2: last evening's reservation of this same card is history: never re-joined, never a category issue.
-                            if(existing!=null&&ReserveDay.handedOver(existing)){record(card,"SKIPPED","reserved_last_evening_no_dispatch");continue}
+                            if(existing!=null&&ReserveDay.handedOver(existing)){record(card,"SKIPPED","reserved_last_evening_no_dispatch");return@process CardStep.NEXT}
                             if(existing?.optJSONArray("ads")?.length()?.let{it>0}==true){
                                 // The card is in this fresh 参加可能 list; the user allows one re-join when 参加中 also proved it absent.
                                 if(InitialRejoinPolicy.mayRejoin(existing,date,true)){
@@ -1545,7 +1534,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     Logger.i("ACQUIRE","run=$runId key=${card.key} rejoin_once=true reason=official_not_joined")
                                 }else{
                                     // A joinable-list inconsistency never grants permission to overwrite/replay an ad.
-                                    categoryIssues++;partial=true;record(card,"UNCERTAIN","recorded_attempt_kept_no_rejoin");continue
+                                    // allCards: the final re-scan keeps it 待核实; it does not mark the whole run by itself.
+                                    categoryIssues++;if(!allCards)partial=true;record(card,"UNCERTAIN","recorded_attempt_kept_no_rejoin");return@process CardStep.NEXT
                                 }
                             }
                             record(card,"INSPECTING")
@@ -1556,7 +1546,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 }
                                 if(processChallenge(engine,runId,date,card,adBudget,pilot,rejoinRow)){
                                     record(card,"JOINED")
-                                    return RoutineStepResult("PARTIALLY_COMPLETED","试运行："+card.title+" 接取确认，Boost待验证")
+                                    pilotResult=RoutineStepResult("PARTIALLY_COMPLETED","试运行："+card.title+" 接取确认，Boost待验证")
+                                    return@process CardStep.STOP_COLUMN
                                 }
                                 val saved=ChallengeStore.find(svc,date,card.key)
                                 record(card,if(saved?.optBoolean("joined")==true)"JOINED" else "SKIPPED",if(saved==null)"selection_changed_no_dispatch" else "")
@@ -1569,49 +1560,68 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 val reason=t.message.orEmpty()
                                 if(t is MaxBoostCompletionFailure||reason.contains("durable_ledger")||reason.contains("identity")||
                                     !independentPage())throw t
-                                categoryIssues++;partial=true
+                                categoryIssues++;if(!allCards)partial=true
                                 record(card,if(submitted||reason.contains("unreachable"))"UNCERTAIN" else "LOCAL_FAILURE",reason)
                             }
-                        }
-                        if(!live()||!allCards){sweep=null;break} // no final re-scan: never a PASS
-                        // Always re-read the whole column after processing; a clean pass is not assumed complete.
-                        check(independentPage()){"acquisition_navigation_not_safe"}
-                        check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false)){"category_recheck_unreachable_"+cat}
-                        categoryEpoch=navigationEpoch
-                        pass++
-                    }
+                            CardStep.NEXT
+                        },
+                        recheck={
+                            check(independentPage()){"acquisition_navigation_not_safe"}
+                            check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false,recordLogin=false)){"category_recheck_unreachable_"+cat}
+                            categoryEpoch=navigationEpoch
+                        },
+                        onStep={pass,step->
+                            Logger.i("CHSWEEP","run=$runId category=$cat pass=$pass verdict=${step.verdict} process=${step.process.size} pending_review=${step.pendingReview.size}")
+                            if(step.verdict!=ColumnSweepPolicy.Verdict.PROCESS){
+                                // Still joinable after its attempt(s), or a same-day card that could not be placed: listed one by
+                                // one as unfinished in the journal and the summary, never dropped or invented.
+                                for(k in step.pendingReview){
+                                    val card=lastPlan.firstOrNull{it.key==k}?:k.removePrefix(ColumnSweepPolicy.UNCLEAR_PREFIX).let{t->ChallengeCard(cat,t,Dist.parse(t)?.meters,t)}
+                                    record(card,"UNCERTAIN","column_recheck_"+(if(k.startsWith(ColumnSweepPolicy.UNCLEAR_PREFIX))"not_placed_" else "still_joinable_")+step.verdict.name)
+                                    pendingLines.add(cat.name+" · "+card.title+(if(k.startsWith(ColumnSweepPolicy.UNCLEAR_PREFIX))"（未能识别，待核实）" else "（仍可接取，待核实）"))
+                                }
+                            }
+                        })
+                    pilotResult?.let{return it}
+                    val result=sweep!!
+                    eligible=result.firstAttempts
                     val known=ChallengeStore.rows(svc,date)
                     val boostPending=(0 until known.length()).any{val r=known.getJSONObject(it);r.optString("cat")==cat.name&&!ReserveDay.handedOver(r)&&r.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}
                     // allCards: the final complete re-scan decides; a card that failed earlier but has left the joinable list
                     // (joined on its retry) no longer keeps the column open, a card still joinable always does.
-                    val joinIssues=if(allCards)ColumnSweepPolicy.pending(sweep) else categoryIssues>0
-                    val complete=scanned&&live()&&(!allCards||sweep!=null)
+                    val joinIssues=if(allCards)ColumnSweepPolicy.pending(result.verdict) else categoryIssues>0
+                    val complete=scanned&&live()&&(!allCards||result.verdict!=null)
                     val status=ChallengeScanPolicy.finish(complete,true,AutoAccessibilityService.stopRequested,TokyoDate.of()==date,eligible,joinIssues||boostPending)
                     ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,status,eligible=eligible,basis="JOINABLE",
-                        reason=when{allCards&&sweep!=ColumnSweepPolicy.Verdict.PASS->"column_recheck_"+(sweep?.name?:"NOT_FINISHED");categoryIssues>0->"local_acquisition_issues_kept_in_journal";else->""})
-                    if(complete)ChallengeStore.setCoverage(svc,date,cat,settings.kmOf(cat))
+                        reason=when{allCards&&result.verdict!=ColumnSweepPolicy.Verdict.PASS->"column_recheck_"+(result.verdict?.name?:"NOT_FINISHED");categoryIssues>0->"local_acquisition_issues_kept_in_journal";else->""})
+                    // Codex review 12/06 B: the column's km coverage (read by TaskExit) is written only for a verified column.
+                    if(complete&&(!allCards||result.verdict==ColumnSweepPolicy.Verdict.PASS))ChallengeStore.setCoverage(svc,date,cat,settings.kmOf(cat))
+                    if(allCards&&result.verdict==null)pendingLines.add(cat.name+" · 栏目复查未完成（中途停止）")
                     partial=partial||joinIssues||boostPending
                 }catch(t:Exception){
                     if(t is kotlinx.coroutines.CancellationException)throw t
                     if(t is MaxBoostCompletionFailure||t.message.orEmpty().contains("durable_ledger")||t.message.orEmpty().contains("identity")||!independentPage())throw t
                     partial=true
                     ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,ChallengeScanStatus.SCAN_FAILED,reason=t.message.orEmpty())
+                    pendingLines.add(cat.name+" · 栏目扫描失败："+t.message.orEmpty().take(80))
                     Logger.w("ACQUIRE","run=$runId category=$cat local_scan_failure_continue=true reason=${t.message}")
                 }
             }
-            // A previous local failure missing from a complete fresh list is skipped, never invented as joined.
+            // A previous local failure missing from a complete fresh list is not inferred as joined: it stays 待核实
+            // (Codex review 12/06 B), listed in the journal.
             val old=previousJournal?.optJSONArray("outcomes")?:JSONArray()
             for(i in 0 until old.length()){
-                val r=old.getJSONObject(i);val card=Cards.fromTitle(r.optString("key").substringAfter('|'))?:continue
+                val r=old.getJSONObject(i);val card=Cards.fromTodayTitle(r.optString("key").substringAfter('|'))?.let{c->Cat.ofName(r.optString("cat"))?.let{c.copy(cat=it)}?:c}?:continue
                 if(r.optString("outcome") in setOf("LOCAL_FAILURE","UNCERTAIN")&&card.key !in seenInPlans&&
                     TravelSelection.enabled(svc,card.cat)&&ChallengeScanStore.read(svc,date,card.cat)?.optString("runId")==runId&&
                     ChallengeScanStore.sourceComplete(ChallengeScanStore.read(svc,date,card.cat)))
-                    record(card,"SKIPPED","not_in_fresh_complete_joinable_list_no_success_inferred")
+                    record(card,"UNCERTAIN","absent_from_fresh_joinable_list_state_unverified")
             }
             check(live()){"stopped_or_date_changed"}
             check(independentPage()){"challenge_exit_not_safe"}
             val scopeComplete=categories.filter{TravelSelection.enabled(svc,it)}.all{ChallengeScanStore.sourceComplete(ChallengeScanStore.read(svc,date,it))}
-            val summary=(if(scopeComplete)"可接取列表扫描结束；接取回执与Boost分别保存\n" else "部分接取扫描未完成，保留局部结果\n")+ChallengeStore.summary(svc,date)
+            val summary=(if(scopeComplete)"可接取列表扫描结束；接取回执与Boost分别保存\n" else "部分接取扫描未完成，保留局部结果\n")+
+                (if(pendingLines.isEmpty())"" else "未完成/待核实：\n"+pendingLines.distinct().joinToString("\n")+"\n")+ChallengeStore.summary(svc,date)
             return RoutineStepResult(if(partial||!scopeComplete||TravelSelection.hasUnresolvedAd(svc,date))"PARTIALLY_COMPLETED" else "DONE",summary)
         } catch (t: Exception) {
             for(cat in TravelSelectionPolicy.queue(categories,Prefs.loadBlocking(svc))){

@@ -43,24 +43,41 @@ object Cards {
     /**
      * 12/06 user acceptance: a same-day card may carry a leading tag (【クーポン】, 【動画を見て最大200pt】, an emoji). The tag
      * is neither a filter nor an authorisation: it is only stripped so the category word is read. A non-daily marker
-     * inside the tag (毎週/週間/毎月/1ヶ月) still keeps the card out; the native same-day deadline is checked separately.
+     * inside the tag still keeps the card out; the native same-day deadline is checked separately. Only today's travel
+     * list ([fromTodayTitle]) reads through tags; every other caller (tomorrow reservation, limited, detail policies) keeps
+     * the strict [fromTitle] (Codex review 12/06 C).
      */
     private val leadingTags = Regex("^(?:(?:【[^】]{1,40}】|\\[[^\\]]{1,40}\\]|<[^>]{1,40}>|〈[^〉]{1,40}〉|《[^》]{1,40}》|[^\\p{L}\\p{N}\\s【\\[<〈《]{1,4})\\s*)+")
-    private val nonDailyTag = Regex("週間|毎週|毎月|1[ヶか]月")
-    private fun withoutLeadingTags(t: String): String? {
-        val tag = leadingTags.find(t)?.value ?: return t
-        return if (nonDailyTag.containsMatchIn(tag)) null else t.substring(tag.length)
-    }
+    /** Weekly/monthly markers, shared with [ChallengeScanPolicy.onlyKnownNonDaily] so both read the same list the same way. */
+    val NON_DAILY = Regex("週間|毎週|毎月|[0-9]+[ヶか]月")
+    /** A second mode or a total after the matched distance makes a compound card (「徒歩で5km・自転車で5km」). */
+    private val compoundTail = Regex("徒歩|自転車|新幹線|飛行機|電車|移動手段|合計")
+    /** The leading tag of a normalized title, "" if none. */
+    fun leadingTag(title: String): String = leadingTags.find(Dist.normalize(title).trim())?.value.orEmpty()
+    /**
+     * 12/06 acceptance 1 + Codex review C: a list title opens a card only if it is the card's full normalized title. The
+     * detail check already required that; the old substring tolerance could only open a neighbour (「…5km移動しよう！」 vs
+     * 「…5km移動しよう！（別コース）」 or a tagged twin) that the detail check then refused.
+     */
+    fun sameListTitle(label: String, title: String): Boolean = Dist.normalize(label).trim() == Dist.normalize(title).trim()
 
     /** 从一条可读文本构造卡片；不像「当日距离挑战」标题则返回 null。 */
-    fun fromTitle(raw: String?): ChallengeCard? {
+    fun fromTitle(raw: String?): ChallengeCard? = parse(raw, false)
+    /** Today's travel list only (12/06 user acceptance): a leading tag is read through, never used as a filter. */
+    fun fromTodayTitle(raw: String?): ChallengeCard? = parse(raw, true)
+
+    private fun parse(raw: String?, today: Boolean): ChallengeCard? {
         if (raw.isNullOrBlank()) return null
         val t = Dist.normalize(raw).trim()
         if (t.length < 4) return null
-        val m = withoutLeadingTags(t)?.let { strictRe.find(it) }
+        val tag = if (today) leadingTags.find(t)?.value.orEmpty() else ""
+        if (tag.isNotEmpty() && NON_DAILY.containsMatchIn(tag)) return null
+        val body = t.substring(tag.length)
+        val m = strictRe.find(body)?.takeUnless { today && compoundTail.containsMatchIn(body.substring(it.range.last + 1)) }
         if (m == null) {
             // Observed under WALK with a same-day native deadline. Never accept weekly/compound titles.
             // 11/11: ANA prefixed the same card with an end-date tag, e.g. "【11/13終了】元気にお出かけ💪1日5km歩こう🚶".
+            if (today && NON_DAILY.containsMatchIn(t)) return null
             val dailyWalk = Regex("^(?:【[^】]{1,20}】\\s*)?元気にお出かけ.*?1日\\s*(\\d+(?:\\.\\d+)?)\\s*(km|m)\\s*歩こう").find(t) ?: return null
             val value = dailyWalk.groupValues[1].toDoubleOrNull() ?: return null
             val meters = Math.round(value * if (dailyWalk.groupValues[2] == "km") 1000.0 else 1.0).toInt()

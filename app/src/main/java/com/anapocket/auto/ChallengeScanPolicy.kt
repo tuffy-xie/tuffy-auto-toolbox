@@ -34,8 +34,8 @@ object ChallengeScanPolicy {
         val ads=visible.filter{adContainer(it.id)}
         return visible.any{n->loadingNode(n)&&!adSdkNode(n.id)&&ads.none{inside(it,n)}}
     }
-    private val knownNonDaily=Regex("1週間|毎週|1[ヶか]月|毎月")
-    fun onlyKnownNonDaily(nativeTitles:List<String>)=nativeTitles.isNotEmpty()&&nativeTitles.all{knownNonDaily.containsMatchIn(it)}
+    /** Same weekly/monthly markers as the card parser (Codex review 12/06 C). */
+    fun onlyKnownNonDaily(nativeTitles:List<String>)=nativeTitles.isNotEmpty()&&nativeTitles.all{Cards.NON_DAILY.containsMatchIn(it)}
     fun reusable(status: ChallengeScanStatus, scannedKm: Int, currentKm: Int, bothLists: Boolean, pending: Boolean): Boolean =
         status in setOf(ChallengeScanStatus.COMPLETED, ChallengeScanStatus.NO_ELIGIBLE_TASK) && bothLists &&
             currentKm > 0 && scannedKm == currentKm && !pending
@@ -74,19 +74,94 @@ object ColumnSweepPolicy {
      * this run; [retryable] attempted keys that may be tried once more; [exempt] keys deliberately never joined here
      * (last evening's reservation hand-over): neither processed nor counted against the column.
      */
-    fun decide(pass:Int,planKeys:List<String>,attempted:Set<String>,retryable:Set<String>,exempt:Set<String>):Step {
+    /** [unclear] same-day candidates of the snapshot that could not be placed (Codex review 12/06 A): never a PASS. */
+    fun decide(pass:Int,planKeys:List<String>,attempted:Set<String>,retryable:Set<String>,exempt:Set<String>,unclear:List<String> = emptyList()):Step {
         val open=planKeys.distinct().filter{it !in exempt}
         val process=open.filter{it !in attempted||it in retryable}
-        val review=open.filter{it in attempted&&it !in retryable}
+        val review=open.filter{it in attempted&&it !in retryable}+unclear.distinct().map{UNCLEAR_PREFIX+it}
         return when {
             process.isEmpty()&&review.isEmpty()->Step(Verdict.PASS,emptyList(),emptyList())
             process.isEmpty()->Step(Verdict.PENDING_REVIEW,emptyList(),review)
-            pass>=MAX_PASSES->Step(Verdict.NO_PROGRESS,emptyList(),open)
+            pass>=MAX_PASSES->Step(Verdict.NO_PROGRESS,emptyList(),open+unclear.distinct().map{UNCLEAR_PREFIX+it})
             else->Step(Verdict.PROCESS,process,review)
         }
     }
+    const val UNCLEAR_PREFIX="UNCLEAR|"
     /** The column's status input: anything but a verified PASS keeps it partial. */
     fun pending(verdict:Verdict?)=verdict!=Verdict.PASS
+}
+
+/** A complete snapshot of one column: the eligible cards (distance only) and the same-day candidates it could not place. */
+data class ColumnScan<C>(val cards:List<C>,val unclear:List<String> = emptyList())
+/** [verdict] null = no final complete re-scan (stopped, column left early): never a PASS. */
+data class ColumnSweepResult(val verdict:ColumnSweepPolicy.Verdict?,val pendingReview:List<String>,val passes:Int,val firstAttempts:Int)
+enum class CardStep { NEXT, STOP_COLUMN }
+
+/**
+ * The production column loop (ChallengeBoost.run) and the acceptance tests share this runner (Codex review 12/06 D):
+ * scan → process → re-scan until [ColumnSweepPolicy] stops it. [allCards]=false keeps the pilot path: the first fresh
+ * card of one snapshot, no verdict, no ledger lookups. [scan] throws on an incomplete list.
+ */
+class ColumnSweepRunner<C>(private val key:(C)->String) {
+    suspend fun run(allCards:Boolean,attempted:MutableSet<String>,scan:suspend()->ColumnScan<C>,
+        mayRetry:(C)->Boolean,exempt:(C)->Boolean,live:()->Boolean,process:suspend(C)->CardStep,recheck:suspend()->Unit,
+        onStep:(Int,ColumnSweepPolicy.Step)->Unit={_,_->}):ColumnSweepResult {
+        val retried=mutableSetOf<String>();var pass=0;var first=0
+        while(true){
+            val s=scan()
+            if(!allCards){
+                val card=s.cards.firstOrNull{key(it) !in attempted}
+                if(card!=null&&live()){attempted.add(key(card));first++;process(card)}
+                return ColumnSweepResult(null,emptyList(),pass,first)
+            }
+            val exemptKeys=s.cards.filter(exempt).map(key).toSet()
+            val retry=s.cards.filter{key(it) in attempted&&key(it) !in retried&&key(it) !in exemptKeys&&mayRetry(it)}.map(key).toSet()
+            val step=ColumnSweepPolicy.decide(pass,s.cards.map(key),attempted,retry,exemptKeys,s.unclear)
+            onStep(pass,step)
+            if(step.verdict!=ColumnSweepPolicy.Verdict.PROCESS)return ColumnSweepResult(step.verdict,step.pendingReview,pass,first)
+            for(card in s.cards.filter{key(it) in step.process}){
+                if(!live())return ColumnSweepResult(null,step.pendingReview,pass,first)
+                if(key(card) in attempted)retried.add(key(card)) else {attempted.add(key(card));first++}
+                if(process(card)==CardStep.STOP_COLUMN)return ColumnSweepResult(null,step.pendingReview,pass,first)
+            }
+            if(!live())return ColumnSweepResult(null,step.pendingReview,pass,first)
+            // Always re-read the whole column after processing; a clean pass is never assumed complete.
+            recheck();pass++
+        }
+    }
+}
+
+/** One native card of the list as read: its title, its own deadline text, a native km/m unit, its mode icon count. */
+data class NativeCardText(val title:String,val deadline:String?,val distanceUnit:Boolean=true,val modeIcons:Int=1)
+/** Today's cards of one read, titles that look like an in-range same-day card but could not be placed, and titles settled by their own readable deadline. */
+data class TodayColumnRead(val cards:List<ChallengeCard>,val unclear:List<String>,val settled:List<String>)
+/**
+ * 12/06 user acceptance + Codex review A: today's cards of the selected column on the selected date only. A card whose
+ * deadline is another day (tomorrow's same title included) is not today's; a same-day-looking card that cannot be
+ * placed (deadline unreadable, title not parsable) is kept as 待核实 and never silently dropped.
+ */
+object TodayColumnFilter {
+    fun read(entries:List<NativeCardText>,date:String,selected:Cat?,maxMeters:Int?):TodayColumnRead {
+        val cards=ArrayList<ChallengeCard>();val unclear=ArrayList<String>();val settled=ArrayList<String>()
+        for(e in entries){
+            val title=Dist.normalize(e.title).trim()
+            val card=Cards.fromTodayTitle(e.title)
+            val readable=!e.deadline.isNullOrBlank()
+            val today=DailyCardDeadline.matches(e.deadline,date)
+            // Settled: placed as today's card, or its own deadline says another day. An unplaced same-day card is not.
+            if(readable&&(!today||card!=null))settled.add(title)
+            if(today&&card!=null){cards.add(if(selected==null)card else card.copy(cat=selected));continue}
+            val meters=card?.meters?:Dist.parse(e.title)?.meters
+            val inRange=maxMeters==null||meters==null||meters<=maxMeters
+            val unreadableDaily=!readable&&card!=null
+            val unplacedToday=today&&UnknownDailyCardPolicy.mustReview(e.title,e.distanceUnit,e.modeIcons)
+            if(inRange&&(unreadableDaily||unplacedToday))unclear.add(title)
+        }
+        return TodayColumnRead(Cards.dedupe(cards),unclear.distinct(),settled.distinct())
+    }
+    /** Over a whole scan: a title is unclear only if no read of it ever settled it (a card cut at the screen edge is read later). */
+    fun stillUnclear(unclearSeen:Collection<String>,settledSeen:Collection<String>,placedTitles:Collection<String>)=
+        unclearSeen.filter{it !in settledSeen&&it !in placedTitles}.distinct()
 }
 
 /** Equality to today's native task date, never <= today or the in-progress total. */
