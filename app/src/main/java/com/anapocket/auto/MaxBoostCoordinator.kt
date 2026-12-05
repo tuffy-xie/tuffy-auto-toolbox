@@ -299,6 +299,10 @@ object MaxBoostCoordinator {
             override suspend fun resumeFinalDialog():Boolean {
                 // R5b review 2: a reservation's final dialog is never resumed (no 再開する), during the pass or after it.
                 if(ChallengeStore.find(svc,binding.date,binding.key)?.optString("reserveSource")==ReserveDay.SOURCE)return false
+                // Codex review round 4: the same 「再開する」 quota as every other entry: a prompt another card's open
+                // interruption may own is never tapped here, nor one for a card whose own five are spent.
+                val today=ChallengeStore.rows(svc,binding.date).let{a->(0 until a.length()).map{a.getJSONObject(it)}}
+                if(ChallengeRecoveryPolicy.otherOpen(today,binding.key)||today.any{it.optString("key")==binding.key&&ChallengeRecoveryPolicy.atResumeLimit(it)})return false
                 val old=MaxBoostCompletionStore.read(svc,binding)?:return false
                 val unresolved=TravelSelection.hasUnresolvedAd(svc,binding.date)||OfficialAdStore.attempts(svc,binding.date).any{!it.terminal||it.state==AdState.UNCONFIRMED}
                 val observed=screen.capture(binding)

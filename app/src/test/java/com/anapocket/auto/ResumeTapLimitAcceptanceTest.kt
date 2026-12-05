@@ -23,7 +23,7 @@ class ResumeTapLimitAcceptanceTest {
         val other:()->Boolean={false}, val stop:()->Boolean={false}, val writeOk:Boolean=true):ResumeTapPort {
         var restarts=0; var promptChecks=0; val notes=mutableListOf<String>()
         override fun used()=l.count
-        override fun otherAtLimit()=other()
+        override fun otherOpen()=other()
         override fun stopped()=stop()
         override suspend fun promptShown():Boolean{promptChecks++;return prompt()}
         override fun consume(used:Int):Boolean{otherWriter?.invoke(l,used)
@@ -137,48 +137,72 @@ class ResumeTapLimitAcceptanceTest {
         assertEquals(5,l.tapsSent);assertTrue(l.abandoned)
     }
 
-    /** Codex review round 3: the JOINED entry is counted and held to the same five; a card at its limit is never tapped again. */
+    /** Codex review rounds 3–4: the JOINED entry is counted and held to the same five; its row count never authorises a close. */
     @Test fun aPromptOverAJoinedCardIsCountedAndNeverGivesAnyCardASixthTap(){
-        // Another card at its limit may own the anonymous prompt: neither its sixth 「再開する」 nor a close.
-        for(used in 0..6)for(bound in listOf(true,false))for(tried in listOf(true,false))
-            assertEquals(JoinedPromptAction.SET_ASIDE,ChallengeRecoveryPolicy.joinedPromptAction(true,bound,used,tried))
+        // Another card's open interruption may own the anonymous prompt: nothing tapped or closed.
+        for(used in 0..6)for(bound in listOf(true,false))
+            assertEquals(JoinedPromptAction.SET_ASIDE,ChallengeRecoveryPolicy.joinedPromptAction(true,bound,used))
         // Not over this card's own detail: only this card is set aside (no run stop, nothing tapped).
-        assertEquals(JoinedPromptAction.SET_ASIDE,ChallengeRecoveryPolicy.joinedPromptAction(false,false,0,false))
-        // Over its own detail, run after run (the count lives on the row): five taps, one close at the limit, then nothing.
-        var used=0;var tried=false;var taps=0;var closes=0
-        repeat(9){
-            when(ChallengeRecoveryPolicy.joinedPromptAction(false,true,used,tried)){
-                JoinedPromptAction.RESUME_BOUND->{used++;taps++} // counted on the row first, then tapped
-                JoinedPromptAction.CLOSE_AT_LIMIT->{tried=true;closes++}
-                JoinedPromptAction.SET_ASIDE->{}
-            }
-        }
-        assertEquals(5,taps);assertEquals(1,closes)
-        // A joined card at five is itself a card at its limit for every other card's anonymous prompt.
-        assertTrue(ChallengeRecoveryPolicy.atResumeLimit(JSONObject().put("key","CAR|j").put("state","JOINED").put("joinedPromptResumeRequests",5)))
+        assertEquals(JoinedPromptAction.SET_ASIDE,ChallengeRecoveryPolicy.joinedPromptAction(false,false,0))
+        // Over its own detail, run after run (the count lives on the row): five taps, never a close, then only set aside.
+        var used=0;var taps=0
+        repeat(9){if(ChallengeRecoveryPolicy.joinedPromptAction(false,true,used)==JoinedPromptAction.RESUME_BOUND){used++;taps++}}
+        assertEquals(5,taps)
+        // A joined card that took a tap and is still JOINED is an open interruption for every other card's anonymous prompt.
+        assertTrue(ChallengeRecoveryPolicy.openInterruption(JSONObject().put("key","CAR|j").put("state","JOINED").put("joinedPromptResumeRequests",1)))
+        assertFalse(ChallengeRecoveryPolicy.openInterruption(JSONObject().put("key","CAR|j").put("state","JOINED")))
+        // Once its panel was seen settled at that count it owns no prompt; a later counted tap opens it again.
+        assertFalse(ChallengeRecoveryPolicy.openInterruption(JSONObject().put("key","CAR|j").put("state","JOINED")
+            .put("joinedPromptResumeRequests",2).put("joinedPromptResumeSettled",2)))
+        assertTrue(ChallengeRecoveryPolicy.openInterruption(JSONObject().put("key","CAR|j").put("state","JOINED")
+            .put("joinedPromptResumeRequests",3).put("joinedPromptResumeSettled",2)))
         assertTrue(ChallengeRecoveryPolicy.resumeCloseLabel("やめる"));assertFalse(ChallengeRecoveryPolicy.resumeCloseLabel("再開する"))
     }
 
-    /** Codex review round 3: A used its five, B is the only card left to recover, the prompt on screen is still A's. */
+    /** Codex review rounds 3–4: A used its five, B is the only card left to recover, the prompt on screen is still A's. */
     @Test fun aCardAtItsLimitNeverLendsItsPromptToAnotherCard(){
         val a=row("CAR|a",failedAd().put("resumeAbandoned",true).put("resumeAbandonReason","tap_limit_reached"))
         val b=row("CAR|b",failedAd().put("officialPromptResumeRequests",0))
-        assertTrue(ChallengeRecoveryPolicy.otherAtLimit(listOf(a,b),"CAR|b"))
-        assertFalse(ChallengeRecoveryPolicy.otherAtLimit(listOf(a,b),"CAR|a")) // A's own loop goes by its own count
-        // Even before A's set-aside was written (a failed write), five unresolved taps hold every other card.
-        assertTrue(ChallengeRecoveryPolicy.otherAtLimit(listOf(row("CAR|a",failedAd()),b),"CAR|b"))
-        // A resolved on its fifth tap (receipt or ANA's no-gain) no longer owns any prompt.
-        assertFalse(ChallengeRecoveryPolicy.otherAtLimit(listOf(row("CAR|a",failedAd().put("confirmed",true)),b),"CAR|b"))
-        assertFalse(ChallengeRecoveryPolicy.otherAtLimit(listOf(row("CAR|a",failedAd().put("officialNoGain",true)),b),"CAR|b"))
+        assertTrue(ChallengeRecoveryPolicy.otherOpen(listOf(a,b),"CAR|b"))
+        assertFalse(ChallengeRecoveryPolicy.otherOpen(listOf(a,b),"CAR|a")) // A's own loop goes by its own count
+        // Even before A's set-aside was written (a failed write), its unresolved taps hold every other card.
+        assertTrue(ChallengeRecoveryPolicy.otherOpen(listOf(row("CAR|a",failedAd()),b),"CAR|b"))
+        // A resolved (receipt or ANA's no-gain) no longer owns any prompt.
+        assertFalse(ChallengeRecoveryPolicy.otherOpen(listOf(row("CAR|a",failedAd().put("confirmed",true)),b),"CAR|b"))
+        assertFalse(ChallengeRecoveryPolicy.otherOpen(listOf(row("CAR|a",failedAd().put("officialNoGain",true)),b),"CAR|b"))
         // B's loop: nothing is looked for, counted or tapped; only B is set aside, without a restart or a close.
         val la=Ledger().apply{count=5;tapsSent=5;abandoned=true};val lb=Ledger()
-        val p=Port(lb,other={ChallengeRecoveryPolicy.otherAtLimit(listOf(a,b),"CAR|b")})
+        val p=Port(lb,other={ChallengeRecoveryPolicy.otherOpen(listOf(a,b),"CAR|b")})
         assertEquals(ResumeEnd.SET_ASIDE,run(p))
         assertEquals(0,lb.count);assertEquals(0,lb.tapsSent);assertEquals(0,p.promptChecks);assertEquals(0,p.restarts)
-        assertEquals(listOf(false to "prompt_may_belong_to_card_at_limit"),lb.asides)
+        assertEquals(listOf(false to "prompt_may_belong_to_another_open_interruption"),lb.asides)
         assertEquals(5,la.count);assertEquals(5,la.tapsSent) // no sixth tap reached A through B
         // A's own later entries: set aside at the limit before any prompt is looked for.
         val pa=Port(la);assertEquals(ResumeEnd.SET_ASIDE,run(pa));assertEquals(0,pa.promptChecks);assertEquals(5,la.tapsSent)
+    }
+
+    /**
+     * Codex review round 4 (split count): A took three taps and was set aside (its restart failed); ANA keeps showing A's
+     * prompt while B is recovered. B never taps, so A's interruption can never reach a sixth tap through B's count.
+     */
+    @Test fun aSetAsideCardBelowTheLimitNeverHasItsCountSplitWithAnother(){
+        val la=Ledger()
+        assertEquals(ResumeEnd.SET_ASIDE,run(Port(la,restartOk={la.tapsSent<3})))
+        assertEquals(3,la.tapsSent);assertEquals(listOf(false to "restart_failed"),la.asides)
+        val a=row("CAR|a",failedAd().put("officialPromptResumeRequests",3).put("resumeAbandoned",true).put("resumeAbandonReason","restart_failed"))
+        val b=row("CAR|b",failedAd().put("officialPromptResumeRequests",0))
+        val lb=Ledger();val p=Port(lb,other={ChallengeRecoveryPolicy.otherOpen(listOf(a,b),"CAR|b")})
+        assertEquals(ResumeEnd.SET_ASIDE,run(p));assertEquals(0,lb.tapsSent);assertEquals(0,p.promptChecks)
+        assertEquals(3,la.tapsSent+lb.tapsSent) // the interruption ANA keeps showing received exactly A's three
+    }
+
+    /** Codex review round 4: the last restart and close belong only to five sent taps of an interruption no one else can own. */
+    @Test fun theFinalCloseNeedsFiveSentTapsAndAUniqueOwnerAndHappensOnce(){
+        assertTrue(ChallengeRecoveryPolicy.mayCloseAtLimit(5,false,false))
+        assertFalse(ChallengeRecoveryPolicy.mayCloseAtLimit(4,false,false)) // counted five, sent four (a kill before a tap)
+        assertFalse(ChallengeRecoveryPolicy.mayCloseAtLimit(0,false,false)) // five counted, none sent
+        assertFalse(ChallengeRecoveryPolicy.mayCloseAtLimit(5,true,false))  // B's interruption may be the one shown
+        assertFalse(ChallengeRecoveryPolicy.mayCloseAtLimit(5,false,true))  // a close was already attempted for it
     }
 
     /** Codex review round 3: a stop while waiting for the prompt (or before any set-aside) is a stop, never a set-aside. */
@@ -201,7 +225,7 @@ class ResumeTapLimitAcceptanceTest {
     @Test fun onlyTheTapLimitClosesThePrompt(){
         val l=Ledger();run(Port(l));assertEquals(listOf(true to "tap_limit_reached"),l.asides)
         for((port,why) in listOf(Port(Ledger(),prompt={false}) to "prompt_absent",Port(Ledger(),restartOk={false}) to "restart_failed",
-                Port(Ledger(),other={true}) to "prompt_may_belong_to_card_at_limit")){
+                Port(Ledger(),other={true}) to "prompt_may_belong_to_another_open_interruption")){
             run(port);assertEquals(listOf(false to why),port.l.asides)
         }
     }

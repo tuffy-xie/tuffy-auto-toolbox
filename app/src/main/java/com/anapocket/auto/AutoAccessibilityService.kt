@@ -140,8 +140,12 @@ class AutoAccessibilityService : AccessibilityService() {
 
     fun requestStop(reason:String="user") {
         // The first reason wins: a user stop followed by the watchdog's must stay a user stop (no retry).
-        if(!stopRequested)stopReason=reason
-        stopRequested = true
+        // Codex review round 4: set under the ledger's lock, so a ledger write that checks the stop inside it either commits
+        // before the stop or sees it; a set-aside is never written after a stop.
+        synchronized(ReliableLedger){
+            if(!stopRequested)stopReason=reason
+            stopRequested = true
+        }
         if(reason=="user")AnaProcessRecovery.markUserStop(this,currentRunId)
         Logger.w("RUN", "stop requested: "+reason)
     }

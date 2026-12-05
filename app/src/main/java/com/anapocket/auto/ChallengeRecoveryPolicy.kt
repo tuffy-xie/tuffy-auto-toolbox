@@ -5,10 +5,10 @@ interface ResumeTapPort {
     /** Taps already counted for this interrupted attempt, read from the ledger: it survives ANA restarts and routine retries. */
     fun used():Int
     /**
-     * Codex review round 3 (A3): another card of today used all its taps on an interruption still open, so an anonymous
-     * prompt may be that card's: a 「再開する」 here could be its sixth tap.
+     * Codex review rounds 3–4: another card of today has an interruption that took 「再開する」 taps and is still open (set
+     * aside or not), so an anonymous prompt may be that card's: a tap here would be spent on its count, not this one's.
      */
-    fun otherAtLimit():Boolean=false
+    fun otherOpen():Boolean=false
     /** A stop, a lock or a date change: the loop ends by throwing, never as a set-aside (Codex review round 3). */
     fun stopped():Boolean=false
     /** ANA's own interrupted-Boost prompt is on screen (waits a bounded time). */
@@ -29,11 +29,11 @@ interface ResumeTapPort {
 }
 /** [SET_ASIDE_NOT_RECORDED]: the set-aside could not be written; the caller reports it by name (Codex review round 3). */
 enum class ResumeEnd { RESOLVED, SET_ASIDE, SET_ASIDE_NOT_RECORDED }
-enum class JoinedPromptAction { CLOSE_AT_LIMIT, RESUME_BOUND, SET_ASIDE }
+enum class JoinedPromptAction { RESUME_BOUND, SET_ASIDE }
 /**
  * 12/06 02:30 user rule: tap ANA's own 「再開する」 directly, at most [ChallengeRecoveryPolicy.RESUME_TAP_LIMIT] times for one
  * interrupted attempt, restarting ANA between taps; a resolved resume ends at once; at the limit, or whenever the loop
- * cannot go on (prompt gone, count not recorded, restart failed, another card at its limit may own the prompt), only
+ * cannot go on (prompt gone, count not recorded, restart failed, another card's open interruption may own the prompt), only
  * this card is set aside and the run continues. The count is persisted before each tap, so a kill between the count and
  * the tap can never yield a sixth tap. A stop is never recorded as a set-aside.
  */
@@ -46,7 +46,7 @@ object ResumeTapLoop {
         while(true){
             val used=p.used()
             if(used>=limit)return aside(true,"tap_limit_reached")
-            if(p.otherAtLimit())return aside(false,"prompt_may_belong_to_card_at_limit")
+            if(p.otherOpen())return aside(false,"prompt_may_belong_to_another_open_interruption")
             if(!p.promptShown())return aside(false,"prompt_absent")
             if(!p.consume(used)){
                 val now=p.used()
@@ -96,27 +96,38 @@ object ChallengeRecoveryPolicy {
     const val RESUME_TAP_LIMIT=5
     fun mayTapResume(used:Int)=used in 0 until RESUME_TAP_LIMIT
     /**
-     * Codex review round 3 (A3): the interrupted-Boost prompt over an already joined card is a 「再開する」 entry like any
-     * other, counted on the row ([used]) and held to the same limit. Another card at its limit may own an anonymous prompt:
-     * neither its sixth 「再開する」 nor a close (that is not this interruption's limit), only this card is set aside. Over
-     * this card's own detail it is resumed while taps remain; at the limit ANA is reopened once more and closed, once.
+     * Codex review rounds 3–4: the interrupted-Boost prompt over an already joined card is a 「再開する」 entry like any other,
+     * counted on the row ([used], a conservative per-row-per-day count) and held to the same five. Another card's open
+     * interruption may own an anonymous prompt, so then only this card is set aside. The joined row's count is never proof
+     * that a prompt is one particular interruption, so it never authorises a close: at the limit it is only set aside.
      */
-    fun joinedPromptAction(otherAtLimit:Boolean,identityBound:Boolean,used:Int,closeTried:Boolean)=when{
-        otherAtLimit||!identityBound->JoinedPromptAction.SET_ASIDE
-        used>=RESUME_TAP_LIMIT->if(closeTried)JoinedPromptAction.SET_ASIDE else JoinedPromptAction.CLOSE_AT_LIMIT
-        else->JoinedPromptAction.RESUME_BOUND
-    }
+    fun joinedPromptAction(otherOpen:Boolean,identityBound:Boolean,used:Int)=
+        if(otherOpen||!identityBound||used>=RESUME_TAP_LIMIT)JoinedPromptAction.SET_ASIDE else JoinedPromptAction.RESUME_BOUND
     /**
-     * A card whose interruption used all its taps and is not resolved (set aside or not yet recorded so): an anonymous
-     * prompt may still be its. A joined card's own prompt count is on the row.
+     * Codex review round 4: an interruption that took at least one 「再開する」 and is not resolved (set aside or not): an
+     * anonymous prompt may still be its, so another card never spends taps on it (no split count, never its sixth tap).
      */
+    fun openInterruption(row:org.json.JSONObject):Boolean {
+        // A joined card is open from its first counted tap until its panel was seen settled at that count.
+        if(row.optString("state")=="JOINED"&&row.optInt("joinedPromptResumeRequests")>row.optInt("joinedPromptResumeSettled"))return true
+        val ads=row.optJSONArray("ads")?:return false
+        val last=ads.optJSONObject(ads.length()-1)?:return false
+        return last.optInt("officialPromptResumeRequests")>=1&&!last.optBoolean("confirmed")&&!last.optBoolean("officialNoGain")
+    }
+    fun otherOpen(rows:List<org.json.JSONObject>,key:String)=rows.any{it.optString("key")!=key&&openInterruption(it)}
+    /** A card whose open interruption used all five taps (its own entries are set aside before any prompt search). */
     fun atResumeLimit(row:org.json.JSONObject):Boolean {
         if(row.optInt("joinedPromptResumeRequests")>=RESUME_TAP_LIMIT)return true
         val ads=row.optJSONArray("ads")?:return false
         val last=ads.optJSONObject(ads.length()-1)?:return false
         return last.optInt("officialPromptResumeRequests")>=RESUME_TAP_LIMIT&&!last.optBoolean("confirmed")&&!last.optBoolean("officialNoGain")
     }
-    fun otherAtLimit(rows:List<org.json.JSONObject>,key:String)=rows.any{it.optString("key")!=key&&atResumeLimit(it)}
+    /**
+     * Codex review round 4 (02:30 rule): the last restart and ANA's close belong to this interruption only when its five taps
+     * were actually sent (counted is not sent), no other open interruption could own the prompt, and no close was already
+     * attempted for it (a crash between the close and its record never closes twice).
+     */
+    fun mayCloseAtLimit(sent:Int,otherOpen:Boolean,closeIntent:Boolean)=sent>=RESUME_TAP_LIMIT&&!otherOpen&&!closeIntent
     /** ANA's negative button on the interrupted-Boost prompt; 「やめる」 was observed on device, the others are its usual wording. */
     fun resumeCloseLabel(label:String)=label.trim() in setOf("やめる","キャンセル","閉じる")
     /** An attempt that already used resume taps may still be read (never clicked) from ANA's own Boost panel. */
