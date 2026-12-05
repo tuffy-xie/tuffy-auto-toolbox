@@ -24,6 +24,8 @@ object MaxBoostCompletionStore {
     private fun decode(v:JSONObject)=MaxBoostBinding(v.getString("date"),v.getString("key"),v.getString("cat"),v.getString("title"),v.getInt("meters"),
         v.getString("adRun"),v.getInt("adIndex"),v.getLong("adStarted"),v.getInt("reward"),v.getString("adsDigest"))
     fun read(c:android.content.Context,v:MaxBoostBinding):JSONObject?=ReliableLedger.read(c,AREA,v.date,v.key){null}?.let{JSONObject(it)}
+    /** The row's final max dialog was closed and its page verified (journal phase ROUTED). */
+    fun routed(c:android.content.Context,date:String,key:String)=ReliableLedger.read(c,AREA,date,key){null}?.let{JSONObject(it).optString("phase")=="ROUTED"}==true
     fun pending(c:android.content.Context,date:String):MaxBoostBinding? {
         val rows=ChallengeStore.rows(c,date);val found=mutableListOf<MaxBoostBinding>()
         for(i in 0 until rows.length()){
@@ -146,14 +148,27 @@ object MaxBoostCoordinator {
     fun hasPending(svc:AutoAccessibilityService,date:String)=MaxBoostCompletionStore.pending(svc,date)!=null
     suspend fun recover(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,date:String){
         val journal=MaxBoostCompletionStore.pending(svc,date)
-        // R5b review 4/5: last evening's reservation may have left an ordinary Boost prompt or its max dialog: a dialog bound
-        // to it by ANA's own ids is only closed, before today's journal or any other binding looks at the screen.
-        if(ReserveHandover.dialogVisible(svc)&&ReserveHandover.closeLeftover(svc,run)&&journal==null)return
+        // R5b review 4/5/6: last evening's reservation may have left an ordinary Boost prompt or its max dialog: a dialog
+        // bound to it by ANA's own ids is only closed, before today's journal or any other binding looks at the screen.
+        // Proven to be the reservation's but not verified closed: nobody else acts on it (stop, scene kept).
+        suspend fun handover():Boolean {
+            if(!ReserveHandover.dialogVisible(svc))return false
+            return when(ReserveHandover.closeLeftover(svc,run)){
+                ReserveHandover.Close.NOT_OURS->false
+                ReserveHandover.Close.OWNED_OPEN->throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_dialog_close_unverified")
+                ReserveHandover.Close.CLOSED->{
+                    // Today's journal then starts from ANA's list, not from the reservation's own detail.
+                    if(journal!=null&&!ReserveHandover.leaveReservationDetail(svc))
+                        throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_detail_left_open")
+                    true}
+            }
+        }
+        if(handover()&&journal==null)return
         if(journal==null&&!visible(svc))return
         if(journal!=null&&Ui(svc).currentPackage()!=MaxBoostDialogPolicy.PACKAGE){
             // Restore the existing system task only; a failed completion never grants a blind launcher reset.
             if(!AdTaskReturn.restore(svc,date,run))throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","existing_completion_task_unavailable")
-            if(ReserveHandover.dialogVisible(svc))ReserveHandover.closeLeftover(svc,run)
+            handover()
         }
         val snapshot=MaxBoostUi(svc).capture(journal)
         val rows=ChallengeStore.rows(svc,date)
@@ -182,31 +197,27 @@ object MaxBoostCoordinator {
         if(frame.page!=MaxBoostPage.MAX_DIALOG||!frame.trusted||TokyoDate.of()!=date)return null
         // R5b review 3: last evening's reservations never take part in today's late-receipt uniqueness, and are never written.
         fun list(rows:org.json.JSONArray)=(0 until rows.length()).map{rows.getJSONObject(it)}
-        fun pick(rows:org.json.JSONArray)=LateMaxDialogPolicy.pick(list(rows).filterNot{ReserveDay.handedOver(it)}.map{lateRow(it,date)},TokyoDate.of(),frame.reward)
-        val key=pick(ChallengeStore.rows(svc,date))?:return null
-        // ANA's own ids decide first: a dialog of a handed-over reservation is never bound to a today row. Without readable
-        // ids, the reservations must not make the choice ambiguous either (the old all-rows rule).
-        val all=list(ChallengeStore.rows(svc,date))
-        val official=Ui(svc).officialChallengeIdentity()
-        // R5b review 4: complete ids must positively name today's own row (its last ad's dispatch binding); partial or
-        // unreadable ids fall back to the old all-rows uniqueness, where reservations still make the choice ambiguous.
-        val bound=all.singleOrNull{it.optString("key")==key}?.optJSONArray("ads")?.let{it.optJSONObject(it.length()-1)}?.optJSONObject("officialBinding")
-        val byIds=official?.participationId!=null&&bound!=null
+        fun lastBinding(r:JSONObject)=r.optJSONArray("ads")?.let{it.optJSONObject(it.length()-1)}?.optJSONObject("officialBinding")
         fun allRowsPick(rows:org.json.JSONArray)=LateMaxDialogPolicy.pick(list(rows).map{lateRow(it,date)},TokyoDate.of(),frame.reward)
-        if(byIds){
-            if(bound!!.optLong("missionId")!=official!!.missionId||bound.optLong("participationId",-1L)!=official.participationId)return null
-        }else{
-            if(official!=null&&ReserveHandover.owner(all,official.missionId,official.participationId,date)!=null)return null
-            if(allRowsPick(ChallengeStore.rows(svc,date))!=key)return null
-        }
+        // R5b review 4/6: ANA's own ids decide first. Complete ids that name exactly one today row's last dispatch binding make
+        // that row the only candidate (the policy then checks it alone, so another same-amount 5/5 cannot block it). Complete
+        // ids that name no today row bind nothing. Without complete ids: the old all-rows uniqueness, reservations included.
+        val official=Ui(svc).officialChallengeIdentity()
+        fun idRow(rows:org.json.JSONArray)=if(official?.participationId==null)null else list(rows).filterNot{ReserveDay.handedOver(it)}.filter{r->
+            lastBinding(r)?.let{it.optLong("missionId")==official.missionId&&it.optLong("participationId",-1L)==official.participationId}==true}.singleOrNull()
+        val byIds=official?.participationId!=null
+        fun choose(rows:org.json.JSONArray):String? =
+            if(byIds)idRow(rows)?.let{LateMaxDialogPolicy.pick(listOf(lateRow(it,date)),TokyoDate.of(),frame.reward)}
+            else if(official!=null&&ReserveHandover.owner(list(rows),official.missionId,official.participationId,date)!=null)null
+            else allRowsPick(rows)
+        val key=choose(ChallengeStore.rows(svc,date))?:return null
         // The same max dialog window and amount again before anything is written.
         val again=MaxBoostUi(svc).capture(null).frame
         if(again.page!=MaxBoostPage.MAX_DIALOG||!again.trusted||again.windowId!=frame.windowId||again.reward!=frame.reward)return null
         val saved=ReliableLedger.updateChallenge(svc,date,key){current->
             // Re-check inside the same transaction: nothing else may have changed since the dialog was read (without
             // complete ids, still the all-rows rule, reservations included).
-            val now0=ReliableLedger.challenges(svc,date)
-            if(pick(now0)!=key||!byIds&&allRowsPick(now0)!=key)return@updateChallenge null
+            if(choose(ReliableLedger.challenges(svc,date))!=key)return@updateChallenge null
             val ads=current.getJSONArray("ads");val ad=ads.getJSONObject(ads.length()-1);val now=System.currentTimeMillis()
             ad.put("previousFailure",ad.optString("reason")).put("state",AdState.REWARD_CONFIRMED.name).put("confirmed",true)
                 .put("afterSerial",current.getInt("boost")+2).put("offeredAfter",ad.getInt("expectedOfferedAfter"))

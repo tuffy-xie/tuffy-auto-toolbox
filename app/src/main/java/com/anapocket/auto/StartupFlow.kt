@@ -88,7 +88,9 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
         // is only closed; anything it cannot bind is left to the flow below exactly as before.
         val handover=recordLogin&&ReserveDay.active==null&&ChallengeStore.rows(svc,date).let{a->(0 until a.length()).any{ReserveDay.handedOver(a.getJSONObject(it))}}
         var closed=0;var stable=0
-        if(handover){delay(1200);if(ReserveHandover.closeLeftover(svc,run)){closed++;proof(run,"reserve_handover_dialog_closed","close_only;ledger_unchanged")}}
+        if(handover){delay(1200);val r=ReserveHandover.closeLeftover(svc,run)
+            if(r!=ReserveHandover.Close.NOT_OURS)closed++
+            if(r==ReserveHandover.Close.CLOSED)proof(run,"reserve_handover_dialog_closed","close_only;ledger_unchanged")}
         var until=SystemClock.elapsedRealtime()+35_000L
         while(SystemClock.elapsedRealtime()<until){
             if(blocked()||TokyoDate.of()!=date)return StartupResult(false,"BLOCKED",closed,"已停止、锁屏或日期变化")
@@ -211,11 +213,15 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             }
             if(ui.currentPackage()==pkg && AdSignals.error(ls)){proof(run,"startup_error","official_error");return StartupResult(false,"BLOCKED",closed,"ANA Pocket显示网络或广告错误")}
             // R5b review 4: a reservation's Boost dialog that shows up late (after a startup ad, say) is closed the same bound way.
-            if(handover&&ReserveHandover.dialogVisible(svc)&&ReserveHandover.closeLeftover(svc,run)){
-                proof(run,"reserve_handover_dialog_closed_late","close_only;ledger_unchanged")
-                closed++;if(closed>=6)return StartupResult(false,"BLOCKED",closed,"预约遗留Boost弹窗超过有界关闭次数")
-                // The close and its 1.5 s+ verification used part of the window: recognise the check-in again, bounded.
-                stable=0;until=SystemClock.elapsedRealtime()+15_000L;continue
+            // An unverified close of a proven reservation dialog is retried here (bounded); nothing else acts on it.
+            if(handover&&ReserveHandover.dialogVisible(svc)){
+                val r=ReserveHandover.closeLeftover(svc,run)
+                if(r!=ReserveHandover.Close.NOT_OURS){
+                    if(r==ReserveHandover.Close.CLOSED)proof(run,"reserve_handover_dialog_closed_late","close_only;ledger_unchanged")
+                    closed++;if(closed>=6)return StartupResult(false,"BLOCKED",closed,"预约遗留Boost弹窗超过有界关闭次数")
+                    // The close and its verification used part of the window: recognise the check-in again, bounded.
+                    stable=0;until=SystemClock.elapsedRealtime()+15_000L;continue
+                }
             }
             if(normal()){stable++;if(stable>=6){
                 val old=LoginBonusStore.read(svc,date)

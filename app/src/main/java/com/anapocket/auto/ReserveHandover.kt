@@ -78,49 +78,87 @@ object ReserveHandover {
     fun dialogVisible(svc: AutoAccessibilityService): Boolean = capture(svc) != null
 
     /**
-     * Positive: ANA's own navigable page is in front (home with its bottom bar, or a challenge detail), with no trace of a
-     * Boost dialog and no ad window. A dialog whose button is only disabled for a moment is not "gone".
+     * Positive: ANA's own page is in front (home with its bottom bar, a challenge detail, or ANA's check-in offer that may
+     * sit right under the dialog), with no trace of a Boost dialog and no ad window. A dialog whose button is only disabled
+     * for a moment is not "gone".
      */
-    private fun navigableAnaPage(svc: AutoAccessibilityService): Boolean {
+    private fun cleanAfterClose(svc: AutoAccessibilityService): Boolean {
         val ui = Ui(svc)
         val (_, ns) = window(svc) ?: return false
         val labels = ns.map { ui.label(it) }; val ids = ns.mapNotNull { it.viewIdResourceName }.toSet()
         if (dialogTrace(ids, labels)) return false
         val short = ids.filter { it.startsWith("$PKG:id/") }.map { it.substringAfterLast('/') }.toSet()
-        return HomeNavigationPolicy.nativeHome(PKG, labels) || HomeNavigationPolicy.nativeDetail(PKG, labels, short)
+        return HomeNavigationPolicy.nativeHome(PKG, labels) || HomeNavigationPolicy.nativeDetail(PKG, labels, short) ||
+            StartupPolicy.loginContext(PKG, labels)
     }
+    /** After a close: the reservation's own detail (not a today card) is still open under it. */
+    fun reservationDetailOpen(svc: AutoAccessibilityService, title: String): Boolean {
+        val ui = Ui(svc)
+        val (_, ns) = window(svc) ?: return false
+        val labels = ns.map { ui.label(it) }
+        val short = ns.mapNotNull { it.viewIdResourceName }.filter { it.startsWith("$PKG:id/") }.map { it.substringAfterLast('/') }.toSet()
+        return HomeNavigationPolicy.nativeDetail(PKG, labels, short) && labels.contains(title)
+    }
+
+    /** NOT_OURS: nothing a reservation can be proven to own (the old flow decides). CLOSED: verified. OWNED_OPEN: it is
+     *  last evening's reservation dialog but the close was refused or not verified: nobody else may act on it. */
+    enum class Close { NOT_OURS, CLOSED, OWNED_OPEN }
 
     private fun handedOverRows(svc: AutoAccessibilityService, today: String) =
         ChallengeStore.rows(svc, today).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
 
-    /** True only when a bound leftover dialog was closed and ANA's navigable page stayed clean for 1.5 s. */
-    suspend fun closeLeftover(svc: AutoAccessibilityService, run: String): Boolean {
-        if (ReserveDay.active != null) return false
+    /**
+     * After a CLOSED handover with today's journal still pending: if the reservation's own detail is what is left on
+     * screen, close that detail once with its native 「close」 (navigation only), so today's journal starts from ANA's list.
+     * True when no reservation detail is left.
+     */
+    suspend fun leaveReservationDetail(svc: AutoAccessibilityService): Boolean {
+        val title = lastClosedTitle ?: return true
+        if (!reservationDetailOpen(svc, title)) return true
+        val (_, ns) = window(svc) ?: return false
+        val close = ns.filter { it.isEnabled && it.isClickable && it.viewIdResourceName == "$PKG:id/close" }.singleOrNull() ?: return false
+        if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested) || !AccountSafety.authorize(svc, "reserve_handover_detail_close")) return false
+        if (!close.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false
+        repeat(10) { delay(500); if (!reservationDetailOpen(svc, title)) return true }
+        return false
+    }
+
+    /** Last closed reservation's title (for [reservationDetailOpen]); value only. */
+    @Volatile var lastClosedTitle: String? = null; private set
+
+    /**
+     * CLOSED only when a bound leftover dialog was closed and ANA's clean page stayed for 1.5 s. Once the dialog is proven
+     * to be a reservation's (ids + frame twice), any refusal or unverified close is OWNED_OPEN, never NOT_OURS.
+     */
+    suspend fun closeLeftover(svc: AutoAccessibilityService, run: String): Close {
+        if (ReserveDay.active != null) return Close.NOT_OURS
         val today = TokyoDate.of()
-        if (handedOverRows(svc, today).none { ReserveDay.handedOver(it, today) }) return false
-        val first = capture(svc) ?: return false
+        if (handedOverRows(svc, today).none { ReserveDay.handedOver(it, today) }) return Close.NOT_OURS
+        val first = capture(svc) ?: return Close.NOT_OURS
         val ui = Ui(svc)
-        val official = ui.officialChallengeIdentity() ?: return false
-        val row = owner(handedOverRows(svc, today), official.missionId, official.participationId, today, first.labels) ?: return false
-        // The same frame again, and the same ids again, right before the one action.
-        val second = capture(svc) ?: return false
+        val official = ui.officialChallengeIdentity() ?: return Close.NOT_OURS
+        val row = owner(handedOverRows(svc, today), official.missionId, official.participationId, today, first.labels) ?: return Close.NOT_OURS
+        // From here the dialog is a reservation's: the same frame again, the same ids again, right before the one action.
+        val second = capture(svc) ?: return Close.OWNED_OPEN
         val again = ui.officialChallengeIdentity()
-        if (second.windowId != first.windowId || second.labels != first.labels || again == null || !again.sameParticipation(official)) return false
-        if (owner(handedOverRows(svc, today), again.missionId, again.participationId, today, second.labels)?.optString("key") != row.optString("key")) return false
-        if (TokyoDate.of() != today) return false
-        if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested) || !AccountSafety.authorize(svc, "reserve_handover_close")) return false
-        val target = when { second.button.isClickable -> second.button; second.text?.isClickable == true -> second.text; else -> return false }
+        if (second.windowId != first.windowId || second.labels != first.labels || again == null || !again.sameParticipation(official)) return Close.OWNED_OPEN
+        if (owner(handedOverRows(svc, today), again.missionId, again.participationId, today, second.labels)?.optString("key") != row.optString("key")) return Close.OWNED_OPEN
+        if (TokyoDate.of() != today) return Close.OWNED_OPEN
+        if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested) || !AccountSafety.authorize(svc, "reserve_handover_close")) return Close.OWNED_OPEN
+        val target = when { second.button.isClickable -> second.button; second.text?.isClickable == true -> second.text; else -> return Close.OWNED_OPEN }
         Evidence.write(svc, "reserve_handover_close_" + run + "_" + System.currentTimeMillis() + ".txt",
             "key=" + row.optString("key") + ";reserveRunDay=" + row.optString("reserveRunDay") + ";joined=" + row.optBoolean("joined") +
                 ";missionId=" + official.missionId + ";participationId=" + official.participationId + ";JST=" + TokyoDate.time() +
                 ";close_only;no_resume;no_receipt;ledger_unchanged")
-        if (!target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false
+        if (!target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return Close.OWNED_OPEN
         var stable = 0
         repeat(16) {
             delay(500)
-            if (navigableAnaPage(svc)) { stable++; if (stable >= 3) { Logger.i("RESERVE", "run=$run handover_dialog_closed key=" + row.optString("key")); return true } } else stable = 0
+            if (cleanAfterClose(svc)) { stable++; if (stable >= 3) {
+                lastClosedTitle = row.optString("title")
+                Logger.i("RESERVE", "run=$run handover_dialog_closed key=" + row.optString("key")); return Close.CLOSED } } else stable = 0
         }
         Logger.w("RESERVE", "run=$run handover_dialog_close_not_verified key=" + row.optString("key"))
-        return false
+        return Close.OWNED_OPEN
     }
 }

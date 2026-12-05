@@ -81,6 +81,8 @@ object ReserveDay {
      */
     fun mayTap(minute: Int) = minute < LAST_DISPATCH_MINUTE + 1
     /** A handed-over reservation still mid-Boost could own an anonymous 「再開する」 prompt: it keeps counting there. */
-    fun mayOwnAnonymousResume(row: JSONObject, today: String = TokyoDate.of()) =
-        handedOver(row, today) && row.optBoolean("joined") && row.optInt("boost") < 5
+    /** R5b review 6: also a 5/5 one whose final dialog close was never verified ([maxRouted] false): a restarted ANA has
+     *  shown an anonymous 「再開する」 after 5/5 on the real device. */
+    fun mayOwnAnonymousResume(row: JSONObject, today: String = TokyoDate.of(), maxRouted: Boolean = false) =
+        handedOver(row, today) && row.optBoolean("joined") && (row.optInt("boost") < 5 || !maxRouted)
 }

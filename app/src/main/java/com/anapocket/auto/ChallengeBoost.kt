@@ -494,8 +494,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 ChallengeStore.save(svc,date,row)
             },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&
                 // R5b review 2/5: a reservation taps the control it re-verified just before writing, after cheap checks only.
-                (if(ReserveDay.reserving(date))freshKey?.let{k->ReserveDay.mayTap(TomorrowClock.nowMinute())&&k.refresh()&&k.isEnabled&&
-                    k.isVisibleToUser&&ui.currentPackage()==pkg&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&tap(k)}==true
+                (if(ReserveDay.reserving(date))freshKey?.let{k->reserveTapKey(date,row,initial,previous,rewardBefore,k.windowId)?.let{tap(it)}}==true
                  else tap(button))})
         }else !dispatchRequired
         val result = try{if(!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&dispatched)
@@ -548,6 +547,31 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val ls=labels()
             if(ChallengeSignals.nextBoost(ls)!=previous||ChallengeSignals.offeredReward(ls)!=rewardBefore)null
             else nodes().filter{ui.label(it).contains("動画を見て報酬をブースト")}.singleOrNull()
+        }
+    }
+
+    /**
+     * R5b review 6: at the tap, the key is taken again from the CURRENT active ANA window (same window as the verified one),
+     * uniquely, with its meaning re-read from that same tree (no dumpsys here, so it is milliseconds): the node verified
+     * before the write is never reused for the gesture.
+     */
+    private fun reserveTapKey(date:String,row:JSONObject,initial:Boolean,previous:Int,rewardBefore:Int?,windowId:Int):AccessibilityNodeInfo? {
+        if(!ReserveDay.reserving(date)||!ReserveDay.live(date)||!ReserveDay.mayTap(TomorrowClock.nowMinute()))return null
+        ui.refreshCache()
+        val root=svc.rootInActiveWindow?:return null
+        if(root.packageName?.toString()!=pkg||root.windowId!=windowId||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return null
+        if(svc.windows.none{it.id==windowId&&(it.isActive||it.isFocused)})return null
+        val ns=nodes().filter{it.windowId==windowId};val ls=ns.map{ui.label(it)}.filter{it.isNotBlank()}
+        fun one(id:String)=ns.singleOrNull{it.isEnabled&&it.viewIdResourceName=="$pkg:id/$id"}
+        return if(initial){
+            val suffix=one("button_join_boost_suffix_text")?.let{Dist.normalize(ui.label(it)).trim()}
+            val key=one("button_join_boost")?.takeIf{it.isClickable&&it.isVisibleToUser}
+            val same=one("text_name")?.let{ui.label(it)}==row.optString("title")&&ReserveDay.detailDate(one("text_date")?.let{ui.label(it)},ls,date)&&
+                ns.none{it.viewIdResourceName=="$pkg:id/text_attended"}&&suffix!=null&&suffix.endsWith("参加予約")
+            key?.takeIf{same}
+        }else{
+            if(ChallengeSignals.nextBoost(ls)!=previous||ChallengeSignals.offeredReward(ls)!=rewardBefore)null
+            else ns.filter{ui.label(it).contains("動画を見て報酬をブースト")}.singleOrNull()?.takeIf{it.isVisibleToUser}
         }
     }
 
@@ -737,7 +761,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val remaining=ChallengeStore.rows(svc,date)
         val pendingCount=(0 until remaining.length()).count{val r=remaining.getJSONObject(it)
             // R5b review 4: a handed-over reservation still mid-Boost keeps this anonymous prompt ambiguous.
-            if(ReserveDay.handedOver(r,date))ReserveDay.mayOwnAnonymousResume(r,date)
+            if(ReserveDay.handedOver(r,date))ReserveDay.mayOwnAnonymousResume(r,date,MaxBoostCompletionStore.routed(svc,date,r.optString("key")))
             else (ChallengeStore.navigationBlockingAd(r)||r.optString("state")=="JOINED")&&!PendingInitialJoinStore.isolated(r,date)}
         val sameAttempt=original!=null&&current.getString("date")==date&&
             original.optString("runId")==ad.getString("runId")&&ad.getString("runId")==runId&&original.optInt("index")==ad.getInt("index")&&
@@ -1028,7 +1052,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val pending=ChallengeStore.rows(svc,date)
         val count=(0 until pending.length()).count{val r=pending.getJSONObject(it)
             // R5b review 4: handed-over reservations still count here (an anonymous prompt could be theirs).
-            if(ReserveDay.handedOver(r,date))ReserveDay.mayOwnAnonymousResume(r,date)
+            if(ReserveDay.handedOver(r,date))ReserveDay.mayOwnAnonymousResume(r,date,MaxBoostCompletionStore.routed(svc,date,r.optString("key")))
             else r.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")&&!PendingInitialJoinStore.isolated(r,date)}
         fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&AccountSafety.authorize(svc,"official_boost_resume")
         check(safe()&&row.getString("date")==date&&row.optInt("offeredReward")==ad.optInt("offeredBefore")){"official_resume_binding_changed"}

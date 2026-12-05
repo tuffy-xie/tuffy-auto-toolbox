@@ -256,7 +256,10 @@ class H14Round5bReserveBoostTest {
     @Test fun anAnonymousResumeStillCountsAMidBoostReservation() {
         assertTrue(ReserveDay.mayOwnAnonymousResume(row("JOINED", 3, true, runDay = "2000-01-01"), target))
         assertTrue(ReserveDay.mayOwnAnonymousResume(row("AD_BUDGET_REACHED", 0, true, runDay = "2000-01-01"), target))
-        assertFalse(ReserveDay.mayOwnAnonymousResume(row("BOOST_MAX_CONFIRMED", 5, true, runDay = "2000-01-01"), target))
+        // A 5/5 reservation counts until its final dialog close was verified (ROUTED).
+        assertTrue(ReserveDay.mayOwnAnonymousResume(row("BOOST_MAX_CONFIRMED", 5, true, runDay = "2000-01-01"), target))
+        assertFalse(ReserveDay.mayOwnAnonymousResume(row("BOOST_MAX_CONFIRMED", 5, true, runDay = "2000-01-01"), target, maxRouted = true))
+        assertFalse(ReserveDay.mayOwnAnonymousResume(row("UNCONFIRMED", 0, false, runDay = "2000-01-01"), target))
         assertFalse(ReserveDay.mayOwnAnonymousResume(row("JOINED", 3, true, runDay = target), target))
         assertFalse(ReserveDay.mayOwnAnonymousResume(row("JOINED", 3, true, source = null), target))
     }
