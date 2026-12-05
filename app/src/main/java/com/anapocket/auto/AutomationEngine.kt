@@ -587,8 +587,9 @@ class AutomationEngine(
                 delay(1000);continue
             }
             val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
-            val resume=ui.foregroundNodes().firstOrNull{it.isVisibleToUser&&MedalVideoPolicy.resumeLabel(ui.label(it))}
-            if(resume!=null){ui.click(resume);delay(1500);continue}
+            // R5b review: Google's keep-watching prompt lives in ANA's own process; never match 「続ける」 in another app.
+            val resume=if(ui.currentPackage()==pkg)ui.foregroundNodes().filter{it.isVisibleToUser&&MedalVideoPolicy.resumeLabel(ui.label(it))}.singleOrNull() else null
+            if(resume!=null&&ui.currentPackage()==pkg){ui.click(resume);delay(1500);continue}
             if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
             var x=close.identifyClose()
             if(x==null&&close.revealIfNeeded())x=close.identifyClose()

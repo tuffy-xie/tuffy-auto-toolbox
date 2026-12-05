@@ -45,11 +45,15 @@ object ReserveDay {
      * target must be the day after the run day. Anything else (empty, other date, two dates) is a mismatch.
      */
     fun detailDate(textDate: String?, sheetLabels: List<String>, ledgerDate: String, p: Pass? = active): Boolean {
-        if (p == null || ledgerDate != p.target) return AnaCalendarDate.same(textDate, ledgerDate)
+        // R5b review 4: a today detail never carries ANA's 「明日から」 (a stale tomorrow sheet after midnight is not today's).
+        if (p == null || ledgerDate != p.target) return AnaCalendarDate.same(textDate, ledgerDate) &&
+            sheetLabels.none { Dist.normalize(it).contains("明日から") }
         if (TomorrowReservePolicy.target(p.runDay) != p.target) return false
         val raw = Dist.normalize(textDate.orEmpty()).trim()
         val prefixed = raw.startsWith("明日から")
-        val rest = raw.removePrefix("明日から").trim()
+        // Third layout: text_date is only 「明日から」 and the date is exactly one other strict-date label on the sheet.
+        val rest = if (raw == "明日から") sheetLabels.map { Dist.normalize(it).trim() }.filter { dateRe.matchEntire(it) != null }.singleOrNull() ?: return false
+            else raw.removePrefix("明日から").trim()
         if (dateRe.matchEntire(rest) == null) return false
         val separate = sheetLabels.count { Dist.normalize(it).trim() == "明日から" } == 1
         return (prefixed || separate) && AnaCalendarDate.same(rest, p.target)

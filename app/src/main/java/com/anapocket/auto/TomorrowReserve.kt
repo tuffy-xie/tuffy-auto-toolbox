@@ -169,6 +169,7 @@ class TomorrowReserveStore(private val p: SharedPreferences) {
         p.edit().putString(tk(t, cat), "AD_DISPATCHED|$run|" + System.currentTimeMillis()).commit()
     }
     fun unlockVideos(t: String) = Cat.values().count { tabState(t, it) in setOf("AD_DISPATCHED", "UNLOCKED_BY_AD", "UNLOCK_UNCONFIRMED") }
+    fun openCards(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in setOf("SUBMITTED", "UNCONFIRMED", "PARTIAL") }
     fun reserved(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in setOf("RESERVED", "ALREADY") }
 }
 
@@ -203,17 +204,19 @@ data class ReserveOutcome(val result: String, val reason: String, val boost: Int
 data class TomorrowOutcome(val card: TomorrowCard, val id: String, val result: String, val reason: String)
 data class TomorrowPage(val cat: Cat, val result: String, val videos: Int = 0)
 data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List<TomorrowPage>, val outcomes: List<TomorrowOutcome>,
-                           val stoppedEarly: Boolean = false) {
+                           val stoppedEarly: Boolean = false,
+                           /** Target-day ledger cards still SUBMITTED / UNCONFIRMED / PARTIAL, listed or not. */
+                           val held: Int = 0) {
     val reserved get() = outcomes.count { it.result == "RESERVED" }
     val already get() = outcomes.count { it.result in setOf("ALREADY_RESERVED", "ALREADY_HANDLED") }
     /** Prior taps whose reservation is still not visible: never tapped again, but the day is not "done" either. */
     val unconfirmed get() = outcomes.count { it.result == "UNCONFIRMED" }
     val videos get() = pages.sumOf { it.videos }
-    val complete get() = ran && !stoppedEarly && pages.all { it.result in setOf("DONE", "NOTHING_TO_RESERVE") } &&
+    val complete get() = ran && !stoppedEarly && held == 0 && pages.all { it.result in setOf("DONE", "NOTHING_TO_RESERVE") } &&
         outcomes.none { it.result in setOf("UNCONFIRMED", "PARTIAL", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR") }
     val partial get() = outcomes.count { it.result == "PARTIAL" }
     fun line() = "明日($target)预约+Boost5：新约 $reserved · 已有 $already" + (if (partial > 0) " · 未满5次 $partial" else "") +
-        (if (unconfirmed > 0) " · 未确认 $unconfirmed" else "") +
+        (if (unconfirmed > 0) " · 未确认 $unconfirmed" else "") + (if (held > 0) " · 账本未结 $held" else "") +
         " · 解锁视频 $videos" + (if (complete) "" else "（未全部完成）")
 }
 
@@ -282,8 +285,10 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 if (!port.open(c)) { record("OPEN_FAILED", "card_not_opened"); port.close(); pageResult = "PARTIAL"; if (!port.prepare(cat)) break; continue }
                 val d = TomorrowReservePolicy.detail(c, port.detail(), target)
                 when {
+                    // R5b review 3: a card this pass already tapped keeps its own state; a visible reservation mark never
+                    // upgrades a PARTIAL / UNCONFIRMED one to ALREADY (its Boosts may not be 5/5).
+                    prior -> { val s = store.cardState(target, id); record(if (s == "PARTIAL") "PARTIAL" else "UNCONFIRMED", "prior_state=$s:" + d.reason); pageResult = "PARTIAL" }
                     d.kind == TomorrowKind.ALREADY_RESERVED -> { store.card(target, id, run, "ALREADY", d.reason); record("ALREADY_RESERVED", d.reason) }
-                    prior -> { record("UNCONFIRMED", "prior_submit_not_visible:" + d.reason); pageResult = "PARTIAL" }
                     d.kind == TomorrowKind.RESERVE -> {
                         if (port.stopped()) { record("DEFERRED", "stopped_before_tap"); port.close(); stoppedEarly = true; pageResult = "STOPPED"; break }
                         if (!store.submit(target, id, run)) { record("UNCONFIRMED", "submit_refused"); pageResult = "PARTIAL" }
@@ -305,7 +310,8 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
             pages.add(TomorrowPage(cat, pageResult, videos))
             if (stoppedEarly) break
         }
-        return TomorrowSummary(true, target, pages, out, stoppedEarly)
+        // R5b review 3: cards that left the 明日 list (moved to 予約中) are still counted from the target day's own ledger.
+        return TomorrowSummary(true, target, pages, out, stoppedEarly, store.openCards(target))
     }
 }
 

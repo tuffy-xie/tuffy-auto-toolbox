@@ -71,7 +71,9 @@ object StalledAdRestart {
         }
         "CHALLENGES" -> {
             val a=ChallengeStore.rows(c,date)
-            val pending=(0 until a.length()).map{a.getJSONObject(it)}.filter{it.optString("state")=="UNCONFIRMED"&&!PendingInitialJoinStore.isolated(it,date)}
+            // R5b review: an evening reservation (handed over or still in its pass) is never a today restart candidate.
+            val pending=(0 until a.length()).map{a.getJSONObject(it)}.filter{it.optString("state")=="UNCONFIRMED"&&!PendingInitialJoinStore.isolated(it,date)&&
+                it.optString("reserveSource")!=ReserveDay.SOURCE}
             pending.singleOrNull()?.let{row->val ads=row.optJSONArray("ads");val ad=ads?.takeIf{it.length()>0}?.optJSONObject(ads.length()-1)
                 ad?.let{val key="CHALLENGE|"+date+"|"+row.optString("key")+"|"+it.optString("runId")+"|"+it.optInt("index")+"|"+it.optLong("startedAt")
                     // The in-flight canvas review (AdInteraction) or an earlier restart review of this same attempt.

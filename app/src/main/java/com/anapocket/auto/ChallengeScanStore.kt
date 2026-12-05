@@ -20,13 +20,15 @@ object ChallengeScanStore {
     fun complete(c:Context,date:String,cat:Cat,km:Int):Boolean {
         val r=read(c,date,cat)?:return false
         val rows=ChallengeStore.rows(c,date)
-        val pending=(0 until rows.length()).map{rows.getJSONObject(it)}.any{it.optString("cat")==cat.name&&it.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}
+        // R5b review: last evening's reservations are history for the target day; they neither complete nor hold a category.
+        val pending=(0 until rows.length()).map{rows.getJSONObject(it)}.any{it.optString("cat")==cat.name&&!ReserveDay.handedOver(it)&&it.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}
         return ChallengeScanPolicy.reusable(status(c,date,cat,km),r.optInt("maxKm"),km,sourceComplete(r),pending)
     }
     fun confirmedRows(rows:JSONArray,date:String,cat:Cat,maxMeters:Int):Boolean {
         for(i in 0 until rows.length()){
             val row=rows.getJSONObject(i)
             if(row.optString("cat")!=cat.name)continue
+            if(ReserveDay.handedOver(row))continue
             if(row.optString("date")!=date||row.optInt("meters")<=0)return false
             if(row.optInt("meters")>maxMeters)continue
             if(!row.optBoolean("joined")||row.optInt("boost")!=5||row.optString("state")!="BOOST_MAX_CONFIRMED")return false

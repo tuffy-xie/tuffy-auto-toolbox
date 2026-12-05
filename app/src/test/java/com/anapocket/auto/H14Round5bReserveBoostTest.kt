@@ -159,4 +159,31 @@ class H14Round5bReserveBoostTest {
         assertEquals(1, port.reserved.size); assertTrue(r.stoppedEarly); assertEquals(1, r.reserved)
         assertEquals("RESERVED", st.cardState(target, TomorrowReservePolicy.identity(a)))
     }
+
+    // ---- R5b review (Codex 12/05 round 1)
+    @Test fun aStaleTomorrowSheetIsNeverTodaysDetailAndTheThirdLayoutIsRead() {
+        assertFalse(ReserveDay.detailDate("2026/12/6", listOf("明日から", "2026/12/6"), target, null))   // after midnight, no pass
+        assertTrue(ReserveDay.detailDate("2026/12/6", listOf("期限", "2026/12/6"), target, null))
+        assertTrue(ReserveDay.detailDate("明日から", listOf("期限", "明日から", "2026/12/6"), target, pass))
+        assertFalse(ReserveDay.detailDate("明日から", listOf("明日から", "2026/12/6", "2026/12/7"), target, pass)) // two dates
+        assertFalse(ReserveDay.detailDate("明日から", listOf("明日から", "2026/12/7"), target, pass))
+    }
+    @Test fun aHandedOverReservationNeitherHoldsNorCompletesATodayCategory() {
+        val left = row("UNCONFIRMED", 2, true, runDay = "2000-01-01", unconfirmed = true)
+        assertTrue(ChallengeScanStore.confirmedRows(JSONArray().put(left), target, Cat.WALK, 5000))
+        assertFalse(ChallengeScanStore.confirmedRows(JSONArray().put(row("UNCONFIRMED", 2, true, source = null, unconfirmed = true)), target, Cat.WALK, 5000))
+    }
+    @Test fun aRescanCountsLedgerCardsThatLeftTheListAndNeverUpgradesThemToAlready() {
+        val st = store()
+        runBlocking { TomorrowReserveRunner(Port(listOf(a), ArrayDeque(listOf(ReserveOutcome("PARTIAL", "error:x", 3)))), st, settings(), runDay, "TM_1").run() }
+        // 22:30: the card moved to 予約中, the 明日 list is empty.
+        val gone = runBlocking { TomorrowReserveRunner(Port(emptyList(), ArrayDeque()), st, settings(), runDay, "TM_2").run() }
+        assertEquals(1, gone.held); assertFalse(gone.complete); assertTrue(gone.line().contains("账本未结 1"))
+        // Still listed, now showing the reservation mark: stays PARTIAL, never ALREADY.
+        val marked = object : TomorrowPort by Port(listOf(a), ArrayDeque()) {
+            override suspend fun detail() = TomorrowDetail(a.title, "2026/12/6", false, target, 1, true, "", false)
+        }
+        val r = runBlocking { TomorrowReserveRunner(marked, st, settings(), runDay, "TM_3").run() }
+        assertEquals("PARTIAL", st.cardState(target, TomorrowReservePolicy.identity(a))); assertEquals(1, r.partial); assertFalse(r.complete)
+    }
 }

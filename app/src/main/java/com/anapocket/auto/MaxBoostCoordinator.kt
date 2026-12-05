@@ -173,7 +173,8 @@ object MaxBoostCoordinator {
     private fun confirmLateMax(svc:AutoAccessibilityService,run:String,date:String,snapshot:MaxBoostUiSnapshot):MaxBoostBinding? {
         val frame=snapshot.frame
         if(frame.page!=MaxBoostPage.MAX_DIALOG||!frame.trusted||TokyoDate.of()!=date)return null
-        fun pick(rows:org.json.JSONArray)=LateMaxDialogPolicy.pick((0 until rows.length()).map{lateRow(rows.getJSONObject(it),date)},TokyoDate.of(),frame.reward)
+        // R5b review: a reservation from the evening before is never the late 5th Boost a today dialog belongs to.
+        fun pick(rows:org.json.JSONArray)=LateMaxDialogPolicy.pick((0 until rows.length()).map{rows.getJSONObject(it)}.filter{!ReserveDay.handedOver(it)&&!ReserveDay.reserving(it.optString("date"))}.map{lateRow(it,date)},TokyoDate.of(),frame.reward)
         val key=pick(ChallengeStore.rows(svc,date))?:return null
         val saved=ReliableLedger.updateChallenge(svc,date,key){current->
             // Re-check inside the same transaction: nothing else may have changed since the dialog was read.

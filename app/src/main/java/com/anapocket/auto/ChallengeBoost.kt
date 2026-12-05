@@ -371,7 +371,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         (next == previous + 1 || previous == 5 && next == null)) previous + 1 else null
                 if(confirmedSerial==previous+1)return AdFrame(true,true,confirmedSerial,true)
                 closeNode = closeDriver.identifyClose()
-                if (closeNode == null && closeDriver.revealIfNeeded()) closeNode = closeDriver.identifyClose()
+                // R5b review: no canvas probe touch during a reservation; an ad that needs it ends UNCONFIRMED (pass stops).
+                if (closeNode == null && !ReserveDay.reserving(date) && closeDriver.revealIfNeeded()) closeNode = closeDriver.identifyClose()
                 if (closeDriver.observedStoreOverlay && !a.optBoolean("storeSheetObserved")) {
                     a.put("storeSheetObserved", true); ChallengeStore.save(svc, date, row)
                 }
@@ -417,6 +418,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         (ChallengeSignals.nextBoost(freshLabels)==previous+1||previous==5&&ChallengeSignals.nextBoost(freshLabels)==null&&
                             // R5b review B3: for a reservation the 5th needs ANA's own max copy, not just a missing next ordinal.
                             (!ReserveDay.reserving(date)||MaxBoostDialogPolicy.hasCopy(freshLabels))))){"official_receipt_progress_changed_during_identity_read"}
+                // R5b review 3: the identity read may cross 23:30; nothing is written for a reservation outside its window.
+                check(ReserveDay.live(date)){"receipt_after_reserve_window"}
                 a.put("officialReceiptIdentity",JSONObject().put("missionId",official!!.missionId).put("participationId",official.participationId)
                     .put("observedAt",System.currentTimeMillis()).put("source",OfficialChallengeBinding.SOURCE))
                 a.put("previousFailure",a.optString("reason")).put("confirmed",true).put("state",AdState.REWARD_CONFIRMED.name)
@@ -483,12 +486,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             AdDispatchProtocol.dispatch({phase->
                 a.put("dispatchPhase",phase).put(if(phase=="ARMED")"dispatchArmedAt" else "dispatchCompletedAt",System.currentTimeMillis())
                 ChallengeStore.save(svc,date,row)
-            },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&tap(button)})
+            },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&reserveDispatchStillValid(date,initial)&&tap(button)})
         }else !dispatchRequired
         val result = try{if(!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&dispatched)
             AdInteraction(port).awaitReceipt(previous) else AdReceipt(AdState.UNCONFIRMED,reason="dispatch_interrupted")
         }finally{closeNode=null;closeDriver.releaseVisualCache()}
-        val verified = a.optBoolean("confirmed") || result.completed && result.reward && ChallengeSignals.verifiedAdvance(previous, result.after)
+        // R5b review: a reservation counts only the receipt that passed [receiptObserved] (bound participation + fresh copy).
+        val reserving=ReserveDay.reserving(date)
+        val verified = a.optBoolean("confirmed") || !reserving && result.completed && result.reward && ChallengeSignals.verifiedAdvance(previous, result.after)
         if(!a.optBoolean("confirmed"))a.put("finishedAt",System.currentTimeMillis()).put("state",result.state.name)
             .put("confirmed",verified).put("reason",result.reason).put("afterSerial",result.after)
             .put("offeredAfter",ChallengeSignals.offeredReward(labels())?:JSONObject.NULL)
@@ -502,7 +507,18 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         active = null;activeRow=null
         if(!verified)FaultStore.capture(svc,runId,"challenge",result.reason,row.getString("cat")+"_"+a.getInt("index"))
         evidence(runId, "${row.getString("cat")}_${a.getInt("index")}_result", row.toString())
+        // R5b review: no late-receipt, blank-Google, opaque or 再開する recovery for a reservation; UNKNOWN stays UNKNOWN.
+        if(reserving)return verified
         return verified || reconcilePangleLateAdvance(runId, date, row, a) || recoverBlankGoogle(runId,date,row,a) || recoverOpaque(runId, date, row, a)
+    }
+
+    /** R5b review: right before the reservation tap, ANA is in front and the same key is still the one verified. */
+    private fun reserveDispatchStillValid(date:String,initial:Boolean):Boolean {
+        if(!ReserveDay.reserving(date))return true
+        ui.refreshCache()
+        if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return false
+        return if(initial)byId("text_attended")==null&&joinKeyMatches(date)
+            else nodes().count{ui.label(it).contains("動画を見て報酬をブースト")}==1
     }
 
     private suspend fun recoverBlankGoogle(runId:String,date:String,row:JSONObject,ad:JSONObject):Boolean {
@@ -1354,7 +1370,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         categoryEpoch=navigationEpoch
                     }
                     val known=ChallengeStore.rows(svc,date)
-                    val boostPending=(0 until known.length()).any{val r=known.getJSONObject(it);r.optString("cat")==cat.name&&r.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}
+                    val boostPending=(0 until known.length()).any{val r=known.getJSONObject(it);r.optString("cat")==cat.name&&!ReserveDay.handedOver(r)&&r.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}
                     val complete=scanned&&live()
                     val status=ChallengeScanPolicy.finish(complete,true,AutoAccessibilityService.stopRequested,TokyoDate.of()==date,eligible,categoryIssues>0||boostPending)
                     ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,status,eligible=eligible,basis="JOINABLE",reason=if(categoryIssues>0)"local_acquisition_issues_kept_in_journal" else "")
