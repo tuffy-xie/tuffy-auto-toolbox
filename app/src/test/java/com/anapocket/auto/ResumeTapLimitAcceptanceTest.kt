@@ -164,7 +164,8 @@ class ResumeTapLimitAcceptanceTest {
         val a=row("CAR|a",failedAd().put("resumeAbandoned",true).put("resumeAbandonReason","tap_limit_reached"))
         val b=row("CAR|b",failedAd().put("officialPromptResumeRequests",0))
         assertTrue(ChallengeRecoveryPolicy.otherOpen(listOf(a,b),"CAR|b"))
-        assertFalse(ChallengeRecoveryPolicy.otherOpen(listOf(a,b),"CAR|a")) // A's own loop goes by its own count
+        // Round 5: B's unresolved attempt may own the prompt even untapped, so it holds A too (A is at its limit anyway).
+        assertTrue(ChallengeRecoveryPolicy.otherOpen(listOf(a,b),"CAR|a"))
         // Even before A's set-aside was written (a failed write), its unresolved taps hold every other card.
         assertTrue(ChallengeRecoveryPolicy.otherOpen(listOf(row("CAR|a",failedAd()),b),"CAR|b"))
         // A resolved (receipt or ANA's no-gain) no longer owns any prompt.
@@ -203,6 +204,59 @@ class ResumeTapLimitAcceptanceTest {
         assertFalse(ChallengeRecoveryPolicy.mayCloseAtLimit(0,false,false)) // five counted, none sent
         assertFalse(ChallengeRecoveryPolicy.mayCloseAtLimit(5,true,false))  // B's interruption may be the one shown
         assertFalse(ChallengeRecoveryPolicy.mayCloseAtLimit(5,false,true))  // a close was already attempted for it
+    }
+
+    /** Codex review A4: sent taps are counted one ordinal at a time; tap 2 counted but its button gone leaves four sent. */
+    @Test fun sentTapsAreCountedPerOrdinalNotByTheHighestOne(){
+        val ad=failedAd().put("officialPromptResumeRequests",5)
+        for(o in listOf(1,3,4,5))ChallengeRecoveryPolicy.addSentOrdinal(ad,o)
+        assertEquals(4,ChallengeRecoveryPolicy.sentTaps(ad));assertEquals(4,ad.optInt("officialPromptResumeTapsSent"))
+        assertFalse(ChallengeRecoveryPolicy.mayCloseAtLimit(ChallengeRecoveryPolicy.sentTaps(ad),false,false))
+        ChallengeRecoveryPolicy.addSentOrdinal(ad,5) // a repeated record of the same tap adds nothing
+        assertEquals(4,ChallengeRecoveryPolicy.sentTaps(ad))
+        ChallengeRecoveryPolicy.addSentOrdinal(ad,2)
+        assertTrue(ChallengeRecoveryPolicy.mayCloseAtLimit(ChallengeRecoveryPolicy.sentTaps(ad),false,false))
+    }
+
+    /** Codex review A4: the official loop, the Max final dialog and the joined detail spend one quota per row's last attempt. */
+    @Test fun everyEntrySpendsOneQuotaAndNoEntryGetsASixthTap(){
+        // Three official taps resumed the attempt (now confirmed); the joined detail may take only the remaining two.
+        val r=row("CAR|a",failedAd().put("officialPromptResumeRequests",3).put("confirmed",true)).put("state","JOINED")
+        assertEquals(3,ChallengeRecoveryPolicy.rowTaps(r))
+        var taps=0
+        repeat(9){if(ChallengeRecoveryPolicy.joinedPromptAction(false,true,ChallengeRecoveryPolicy.rowTaps(r))==JoinedPromptAction.RESUME_BOUND){
+            r.put("joinedPromptResumeRequests",r.optInt("joinedPromptResumeRequests")+1);taps++}}
+        assertEquals(2,taps);assertTrue(ChallengeRecoveryPolicy.atResumeLimit(r))
+        // The Max final dialog's bound attempt is confirmed: five official taps on it still close its quota.
+        assertTrue(ChallengeRecoveryPolicy.atResumeLimit(row("CAR|m",failedAd().put("confirmed",true).put("officialPromptResumeRequests",5))))
+        assertFalse(ChallengeRecoveryPolicy.atResumeLimit(row("CAR|m",failedAd().put("confirmed",true).put("officialPromptResumeRequests",4))))
+        // A second joined tap needs an ANA restart after the first.
+        assertFalse(ChallengeRecoveryPolicy.joinedNeedsRestart(0,0))
+        assertTrue(ChallengeRecoveryPolicy.joinedNeedsRestart(1,0));assertFalse(ChallengeRecoveryPolicy.joinedNeedsRestart(1,1))
+        assertTrue(ChallengeRecoveryPolicy.joinedNeedsRestart(2,1))
+    }
+
+    /** Codex review A4: any unresolved attempt may own an anonymous prompt, tapped or not; resolved ones never. */
+    @Test fun anUntappedUnresolvedAttemptStillOwnsTheAnonymousPrompt(){
+        val b=row("CAR|b",failedAd().put("officialPromptResumeRequests",0))
+        assertTrue(ChallengeRecoveryPolicy.openInterruption(b))
+        assertTrue(ChallengeRecoveryPolicy.otherOpen(listOf(b),"CAR|a"))
+        assertFalse(ChallengeRecoveryPolicy.otherOpen(listOf(b),"CAR|b"))
+        assertFalse(ChallengeRecoveryPolicy.openInterruption(row("CAR|b",failedAd().put("confirmed",true))))
+        assertFalse(ChallengeRecoveryPolicy.openInterruption(row("CAR|b",failedAd().put("officialNoGain",true))))
+        // The anonymous loop of A therefore taps nothing while B is unresolved.
+        val la=Ledger().apply{count=0};val p=Port(la,other={ChallengeRecoveryPolicy.otherOpen(listOf(b),"CAR|a")})
+        assertEquals(ResumeEnd.SET_ASIDE,run(p));assertEquals(0,la.tapsSent);assertEquals(0,p.promptChecks)
+    }
+
+    /** Codex review A4: a set-aside whose write failed is held for the whole process and day, by every caller. */
+    @Test fun anUnrecordedSetAsideIsHeldForTheDayInThisProcess(){
+        ResumeSetAsideMemory.clear()
+        assertFalse(ResumeSetAsideMemory.has("2026-12-06","CAR|a"))
+        ResumeSetAsideMemory.add("2026-12-06","CAR|a")
+        assertTrue(ResumeSetAsideMemory.has("2026-12-06","CAR|a"))
+        assertFalse(ResumeSetAsideMemory.has("2026-12-07","CAR|a"));assertFalse(ResumeSetAsideMemory.has("2026-12-06","CAR|b"))
+        ResumeSetAsideMemory.clear()
     }
 
     /** Codex review round 3: a stop while waiting for the prompt (or before any set-aside) is a stop, never a set-aside. */

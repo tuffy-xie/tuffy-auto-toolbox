@@ -101,6 +101,8 @@ object ChallengeRecoveryPolicy {
      * interruption may own an anonymous prompt, so then only this card is set aside. The joined row's count is never proof
      * that a prompt is one particular interruption, so it never authorises a close: at the limit it is only set aside.
      */
+    /** Codex review A4 (02:30 rule): a second or later joined-detail tap waits for an ANA restart after the previous one. */
+    fun joinedNeedsRestart(used:Int,restartedAfter:Int)=used>=1&&restartedAfter<used
     fun joinedPromptAction(otherOpen:Boolean,identityBound:Boolean,used:Int)=
         if(otherOpen||!identityBound||used>=RESUME_TAP_LIMIT)JoinedPromptAction.SET_ASIDE else JoinedPromptAction.RESUME_BOUND
     /**
@@ -108,20 +110,40 @@ object ChallengeRecoveryPolicy {
      * anonymous prompt may still be its, so another card never spends taps on it (no split count, never its sixth tap).
      */
     fun openInterruption(row:org.json.JSONObject):Boolean {
-        // A joined card is open from its first counted tap until its panel was seen settled at that count.
+        // A joined card is open from its first counted tap until its own bound panel was seen settled at that count.
         if(row.optString("state")=="JOINED"&&row.optInt("joinedPromptResumeRequests")>row.optInt("joinedPromptResumeSettled"))return true
         val ads=row.optJSONArray("ads")?:return false
         val last=ads.optJSONObject(ads.length()-1)?:return false
-        return last.optInt("officialPromptResumeRequests")>=1&&!last.optBoolean("confirmed")&&!last.optBoolean("officialNoGain")
+        // Codex review A4: any unresolved last attempt may own an anonymous prompt, tapped or not (a reservation row too).
+        return !last.optBoolean("confirmed")&&!last.optBoolean("officialNoGain")&&!InitialRejoinPolicy.resolved(last)
     }
     fun otherOpen(rows:List<org.json.JSONObject>,key:String)=rows.any{it.optString("key")!=key&&openInterruption(it)}
-    /** A card whose open interruption used all five taps (its own entries are set aside before any prompt search). */
+    /**
+     * Codex review A4: every 「再開する」 spent on a row's last attempt, whichever entry sent it (the official loop and the Max
+     * final dialog count on the attempt, the joined detail on the row): one quota for that interruption.
+     */
+    fun rowTaps(row:org.json.JSONObject):Int {
+        val ads=row.optJSONArray("ads");val last=ads?.optJSONObject(ads.length()-1)
+        return row.optInt("joinedPromptResumeRequests")+(last?.optInt("officialPromptResumeRequests")?:0)
+    }
+    /** A card whose interruption used all five taps (its own entries are set aside before any prompt search). */
     fun atResumeLimit(row:org.json.JSONObject):Boolean {
-        if(row.optInt("joinedPromptResumeRequests")>=RESUME_TAP_LIMIT)return true
+        if(rowTaps(row)>=RESUME_TAP_LIMIT)return true
         val ads=row.optJSONArray("ads")?:return false
         val last=ads.optJSONObject(ads.length()-1)?:return false
-        return last.optInt("officialPromptResumeRequests")>=RESUME_TAP_LIMIT&&!last.optBoolean("confirmed")&&!last.optBoolean("officialNoGain")
+        return last.optInt("officialPromptResumeRequests")>=RESUME_TAP_LIMIT
     }
+    /**
+     * Codex review A4: taps that actually went out are recorded one ordinal at a time (a counted tap whose button was gone
+     * is not sent); the close needs five distinct sent ordinals. Returns the number of sent taps after adding [ordinal].
+     */
+    fun addSentOrdinal(ad:org.json.JSONObject,ordinal:Int):Int {
+        val a=ad.optJSONArray("officialPromptResumeSentOrdinals")?:org.json.JSONArray().also{ad.put("officialPromptResumeSentOrdinals",it)}
+        if(ordinal>0&&(0 until a.length()).none{a.optInt(it)==ordinal})a.put(ordinal)
+        ad.put("officialPromptResumeTapsSent",a.length())
+        return a.length()
+    }
+    fun sentTaps(ad:org.json.JSONObject)=ad.optJSONArray("officialPromptResumeSentOrdinals")?.length()?:0
     /**
      * Codex review round 4 (02:30 rule): the last restart and ANA's close belong to this interruption only when its five taps
      * were actually sent (counted is not sent), no other open interruption could own the prompt, and no close was already
@@ -164,4 +186,16 @@ object ChallengeRecoveryPolicy {
             taskState in setOf("AD_OPENING", "UNCONFIRMED") &&
             (adState in setOf("AD_OPENING", "AD_PLAYING", "AD_CLOSE_AVAILABLE") ||
                 adState == "UNCONFIRMED" && reason in setOf("ad_timeout_95s", "ad_part_timeout_95s", "ad_timeout_300s", "process_or_run_interrupted", "user_stopped"))
+}
+
+/**
+ * Codex review A4: cards set aside at the 再開 limit (or for a lost prompt) whose set-aside could not be written. Held for
+ * the life of this process and day by every caller (recovery branches, Boost, navigation gates), so one card's write
+ * failure never stops independent work; after a process restart the unresolved ledger row is the conservative fallback.
+ */
+object ResumeSetAsideMemory {
+    private val keys=java.util.concurrent.ConcurrentHashMap<String,MutableSet<String>>()
+    fun add(date:String,key:String){keys.getOrPut(date){java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())}.add(key)}
+    fun has(date:String,key:String)=keys[date]?.contains(key)==true
+    fun clear(){keys.clear()}
 }

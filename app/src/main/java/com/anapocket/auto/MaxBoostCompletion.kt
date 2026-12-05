@@ -82,6 +82,8 @@ interface MaxBoostCompletionPort {
     suspend fun click(frame:MaxBoostFrame,number:Int):MaxBoostClick
     suspend fun actionResult(number:Int,result:MaxBoostClick)
     suspend fun resumeFinalDialog():Boolean = false
+    /** Codex review A4: the last refusal was the shared 再開 quota or another card's open interruption, not identity. */
+    fun resumeHeldByQuota():Boolean = false
     suspend fun dismissed(page:MaxBoostPage)
     suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean
     suspend fun routed()
@@ -118,7 +120,8 @@ class MaxBoostCompletionFlow(private val binding:MaxBoostBinding,private val por
                     otherSince=null
                     if(!f.trusted)fail("MAX_BOOST_DIALOG_DISMISS_FAILED","untrusted_final_resume_window")
                     if(port.now()-stableSince>=300){
-                        if(resumed||!port.resumeFinalDialog())fail("MAX_BOOST_DIALOG_DISMISS_FAILED","final_resume_identity_or_dispatch_not_verified")
+                        if(resumed||!port.resumeFinalDialog())fail("MAX_BOOST_DIALOG_DISMISS_FAILED",
+                            if(!resumed&&port.resumeHeldByQuota())"final_resume_held_by_tap_quota_or_other_interruption" else "final_resume_identity_or_dispatch_not_verified")
                         resumed=true;signature="";port.pause(650)
                     }
                 }
