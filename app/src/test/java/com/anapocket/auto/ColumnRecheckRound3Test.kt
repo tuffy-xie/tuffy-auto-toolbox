@@ -118,20 +118,65 @@ class ColumnRecheckRound3Test {
 
     private fun row(key:String,outcome:String,cat:String=key.substringBefore('|'))=JSONObject().put("key",key).put("cat",cat).put("outcome",outcome)
 
-    /** B-B: an earlier run's 未完成/待核実 card absent from this run's complete fresh list is carried, never inferred as done. */
-    @Test fun anEarlierPendingCardAbsentFromAFreshListIsCarriedAsPending(){
+    /**
+     * B-B (rounds 3–4): an open card (earlier run or this one) that the final re-scan no longer shows and the ledger does not
+     * prove joined is carried as 未完成/待核実 for its own column, never inferred as done.
+     */
+    @Test fun anOpenCardAbsentFromTheFinalReScanIsCarriedAsPending(){
         val a="BIKE|自転車で5km移動しよう！";val b="BIKE|自転車で2km移動しよう！";val odd="WALK|ANAで5km移動して最大200pt"
-        val joinedOnRetry="BIKE|自転車で1km移動しよう！";val seen="BIKE|自転車で3km移動しよう！";val listed="BIKE|自転車で4km移動しよう！"
-        val old=JSONArray().put(row(a,"INSPECTING")).put(row(a,"UNCERTAIN")).put(row(b,"LOCAL_FAILURE")).put(row(odd,"UNCERTAIN"))
+        val joinedOnRetry="BIKE|自転車で1km移動しよう！";val stillListed="BIKE|自転車で3km移動しよう！";val listed="BIKE|自転車で4km移動しよう！"
+        val journal=JSONArray().put(row(a,"INSPECTING")).put(row(a,"UNCERTAIN")).put(row(b,"LOCAL_FAILURE")).put(row(odd,"UNCERTAIN"))
             .put(row(joinedOnRetry,"LOCAL_FAILURE")).put(row(joinedOnRetry,"INSPECTING")).put(row(joinedOnRetry,"JOINED"))
-            .put(row(seen,"UNCERTAIN")).put(row(listed,"UNCERTAIN")).put(row("BIKE|自転車で500m移動しよう！","SKIPPED"))
-        val carried=PreviousPendingPolicy.carried(old,setOf(seen),setOf(listed)){true}
-        assertEquals(listOf(a,b,odd),carried.map{it.key})
-        assertEquals(Cat.WALK,carried.last().cat) // a 未能识别 title is kept by its recorded column, not dropped
-        // Only for a column this run verified completely.
-        assertEquals(listOf(odd),PreviousPendingPolicy.carried(old,setOf(seen),setOf(listed)){it==Cat.WALK}.map{it.key})
-        // A failure followed by its own later 待核実 is still pending; one later JOINED is not.
-        assertTrue(PreviousPendingPolicy.carried(JSONArray().put(row(a,"UNCERTAIN")).put(row(a,"JOINED")),emptySet(),emptySet()){true}.isEmpty())
-        assertEquals(1,PreviousPendingPolicy.carried(JSONArray().put(row(a,"JOINED")).put(row(a,"UNCERTAIN")),emptySet(),emptySet()){true}.size)
+            .put(row(stillListed,"UNCERTAIN")).put(row(listed,"UNCERTAIN")).put(row("BIKE|自転車で500m移動しよう！","SKIPPED"))
+        val all=PreviousPendingPolicy.carried(journal,setOf(stillListed,listed)){true}
+        assertEquals(listOf(a,b,odd),all.map{it.key})
+        assertEquals(Cat.WALK,all.last().cat) // a 未能识别 title keeps its recorded column, never dropped
+        // Per column, and never when the ledger proves the join.
+        assertEquals(listOf(b),PreviousPendingPolicy.carried(journal,setOf(stillListed,listed)){it.cat==Cat.BIKE&&it.key!=a}.map{it.key})
+        assertEquals(listOf(odd),PreviousPendingPolicy.carried(journal,emptySet()){it.cat==Cat.WALK}.map{it.key})
+        // The last outcome decides: a later JOINED closes it, a later 待核実 reopens it.
+        assertTrue(PreviousPendingPolicy.carried(JSONArray().put(row(a,"UNCERTAIN")).put(row(a,"JOINED")),emptySet()){true}.isEmpty())
+        assertEquals(1,PreviousPendingPolicy.carried(JSONArray().put(row(a,"JOINED")).put(row(a,"UNCERTAIN")),emptySet()){true}.size)
+        // A run that stops or reaches only another column starts its journal with these open rows: nothing is overwritten.
+        assertEquals(listOf(a,b,odd,stillListed,listed),PreviousPendingPolicy.open(journal).map{it.optString("key")})
+        assertTrue(PreviousPendingPolicy.open(null).isEmpty())
+    }
+
+    /** B3 review: a title found unclear by one scan of a sweep stays 待核実 when a later re-scan no longer shows it. */
+    @Test fun anUnclearTitleDoesNotVanishOnALaterReScan(){
+        var n=0
+        val r=runBlocking{ColumnSweepRunner<String>{it}.run(true,mutableSetOf(),
+            scan={n++;if(n==1)ColumnScan(listOf("BIKE|自転車で2km移動しよう！"),listOf("自転車で5km移動しよう！")) else ColumnScan(emptyList())},
+            mayRetry={false},exempt={false},live={true},process={CardStep.NEXT},recheck={})}
+        assertEquals(ColumnSweepPolicy.Verdict.PENDING_REVIEW,r.verdict)
+        assertEquals(listOf(ColumnSweepPolicy.UNCLEAR_PREFIX+"自転車で5km移動しよう！"),r.pendingReview)
+        // Placed as today's card by a later scan: it is a card again, handled normally.
+        var m=0;val seen=mutableListOf<String>()
+        val r2=runBlocking{ColumnSweepRunner<String>{it}.run(true,mutableSetOf(),
+            scan={m++;when(m){1->ColumnScan(listOf("BIKE|自転車で2km移動しよう！"),listOf("自転車で5km移動しよう！"));2->ColumnScan(listOf("BIKE|自転車で5km移動しよう！"));else->ColumnScan(emptyList())}},
+            mayRetry={false},exempt={false},live={true},process={seen.add(it);CardStep.NEXT},recheck={})}
+        assertEquals(ColumnSweepPolicy.Verdict.PASS,r2.verdict);assertEquals(listOf("BIKE|自転車で2km移動しよう！","BIKE|自転車で5km移動しよう！"),seen)
+    }
+
+    /** B3 review (B-C): the stored normalized title matches ANA's own text, tagged or full-width; nothing else does. */
+    @Test fun identityComparesTheFullNormalizedTitle(){
+        val stored=Dist.normalize("【クーポン】自転車で３km移動しよう！").trim()
+        assertTrue(ChallengeDetailReceipt.identityMatches(stored,date,"【クーポン】自転車で３km移動しよう！","2026/12/6","参加日：2026/12/6"))
+        assertFalse(ChallengeDetailReceipt.identityMatches(stored,date,"自転車で3km移動しよう！","2026/12/6","参加日：2026/12/6"))
+        assertFalse(ChallengeDetailReceipt.identityMatches(stored,date,null,"2026/12/6","参加日：2026/12/6"))
+        assertFalse(ChallengeDetailReceipt.identityMatches(stored,date,"【クーポン】自転車で３km移動しよう！","2026/12/7","参加日：2026/12/6"))
+    }
+
+    /** B3 review (B-C): 参加中 is keyed like the record; zero matches prove absence only for a placeable title. */
+    @Test fun participatingCardsAreKeyedLikeTheirRecord(){
+        val walkTitled=Cards.fromTodayTitle("【12/6終了】元気にお出かけ💪1日5km歩こう🚶")!!
+        assertEquals(Cat.WALK,walkTitled.cat)
+        val req=setOf("MOV_ANY|"+walkTitled.title)
+        assertEquals("MOV_ANY|"+walkTitled.title,ParticipatingKeyPolicy.recorded(walkTitled,req).key)
+        assertEquals(walkTitled.key,ParticipatingKeyPolicy.recorded(walkTitled,emptySet()).key)
+        // Ambiguous (two columns hold the same title): its own column, no guess.
+        assertEquals(walkTitled.key,ParticipatingKeyPolicy.recorded(walkTitled,setOf("MOV_ANY|"+walkTitled.title,"CAR|"+walkTitled.title)).key)
+        assertTrue(ParticipatingKeyPolicy.mayProveAbsent("【クーポン】自転車で3km移動しよう！"))
+        assertFalse(ParticipatingKeyPolicy.mayProveAbsent("ANAで5km移動して最大200pt"))
     }
 }

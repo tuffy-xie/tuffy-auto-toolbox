@@ -120,6 +120,26 @@ class AutomationEngine(
         ui.refreshCache()
         return ui.activeNodes(pkg = pkg,foregroundOnly=true).firstOrNull { it.isVisibleToUser && it.viewIdResourceName == "$pkg:id/category_filter_compose_view" }
     }
+    /**
+     * Codex review B3: the widest ancestor (up to 3 levels) that still holds exactly this one card title, whatever its
+     * deadline node; its descendants are the card's own structure. Empty if even the direct parent holds another title.
+     */
+    private fun cardOwnFields(title: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+        fun subtree(p: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+            val out = ArrayList<AccessibilityNodeInfo>()
+            fun visit(n: AccessibilityNodeInfo, depth: Int) { if (depth > 8) return; out.add(n); for (i in 0 until n.childCount) n.getChild(i)?.let { visit(it, depth + 1) } }
+            visit(p, 0); return out
+        }
+        var best = emptyList<AccessibilityNodeInfo>()
+        var parent = title.parent
+        repeat(3) {
+            val p = parent ?: return best
+            val fields = subtree(p)
+            if (fields.count { it.viewIdResourceName == "$pkg:id/text_name" } != 1) return best
+            best = fields; parent = p.parent
+        }
+        return best
+    }
     private fun nativeCardFields(title: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
         var parent = title.parent
         repeat(3) {
@@ -153,10 +173,13 @@ class AutomationEngine(
             }
         }
         // 12/06 acceptance: one pure read (TodayColumnFilter) of the selected date and column; tomorrow's same title is not today's.
-        val entries = visible.map { (title, fields) -> NativeCardText(ui.label(title),
+        // Codex review B3: the card's own unit and mode icons are read from its own container even when its deadline node is
+        // missing, so an unknown title without a deadline still reaches 待核实 instead of losing its structure.
+        val entries = visible.map { (title, fields) -> val own = fields.ifEmpty { cardOwnFields(title) }
+            NativeCardText(ui.label(title),
             fields.singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }?.let { ui.label(it) },
-            fields.any { it.viewIdResourceName == "$pkg:id/unit" && ui.label(it) in setOf("km", "m") },
-            fields.count { it.viewIdResourceName == "$pkg:id/icon" }) }
+            own.any { it.viewIdResourceName == "$pkg:id/unit" && ui.label(it) in setOf("km", "m") },
+            own.count { it.viewIdResourceName == "$pkg:id/icon" }) }
         val read = TodayColumnFilter.read(entries, TokyoDate.of(), selectedCategory, columnMaxMeters)
         // 11/12: a campaign card (【LIVE配信前に1km🚶で最大400pt】＋アンケート回答で3,000pt🎁) stopped the whole WALK category.
         // An unknown card is never joined; it stays 待核实 for the column (never a PASS) while the known daily cards still run.
@@ -461,8 +484,9 @@ class AutomationEngine(
             for(n in ns.filter{it.viewIdResourceName=="$pkg:id/text_name"}){
                 val fields=nativeCardFields(n)
                 val deadline=fields.singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)}
-                // Codex review round 3 (B-C): a tagged card joined from today's list is found by the same reading.
-                val card=Cards.fromTodayTitle(ui.label(n))
+                // Codex review round 3 (B-C): a tagged card joined from today's list is found by the same reading, under the
+                // column its record was made in (the scan keys a card by the selected column, not by its title's word).
+                val card=Cards.fromTodayTitle(ui.label(n))?.let{c->ParticipatingKeyPolicy.recorded(c,requiredKeys)}
                 if(card!=null&&ParticipatingDayPolicy.inspect(deadline,scanDate,card.key,st.catOn(card.cat),card.meters,st.kmOf(card.cat)*1000,requiredKeys))found[card.key]=card
             }
             dumpUi("participating_in_progress_"+run+"_"+page)

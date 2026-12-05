@@ -107,6 +107,9 @@ class ColumnSweepRunner<C>(private val key:(C)->String) {
         mayRetry:(C)->Boolean,exempt:(C)->Boolean,live:()->Boolean,process:suspend(C)->CardStep,recheck:suspend()->Unit,
         onStep:(Int,ColumnSweepPolicy.Step)->Unit={_,_->}):ColumnSweepResult {
         val retried=mutableSetOf<String>();var pass=0;var first=0
+        // Codex review B3: a title found unclear by any scan of this sweep stays 待核实 until a later scan places it as
+        // today's card; a re-scan that simply no longer shows it proves nothing.
+        val unclearSeen=linkedSetOf<String>()
         while(true){
             val s=scan()
             if(!allCards){
@@ -114,9 +117,11 @@ class ColumnSweepRunner<C>(private val key:(C)->String) {
                 if(card!=null&&live()){attempted.add(key(card));first++;process(card)}
                 return ColumnSweepResult(null,emptyList(),pass,first)
             }
+            unclearSeen.addAll(s.unclear)
+            unclearSeen.removeAll(s.cards.map{key(it).substringAfter('|')}.toSet()-s.unclear.toSet())
             val exemptKeys=s.cards.filter(exempt).map(key).toSet()
             val retry=s.cards.filter{key(it) in attempted&&key(it) !in retried&&key(it) !in exemptKeys&&mayRetry(it)}.map(key).toSet()
-            val step=ColumnSweepPolicy.decide(pass,s.cards.map(key),attempted,retry,exemptKeys,s.unclear)
+            val step=ColumnSweepPolicy.decide(pass,s.cards.map(key),attempted,retry,exemptKeys,unclearSeen.toList())
             onStep(pass,step)
             if(step.verdict!=ColumnSweepPolicy.Verdict.PROCESS)return ColumnSweepResult(step.verdict,step.pendingReview,pass,first)
             for(card in s.cards.filter{key(it) in step.process}){
@@ -175,25 +180,38 @@ object TodayColumnFilter {
 }
 
 /**
- * Codex review round 3 (B-B): a previous run's LOCAL_FAILURE/UNCERTAIN card that this run's complete fresh joinable list
- * of a verified column no longer shows is not inferred as joined: it is carried as 未完成/待核实 (the run is PARTIAL). A
- * row whose title cannot be placed (a 未能识别 card) is kept by its recorded column, never dropped.
+ * Codex review rounds 3–4 (B-B): an unfinished/待核実 card (LOCAL_FAILURE or UNCERTAIN as its last outcome, from an
+ * earlier run of today or from this one) that a column's complete final re-scan no longer shows is not inferred as
+ * joined: it is carried as 未完成/待核実 before the column's verdict, status and coverage are written. A row whose title
+ * cannot be placed (a 未能识别 card) keeps its recorded column, never dropped.
  */
 object PreviousPendingPolicy {
-    fun carried(old:org.json.JSONArray,seenInPlans:Set<String>,listed:Set<String>,verified:(Cat)->Boolean):List<ChallengeCard> {
-        // A key's last outcome decides (a failure later JOINED on its retry is not carried); INSPECTING is only a step.
+    private val OPEN=setOf("LOCAL_FAILURE","UNCERTAIN")
+    /** Each key's last outcome (INSPECTING is only a step): a failure JOINED on its retry is not open. */
+    private fun lastByKey(journal:org.json.JSONArray?):Collection<org.json.JSONObject>{
         val last=LinkedHashMap<String,org.json.JSONObject>()
-        for(i in 0 until old.length()){
-            val r=old.optJSONObject(i)?:continue
+        for(i in 0 until (journal?.length()?:0)){
+            val r=journal!!.optJSONObject(i)?:continue
             if(r.optString("outcome")!="INSPECTING")last[r.optString("key")]=r
         }
+        return last.values
+    }
+    /** The open rows of an earlier journal, copied into a new run's journal so a stopped or partial run never drops them. */
+    fun open(journal:org.json.JSONArray?):List<org.json.JSONObject> = lastByKey(journal).filter{it.optString("outcome") in OPEN}
+    fun card(r:org.json.JSONObject):ChallengeCard?{
+        val t=r.optString("key").substringAfter('|').trim().takeIf{it.isNotEmpty()}?:return null
+        val cat=Cat.ofName(r.optString("cat"))?:Cards.fromTodayTitle(t)?.cat?:return null
+        return Cards.fromTodayTitle(t)?.copy(cat=cat)?:ChallengeCard(cat,Dist.normalize(t).trim(),Dist.parse(t)?.meters,t)
+    }
+    /**
+     * Open cards of [journal] not in [exclude] (still in the final list, or already listed by this run) for which
+     * [unverified] holds (this column, and no verifiable join on the ledger).
+     */
+    fun carried(journal:org.json.JSONArray?,exclude:Set<String>,unverified:(ChallengeCard)->Boolean):List<ChallengeCard> {
         val out=LinkedHashMap<String,ChallengeCard>()
-        for(r in last.values){
-            if(r.optString("outcome") !in setOf("LOCAL_FAILURE","UNCERTAIN"))continue
-            val t=r.optString("key").substringAfter('|').trim().takeIf{it.isNotEmpty()}?:continue
-            val cat=Cat.ofName(r.optString("cat"))?:Cards.fromTodayTitle(t)?.cat?:continue
-            val card=Cards.fromTodayTitle(t)?.copy(cat=cat)?:ChallengeCard(cat,Dist.normalize(t).trim(),Dist.parse(t)?.meters,t)
-            if(card.key in seenInPlans||card.key in listed||card.key in out||!verified(cat))continue
+        for(r in open(journal)){
+            val card=card(r)?:continue
+            if(card.key in exclude||card.key in out||!unverified(card))continue
             out[card.key]=card
         }
         return out.values.toList()
@@ -219,6 +237,20 @@ object ParticipatingDayPolicy {
     /** Required keys expand read-only recovery inspection, never the user's acquisition selection. */
     fun inspect(nativeTaskDate:String?,date:String,key:String,selected:Boolean,meters:Int?,maxMeters:Int,requiredKeys:Set<String>) =
         current(nativeTaskDate,date)&&meters!=null&&(key in requiredKeys||selected&&meters<=maxMeters)
+}
+
+/**
+ * Codex review B3: a 参加中 card is keyed like the record it is checked against. When exactly one required key carries
+ * this same title under another column, that column is used; otherwise the title's own column.
+ */
+object ParticipatingKeyPolicy {
+    fun recorded(card:ChallengeCard,requiredKeys:Set<String>):ChallengeCard{
+        if(card.key in requiredKeys)return card
+        val cats=requiredKeys.filter{it.substringAfter('|').trim()==card.title.trim()}.mapNotNull{Cat.ofName(it.substringBefore('|'))}.distinct()
+        return cats.singleOrNull()?.let{card.copy(cat=it)}?:card
+    }
+    /** No 参加中 match proves absence only for a title this reading can place; anything else stays UNKNOWN. */
+    fun mayProveAbsent(recordedTitle:String)=Cards.fromTodayTitle(recordedTitle)!=null
 }
 
 /** Preserving reconciliation is distinct from resetting a disposable scan projection. */

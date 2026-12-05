@@ -23,8 +23,9 @@ object ChallengeDetailReceipt {
         }
     }
     fun attendedOn(attendance: String?, expectedDate: String) = AnaCalendarDate.same(attendedDate(attendance), expectedDate)
+    /** Codex review B3: the stored title is the card's normalized full title; ANA's node text is compared the same way. */
     fun identityMatches(expectedTitle:String,expectedDate:String,title:String?,deadline:String?,attendance:String?)=
-        title==expectedTitle&&AnaCalendarDate.same(deadline,expectedDate)&&attendedOn(attendance,expectedDate)
+        title!=null&&Cards.sameListTitle(title,expectedTitle)&&AnaCalendarDate.same(deadline,expectedDate)&&attendedOn(attendance,expectedDate)
     fun maxMatches(expectedTitle: String, expectedDate: String, title: String?, deadline: String?,
         attendance: String?, boost: String?, reward: Int?): Boolean =
         identityMatches(expectedTitle,expectedDate,title,deadline,attendance) &&
