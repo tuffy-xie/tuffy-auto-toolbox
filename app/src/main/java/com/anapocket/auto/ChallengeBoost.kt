@@ -447,6 +447,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // known, otherwise the node-tree digest, so AppLovin playables get their frozen proof inside this attempt.
             override suspend fun stallProgressKey()=(if(closeDriver.isStallReviewSurface())closeDriver.stallProgressKey() else null)?:closeDriver.stallTreeKey()
             override suspend fun stallBack(animated:Boolean):Boolean {
+                // R5b review 2: no system Back inside a reservation's ad; a stalled one ends UNCONFIRMED and the pass stops.
+                if(ReserveDay.reserving(date)){Logger.i("CHBOOST","stall_back_refused reason=reservation_pass");return false}
                 ui.refreshCache()
                 // Review H14-N2/I2 + R2: every refusal is named once; the animated shape is read again on this fresh tree and
                 // the persisted request is checked before anything is written or sent.
@@ -486,7 +488,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             AdDispatchProtocol.dispatch({phase->
                 a.put("dispatchPhase",phase).put(if(phase=="ARMED")"dispatchArmedAt" else "dispatchCompletedAt",System.currentTimeMillis())
                 ChallengeStore.save(svc,date,row)
-            },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&reserveDispatchStillValid(date,initial)&&tap(button)})
+            },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&
+                // R5b review 2: a reservation taps the control it has just re-verified, never the node read earlier.
+                (if(ReserveDay.reserving(date))reserveFreshKey(date,initial)?.let{tap(it)}==true else tap(button))})
         }else !dispatchRequired
         val result = try{if(!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&dispatched)
             AdInteraction(port).awaitReceipt(previous) else AdReceipt(AdState.UNCONFIRMED,reason="dispatch_interrupted")
@@ -512,13 +516,18 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return verified || reconcilePangleLateAdvance(runId, date, row, a) || recoverBlankGoogle(runId,date,row,a) || recoverOpaque(runId, date, row, a)
     }
 
-    /** R5b review: right before the reservation tap, ANA is in front and the same key is still the one verified. */
-    private fun reserveDispatchStillValid(date:String,initial:Boolean):Boolean {
-        if(!ReserveDay.reserving(date))return true
+    /**
+     * R5b review: right before a reservation tap, ANA is in front, the pass window is still open, and the key is read again;
+     * returns that fresh, single control (the video reserve key, or the one Boost key), else null (nothing is tapped).
+     */
+    private fun reserveFreshKey(date:String,initial:Boolean):AccessibilityNodeInfo? {
+        if(!ReserveDay.reserving(date))return null
         ui.refreshCache()
-        if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return false
-        return if(initial)byId("text_attended")==null&&joinKeyMatches(date)
-            else nodes().count{ui.label(it).contains("動画を見て報酬をブースト")}==1
+        if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||!ReserveDay.live(date))return null
+        // An ad (300 s observation cap) started now must have its receipt before 23:30, so no dialog outlives the pass.
+        if(!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))return null
+        return if(initial){if(byId("text_attended")==null&&joinKeyMatches(date))byId("button_join_boost")?.takeIf{it.isEnabled&&it.isClickable} else null}
+            else nodes().filter{ui.label(it).contains("動画を見て報酬をブースト")}.singleOrNull()
     }
 
     private suspend fun recoverBlankGoogle(runId:String,date:String,row:JSONObject,ad:JSONObject):Boolean {
@@ -642,7 +651,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val snapshot = ChallengeStore.rows(svc, date)
         check((0 until snapshot.length()).count {
             val pending=snapshot.getJSONObject(it)
-            pending.optString("state") in setOf("AD_OPENING", "UNCONFIRMED")&&!PendingInitialJoinStore.isolated(pending,date)
+            pending.optString("state") in setOf("AD_OPENING", "UNCONFIRMED")&&!PendingInitialJoinStore.isolated(pending,date)&&!ReserveDay.handedOver(pending)
         } == 1) { "ambiguous_recovery_binding" }
         ad.put("nativeRecoveryStartedAt", System.currentTimeMillis()).put("nativeRecoveryRunId", runId)
             .put("nativeRecoveryAttempts", ad.optInt("nativeRecoveryAttempts", if (ad.has("recoveryTrigger")) 1 else 0) + 1)
@@ -1327,6 +1336,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             eligible++
                             val existing=ChallengeStore.find(svc,date,card.key)
                             var rejoinRow:JSONObject?=null
+                            // R5b review 2: last evening's reservation of this same card is history: never re-joined, never a category issue.
+                            if(existing!=null&&ReserveDay.handedOver(existing)){record(card,"SKIPPED","reserved_last_evening_no_dispatch");continue}
                             if(existing?.optJSONArray("ads")?.length()?.let{it>0}==true){
                                 // The card is in this fresh 参加可能 list; the user allows one re-join when 参加中 also proved it absent.
                                 if(InitialRejoinPolicy.mayRejoin(existing,date,true)){

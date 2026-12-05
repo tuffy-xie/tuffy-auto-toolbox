@@ -33,6 +33,9 @@ object ReserveDay {
         else phoneDay == ledgerDate
     /** May work recorded under [ledgerDate] continue right now? Replaces "TokyoDate.of() == date" in the challenge flow. */
     fun live(ledgerDate: String): Boolean = live(active, ledgerDate, TokyoDate.of(), TomorrowClock.nowMinute(), AutoAccessibilityService.currentRunId)
+    /** Last minute a reservation / Boost ad may start: 7 min before 23:30 (300 s observation cap plus the receipt read). */
+    const val LAST_DISPATCH_MINUTE = TomorrowWindowPolicy.STOP_MINUTE - 7
+    fun mayDispatch(minute: Int) = minute < LAST_DISPATCH_MINUTE
     /** The ledger day the running flow works on: the target during a pass, else today. */
     fun ledgerDay(): String = active?.target ?: TokyoDate.of()
     /** True only while a pass is active and [ledgerDate] is its target. */

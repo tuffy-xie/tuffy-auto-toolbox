@@ -156,8 +156,13 @@ class H14Round5bReserveBoostTest {
         val st = store()
         val port = Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("RESERVED", "error:MAX_BOOST_DIALOG_DISMISS_FAILED", 5, false))))
         val r = runBlocking { TomorrowReserveRunner(port, st, settings(), runDay, "TM_1").run() }
-        assertEquals(1, port.reserved.size); assertTrue(r.stoppedEarly); assertEquals(1, r.reserved)
-        assertEquals("RESERVED", st.cardState(target, TomorrowReservePolicy.identity(a)))
+        // R5b review 2: 5/5 without a closed, routed final dialog is not settled; it blocks a second video and stays open.
+        assertEquals(1, port.reserved.size); assertTrue(r.stoppedEarly); assertEquals(0, r.reserved); assertFalse(r.complete)
+        assertEquals("UNROUTED", st.cardState(target, TomorrowReservePolicy.identity(a))); assertEquals(1, r.held)
+    }
+
+    @Test fun noReservationAdStartsWithinSevenMinutesOf2330() {
+        assertTrue(ReserveDay.mayDispatch(23 * 60 + 22)); assertFalse(ReserveDay.mayDispatch(23 * 60 + 23)); assertFalse(ReserveDay.mayDispatch(23 * 60 + 30))
     }
 
     // ---- R5b review (Codex 12/05 round 1)

@@ -587,12 +587,13 @@ class AutomationEngine(
                 delay(1000);continue
             }
             val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
-            // R5b review: Google's keep-watching prompt lives in ANA's own process; never match 「続ける」 in another app.
+            // R5b review: Google's keep-watching prompt lives in ANA's own process; never match 「続ける」 in another app,
+            // and never keep watching past the pass's own window.
             val resume=if(ui.currentPackage()==pkg)ui.foregroundNodes().filter{it.isVisibleToUser&&MedalVideoPolicy.resumeLabel(ui.label(it))}.singleOrNull() else null
-            if(resume!=null&&ui.currentPackage()==pkg){ui.click(resume);delay(1500);continue}
+            if(resume!=null&&ui.currentPackage()==pkg&&ReserveDay.active?.let{ReserveDay.live(it.target)}!=false){ui.click(resume);delay(1500);continue}
             if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
-            var x=close.identifyClose()
-            if(x==null&&close.revealIfNeeded())x=close.identifyClose()
+            // R5b review 2: no canvas probe touch on the unlock video either; only a visible close control is used.
+            val x=close.identifyClose()
             if(x!=null){
                 val r=close.controlBounds(x)
                 if(close.observedTapOnly&&r!=null&&r.width()>0&&r.height()>0)ui.tap(r.centerX(),r.centerY()) else ui.click(x)
@@ -609,7 +610,12 @@ class AutomationEngine(
         val keys=sheet.filter{it.viewIdResourceName=="$pkg:id/button_join_boost"}
         val suffix=sheet.filter{it.viewIdResourceName=="$pkg:id/button_join_boost_suffix_text"}.map{Dist.normalize(ui.label(it)).trim()}
         val video=keys.size==1&&keys.single().isEnabled&&keys.single().isClickable&&suffix.size==1&&suffix.single().endsWith("参加予約")
-        return TomorrowDetail(d.title,d.period,d.attended,TomorrowReservePolicy.reservedDay(labels),d.joinButtons,d.joinClickable,d.joinLabel,video)
+        // R5b review 2: during a pass the runner reads the period through the same parse the dispatch check uses
+        // (ReserveDay.detailDate, all three layouts); a sheet it rejects has no period at all, so nothing is submitted.
+        val p=ReserveDay.active
+        val textDate=sheet.filter{it.viewIdResourceName=="$pkg:id/text_date"}.singleOrNull()?.let{ui.label(it)}
+        val period=if(p==null)d.period else if(ReserveDay.detailDate(textDate,labels,p.target,p))p.target.replace('-','/') else null
+        return TomorrowDetail(d.title,period,d.attended,TomorrowReservePolicy.reservedDay(labels),d.joinButtons,d.joinClickable,d.joinLabel,video)
     }
     /** Leaves the list on 今日 so the next 00:03 run starts from the page it always starts from. Only on ANA's own page. */
     suspend fun tomorrowResetToToday(){

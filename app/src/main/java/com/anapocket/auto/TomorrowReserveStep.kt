@@ -92,10 +92,11 @@ object TomorrowReserveStep {
             TomorrowReserveRunner(EngineTomorrowPort(engine, svc, day, run, pass), TomorrowReserveStore.of(svc), settings, day, run).run()
         } finally {
             ReserveDay.end(pass)
-            // Review P1-6: only a pass that is still the current run, on ANA's own page, with no safety hold, tidies up.
-            if (AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort)
-                runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
         }
+        // Review P1-6 + R5b review 2: only a pass that ended normally (no early stop, no exception), is still the current run,
+        // on ANA's own page and with no safety hold, tidies up; an unfinished pass keeps its scene for the lock-only exit.
+        if (summary.ran && !summary.stoppedEarly && AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort)
+            runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
         val rows = JSONArray()
         summary.outcomes.forEach { o -> rows.put(JSONObject().put("result", o.result).put("reason", o.reason).put("page", o.card.page.name)
             .put("period", o.card.period.orEmpty()).put("title", o.card.title)) }

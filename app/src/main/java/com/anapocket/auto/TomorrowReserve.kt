@@ -140,7 +140,9 @@ class TomorrowReserveStore(private val p: SharedPreferences) {
     companion object {
         fun of(c: android.content.Context) = TomorrowReserveStore(c.getSharedPreferences("tomorrow_reserve_v1", android.content.Context.MODE_PRIVATE))
         /** PARTIAL: reserved, Boost stopped before 5/5 (23:30, stop, an unconfirmed Boost). Never a second reservation video. */
-        val CARD_BLOCKING = setOf("SUBMITTED", "RESERVED", "UNCONFIRMED", "ALREADY", "PARTIAL")
+        val CARD_BLOCKING = setOf("SUBMITTED", "RESERVED", "UNCONFIRMED", "ALREADY", "PARTIAL", "UNROUTED")
+        /** Blocking but not settled: counted as open in the target day's ledger. */
+        val CARD_OPEN = setOf("SUBMITTED", "UNCONFIRMED", "PARTIAL", "UNROUTED")
         /** Settled facts; SUBMITTED / UNCONFIRMED still block a tap but are not "done" (Codex review 12/05 P1-4). */
         val CARD_SETTLED = setOf("RESERVED", "ALREADY")
         /** One lock for every instance: [of] makes a new instance per call (Codex review 12/05). */
@@ -169,7 +171,7 @@ class TomorrowReserveStore(private val p: SharedPreferences) {
         p.edit().putString(tk(t, cat), "AD_DISPATCHED|$run|" + System.currentTimeMillis()).commit()
     }
     fun unlockVideos(t: String) = Cat.values().count { tabState(t, it) in setOf("AD_DISPATCHED", "UNLOCKED_BY_AD", "UNLOCK_UNCONFIRMED") }
-    fun openCards(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in setOf("SUBMITTED", "UNCONFIRMED", "PARTIAL") }
+    fun openCards(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in CARD_OPEN }
     fun reserved(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in setOf("RESERVED", "ALREADY") }
 }
 
@@ -213,7 +215,7 @@ data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List
     val unconfirmed get() = outcomes.count { it.result == "UNCONFIRMED" }
     val videos get() = pages.sumOf { it.videos }
     val complete get() = ran && !stoppedEarly && held == 0 && pages.all { it.result in setOf("DONE", "NOTHING_TO_RESERVE") } &&
-        outcomes.none { it.result in setOf("UNCONFIRMED", "PARTIAL", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR") }
+        outcomes.none { it.result in setOf("UNCONFIRMED", "PARTIAL", "UNROUTED", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR") }
     val partial get() = outcomes.count { it.result == "PARTIAL" }
     fun line() = "明日($target)预约+Boost5：新约 $reserved · 已有 $already" + (if (partial > 0) " · 未满5次 $partial" else "") +
         (if (unconfirmed > 0) " · 未确认 $unconfirmed" else "") + (if (held > 0) " · 账本未结 $held" else "") +
@@ -287,7 +289,7 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 when {
                     // R5b review 3: a card this pass already tapped keeps its own state; a visible reservation mark never
                     // upgrades a PARTIAL / UNCONFIRMED one to ALREADY (its Boosts may not be 5/5).
-                    prior -> { val s = store.cardState(target, id); record(if (s == "PARTIAL") "PARTIAL" else "UNCONFIRMED", "prior_state=$s:" + d.reason); pageResult = "PARTIAL" }
+                    prior -> { val s = store.cardState(target, id); record(if (s == "PARTIAL" || s == "UNROUTED") s else "UNCONFIRMED", "prior_state=$s:" + d.reason); pageResult = "PARTIAL" }
                     d.kind == TomorrowKind.ALREADY_RESERVED -> { store.card(target, id, run, "ALREADY", d.reason); record("ALREADY_RESERVED", d.reason) }
                     d.kind == TomorrowKind.RESERVE -> {
                         if (port.stopped()) { record("DEFERRED", "stopped_before_tap"); port.close(); stoppedEarly = true; pageResult = "STOPPED"; break }
@@ -295,7 +297,8 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                         else {
                             reserves++
                             val o = port.reserveAndBoost(c, listed.card!!)
-                            val state = when (o.result) { "RESERVED" -> "RESERVED"; "PARTIAL" -> "PARTIAL"; else -> "UNCONFIRMED" }
+                            // R5b review 2: 5/5 whose final dialog was not closed back on the 明日 page is not settled.
+                            val state = when (o.result) { "RESERVED" -> if (o.pageTrusted) "RESERVED" else "UNROUTED"; "PARTIAL" -> "PARTIAL"; else -> "UNCONFIRMED" }
                             store.card(target, id, run, state, o.reason + ":boost=" + o.boost)
                             record(state, o.reason + ":boost=" + o.boost)
                             if (state != "RESERVED") pageResult = "PARTIAL"

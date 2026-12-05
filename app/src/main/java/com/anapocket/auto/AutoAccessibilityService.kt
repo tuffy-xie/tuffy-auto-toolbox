@@ -180,7 +180,9 @@ class AutoAccessibilityService : AccessibilityService() {
                 lastSummary=s.line();RunStore.appendHistory(this@AutoAccessibilityService,run,s.line())
                 TaskExit.finish(this@AutoAccessibilityService,run,s.complete)
             }catch(e:kotlinx.coroutines.CancellationException){Logger.w("TOMORROW","run=$run cancelled reason="+stopReason.ifBlank{"lifecycle"});throw e}
-            catch(e:Exception){Logger.e("TOMORROW","run=$run "+e.message,e);runCatching{FaultStore.capture(this@AutoAccessibilityService,run,"tomorrow",e.message.orEmpty())}}
+            catch(e:Exception){Logger.e("TOMORROW","run=$run "+e.message,e);runCatching{FaultStore.capture(this@AutoAccessibilityService,run,"tomorrow",e.message.orEmpty())}
+                // R5b review 2: an aborted pass still ends locked with its scene kept (the unfinished branch of TaskExit).
+                runCatching{TaskExit.finish(this@AutoAccessibilityService,run,false)}}
             finally{
                 overlay.hide();if(wake.isHeld)wake.release()
                 if(currentRunId==run){isRunning=false;stopRequested=false;RunForegroundService.stop(this@AutoAccessibilityService)}
