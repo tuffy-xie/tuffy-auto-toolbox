@@ -259,6 +259,12 @@ class AutomationEngine(
         Logger.i("CHSTRIP","slow drag forward="+forward+" moved="+moved)
         return moved
     }
+    /** H14 R5c: action ids of the scrollable nodes filling the observed strip (read only, no gesture). */
+    private fun categoryStripActions():List<List<Int>> {
+        val strip=Rect();(categoryRow()?:return emptyList()).getBoundsInScreen(strip)
+        return ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{n->val b=Rect();n.getBoundsInScreen(b)
+            n.isVisibleToUser&&n.isScrollable&&strip.contains(b)&&b.width()>=strip.width()/2}.map{n->n.actionList.map{it.id}}
+    }
     /** R40: actual icon selection inside the native strip; never fall back to all-category scanning. */
     suspend fun prepareFilteredCategory(cat: Cat, allowLoginSubmission:Boolean=true, dayOffset:Int=0): Boolean {
         check(dayOffset==0||dayOffset==1){"bad_day_offset"}
@@ -287,9 +293,17 @@ class AutomationEngine(
         }
         ui.refreshCache()
         val all = ui.activeNodes(pkg = pkg,foregroundOnly=true).firstOrNull { it.isVisibleToUser && ui.label(it) == "すべて" }
-            ?: error("category_all_reset_not_observed")
-        val allBounds = Rect(); all.getBoundsInScreen(allBounds)
-        check(ui.clickSemantic(all)){"category_all_semantic_dispatch_failed"}; delay(800)
+        // H14 R5c: the 明日 strip has no 「すべて」; accepted only for dayOffset 1 with the strip proven at its start.
+        val noAllChip=all==null
+        if(all==null){
+            val actions=categoryStripActions()
+            val backward=setOf(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            check(TomorrowCategoryStart.withoutAllChip(dayOffset,false,actions,backward)){"category_all_reset_not_observed"}
+            Logger.i("CHSTRIP","no_all_chip dayOffset="+dayOffset+" stripAtStart=true actions="+actions)
+        } else {
+            val allBounds = Rect(); all.getBoundsInScreen(allBounds)
+            check(ui.clickSemantic(all)){"category_all_semantic_dispatch_failed"}; delay(800)
+        }
         var overlapTried=false
         repeat(8) { scan ->
             check(!stop) { "user_stopped" }
@@ -299,6 +313,22 @@ class AutomationEngine(
                 val b = Rect(); n.getBoundsInScreen(b)
                 n.isVisibleToUser && n.isEnabled && n.isClickable && n.childCount == 0 && ui.label(n).isBlank() &&
                     strip.contains(b) && b.width() > 0 && b.height() >= strip.height() * .6 && b.width().toDouble() / b.height() in .8..1.3
+            }
+            if(noAllChip){
+                // Without a 「すべて」 reset one category is already selected; tapping it again could toggle it off.
+                val selected=inspectCategory{bitmap->candidates.filter{n->val b=Rect();n.getBoundsInScreen(b)
+                    tilePixels(bitmap,b)?.let{CategoryChipVision.selectedBackground(cat,it)}==true}}?:error("category_selected_screenshot_unavailable")
+                if(TomorrowCategoryStart.alreadySelected(selected.size)){
+                    val b=Rect();selected.single().getBoundsInScreen(b)
+                    val cards=visibleDailyCards(cat)
+                    check(scrollToTop()){"filtered_list_top_not_verified_"+cat}
+                    delay(700)
+                    seenDailyTitles.clear(); observedDailyTitles=0
+                    activeFilteredCategory=cat
+                    dumpUi("category_"+cat.name+"_verified")
+                    Logger.i("CHQUEUE","category="+cat+" iconSelected=true alreadySelected=true bounds="+b+" scan="+scan+" visibleDaily="+cards.map{it.title})
+                    return true
+                }
             }
             val matches = inspectCategory { bitmap -> candidates.filter { n ->
                 val b = Rect(); n.getBoundsInScreen(b)
