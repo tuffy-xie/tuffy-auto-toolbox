@@ -32,7 +32,9 @@ import java.util.TimeZone
 
 class MainActivity:AppCompatActivity(){
  private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
- private var refreshJob:Job?=null;private var snapJob:Job?=null;private var current=AppSettings();private var page=0;private var applying=true;private var showResultsOnly=false;private var primaryState:HomeStatusPolicy.Primary?=null
+ private var refreshJob:Job?=null;private var snapJob:Job?=null;private var current=AppSettings();private var page=0;private var applying=true
+ /** H14 R5b UI review 2: true only once the saved settings are loaded and shown; nothing saves or opens a settings dialog before. */
+ private var settingsReady=false;private var showResultsOnly=false;private var primaryState:HomeStatusPolicy.Primary?=null
  private data class CatRow(val cat:Cat,val input:EditText,val status:TextView,val toggle:SwitchCompat)
  private data class Tile(val cat:Cat,val range:TextView,val status:TextView,val card:View,val check:ImageView)
  private var checkinPanel:CheckinPanel?=null
@@ -70,13 +72,15 @@ class MainActivity:AppCompatActivity(){
   btn(R.id.btnSave).setOnClickListener{saveSettings()}
   findViewById<android.widget.CheckBox>(R.id.cbLimited).setOnCheckedChangeListener{_,_->if(!applying)saveSettings(true)}
   btn(R.id.btnResetLimits).setOnClickListener{for(r in rows){r.input.setText(if(r.cat.defaultKm>0)r.cat.defaultKm.toString() else "");r.toggle.isChecked=!r.cat.longDistance};saveSettings(true);toast("已恢复日常范围，新干线与飞机保持关闭")}
-  btn(R.id.btnTime).setOnClickListener{TimePickerDialog(this,{_,h,m->current=current.copy(hour=h,minute=m);saveSettings(true);refresh()},current.hour,current.minute,true).show()}
+  // Candidate values reach `current` only through a successful saveSettings (a rejected save leaves the shown plan unchanged).
+  btn(R.id.btnTime).setOnClickListener{if(settingsReady)TimePickerDialog(this,{_,h,m->saveSettings(true,current.copy(hour=h,minute=m));refresh()},current.hour,current.minute,true).show()}
   btn(R.id.btnAnaMode).setOnClickListener{chooseAnaMode()}
   btn(R.id.btnHomeAnaMode).setOnClickListener{chooseAnaMode()}
   findViewById<View>(R.id.homeTomorrowRow).setOnClickListener{showPage(1)}
-  btn(R.id.btnTomorrowTime).setOnClickListener{if(!applying)TimePickerDialog(this,{_,h,m->
-   val start=TomorrowWindowPolicy.start(h,m);current=current.copy(tomorrowHour=start/60,tomorrowMinute=start%60)
-   if(start!=h*60+m)toast("最晚 23:00 开始，23:30 截止");saveSettings(true);refresh()},current.tomorrowHour,current.tomorrowMinute,true).show()}
+  btn(R.id.btnTomorrowTime).setOnClickListener{if(settingsReady)TimePickerDialog(this,{_,h,m->
+   val start=TomorrowWindowPolicy.start(h,m)
+   if(start!=h*60+m)toast("最晚 23:00 开始，23:30 截止");saveSettings(true,current.copy(tomorrowHour=start/60,tomorrowMinute=start%60));refresh()},current.tomorrowHour,current.tomorrowMinute,true).show()}
+  setSettingsEntries(false)
   sw(R.id.swRoutineSchedule).setOnCheckedChangeListener{_,_->if(!applying)saveSettings(true)};sw(R.id.swAd).setOnCheckedChangeListener{_,_->if(!applying)saveSettings(true)}
   btn(R.id.btnA11y).setOnClickListener{safeStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))};btn(R.id.btnNotify).setOnClickListener{requestNotify()}
   btn(R.id.btnAlarm).setOnClickListener{if(Build.VERSION.SDK_INT>=31)safeStart(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,Uri.parse("package:"+packageName)))}
@@ -91,7 +95,12 @@ class MainActivity:AppCompatActivity(){
     .setNegativeButton("关闭截图"){_,_->ScreenshotDiagnostics.stop(this)}.setNeutralButton("取消",null).show();true
   }
   btn(R.id.btnToggleDiagnostics).setOnClickListener{val v=findViewById<View>(R.id.diagnosticPanel);v.visibility=if(v.visibility==View.VISIBLE)View.GONE else View.VISIBLE;refresh()};btn(R.id.btnExport).setOnClickListener{exportLog()};btn(R.id.btnRefresh).setOnClickListener{refresh()}
-  scope.launch{current=Prefs.load(this@MainActivity);applySettings();applying=false;Scheduler.schedule(this@MainActivity);refresh()};showPage(0)
+  scope.launch{current=Prefs.load(this@MainActivity);applySettings();applying=false;settingsReady=true;setSettingsEntries(true);Scheduler.schedule(this@MainActivity);refresh()};showPage(0)
+ }
+ /** The entries that open a settings dialog are enabled exactly when the saved settings are loaded (not tied to a refresh). */
+ private fun setSettingsEntries(on:Boolean){
+  for(id in listOf(R.id.btnHomeAnaMode,R.id.btnAnaMode,R.id.btnTomorrowTime,R.id.btnTime))btn(id).isEnabled=on
+  findViewById<View>(R.id.homeRewardRow).isEnabled=on
  }
  // The hero artwork is only needed while the screen is visible; dropping it lets a long background run reclaim the bitmap.
  override fun onStart(){super.onStart();findViewById<ImageView>(R.id.heroImage).setImageResource(R.drawable.tuffy_hero)}
@@ -137,23 +146,25 @@ class MainActivity:AppCompatActivity(){
  }
  /** 按受取期限选择领取范围；选好即开启领取。 */
  private fun chooseRewardRange(){
+  if(!settingsReady)return
   val ranges=RewardRange.values();val now=RewardRange.of(current.rewardRange)
   AlertDialog.Builder(this).setTitle("领取报酬范围（按受取期限）")
    .setSingleChoiceItems(ranges.map{it.label}.toTypedArray(),ranges.indexOf(now)){d,i->
-    d.dismiss();current=current.copy(rewardRange=ranges[i].name)
+    d.dismiss();val was=sw(R.id.swReward).isChecked
     applying=true;sw(R.id.swReward).isChecked=true;applying=false
-    if(saveSettings(true)){toast("领取报酬："+ranges[i].label);startRewardsIfOnly()}
+    if(saveSettings(true,current.copy(rewardRange=ranges[i].name))){toast("领取报酬："+ranges[i].label);startRewardsIfOnly()}
+    else{applying=true;sw(R.id.swReward).isChecked=was;applying=false}
    }.setNegativeButton("取消",null).show()
  }
  /** H14 R5: today only / tomorrow only / both. Takes effect from the next alarm; a run already going is never touched. */
  private fun chooseAnaMode(){
-  // H14 R5b UI review: never before the saved settings are loaded (a save would write unloaded switches and ranges).
-  if(applying)return
+  // H14 R5b UI reviews 1–2: never before the saved settings are loaded (a save would write unloaded switches and ranges).
+  if(!settingsReady)return
   val modes=AnaMode.entries;val now=current.mode
   AlertDialog.Builder(this).setTitle("ANA 任务范围")
    .setSingleChoiceItems(modes.map{it.label}.toTypedArray(),modes.indexOf(now)){d,i->
-    d.dismiss();current=current.copy(anaMode=modes[i].name)
-    if(saveSettings(true))toast("ANA 任务："+modes[i].label+if(modes[i].tomorrow)"，明日预约 "+String.format(Locale.US,"%02d:%02d",current.tomorrowHour,current.tomorrowMinute)+" 起" else "")
+    d.dismiss()
+    if(saveSettings(true,current.copy(anaMode=modes[i].name)))toast("ANA 任务："+modes[i].label+if(modes[i].tomorrow)"，明日预约 "+String.format(Locale.US,"%02d:%02d",current.tomorrowHour,current.tomorrowMinute)+" 起" else "")
    }.setNegativeButton("取消",null).show()
  }
  /** 只勾选了领取报酬（没有出行分类、没有每日广告）时立即开始；否则等其他任务做完后由每日流程执行。 */
@@ -166,13 +177,15 @@ class MainActivity:AppCompatActivity(){
   toast("只开启了领取报酬，立即开始");svc.startDailyRoutine("manual")
  }
  private fun applySettings(){applying=true;sw(R.id.swRoutineSchedule).isChecked=current.enabled;sw(R.id.swAd).isChecked=current.adEnabled;sw(R.id.swReward).isChecked=current.rewardEnabled;findViewById<android.widget.CheckBox>(R.id.cbLimited).isChecked=current.limitedEnabled;for(r in rows){r.input.setText(current.kmOf(r.cat).takeIf{it>0}?.toString().orEmpty());r.toggle.isChecked=current.catOn(r.cat)};applying=false}
- private fun saveSettings(quiet:Boolean=false):Boolean{
+ /** [base]: the candidate settings (e.g. a new mode or time); it becomes `current` only after validation and the durable save. */
+ private fun saveSettings(quiet:Boolean=false,base:AppSettings=current):Boolean{
+  if(!settingsReady)return false
   val bad=rows.firstOrNull{it.toggle.isChecked&&CategoryDistancePolicy.parse(it.cat,it.input.text.toString())==null}
   if(bad!=null){bad.input.error="请输入1至"+bad.cat.maxKm+"的整数公里";toast("请先设置"+bad.cat.title+"公里上限");return false}
-  current=current.copy(enabled=sw(R.id.swRoutineSchedule).isChecked,adEnabled=sw(R.id.swAd).isChecked,rewardEnabled=sw(R.id.swReward).isChecked,adTarget=DAILY_AD_LIMIT,dayToday=true,dayTomorrow=false,
+  val next=base.copy(enabled=sw(R.id.swRoutineSchedule).isChecked,adEnabled=sw(R.id.swAd).isChecked,rewardEnabled=sw(R.id.swReward).isChecked,adTarget=DAILY_AD_LIMIT,dayToday=true,dayTomorrow=false,
    limitedEnabled=findViewById<android.widget.CheckBox>(R.id.cbLimited).isChecked,
    catEnabled=rows.associate{it.cat.name to it.toggle.isChecked},catKm=rows.associate{it.cat.name to (CategoryDistancePolicy.parse(it.cat,it.input.text.toString())?:if(it.cat.longDistance)0 else it.cat.defaultKm)})
-  Prefs.saveBlocking(this,current);if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled");Scheduler.schedule(this,current.hour,current.minute);runCatching{Scheduler.scheduleTomorrow(this,current)};CheckinRuntime.updateAnaWindow(this);CheckinScheduler.protection(this);if(!quiet)toast("设置已保存");refresh();return true
+  Prefs.saveBlocking(this,next);current=next;if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled");Scheduler.schedule(this,current.hour,current.minute);runCatching{Scheduler.scheduleTomorrow(this,current)};CheckinRuntime.updateAnaWindow(this);CheckinScheduler.protection(this);if(!quiet)toast("设置已保存");refresh();return true
  }
 
  private fun requestChallengeScan(resetOnly:Boolean){
@@ -259,7 +272,7 @@ class MainActivity:AppCompatActivity(){
   val routine:JSONObject?,val safety:JSONObject?,val recovery:String?,val incomplete:Boolean,val hasTodayWork:Boolean,
   val chalSummary:String?,val history:String?,val nextPlan:String?,val telegram:String?,val reward:String,
   /** H14 R5b UI: tomorrow's reservations (display only). */
-  val tomorrowTarget:String,val tomorrowCounts:TomorrowHome.Counts?,val tomorrowLastToday:String?,val tomorrowLastYesterday:String?,val tomorrowRecord:String?)
+  val tomorrowTarget:String?,val tomorrowCounts:TomorrowHome.Counts?,val tomorrowToday:TomorrowHome.Pass,val tomorrowYesterday:TomorrowHome.Pass,val tomorrowRecord:String?)
  private fun snapshot(s:AppSettings,records:Boolean,settings:Boolean,diagnostics:Boolean):Snap{
   val date=TokyoDate.of();val running=AutoAccessibilityService.isRunning
   val c=DailyAdStore.counters(this,date);val official=OfficialAdStore.counter(this,date)
@@ -277,14 +290,16 @@ class MainActivity:AppCompatActivity(){
   val history=if(records)RoutineStore.history(this).let{h->(0 until h.length()).map{h.getJSONObject(it)}.takeLast(5).reversed().joinToString("\n\n"){it.optString("date")+" · "+RoutinePolicy.stageLabel(it.optString("state"))+"\n"+it.optString("summary",it.optString("detail"))}.ifBlank{"尚无执行结果"}} else null
   // H14 R5b UI: tomorrow's block reads without importing or writing (ReliableLedger.challengesPeek), and any failure there
   // only blanks this block; it never turns the page into 「任务账本暂不可用」.
-  val tomorrowTarget=runCatching{TomorrowReservePolicy.target(date)}.getOrDefault("")
-  val yesterday=runCatching{java.time.LocalDate.parse(date).minusDays(1).toString()}.getOrDefault("")
-  val tomorrowCounts=runCatching{ReliableLedger.challengesPeek(this,tomorrowTarget)?.let{t->TomorrowHome.counts((0 until t.length()).map{t.getJSONObject(it)},tomorrowTarget)}}.getOrNull()
-  fun logLine(d:String)=runCatching{TomorrowReserveLog.line(this,d)}.getOrNull()
-  val tomorrowRecord=if(records)runCatching{TomorrowHome.record(listOf(date,yesterday).map{d->Triple(d,runCatching{TomorrowReserveLog.target(this,d)}.getOrNull(),logLine(d))})}.getOrDefault("—") else null
+  // An invalid target day is unknown (never queried); each run day's log is read once, in three states (entry/none/failed).
+  val tomorrowTarget=runCatching{TomorrowReservePolicy.target(date)}.getOrNull()?.takeIf{TomorrowHome.validDay(it)}
+  val yesterday=runCatching{java.time.LocalDate.parse(date).minusDays(1).toString()}.getOrNull()
+  val tomorrowCounts=tomorrowTarget?.let{target->runCatching{ReliableLedger.challengesPeek(this,target)?.let{t->TomorrowHome.counts((0 until t.length()).map{t.getJSONObject(it)},target)}}.getOrNull()}
+  fun pass(d:String?)=if(d==null)TomorrowHome.Pass.FAILED else runCatching{TomorrowHome.pass(TomorrowReserveLog.raw(this,d))}.getOrDefault(TomorrowHome.Pass.FAILED)
+  val passToday=pass(date);val passYesterday=pass(yesterday)
+  val tomorrowRecord=if(records)runCatching{TomorrowHome.record(listOf(date to passToday,yesterday to passYesterday))}.getOrDefault("记录读取失败") else null
   return Snap(date,running,c,official,tiles,login,routine,AccountSafetyStore.pending(this),AnaProcessRecovery.describe(this),incomplete,hasTodayWork,
    if(records)ChallengeStore.summary(this,date) else null,history,if(diagnostics)"下次计划："+Scheduler.describeNext(s.hour,s.minute) else null,if(settings)TelegramSettingsStore(this).status() else null,
-   RewardClaimStore.label(this,date,s),tomorrowTarget,tomorrowCounts,logLine(date),logLine(yesterday),tomorrowRecord)
+   RewardClaimStore.label(this,date,s),tomorrowTarget,tomorrowCounts,passToday,passYesterday,tomorrowRecord)
  }
  private fun refresh(){
   if(isFinishing)return
@@ -351,10 +366,10 @@ class MainActivity:AppCompatActivity(){
   btn(R.id.btnTomorrowTime).visibility=if(current.mode.tomorrow)View.VISIBLE else View.GONE
   btn(R.id.btnTomorrowTime).text="明日预约时段 "+TomorrowHome.slots(current.tomorrowHour,current.tomorrowMinute)
   // H14 R5b UI: the home 「明日预约」 card and the records section (display only; the mode button opens the same chooser as Settings).
-  btn(R.id.btnHomeAnaMode).text=current.mode.label;btn(R.id.btnHomeAnaMode).isEnabled=!applying
+  btn(R.id.btnHomeAnaMode).text=current.mode.label
   tv(R.id.tvHomeTomorrowTarget).text="明日出行 "+TomorrowHome.shortDay(s.tomorrowTarget)
   tv(R.id.tvHomeTomorrow).text=TomorrowHome.value(current.mode,current.enabled,s.tomorrowCounts)
-  tv(R.id.tvHomeTomorrowDetail).text=TomorrowHome.detail(current.mode,current.enabled,TomorrowClock.nowMinute(),current.tomorrowHour,current.tomorrowMinute,s.tomorrowLastToday,s.tomorrowLastYesterday)
+  tv(R.id.tvHomeTomorrowDetail).text=TomorrowHome.detail(current.mode,current.enabled,TomorrowClock.nowMinute(),current.tomorrowHour,current.tomorrowMinute,s.tomorrowToday,s.tomorrowYesterday)
   s.tomorrowRecord?.let{tv(R.id.tvTomorrowRecord).text=it}
   if(page==2){
    fun status(view:Int,ok:Boolean,okText:String,badText:String){tv(view).text=if(ok)okText else badText;tv(view).setTextColor(color(if(ok)R.color.muted else R.color.warn))}

@@ -82,8 +82,8 @@ object TomorrowReserveLog {
             .put("reserved", s.reserved).put("videos", s.videos).put("at", System.currentTimeMillis()).toString()).commit()
     }
     fun line(c: Context, day: String = TokyoDate.of()): String? = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("line") }.getOrNull() }
-    /** The pass's target day (display only). */
-    fun target(c: Context, day: String): String? = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("target").ifBlank { null } }.getOrNull() }
+    /** Display only: the stored entry as is (null = none). Throws if the stored value is not a string; see [TomorrowHome.pass]. */
+    fun raw(c: Context, day: String): String? = sp(c).getString(day, null)
     fun complete(c: Context, day: String = TokyoDate.of()) = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optBoolean("complete") }.getOrNull() } == true
 }
 

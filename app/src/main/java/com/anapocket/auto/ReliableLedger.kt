@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.content.ContentValues
+import android.database.DatabaseErrorHandler
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -52,15 +53,18 @@ object ReliableLedger {
         };return out
     }
     /**
-     * Display only (H14 R5b UI): the day's challenge rows without importing, opening or writing anything, and without ever
-     * setting the global failure flag. Null when the ledger is not open yet or anything cannot be read.
+     * Display only (H14 R5b UI, Codex UI reviews 1–2): the day's challenge rows through a separate OPEN_READONLY connection
+     * with a no-op corruption handler. Never touches [helper] or the shared connection, never imports, creates, configures,
+     * migrates, writes or deletes anything, and never sets [failed]. Null when the file is absent or anything cannot be read.
+     * A scope with no import marker has had no row saved through this ledger (every save imports first), and the legacy
+     * per-day rows predate tomorrow reservations, so that scope is read as empty without loading the legacy preferences.
      */
-    @Synchronized fun challengesPeek(c:Context,date:String):JSONArray? = try {
-        val d=if(failed)null else helper?.readableDatabase
-        if(d==null)null else {
+    fun challengesPeek(c:Context,date:String):JSONArray? = try {
+        val f=c.getDatabasePath("tuffy_ledger_v14.db")
+        if(failed||!f.isFile)null
+        else SQLiteDatabase.openDatabase(f.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,DatabaseErrorHandler{}).use{d->
             val imported=d.rawQuery("SELECT 1 FROM imports WHERE area='challenge' AND scope=?",arrayOf(date)).use{it.moveToFirst()}
-            if(!imported)JSONArray(c.getSharedPreferences("challenge_boost_v1",0).getString("day_"+date,"[]"))
-            else JSONArray().also{out->d.rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? ORDER BY ordinal",arrayOf(date)).use{cursor->
+            JSONArray().also{out->if(imported)d.rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? ORDER BY ordinal",arrayOf(date)).use{cursor->
                 while(cursor.moveToNext())out.put(JSONObject(cursor.getString(0)))}}
         }
     } catch(t:Exception){null}
