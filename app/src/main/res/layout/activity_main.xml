@@ -73,6 +73,23 @@
 </LinearLayout>
 <TextView style="@style/SectionFooter" android:text="点「领取报酬」选择范围（按受取期限）。只开这一项时立即执行，否则在其他任务完成后执行。"/>
 
+<!-- H14 R5b UI: tomorrow's reservations sit right under today's ANA work, above the other apps. Display only. -->
+<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginTop="22dp" android:layout_marginBottom="6dp">
+<TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:paddingLeft="4dp" android:text="明日预约" android:textColor="@color/text" android:textSize="21sp" android:textStyle="bold"/>
+<Button android:id="@+id/btnHomeAnaMode" style="@style/FlowButton" android:layout_width="wrap_content" android:layout_height="36dp" android:minHeight="36dp" android:paddingRight="4dp" android:text="只做今日" android:fontFamily="sans-serif" android:textSize="15sp" android:textColor="@color/brand" android:background="@drawable/bg_row"/>
+</LinearLayout>
+<LinearLayout style="@style/Card">
+<LinearLayout android:id="@+id/homeTomorrowRow" style="@style/Row" android:layout_height="56dp" android:background="@drawable/bg_row" android:clickable="true" android:focusable="true">
+<ImageView android:layout_width="30dp" android:layout_height="30dp" android:padding="6dp" android:src="@drawable/ic_glyph_play" android:importantForAccessibility="no"/>
+<TextView android:id="@+id/tvHomeTomorrowTarget" style="@style/RowTitle" android:layout_marginStart="12dp" android:text="明日出行"/>
+<TextView android:id="@+id/tvHomeTomorrow" style="@style/RowValue" android:maxWidth="200dp" android:gravity="end"/>
+<ImageView android:layout_width="8dp" android:layout_height="14dp" android:layout_marginStart="10dp" android:src="@drawable/ic_chevron" android:importantForAccessibility="no"/>
+</LinearLayout>
+<View style="@style/Divider" android:layout_marginLeft="58dp"/>
+<TextView android:id="@+id/tvHomeTomorrowDetail" style="@style/CardBody" android:text="—" android:textSize="13sp" android:textColor="@color/muted" android:lineSpacingExtra="2dp"/>
+</LinearLayout>
+<TextView style="@style/SectionFooter" android:text="晚间用视频预约明日常规出行卡，并当场升满 5 次 Boost。与今日共用出行范围，明日不做新干线和飞机。"/>
+
 <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:layout_marginBottom="8dp" android:paddingLeft="4dp" android:text="其他 App" android:textColor="@color/text" android:textSize="21sp" android:textStyle="bold"/>
 <LinearLayout android:id="@+id/homeCheckins" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
 </LinearLayout></ScrollView>
@@ -97,6 +114,11 @@
 <Button android:id="@+id/btnChallenges" style="@style/RowNav" android:text="全部任务明细"/>
 <View style="@style/Divider"/>
 <Button android:id="@+id/btnResetChallengeScan" style="@style/RowButton" android:text="修复／重置出行扫描状态"/>
+</LinearLayout>
+
+<TextView style="@style/SectionHeader" android:text="明日预约"/>
+<LinearLayout style="@style/Card">
+<TextView android:id="@+id/tvTomorrowRecord" style="@style/CardBody" android:text="暂无明日预约记录" android:lineSpacingExtra="5dp"/>
 </LinearLayout>
 
 <TextView style="@style/SectionHeader" android:text="最近执行"/>
@@ -140,7 +162,7 @@
 <View style="@style/Divider"/>
 <Button android:id="@+id/btnTomorrowTime" style="@style/RowNav" android:text="明日任务预约 19:00 起"/>
 </LinearLayout>
-<TextView style="@style/SectionFooter" android:text="按手机任务时间（JST）依次执行签到、出行任务与广告。"/>
+<TextView style="@style/SectionFooter" android:text="今日：按每日时间（JST）依次执行签到、出行任务与广告。明日：晚间时段预约明日出行卡并升满 5 次。两者共用「出行任务范围」，明日不做新干线和飞机。"/>
 
 <TextView style="@style/SectionHeader" android:text="出行任务范围"/>
 <LinearLayout style="@style/Card">
@@ -250,7 +272,7 @@
 </LinearLayout>
 
 <LinearLayout android:layout_width="match_parent" android:layout_height="58dp" android:background="@drawable/bg_tab_bar" android:orientation="horizontal">
-<Button android:id="@+id/navToday" style="@style/FlowButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:background="?attr/selectableItemBackgroundBorderless" android:paddingTop="7dp" android:drawableTop="@drawable/ic_tab_home" android:drawableTint="@color/tab_tint" android:drawablePadding="1dp" android:gravity="center_horizontal|top" android:text="今日" android:textSize="10sp" android:textColor="@color/tab_tint"/>
+<Button android:id="@+id/navToday" style="@style/FlowButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:background="?attr/selectableItemBackgroundBorderless" android:paddingTop="7dp" android:drawableTop="@drawable/ic_tab_home" android:drawableTint="@color/tab_tint" android:drawablePadding="1dp" android:gravity="center_horizontal|top" android:text="任务" android:textSize="10sp" android:textColor="@color/tab_tint"/>
 <Button android:id="@+id/navRecords" style="@style/FlowButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:background="?attr/selectableItemBackgroundBorderless" android:paddingTop="7dp" android:drawableTop="@drawable/ic_tab_records" android:drawableTint="@color/tab_tint" android:drawablePadding="1dp" android:gravity="center_horizontal|top" android:text="记录" android:textSize="10sp" android:textColor="@color/tab_tint"/>
 <Button android:id="@+id/navSettings" style="@style/FlowButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:background="?attr/selectableItemBackgroundBorderless" android:paddingTop="7dp" android:drawableTop="@drawable/ic_tab_settings" android:drawableTint="@color/tab_tint" android:drawablePadding="1dp" android:gravity="center_horizontal|top" android:text="设置" android:textSize="10sp" android:textColor="@color/tab_tint"/>
 </LinearLayout>

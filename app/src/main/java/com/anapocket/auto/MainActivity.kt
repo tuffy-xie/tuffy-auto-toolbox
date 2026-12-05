@@ -72,6 +72,8 @@ class MainActivity:AppCompatActivity(){
   btn(R.id.btnResetLimits).setOnClickListener{for(r in rows){r.input.setText(if(r.cat.defaultKm>0)r.cat.defaultKm.toString() else "");r.toggle.isChecked=!r.cat.longDistance};saveSettings(true);toast("已恢复日常范围，新干线与飞机保持关闭")}
   btn(R.id.btnTime).setOnClickListener{TimePickerDialog(this,{_,h,m->current=current.copy(hour=h,minute=m);saveSettings(true);refresh()},current.hour,current.minute,true).show()}
   btn(R.id.btnAnaMode).setOnClickListener{chooseAnaMode()}
+  btn(R.id.btnHomeAnaMode).setOnClickListener{chooseAnaMode()}
+  findViewById<View>(R.id.homeTomorrowRow).setOnClickListener{showPage(1)}
   btn(R.id.btnTomorrowTime).setOnClickListener{TimePickerDialog(this,{_,h,m->
    val start=TomorrowWindowPolicy.start(h,m);current=current.copy(tomorrowHour=start/60,tomorrowMinute=start%60)
    if(start!=h*60+m)toast("最晚 23:00 开始，23:30 截止");saveSettings(true);refresh()},current.tomorrowHour,current.tomorrowMinute,true).show()}
@@ -253,7 +255,9 @@ class MainActivity:AppCompatActivity(){
  private class TileSnap(val enabled:Boolean,val km:Int,val covered:Boolean,val unknown:Boolean,val total:Int,val done:Int,val scanLabel:String,val maxed:Int)
  private class Snap(val date:String,val running:Boolean,val c:AdCounters,val official:Int?,val tiles:Map<Cat,TileSnap>,val login:String,
   val routine:JSONObject?,val safety:JSONObject?,val recovery:String?,val incomplete:Boolean,val hasTodayWork:Boolean,
-  val chalSummary:String?,val history:String?,val nextPlan:String?,val telegram:String?,val reward:String)
+  val chalSummary:String?,val history:String?,val nextPlan:String?,val telegram:String?,val reward:String,
+  /** H14 R5b UI: tomorrow's reservations (display only). */
+  val tomorrowTarget:String,val tomorrowCounts:TomorrowHome.Counts,val tomorrowLastToday:String?,val tomorrowLastYesterday:String?,val tomorrowRecord:String?)
  private fun snapshot(s:AppSettings,records:Boolean,settings:Boolean,diagnostics:Boolean):Snap{
   val date=TokyoDate.of();val running=AutoAccessibilityService.isRunning
   val c=DailyAdStore.counters(this,date);val official=OfficialAdStore.counter(this,date)
@@ -269,9 +273,12 @@ class MainActivity:AppCompatActivity(){
   val limitedHold=LimitedStepReport.dayHold(s.limitedEnabled,LimitedStepReport.rowsNewestFirst(routine,RoutineStore.history(this)),date)
   val incomplete=hasTodayWork&&(modes.filter{s.catOn(it)}.any{!ChallengeScanStore.complete(this,date,it,s.kmOf(it))}||(s.adEnabled&&official!=25)||login in setOf("UNCONFIRMED","FAILED")||rewardPending||limitedHold!=null)
   val history=if(records)RoutineStore.history(this).let{h->(0 until h.length()).map{h.getJSONObject(it)}.takeLast(5).reversed().joinToString("\n\n"){it.optString("date")+" · "+RoutinePolicy.stageLabel(it.optString("state"))+"\n"+it.optString("summary",it.optString("detail"))}.ifBlank{"尚无执行结果"}} else null
+  val tomorrowTarget=TomorrowReservePolicy.target(date);val yesterday=java.time.LocalDate.parse(date).minusDays(1).toString()
+  val targetRows=ChallengeStore.rows(this,tomorrowTarget).let{t->(0 until t.length()).map{t.getJSONObject(it)}}
+  val tomorrowRecord=if(records)TomorrowHome.record(listOf(date,yesterday).map{d->Triple(d,TomorrowReserveLog.target(this,d),TomorrowReserveLog.line(this,d))}) else null
   return Snap(date,running,c,official,tiles,login,routine,AccountSafetyStore.pending(this),AnaProcessRecovery.describe(this),incomplete,hasTodayWork,
    if(records)ChallengeStore.summary(this,date) else null,history,if(diagnostics)"下次计划："+Scheduler.describeNext(s.hour,s.minute) else null,if(settings)TelegramSettingsStore(this).status() else null,
-   RewardClaimStore.label(this,date,s))
+   RewardClaimStore.label(this,date,s),tomorrowTarget,TomorrowHome.counts(targetRows,tomorrowTarget),TomorrowReserveLog.line(this,date),TomorrowReserveLog.line(this,yesterday),tomorrowRecord)
  }
  private fun refresh(){
   if(isFinishing)return
@@ -336,7 +343,13 @@ class MainActivity:AppCompatActivity(){
   btn(R.id.btnTime).text=String.format(Locale.US,"每日 %02d:%02d（手机 JST）",current.hour,current.minute)
   btn(R.id.btnAnaMode).text="ANA 任务："+current.mode.label
   btn(R.id.btnTomorrowTime).visibility=if(current.mode.tomorrow)View.VISIBLE else View.GONE
-  btn(R.id.btnTomorrowTime).text=String.format(Locale.US,"明日任务预约 %02d:%02d 起（22:30 补扫，23:30 截止）",current.tomorrowHour,current.tomorrowMinute)+(TomorrowReserveLog.line(this)?.let{"\n"+it}?:"")
+  btn(R.id.btnTomorrowTime).text="明日预约时段 "+TomorrowHome.slots(current.tomorrowHour,current.tomorrowMinute)
+  // H14 R5b UI: the home 「明日预约」 card and the records section (display only; the mode button opens the same chooser as Settings).
+  btn(R.id.btnHomeAnaMode).text=current.mode.label
+  tv(R.id.tvHomeTomorrowTarget).text="明日出行 "+s.tomorrowTarget.substring(5).replace('-','/')
+  tv(R.id.tvHomeTomorrow).text=TomorrowHome.value(current.mode,s.tomorrowCounts)
+  tv(R.id.tvHomeTomorrowDetail).text=TomorrowHome.detail(current.mode,TomorrowClock.nowMinute(),current.tomorrowHour,current.tomorrowMinute,s.tomorrowLastToday,s.tomorrowLastYesterday)
+  s.tomorrowRecord?.let{tv(R.id.tvTomorrowRecord).text=it}
   if(page==2){
    fun status(view:Int,ok:Boolean,okText:String,badText:String){tv(view).text=if(ok)okText else badText;tv(view).setTextColor(color(if(ok)R.color.muted else R.color.warn))}
    status(R.id.tvA11yStatus,connected,"已开启","未开启")

@@ -82,6 +82,8 @@ object TomorrowReserveLog {
             .put("reserved", s.reserved).put("videos", s.videos).put("at", System.currentTimeMillis()).toString()).commit()
     }
     fun line(c: Context, day: String = TokyoDate.of()): String? = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("line") }.getOrNull() }
+    /** The pass's target day (display only). */
+    fun target(c: Context, day: String): String? = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("target").ifBlank { null } }.getOrNull() }
     fun complete(c: Context, day: String = TokyoDate.of()) = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optBoolean("complete") }.getOrNull() } == true
 }
 
