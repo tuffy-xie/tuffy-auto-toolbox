@@ -10,21 +10,53 @@ object ChallengeRecoveryPolicy {
     fun recordedRestartNavigation(bound:Boolean,sameDate:Boolean,pending:Int,stage:String,sameOriginalRun:Boolean,requests:Int,dispatched:Boolean)=
         bound&&sameDate&&pending==1&&sameOriginalRun&&requests==0&&dispatched&&
             stage in setOf("REMOVE_ONLY_OBSERVED_ANA_TASK","REMOVED_AND_RELAUNCHED_REVIEW_REQUIRED")
+    /**
+     * 12/06 01:54 CAR 80km Boost 3: ANA's own 「広告表示に失敗しました」 dialog came before any ad window, so the attempt never
+     * shows a departure. The designed one-time restart (official_ad_display_failed_restart_requested) then meets ANA's
+     * interrupted-Boost prompt for that same attempt. This stands in for the departure proof only; it is never a receipt.
+     */
+    fun recordedLoadFailure(adState:String,reason:String,trigger:String,dispatchPhase:String,initial:Boolean,confirmed:Boolean)=
+        adState=="FAILED"&&reason=="official_error_dialog"&&trigger=="official_ad_display_failed_restart_requested"&&
+            dispatchPhase=="DISPATCHED"&&!initial&&!confirmed
+    /**
+     * The same load-failed attempt after its own confirmed task removal: one official resume request, nothing else.
+     * The stage is written before the swipe, so it alone never proves the restart (Codex review 12/06 A2).
+     */
+    fun loadFailureRestart(recorded:Boolean,stage:String,sameOriginalRun:Boolean,requests:Int,removalProved:Boolean)=
+        recorded&&sameOriginalRun&&requests==0&&stage=="REMOVE_ONLY_OBSERVED_ANA_TASK"&&removalProved
+    /** A confirmed removal belongs to this recovery only if it came after its start and within its 60 s budget. */
+    fun removalWithin(recoveryStartedAt:Long,removedAt:Long)=
+        recoveryStartedAt>0&&removedAt>=recoveryStartedAt&&removedAt-recoveryStartedAt<=60_000L
+    /**
+     * After the single resume request of a load-failed attempt, its outcome may still be read (never clicked) from ANA's
+     * own Boost panel on a later pass, so a slow panel does not leave it stuck (Codex review 12/06 D3).
+     */
+    fun loadFailureAwaitingPanel(recorded:Boolean,sameOriginalRun:Boolean,requests:Int)=recorded&&sameOriginalRun&&requests==1
+    /** 12/06 02:30 user rule: ANA's own 「再開する」 may be tapped up to five times for one interrupted attempt. */
+    const val RESUME_TAP_LIMIT=5
+    fun mayTapResume(used:Int)=used in 0 until RESUME_TAP_LIMIT
+    /** ANA's negative button on the interrupted-Boost prompt; 「やめる」 was observed on device, the others are its usual wording. */
+    fun resumeCloseLabel(label:String)=label.trim() in setOf("やめる","キャンセル","閉じる")
+    /** An attempt that already used resume taps may still be read (never clicked) from ANA's own Boost panel. */
+    fun resumedAwaitingPanel(requests:Int,abandoned:Boolean)=!abandoned&&requests in 1..RESUME_TAP_LIMIT
     fun officialNoGainReady(elapsedMs:Long,loading:Boolean)=elapsedMs>=15_000&&!loading
     fun blockingOfficialLoading(id:String?,className:String,containsScreenCenter:Boolean)=
         className=="android.widget.ProgressBar"&&id?.endsWith("/boost_bar")!=true&&containsScreenCenter
     /** The native official resume prompt resumes one bound attempt; it is not a new ad entry. */
     fun officialPromptAllowed(taskState:String,adState:String,reason:String,confirmed:Boolean,initial:Boolean,
         index:Int,attempts:Int,pendingCount:Int,sameDate:Boolean,boost:Int,before:Int,expected:Int,
-        steps:List<Int>,requests:Int,officialPrompt:Boolean):Boolean =
+        steps:List<Int>,requests:Int,officialPrompt:Boolean,loadFailureRestart:Boolean=false):Boolean =
         officialPrompt&&sameDate&&pendingCount==1&&!initial&&requests in 0..1&&boost in 0..4&&
             steps.size==5&&steps.all{it>0}&&before>0&&expected==before+steps[boost]&&
-            canResume(taskState,adState,reason,confirmed,index,attempts,true)
+            (canResume(taskState,adState,reason,confirmed,index,attempts,true)||
+                loadFailureRestart&&requests==0&&!confirmed&&index==attempts&&attempts in 1..7&&taskState=="UNCONFIRMED"&&adState=="FAILED")
     /** The timed-out ad is gone and ANA's own Boost panel matches this attempt: its outcome can be read there, once per task. */
     fun panelMaySettle(taskState:String,adState:String,reason:String,confirmed:Boolean,initial:Boolean,index:Int,attempts:Int,
-        pendingCount:Int,sameDate:Boolean,bound:Boolean,dispatchPhase:String,adSurface:Boolean,priorNoGain:Boolean,outcome:String?):Boolean =
+        pendingCount:Int,sameDate:Boolean,bound:Boolean,dispatchPhase:String,adSurface:Boolean,priorNoGain:Boolean,outcome:String?,
+        loadFailureAwaitingPanel:Boolean=false):Boolean =
         !adSurface&&sameDate&&pendingCount==1&&!initial&&bound&&dispatchPhase=="DISPATCHED"&&!priorNoGain&&outcome!=null&&
             (canResume(taskState,adState,reason,confirmed,index,attempts,true)||
+                loadFailureAwaitingPanel&&!confirmed&&index==attempts&&attempts in 1..7&&taskState=="UNCONFIRMED"&&adState=="FAILED"||
                 // 11/13 CAR 30km: a Pangle end card went to the Play sheet and back; ANA's panel still offered the same Boost.
                 panelOnlyFailure(taskState,adState,reason,confirmed,index,attempts))
     /** A finished ad whose return showed no receipt; it is never watched again, only read from ANA's own panel. */
