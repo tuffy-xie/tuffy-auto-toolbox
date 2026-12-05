@@ -87,9 +87,9 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
         // R5b review 3: before today's check-in, a Boost dialog left by last evening's reservation (bound by ANA's own ids)
         // is only closed; anything it cannot bind is left to the flow below exactly as before.
         val handover=recordLogin&&ReserveDay.active==null&&ChallengeStore.rows(svc,date).let{a->(0 until a.length()).any{ReserveDay.handedOver(a.getJSONObject(it))}}
-        if(handover){delay(1200);if(ReserveHandover.closeLeftover(svc,run))proof(run,"reserve_handover_dialog_closed","close_only;ledger_unchanged")}
-        var until=SystemClock.elapsedRealtime()+35_000L
         var closed=0;var stable=0
+        if(handover){delay(1200);if(ReserveHandover.closeLeftover(svc,run)){closed++;proof(run,"reserve_handover_dialog_closed","close_only;ledger_unchanged")}}
+        var until=SystemClock.elapsedRealtime()+35_000L
         while(SystemClock.elapsedRealtime()<until){
             if(blocked()||TokyoDate.of()!=date)return StartupResult(false,"BLOCKED",closed,"已停止、锁屏或日期变化")
             ui.refreshCache()
@@ -214,7 +214,8 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             if(handover&&ReserveHandover.dialogVisible(svc)&&ReserveHandover.closeLeftover(svc,run)){
                 proof(run,"reserve_handover_dialog_closed_late","close_only;ledger_unchanged")
                 closed++;if(closed>=6)return StartupResult(false,"BLOCKED",closed,"预约遗留Boost弹窗超过有界关闭次数")
-                stable=0;continue
+                // The close and its 1.5 s+ verification used part of the window: recognise the check-in again, bounded.
+                stable=0;until=SystemClock.elapsedRealtime()+15_000L;continue
             }
             if(normal()){stable++;if(stable>=6){
                 val old=LoginBonusStore.read(svc,date)

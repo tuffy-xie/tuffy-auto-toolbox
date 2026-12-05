@@ -19,7 +19,8 @@ object LateMaxDialogPolicy {
         val pending=rows.filter{it.state in setOf("UNCONFIRMED","AD_OPENING")&&!it.isolated}
         if(pending.size!=1)return null
         // A task already at max with the same amount could own a stale dialog.
-        if(rows.any{it.state in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")&&it.offeredReward==dialogReward})return null
+        // R5b review 5: so could a task whose 5th receipt was saved (joined, 5/5) before its final state was written.
+        if(rows.any{(it.state in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")||it.joined&&it.boost==5)&&it.offeredReward==dialogReward})return null
         val r=pending.single()
         return r.key.takeIf{r.state=="UNCONFIRMED"&&r.date==today&&r.joined&&r.boost==4&&r.adsCount>0&&r.lastIndex==r.adsCount&&
             !r.lastInitial&&!r.lastConfirmed&&r.departed&&r.dispatchPhase=="DISPATCHED"&&r.reason in LATE_REASONS&&

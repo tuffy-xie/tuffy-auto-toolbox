@@ -71,34 +71,15 @@ object ReserveDay {
      */
     fun handedOver(row: JSONObject, today: String = TokyoDate.of()): Boolean {
         val run = row.optString("reserveRunDay")
-        return run.isNotBlank() && run != today && row.optString("reserveSource") == SOURCE && !row.has(HANDED_BACK)
+        return run.isNotBlank() && run != today && row.optString("reserveSource") == SOURCE
     }
     const val SOURCE = "tomorrow_video_reserve"
-    const val HANDED_BACK = "reserveHandedBack"
-
     /**
-     * R5b review 4: the pass wrote the row but its one video-reserve gesture was never sent (the 23:23 stop or a changed
-     * page refused it, or the process died before arming). [AdDispatchProtocol] persists ARMED before every gesture, and a
-     * refused reservation gesture is put back to RESERVED, so "RESERVED" alone proves ANA never received the join.
+     * R5b review 5: a reservation's key is fully re-verified (ANA ids, page, deadline) BEFORE its attempt is written; at
+     * the tap only the cheap checks remain, with one more minute of margin (an ad started by 23:23:59 still has its 300 s
+     * cap before 23:30), so a written-but-untapped reservation needs the page to change within milliseconds.
      */
-    fun neverSent(row: JSONObject): Boolean {
-        val ads = row.optJSONArray("ads") ?: return false
-        val first = ads.optJSONObject(0) ?: return false
-        return row.optString("reserveSource") == SOURCE && !row.optBoolean("joined") && ads.length() == 1 &&
-            first.optBoolean("initialJoin") && !first.optBoolean("confirmed") && first.optString("dispatchPhase") == "RESERVED" &&
-            !row.has("rejoin") && !row.has(HANDED_BACK)
-    }
-    /**
-     * On the target day, a [neverSent] reservation goes back to the ordinary flow for one normal join: the unsent attempt
-     * is marked resolved (it never reached ANA) and the row is no longer handed over. Returns the row to continue with.
-     */
-    fun handBack(row: JSONObject, runId: String, now: Long): JSONObject {
-        check(neverSent(row)) { "reserve_row_not_never_sent" }
-        row.getJSONArray("ads").getJSONObject(0).put("reserveNeverSent", true).put("reserveNeverSentAt", now)
-            .put("reserveNeverSentEvidence", "dispatch_phase_reserved_never_armed")
-        return row.put("rejoin", JSONObject().put("runId", runId).put("at", now).put("kind", "reserve_never_sent").put("count", 1))
-            .put(HANDED_BACK, now).put("state", "READY").put("runId", runId)
-    }
+    fun mayTap(minute: Int) = minute < LAST_DISPATCH_MINUTE + 1
     /** A handed-over reservation still mid-Boost could own an anonymous 「再開する」 prompt: it keeps counting there. */
     fun mayOwnAnonymousResume(row: JSONObject, today: String = TokyoDate.of()) =
         handedOver(row, today) && row.optBoolean("joined") && row.optInt("boost") < 5

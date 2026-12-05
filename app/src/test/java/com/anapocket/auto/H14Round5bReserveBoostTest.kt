@@ -221,18 +221,19 @@ class H14Round5bReserveBoostTest {
             .put("reserveSource", ReserveDay.SOURCE).put("reserveRunDay", runDay)
             .put("ads", JSONArray().put(JSONObject().put("initialJoin", true).put("confirmed", false).put("dispatchPhase", phase)
                 .put("adDepartureObserved", departed).put("officialBinding", JSONObject().put("missionId", 3970).put("participationId", JSONObject.NULL))))
-    @Test fun aReservationWhoseGestureNeverLeftThePhoneJoinsOnceNormallyOnTheTargetDay() {
-        val never = firstOnly("RESERVED")
-        assertTrue(ReserveDay.neverSent(never)); assertTrue(ReserveDay.handedOver(never, target))
-        assertFalse(ReserveDay.neverSent(firstOnly("ARMED")))          // armed: it may have been sent
-        assertFalse(ReserveDay.neverSent(firstOnly("DISPATCHED")))
-        assertFalse(ReserveDay.neverSent(firstOnly("RESERVED", joined = true)))
-        val back = ReserveDay.handBack(JSONObject(never.toString()), "CH_today", 1L)
-        assertFalse(ReserveDay.handedOver(back, target))              // an ordinary today row again
-        assertFalse(ReserveDay.neverSent(back))                       // once only
-        assertTrue(InitialRejoinPolicy.resolved(back.getJSONArray("ads").getJSONObject(0)))
-        assertFalse(ChallengeStore.unconfirmedAd(back))
-        assertEquals(1, InitialRejoinPolicy.extraStarts(back)); assertEquals("READY", back.optString("state"))
+    @Test fun theTapItselfKeepsOneMoreMinuteThanTheWriteAndNeverReaches2330() {
+        assertTrue(ReserveDay.mayTap(23 * 60 + 23)); assertFalse(ReserveDay.mayTap(23 * 60 + 24))
+        assertFalse(ReserveDay.mayDispatch(23 * 60 + 23))
+        assertTrue((ReserveDay.LAST_DISPATCH_MINUTE + 1) * 60 + 300 <= TomorrowWindowPolicy.STOP_MINUTE * 60) // 300 s cap fits
+    }
+    private fun late(key: String, state: String, joined: Boolean, boost: Int, reward: Int) = LateMaxRow(key, target, state, joined, boost, false,
+        boost + 1, boost + 1, false, false, true, "DISPATCHED", "completion_not_confirmed", reward, reward)
+    @Test fun aSavedFifthReceiptBeforeItsFinalStateKeepsALateMaxDialogAmbiguous() {
+        val today = late("CAR|t", "UNCONFIRMED", true, 4, 400)
+        val base = LateMaxDialogPolicy.pick(listOf(today), target, 400)
+        assertEquals("CAR|t", base)
+        assertNull(LateMaxDialogPolicy.pick(listOf(today, late("WALK|r", "JOINED", true, 5, 400)), target, 400))
+        assertEquals(base, LateMaxDialogPolicy.pick(listOf(today, late("WALK|r", "JOINED", true, 5, 150)), target, 400))
     }
     @Test fun anUnsavedReserveReceiptIsOwnedOnlyThroughAnasReservationCopyAndTheDispatchedMission() {
         val receipt = listOf("参加予約ができました！", "1回目のブーストをしますか？", "ブーストをやめる")
