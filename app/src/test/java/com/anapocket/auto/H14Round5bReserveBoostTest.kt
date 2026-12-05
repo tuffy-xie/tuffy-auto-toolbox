@@ -1,0 +1,162 @@
+package com.anapocket.auto
+
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+/**
+ * H14 R5b: tomorrow's card is reserved with the video key and Boosted to 5/5 on the spot (real device 12/05 12:51–13:02:
+ * 徒歩500m, 「参加予約ができました！ 1回目のブーストをしますか？」, Boost 1–5, 「最大値に到達しました」, 150 pt).
+ */
+class H14Round5bReserveBoostTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val runDay = "2026-12-05"; private val target = "2026-12-06"
+    private val pass = ReserveDay.Pass(runDay, target, "TM_1")
+
+    @Test fun dayGateIsTheOldRuleWithoutAPass() {
+        assertTrue(ReserveDay.live(null, runDay, runDay, 23 * 60 + 59, "any"))
+        assertFalse(ReserveDay.live(null, target, runDay, 19 * 60, "TM_1"))
+    }
+    @Test fun aPassWorksOnTheTargetLedgerOnlyOnItsRunDayBefore2330AndForItsOwnRun() {
+        assertTrue(ReserveDay.live(pass, target, runDay, 19 * 60, "TM_1"))
+        assertTrue(ReserveDay.live(pass, target, runDay, 23 * 60 + 29, "TM_1"))
+        assertFalse(ReserveDay.live(pass, target, runDay, 23 * 60 + 30, "TM_1"))
+        assertFalse(ReserveDay.live(pass, target, target, 0, "TM_1"))           // midnight: the pass is over
+        assertFalse(ReserveDay.live(pass, target, runDay, 19 * 60, "CH_today"))  // another run owns the service
+        assertFalse(ReserveDay.live(pass, target, runDay, 19 * 60, null))
+        // Today's own ledger keeps the plain rule even while a pass is set.
+        assertTrue(ReserveDay.live(pass, runDay, runDay, 19 * 60, "x"))
+        assertFalse(ReserveDay.live(pass, "2026-12-07", runDay, 19 * 60, "TM_1"))
+    }
+    @Test fun detailDateIsStrictForTodayAndForTheTarget() {
+        assertTrue(ReserveDay.detailDate("2026/12/5", emptyList(), runDay, null))
+        assertFalse(ReserveDay.detailDate("明日から2026/12/5", emptyList(), runDay, null))
+        assertTrue(ReserveDay.detailDate("明日から2026/12/6", emptyList(), target, pass))
+        assertTrue(ReserveDay.detailDate("2026/12/6", listOf("期限", "明日から", "2026/12/6"), target, pass))
+        assertFalse(ReserveDay.detailDate("2026/12/6", listOf("期限", "2026/12/6"), target, pass))        // no 明日から anywhere
+        assertFalse(ReserveDay.detailDate("2026/12/6", listOf("明日から", "明日から"), target, pass))      // ambiguous
+        assertFalse(ReserveDay.detailDate("明日から2026/12/7", emptyList(), target, pass))
+        assertFalse(ReserveDay.detailDate("明日から2026/12/6 2026/12/7", emptyList(), target, pass))
+        assertFalse(ReserveDay.detailDate("明日から", emptyList(), target, pass))
+        assertFalse(ReserveDay.detailDate(null, listOf("明日から"), target, pass))
+        assertFalse(ReserveDay.detailDate("明日から2026/12/6", emptyList(), target, ReserveDay.Pass(runDay, "2026-12-07", "TM_1")))
+        val nye = ReserveDay.Pass("2026-12-31", "2027-01-01", "TM_2")
+        assertTrue(ReserveDay.detailDate("明日から2027/1/1", emptyList(), "2027-01-01", nye))
+        assertFalse(ReserveDay.detailDate("明日から2026/1/1", emptyList(), "2027-01-01", nye))
+    }
+    @Test fun listPeriodNeedsTheTargetDeadline() {
+        assertTrue(ReserveDay.listPeriod("2026/12/6まで", target))
+        assertTrue(ReserveDay.listPeriod("明日から2026/12/6まで", target))
+        assertFalse(ReserveDay.listPeriod("2026/12/5まで", target))
+        assertFalse(ReserveDay.listPeriod("2026/12/6", target))
+        assertFalse(ReserveDay.listPeriod(null, target))
+    }
+
+    private val steps = listOf(50, 50, 50, 50, 100)
+    private fun panel(title: String) = listOf(title, "1回目のブーストをしますか？", "現在のチャレンジ達成後の報酬：50pt", "+50", "+50", "+50", "+50", "+100")
+    @Test fun theReservationReceiptIsItsOwnKind() {
+        val reserved = panel("参加予約ができました！"); val joined = panel("チャレンジをはじめました！")
+        assertTrue(InitialJoinReceiptPolicy.matches(50, steps, reserved, reserve = true))
+        assertFalse(InitialJoinReceiptPolicy.matches(50, steps, reserved))
+        assertTrue(InitialJoinReceiptPolicy.matches(50, steps, joined))
+        assertFalse(InitialJoinReceiptPolicy.matches(50, steps, joined, reserve = true))
+        assertFalse(InitialJoinReceiptPolicy.matches(50, steps, reserved + "チャレンジをはじめました！", reserve = true))
+        assertFalse(InitialJoinReceiptPolicy.matches(40, steps, reserved, reserve = true))                // wrong baseline
+        assertFalse(InitialJoinReceiptPolicy.matches(50, listOf(50, 50, 50, 50, 50), reserved, reserve = true))
+        assertFalse(InitialJoinReceiptPolicy.matches(50, steps, listOf("参加予約ができました！", "OK"), reserve = true)) // the free reserve's OK
+        assertTrue(ChallengeSignals.dialog(reserved)); assertTrue(ChallengeSignals.reserved(reserved)); assertFalse(ChallengeSignals.joined(reserved))
+    }
+
+    private fun row(state: String, boost: Int, joined: Boolean, source: String? = ReserveDay.SOURCE, runDay: String = this.runDay,
+                    unconfirmed: Boolean = false) = JSONObject().put("key", "WALK|徒歩で500m移動しよう！").put("date", target).put("cat", "WALK")
+        .put("title", "徒歩で500m移動しよう！").put("meters", 500).put("joined", joined).put("boost", boost).put("state", state)
+        .apply { if (source != null) put("reserveSource", source).put("reserveRunDay", runDay).put("reserveRun", "TM_1") }
+        .put("ads", JSONArray().put(JSONObject().put("runId", "CHa").put("index", 1).put("initialJoin", true).put("confirmed", !unconfirmed)
+            .put("state", if (unconfirmed) "UNCONFIRMED" else "REWARD_CONFIRMED")))
+    @Test fun outcomeReadsTheSavedRowOnly() {
+        assertEquals(ReserveOutcome("RESERVED", "done", 5, true), TomorrowReserveOutcomePolicy.of(row("BOOST_MAX_CONFIRMED", 5, true), "done", "ROUTED"))
+        assertFalse(TomorrowReserveOutcomePolicy.of(row("BOOST_MAX_CONFIRMED", 5, true), "done", "FAILED").pageTrusted)
+        assertEquals("RESERVED", TomorrowReserveOutcomePolicy.of(row("BOOST_MAX_CONFIRMED", 5, true), "done", null).result)
+        assertEquals("PARTIAL", TomorrowReserveOutcomePolicy.of(row("JOINED", 3, true), "error:x", null).result)
+        assertEquals(3, TomorrowReserveOutcomePolicy.of(row("JOINED", 3, true), "error:x", null).boost)
+        assertEquals("UNCONFIRMED", TomorrowReserveOutcomePolicy.of(row("UNCONFIRMED", 0, false), "done", null).result)
+        assertEquals("UNCONFIRMED", TomorrowReserveOutcomePolicy.of(null, "error:x", null).result)
+        // A today row of the same key is never read as a reservation.
+        assertEquals("UNCONFIRMED", TomorrowReserveOutcomePolicy.of(row("BOOST_MAX_CONFIRMED", 5, true, source = null), "done", "ROUTED").result)
+    }
+    @Test fun aFinishedPassNoLongerHoldsTheTargetDaysNavigation() {
+        val left = row("UNCONFIRMED", 2, true, runDay = "2000-01-01", unconfirmed = true)
+        assertTrue(ReserveDay.handedOver(left, target)); assertFalse(ChallengeStore.navigationBlockingAd(left))
+        assertTrue(ChallengeStore.unconfirmedAd(left))  // the fact itself stays recorded
+        val same = row("UNCONFIRMED", 2, true, runDay = TokyoDate.of(), unconfirmed = true)
+        assertFalse(ReserveDay.handedOver(same)); assertTrue(ChallengeStore.navigationBlockingAd(same))
+        val today = row("UNCONFIRMED", 2, true, source = null, unconfirmed = true)
+        assertFalse(ReserveDay.handedOver(today, target)); assertTrue(ChallengeStore.navigationBlockingAd(today))
+        assertFalse(ReserveDay.handedOver(row("JOINED", 1, true, source = "other", runDay = "2000-01-01"), target))
+    }
+    @Test fun onePassAtATime() {
+        val p = ReserveDay.begin(runDay, "TM_9")
+        try {
+            assertEquals(target, p.target); assertTrue(ReserveDay.reserving(target)); assertFalse(ReserveDay.reserving(runDay))
+            assertEquals(target, ReserveDay.ledgerDay())
+            assertThrows(IllegalStateException::class.java) { ReserveDay.begin(runDay, "TM_10") }
+        } finally { ReserveDay.end(p) }
+        assertNull(ReserveDay.active); assertFalse(ReserveDay.reserving(target))
+    }
+
+    // ---- runner with the production TomorrowReserveRunner and a scripted phone
+    private class Port(val cards: List<TomorrowCard>, val outcomes: ArrayDeque<ReserveOutcome>) : TomorrowPort {
+        val reserved = mutableListOf<String>(); var current: TomorrowCard? = null; var closes = 0
+        override fun stopped() = false
+        override suspend fun prepare(cat: Cat) = true
+        override suspend fun locked() = false
+        override suspend fun unlock(beforeTap: () -> Boolean) = UnlockTap.NOT_OFFERED
+        override suspend fun scan(cat: Cat): List<TomorrowCard> = cards.filter { it.page == cat }
+        override suspend fun open(card: TomorrowCard): Boolean { current = card; return true }
+        override suspend fun detail() = TomorrowDetail(current!!.title, "2026/12/6", false, null, 1, true, "5ptに参加予約", true)
+        override suspend fun reserveAndBoost(card: TomorrowCard, regular: ChallengeCard): ReserveOutcome {
+            reserved.add(regular.key); return outcomes.removeFirst() }
+        override suspend fun close() { closes++ }
+        override fun log(line: String) {}
+    }
+    private fun settings() = AppSettings(anaMode = "BOTH", catEnabled = Cat.values().associate { it.name to (it == Cat.WALK) },
+        catKm = Cat.values().associate { it.name to 5 })
+    private fun store() = TomorrowReserveStore(FileSharedPreferences(File(tmp.root, "r.prefs")))
+    private val a = TomorrowCard(Cat.WALK, "徒歩で1km移動しよう！", "2026/12/6まで")
+    private val b = TomorrowCard(Cat.WALK, "徒歩で2km移動しよう！", "2026/12/6まで")
+
+    @Test fun eachCardGetsOneVideoReserveAndTheNextOnlyAfterATrustedPage() {
+        val st = store()
+        val port = Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("RESERVED", "done", 5, true), ReserveOutcome("RESERVED", "done", 5, true))))
+        val r = runBlocking { TomorrowReserveRunner(port, st, settings(), runDay, "TM_1").run() }
+        assertEquals(listOf("WALK|徒歩で1km移動しよう！", "WALK|徒歩で2km移動しよう！"), port.reserved)
+        assertEquals(2, r.reserved); assertTrue(r.complete)
+        // The rescan never reserves again.
+        val again = Port(listOf(a, b), ArrayDeque())
+        val r2 = runBlocking { TomorrowReserveRunner(again, st, settings(), runDay, "TM_2").run() }
+        assertTrue(again.reserved.isEmpty()); assertEquals(2, r2.already)
+    }
+    @Test fun aPartialBoostStopsThePassAndIsNeverReservedAgain() {
+        val st = store()
+        val port = Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("PARTIAL", "error:boost_not_confirmed", 3))))
+        val r = runBlocking { TomorrowReserveRunner(port, st, settings(), runDay, "TM_1").run() }
+        assertEquals(1, port.reserved.size); assertTrue(r.stoppedEarly); assertFalse(r.complete); assertEquals(1, r.partial)
+        assertEquals(0, port.closes)  // no UI action after an untrusted page
+        assertEquals("PARTIAL", st.cardState(target, TomorrowReservePolicy.identity(a)))
+        val again = Port(listOf(a), ArrayDeque())
+        val r2 = runBlocking { TomorrowReserveRunner(again, st, settings(), runDay, "TM_2").run() }
+        assertTrue(again.reserved.isEmpty()); assertFalse(r2.complete)
+    }
+    @Test fun aMaxedCardWhoseFinalDialogDidNotRouteStillStopsThePass() {
+        val st = store()
+        val port = Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("RESERVED", "error:MAX_BOOST_DIALOG_DISMISS_FAILED", 5, false))))
+        val r = runBlocking { TomorrowReserveRunner(port, st, settings(), runDay, "TM_1").run() }
+        assertEquals(1, port.reserved.size); assertTrue(r.stoppedEarly); assertEquals(1, r.reserved)
+        assertEquals("RESERVED", st.cardState(target, TomorrowReservePolicy.identity(a)))
+    }
+}

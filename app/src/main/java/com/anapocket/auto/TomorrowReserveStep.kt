@@ -7,7 +7,9 @@ import java.util.Calendar
 import java.util.TimeZone
 
 /** The device side of [TomorrowPort]: AutomationEngine's list, detail and free-join helpers, plus the 23:30 stop. */
-class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: Context, private val day: String, private val run: String) : TomorrowPort {
+class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoAccessibilityService, private val day: String, private val run: String,
+                         private val pass: ReserveDay.Pass) : TomorrowPort {
+    private val controller = ChallengeTaskController(ctx)
     /** Also the run identity (review P1-6): a pass that is no longer the service's current run never records or taps. */
     override fun stopped() = AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected() ||
         AutoAccessibilityService.currentRunId != run || AccountSafetyStore.pending(ctx) != null ||
@@ -20,10 +22,33 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: Conte
     override suspend fun scan(cat: Cat): List<TomorrowCard>? = guarded<List<TomorrowCard>?>("scan $cat", null) { e.scanTomorrowCards(cat) }
     override suspend fun open(card: TomorrowCard) = guarded("open", false) { e.openTomorrowCard(card) }
     override suspend fun detail() = guarded("detail", TomorrowDetail(null, null, false, null, 0, false, "")) { e.tomorrowDetail() }
-    override suspend fun tapFreeJoin() = guarded("free_join", false) { e.tapLimitedPlainJoin() }
-    override suspend fun reservedObserved(target: String) = guarded("receipt", false) { e.tomorrowReservedObserved(target) }
+    override suspend fun reserveAndBoost(card: TomorrowCard, regular: ChallengeCard): ReserveOutcome {
+        if (stopped()) return ReserveOutcome("UNCONFIRMED", "stopped_before_dispatch")
+        val child = "CH" + java.util.UUID.randomUUID()
+        val (row, why) = try { controller.reserveCard(e, child, pass, regular) to "done" } catch (t: Exception) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            Logger.w("TOMORROW", "reserve ${regular.key} stopped: " + t.message)
+            ChallengeStore.find(ctx, pass.target, regular.key) to ("error:" + (t.message ?: t.javaClass.simpleName)).take(160)
+        }
+        return TomorrowReserveOutcomePolicy.of(row, why, row?.let { MaxBoostCompletionStore.fromRow(it, pass.target) }
+            ?.let { MaxBoostCompletionStore.read(ctx, it)?.optString("phase") })
+    }
     override suspend fun close() = guarded("close", Unit) { e.closeLimitedDetail() }
     override fun log(line: String) = Logger.i("TOMORROW", line)
+}
+
+/** How a reserveCard row reads back (pure, tested). */
+object TomorrowReserveOutcomePolicy {
+    fun of(row: JSONObject?, why: String, maxPhase: String?): ReserveOutcome {
+        if (row == null || row.optString("reserveSource") != ReserveDay.SOURCE) return ReserveOutcome("UNCONFIRMED", why + ":no_reserve_row")
+        val boost = row.optInt("boost"); val joined = row.optBoolean("joined")
+        val max = joined && boost == 5 && row.optString("state") == "BOOST_MAX_CONFIRMED"
+        return when {
+            max -> ReserveOutcome("RESERVED", why, 5, maxPhase == "ROUTED")
+            joined -> ReserveOutcome("PARTIAL", why + ":state=" + row.optString("state"), boost)
+            else -> ReserveOutcome("UNCONFIRMED", why + ":state=" + row.optString("state"), 0)
+        }
+    }
 }
 
 object TomorrowClock {
@@ -60,9 +85,13 @@ object TomorrowReserveStep {
     suspend fun run(svc: AutoAccessibilityService, run: String): TomorrowSummary {
         val settings = Prefs.loadBlocking(svc); val day = TokyoDate.of()
         val engine = AutomationEngine(svc, settings)
+        // R5b: [ReserveDay] lets the challenge flow record under the target day while every action is gated by today and 23:30.
+        val pass = ReserveDay.begin(day, run)
         val summary = try {
-            TomorrowReserveRunner(EngineTomorrowPort(engine, svc, day, run), TomorrowReserveStore.of(svc), settings, day, run).run()
+            check(!MaxBoostCoordinator.visible(svc)) { "max_boost_dialog_open_before_tomorrow_pass" }
+            TomorrowReserveRunner(EngineTomorrowPort(engine, svc, day, run, pass), TomorrowReserveStore.of(svc), settings, day, run).run()
         } finally {
+            ReserveDay.end(pass)
             // Review P1-6: only a pass that is still the current run, on ANA's own page, with no safety hold, tidies up.
             if (AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort)
                 runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }

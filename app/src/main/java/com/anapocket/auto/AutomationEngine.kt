@@ -613,26 +613,12 @@ class AutomationEngine(
     }
     fun tomorrowDetail():TomorrowDetail {
         val d=limitedDetail()
-        val labels=limitedSheetNodes().map{ui.label(it)}
-        return TomorrowDetail(d.title,d.period,d.attended,TomorrowReservePolicy.reservedDay(labels),d.joinButtons,d.joinClickable,d.joinLabel)
-    }
-    /**
-     * ANA answers 「参加予約ができました！」 with an OK; the same sheet then shows 参加予約日. Only the sheet's own 参加予約日 for the
-     * target day counts (review P1-5): the receipt text alone is not bound to the card. Anything else in front stops the pass.
-     */
-    suspend fun tomorrowReservedObserved(target:String):Boolean {
-        var receipt=false
-        repeat(30){
-            delay(500);ui.refreshCache()
-            if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
-                limitedAbort=true;Logger.w("TOMORROW","unexpected_surface_after_free_reserve activity=${AutoAccessibilityService.foregroundActivity.take(80)}");return false}
-            if(!receipt&&TomorrowReservePolicy.reservedReceipt(anaLabels())){receipt=true;tapLabel{it=="OK"};delay(1200);return@repeat}
-            val day=TomorrowReservePolicy.reservedDay(limitedSheetNodes().map{ui.label(it)})
-            if(day==target){Logger.i("TOMORROW","reserved_observed receipt=$receipt day=$day");return true}
-            if(day!=null){Logger.w("TOMORROW","reserved_for_other_day day=$day target=$target");return false}
-        }
-        Logger.w("TOMORROW","reserved_day_not_seen receipt=$receipt")
-        return false
+        val sheet=limitedSheetNodes();val labels=sheet.map{ui.label(it)}
+        // R5b: exactly one visible, enabled, clickable video key whose own suffix says 「〜に参加予約」.
+        val keys=sheet.filter{it.viewIdResourceName=="$pkg:id/button_join_boost"}
+        val suffix=sheet.filter{it.viewIdResourceName=="$pkg:id/button_join_boost_suffix_text"}.map{Dist.normalize(ui.label(it)).trim()}
+        val video=keys.size==1&&keys.single().isEnabled&&keys.single().isClickable&&suffix.size==1&&suffix.single().endsWith("参加予約")
+        return TomorrowDetail(d.title,d.period,d.attended,TomorrowReservePolicy.reservedDay(labels),d.joinButtons,d.joinClickable,d.joinLabel,video)
     }
     /** Leaves the list on 今日 so the next 00:03 run starts from the page it always starts from. Only on ANA's own page. */
     suspend fun tomorrowResetToToday(){

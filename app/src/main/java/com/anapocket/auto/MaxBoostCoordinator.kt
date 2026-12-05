@@ -27,7 +27,10 @@ object MaxBoostCompletionStore {
     fun pending(c:android.content.Context,date:String):MaxBoostBinding? {
         val rows=ChallengeStore.rows(c,date);val found=mutableListOf<MaxBoostBinding>()
         for(i in 0 until rows.length()){
-            val row=rows.getJSONObject(i);val raw=ReliableLedger.read(c,AREA,date,row.getString("key")){null}?:continue
+            val row=rows.getJSONObject(i)
+            // R5b: a finished evening pass's journal is history; the target day's own run is not held by it.
+            if(ReserveDay.handedOver(row))continue
+            val raw=ReliableLedger.read(c,AREA,date,row.getString("key")){null}?:continue
             val j=JSONObject(raw);if(j.optString("phase")!="ROUTED")found.add(decode(j.getJSONObject("binding")))
         }
         check(found.size<=1){"MAX_BOOST_DIALOG_DISMISS_FAILED:multiple_pending_completions"}
@@ -37,7 +40,7 @@ object MaxBoostCompletionStore {
         val rows=ChallengeStore.rows(c,date)
         for(i in 0 until rows.length())ReliableLedger.read(c,AREA,date,rows.getJSONObject(i).getString("key")){null}?.let{out.put(JSONObject(it))}
     }
-    fun valid(c:android.content.Context,v:MaxBoostBinding)=ChallengeStore.find(c,v.date,v.key)?.let{fromRow(it,TokyoDate.of())}==v
+    fun valid(c:android.content.Context,v:MaxBoostBinding)=ChallengeStore.find(c,v.date,v.key)?.let{fromRow(it,ReserveDay.ledgerDay())}==v
     @Synchronized fun begin(c:android.content.Context,v:MaxBoostBinding){
         check(valid(c,v)){"MAX_BOOST_DIALOG_DISMISS_FAILED:saved_task_binding_changed"}
         val previous=pending(c,v.date);check(previous==null||previous==v){"MAX_BOOST_DIALOG_DISMISS_FAILED:another_completion_pending"}
@@ -188,7 +191,7 @@ object MaxBoostCoordinator {
         return MaxBoostCompletionStore.fromRow(saved,date)
     }
     suspend fun finish(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,row:JSONObject){
-        val binding=MaxBoostCompletionStore.fromRow(row,TokyoDate.of())
+        val binding=MaxBoostCompletionStore.fromRow(row,ReserveDay.ledgerDay())
             ?:throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","saved_boost5_receipt_not_bound")
         finish(svc,engine,run,binding)
     }
@@ -196,7 +199,7 @@ object MaxBoostCoordinator {
         val screen=MaxBoostUi(svc)
         val port=object:MaxBoostCompletionPort {
             override fun now()=SystemClock.elapsedRealtime()
-            override fun allowed()=!AutoAccessibilityService.stopRequested&&TokyoDate.of()==binding.date&&AutoAccessibilityService.isConnected()&&
+            override fun allowed()=!AutoAccessibilityService.stopRequested&&ReserveDay.live(binding.date)&&AutoAccessibilityService.isConnected()&&
                 !(svc.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"max_boost_completion")
             override suspend fun ensureDurableBinding(){MaxBoostCompletionStore.begin(svc,binding)}
             override fun persistedAttempts()=MaxBoostCompletionStore.read(svc,binding)!!.optInt("attempts")
@@ -252,7 +255,8 @@ object MaxBoostCoordinator {
                 while(true){
                     if(!allowed()||visible(svc))return false
                     attempt++
-                    try{return engine.prepareFilteredCategory(c,allowLoginSubmission=false)}
+                    // R5b: a reserved card's final OK returns to the same category on the 明日 page, re-verified there.
+                    try{return if(ReserveDay.reserving(binding.date))engine.prepareTomorrowCategory(c) else engine.prepareFilteredCategory(c,allowLoginSubmission=false)}
                     catch(t:MaxBoostCompletionFailure){throw t}
                     catch(t:Exception){
                         Logger.w("MAXBOOST","category restore failed: "+t.message+" attempt=$attempt")

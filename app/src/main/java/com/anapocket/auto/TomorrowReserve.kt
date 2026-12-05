@@ -7,8 +7,9 @@ import java.time.LocalDate
  * H14 R5「接取明日任务」(user, 12/04–12/05).
  *
  * ANA lists tomorrow's regular travel cards under チャレンジ → 参加可能 → 「明日 ▼」. Each category tab there is covered by
- * 「LOCKED 動画視聴で事前参加のロックを解除（各タブごとに一回のみ必要）」 until one video is watched; then a card can be reserved
- * with its own free 「Nptに参加予約」, which answers 「参加予約ができました！」 and marks the card RESERVED / 参加予約日.
+ * 「LOCKED 動画視聴で事前参加のロックを解除（各タブごとに一回のみ必要）」 until one video is watched; then a card is reserved
+ * with its VIDEO key 「動画を見てNpt〜に参加予約」, which answers 「参加予約ができました！ 1回目のブーストをしますか？」, and is
+ * Boosted to 5/5 in that same official dialog (R5b, user 12/05; the free 「Nptに参加予約」 gives 5 pt and no Boost: never used).
  *
  * User decisions:
  *  - a three-way mode: today only (default) / tomorrow only / both; switching never touches a run already going;
@@ -73,7 +74,9 @@ object TomorrowGate {
 
 data class TomorrowCard(val page: Cat, val title: String, val period: String?)
 data class TomorrowDetail(val title: String?, val period: String?, val attended: Boolean, val reservedDay: String?,
-                          val joinButtons: Int, val joinClickable: Boolean, val joinLabel: String)
+                          val joinButtons: Int, val joinClickable: Boolean, val joinLabel: String,
+                          /** R5b: the sheet's single 「動画を見てNpt〜に参加予約」 key (button_join_boost), visible and clickable. */
+                          val videoReserve: Boolean = false)
 enum class TomorrowKind { RESERVE, NOT_REGULAR, WRONG_DAY, CATEGORY_OFF, OTHER_CATEGORY, OVER_LIMIT, DISTANCE_UNREAD,
     ALREADY_RESERVED, MISMATCH, JOIN_UNCLEAR }
 data class TomorrowVerdict(val kind: TomorrowKind, val reason: String, val card: ChallengeCard? = null)
@@ -112,8 +115,9 @@ object TomorrowReservePolicy {
     }
 
     /**
-     * The open sheet must be this card (same title AND a readable period on the target day), not reserved yet, with exactly one
-     * free (non-video) join control. Codex review 12/05 P1-5: a missing period, or a reservation for another day, is a mismatch.
+     * The open sheet must be this card (same title AND a readable period on the target day), not reserved yet, with ANA's video
+     * reservation key (R5b). Codex review 12/05 P1-5: a missing period, or a reservation for another day, is a mismatch.
+     * The controller checks the same sheet again, strictly, right before the dispatch.
      */
     fun detail(c: TomorrowCard, d: TomorrowDetail, target: String): TomorrowVerdict {
         if (d.title?.let { Dist.normalize(it).trim() } != Dist.normalize(c.title).trim()) return TomorrowVerdict(TomorrowKind.MISMATCH, "detail_title_mismatch")
@@ -122,9 +126,8 @@ object TomorrowReservePolicy {
         if (d.reservedDay != null && d.reservedDay != target) return TomorrowVerdict(TomorrowKind.MISMATCH, "reserved_for_other_day_" + d.reservedDay)
         if (d.reservedDay == target || d.attended) return TomorrowVerdict(TomorrowKind.ALREADY_RESERVED,
             if (d.reservedDay != null) "reserved_for_" + d.reservedDay else "detail_shows_joined")
-        if (d.joinButtons != 1 || !d.joinClickable || Regex("動画|広告|ＣＭ").containsMatchIn(d.joinLabel))
-            return TomorrowVerdict(TomorrowKind.JOIN_UNCLEAR, "free_join_control_unclear")
-        return TomorrowVerdict(TomorrowKind.RESERVE, "free_reserve")
+        if (!d.videoReserve) return TomorrowVerdict(TomorrowKind.JOIN_UNCLEAR, "video_reserve_key_unclear")
+        return TomorrowVerdict(TomorrowKind.RESERVE, "video_reserve")
     }
 }
 
@@ -136,7 +139,8 @@ object TomorrowReservePolicy {
 class TomorrowReserveStore(private val p: SharedPreferences) {
     companion object {
         fun of(c: android.content.Context) = TomorrowReserveStore(c.getSharedPreferences("tomorrow_reserve_v1", android.content.Context.MODE_PRIVATE))
-        val CARD_BLOCKING = setOf("SUBMITTED", "RESERVED", "UNCONFIRMED", "ALREADY")
+        /** PARTIAL: reserved, Boost stopped before 5/5 (23:30, stop, an unconfirmed Boost). Never a second reservation video. */
+        val CARD_BLOCKING = setOf("SUBMITTED", "RESERVED", "UNCONFIRMED", "ALREADY", "PARTIAL")
         /** Settled facts; SUBMITTED / UNCONFIRMED still block a tap but are not "done" (Codex review 12/05 P1-4). */
         val CARD_SETTLED = setOf("RESERVED", "ALREADY")
         /** One lock for every instance: [of] makes a new instance per call (Codex review 12/05). */
@@ -184,13 +188,18 @@ interface TomorrowPort {
     suspend fun scan(cat: Cat): List<TomorrowCard>?
     suspend fun open(card: TomorrowCard): Boolean
     suspend fun detail(): TomorrowDetail
-    suspend fun tapFreeJoin(): Boolean
-    /** 「参加予約ができました！」 seen (and its OK closed), or the sheet now shows 参加予約日 for the target. */
-    suspend fun reservedObserved(target: String): Boolean
+    /**
+     * R5b: the video reservation and its five Boosts for the open card, through ChallengeTaskController (same code as a today
+     * card). RESERVED = 5/5 confirmed and the final dialog closed back on the 明日 category; PARTIAL = reservation confirmed,
+     * Boost stopped earlier; UNCONFIRMED = no confirmed reservation receipt. The page is only trusted again after RESERVED.
+     */
+    suspend fun reserveAndBoost(card: TomorrowCard, regular: ChallengeCard): ReserveOutcome
     suspend fun close()
     fun log(line: String)
 }
 
+/** [pageTrusted]: the final dialog was closed and the same 明日 category re-verified; only then may the pass go on. */
+data class ReserveOutcome(val result: String, val reason: String, val boost: Int = 0, val pageTrusted: Boolean = false)
 data class TomorrowOutcome(val card: TomorrowCard, val id: String, val result: String, val reason: String)
 data class TomorrowPage(val cat: Cat, val result: String, val videos: Int = 0)
 data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List<TomorrowPage>, val outcomes: List<TomorrowOutcome>,
@@ -201,8 +210,10 @@ data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List
     val unconfirmed get() = outcomes.count { it.result == "UNCONFIRMED" }
     val videos get() = pages.sumOf { it.videos }
     val complete get() = ran && !stoppedEarly && pages.all { it.result in setOf("DONE", "NOTHING_TO_RESERVE") } &&
-        outcomes.none { it.result in setOf("UNCONFIRMED", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR") }
-    fun line() = "明日($target)预约：新约 $reserved · 已有 $already" + (if (unconfirmed > 0) " · 未确认 $unconfirmed" else "") +
+        outcomes.none { it.result in setOf("UNCONFIRMED", "PARTIAL", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR") }
+    val partial get() = outcomes.count { it.result == "PARTIAL" }
+    fun line() = "明日($target)预约+Boost5：新约 $reserved · 已有 $already" + (if (partial > 0) " · 未满5次 $partial" else "") +
+        (if (unconfirmed > 0) " · 未确认 $unconfirmed" else "") +
         " · 解锁视频 $videos" + (if (complete) "" else "（未全部完成）")
 }
 
@@ -278,12 +289,13 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                         if (!store.submit(target, id, run)) { record("UNCONFIRMED", "submit_refused"); pageResult = "PARTIAL" }
                         else {
                             reserves++
-                            val tapped = port.tapFreeJoin()
-                            val ok = tapped && port.reservedObserved(target)
-                            val why = if (!tapped) "tap_not_completed" else if (ok) "receipt_and_reserved_day" else "no_receipt"
-                            store.card(target, id, run, if (ok) "RESERVED" else "UNCONFIRMED", why)
-                            record(if (ok) "RESERVED" else "UNCONFIRMED", why)
-                            if (!ok) pageResult = "PARTIAL"
+                            val o = port.reserveAndBoost(c, listed.card!!)
+                            val state = when (o.result) { "RESERVED" -> "RESERVED"; "PARTIAL" -> "PARTIAL"; else -> "UNCONFIRMED" }
+                            store.card(target, id, run, state, o.reason + ":boost=" + o.boost)
+                            record(state, o.reason + ":boost=" + o.boost)
+                            if (state != "RESERVED") pageResult = "PARTIAL"
+                            // Only a closed final dialog back on the 明日 category lets the pass continue (review E).
+                            if (!o.pageTrusted) { stoppedEarly = true; break }
                         }
                     }
                     else -> { record(d.kind.name, d.reason); pageResult = "PARTIAL" }

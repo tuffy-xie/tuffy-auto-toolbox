@@ -1,0 +1,70 @@
+package com.anapocket.auto
+
+import org.json.JSONObject
+
+/**
+ * H14 R5b (user 12/05: "第二天预约的卡是可以走完 boost 的"; real device 12/05 12:51–13:02).
+ *
+ * Tomorrow's card is reserved with ANA's own video key 「動画を見てNpt〜に参加予約」, which answers on the spot with
+ * 「参加予約ができました！ 1回目のブーストをしますか？」; the five Boosts follow in the same official dialog, exactly like a
+ * today card. The video join, its receipt checks and the Boost loop are the same code as today's (ChallengeTaskController).
+ *
+ * Two days are involved and are kept apart:
+ *  - [Pass.runDay]  the phone's JST day the pass runs on: it gates every action (and 23:30 ends the pass);
+ *  - [Pass.target]  the card's own day: the ledger row, its ads and its official binding are recorded under it.
+ *
+ * With no pass active every check below is exactly the old "phone JST day == ledger day" rule.
+ */
+object ReserveDay {
+    data class Pass(val runDay: String, val target: String, val run: String)
+
+    @Volatile var active: Pass? = null; private set
+
+    fun begin(runDay: String, run: String): Pass = synchronized(this) {
+        check(active == null) { "reserve_pass_already_active" }
+        Pass(runDay, TomorrowReservePolicy.target(runDay), run).also { active = it }
+    }
+    fun end(p: Pass) = synchronized(this) { if (active == p) active = null }
+
+    /** Pure rule, tested. */
+    fun live(p: Pass?, ledgerDate: String, phoneDay: String, minute: Int, currentRun: String?): Boolean =
+        if (p != null && ledgerDate == p.target)
+            phoneDay == p.runDay && minute < TomorrowWindowPolicy.STOP_MINUTE && currentRun == p.run
+        else phoneDay == ledgerDate
+    /** May work recorded under [ledgerDate] continue right now? Replaces "TokyoDate.of() == date" in the challenge flow. */
+    fun live(ledgerDate: String): Boolean = live(active, ledgerDate, TokyoDate.of(), TomorrowClock.nowMinute(), AutoAccessibilityService.currentRunId)
+    /** The ledger day the running flow works on: the target during a pass, else today. */
+    fun ledgerDay(): String = active?.target ?: TokyoDate.of()
+    /** True only while a pass is active and [ledgerDate] is its target. */
+    fun reserving(ledgerDate: String) = active?.target == ledgerDate
+
+    private val dateRe = Regex("^(\\d{4})/(\\d{1,2})/(\\d{1,2})$")
+    /**
+     * The open detail's 期限 for this ledger day. Today: the old strict 「YYYY/M/D」. Pass target: 「明日からYYYY/M/D」 as one
+     * label, or the strict date with ANA's separate 「明日から」 label on the same sheet; the date must be the target and the
+     * target must be the day after the run day. Anything else (empty, other date, two dates) is a mismatch.
+     */
+    fun detailDate(textDate: String?, sheetLabels: List<String>, ledgerDate: String, p: Pass? = active): Boolean {
+        if (p == null || ledgerDate != p.target) return AnaCalendarDate.same(textDate, ledgerDate)
+        if (TomorrowReservePolicy.target(p.runDay) != p.target) return false
+        val raw = Dist.normalize(textDate.orEmpty()).trim()
+        val prefixed = raw.startsWith("明日から")
+        val rest = raw.removePrefix("明日から").trim()
+        if (dateRe.matchEntire(rest) == null) return false
+        val separate = sheetLabels.count { Dist.normalize(it).trim() == "明日から" } == 1
+        return (prefixed || separate) && AnaCalendarDate.same(rest, p.target)
+    }
+    /** A list card's period on the 明日 page: 「YYYY/M/Dまで」 for the target (an optional leading 「明日から」 is allowed). */
+    fun listPeriod(period: String?, target: String): Boolean =
+        DailyCardDeadline.matches(Dist.normalize(period.orEmpty()).trim().removePrefix("明日から").trim(), target)
+
+    /**
+     * The reserve pass is over (its run day has passed): the row's facts stay recorded, but an unconfirmed attempt left by
+     * the 23:30 stop or a crash no longer holds the next day's own navigation (review 12/05 D). Only rows the pass wrote.
+     */
+    fun handedOver(row: JSONObject, today: String = TokyoDate.of()): Boolean {
+        val run = row.optString("reserveRunDay")
+        return run.isNotBlank() && run != today && row.optString("reserveSource") == SOURCE
+    }
+    const val SOURCE = "tomorrow_video_reserve"
+}

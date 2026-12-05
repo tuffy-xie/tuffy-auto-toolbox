@@ -61,9 +61,11 @@ object CategoryCompletionPolicy {
 }
 
 object InitialJoinReceiptPolicy {
-    fun matches(expectedPoints: Int, expectedSteps: List<Int>, labels: List<String>): Boolean =
+    /** [reserve]: tomorrow's video reservation (R5b) answers 「参加予約ができました！」; a today join never does, and vice versa. */
+    fun matches(expectedPoints: Int, expectedSteps: List<Int>, labels: List<String>, reserve: Boolean = false): Boolean =
         expectedPoints > 0 && expectedSteps.size == 5 && expectedSteps.all { it > 0 } &&
-            ChallengeSignals.joined(labels) && ChallengeSignals.nextBoost(labels) == 1 &&
+            (if (reserve) ChallengeSignals.reserved(labels) && !ChallengeSignals.joined(labels)
+             else ChallengeSignals.joined(labels) && !ChallengeSignals.reserved(labels)) && ChallengeSignals.nextBoost(labels) == 1 &&
             ChallengeSignals.offeredReward(labels) == expectedPoints && ChallengeSignals.increments(labels) == expectedSteps
 }
 

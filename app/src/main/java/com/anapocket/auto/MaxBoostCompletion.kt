@@ -59,7 +59,7 @@ object MaxBoostDialogPolicy {
         if(resumeShape(pkg,activity,foreground,ids,labels))return MaxBoostPage.RESUME_PROMPT
         if(hasCopy(labels))return MaxBoostPage.MAX_DIALOG
         if(detail)return if(binding==null||
-            fields["text_name"]==binding.title&&AnaCalendarDate.same(fields["text_date"],binding.date))MaxBoostPage.DETAIL else MaxBoostPage.OTHER
+            fields["text_name"]==binding.title&&ReserveDay.detailDate(fields["text_date"],labels,binding.date))MaxBoostPage.DETAIL else MaxBoostPage.OTHER
         if(ids.any{it in setOf("android:id/message","android:id/button1","android:id/button2",PACKAGE+":id/image_close",PACKAGE+":id/title_count",PACKAGE+":id/title_join",PACKAGE+":id/button_no",PACKAGE+":id/button_no_text")})return MaxBoostPage.OTHER
         if(labels.any{it in setOf("参加可能","参加中","履歴")}&&ids.any{it==PACKAGE+":id/list"||it==PACKAGE+":id/category_filter_compose_view"})return MaxBoostPage.LIST
         if(HomeNavigationPolicy.nativeHome(pkg,labels))return MaxBoostPage.HOME

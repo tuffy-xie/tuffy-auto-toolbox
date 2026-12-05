@@ -18,7 +18,7 @@ class H14Round5TomorrowReserveTest {
 
     private class FakePort(val pages: Map<Cat, List<TomorrowCard>>, val locked: MutableSet<Cat>, val details: Map<String, TomorrowDetail>,
                            val unlockResult: UnlockTap = UnlockTap.RETURNED, val unlockClears: Boolean = true,
-                           val receipt: Boolean = true, val stopAfterPrepares: Int = Int.MAX_VALUE, val scanFails: Set<Cat> = emptySet(),
+                           val outcome: ReserveOutcome = ReserveOutcome("RESERVED", "done", 5, true), val stopAfterPrepares: Int = Int.MAX_VALUE, val scanFails: Set<Cat> = emptySet(),
                            val stopAtUnlockDialog: Boolean = false) : TomorrowPort {
         val prepared = mutableListOf<Cat>(); val unlocks = mutableListOf<Cat>(); val joins = mutableListOf<String>(); val lines = mutableListOf<String>()
         var page: Cat? = null; var current: TomorrowCard? = null; var inDialog = false; var latched = false
@@ -35,14 +35,16 @@ class H14Round5TomorrowReserveTest {
         override suspend fun scan(cat: Cat): List<TomorrowCard>? = if (cat in scanFails) null else pages[cat].orEmpty()
         override suspend fun open(card: TomorrowCard): Boolean { current = card; return details.containsKey(TomorrowReservePolicy.identity(card)) }
         override suspend fun detail() = details.getValue(TomorrowReservePolicy.identity(current!!))
-        override suspend fun tapFreeJoin(): Boolean { joins.add(TomorrowReservePolicy.identity(current!!)); return true }
-        override suspend fun reservedObserved(target: String) = receipt
+        val regulars = mutableListOf<ChallengeCard>()
+        override suspend fun reserveAndBoost(card: TomorrowCard, regular: ChallengeCard): ReserveOutcome {
+            joins.add(TomorrowReservePolicy.identity(current!!)); regulars.add(regular); return outcome }
         override suspend fun close() { current = null }
         override fun log(line: String) { lines.add(line) }
     }
     private fun card(cat: Cat, title: String, period: String = "2026/12/6まで") = TomorrowCard(cat, title, period)
-    private fun free(title: String, period: String = "2026/12/6まで", reservedDay: String? = null, attended: Boolean = false, joinLabel: String = "5ptに参加予約", joins: Int = 1) =
-        TomorrowDetail(title, period, attended, reservedDay, joins, joins == 1, joinLabel)
+    private fun free(title: String, period: String = "2026/12/6まで", reservedDay: String? = null, attended: Boolean = false, joinLabel: String = "5ptに参加予約", joins: Int = 1,
+                     video: Boolean = true) =
+        TomorrowDetail(title, period, attended, reservedDay, joins, joins == 1, joinLabel, video)
     private fun details(vararg c: TomorrowCard) = c.associate { TomorrowReservePolicy.identity(it) to free(it.title, it.period!!) }
     private fun settings(mode: AnaMode = AnaMode.BOTH, vararg on: Cat = arrayOf(Cat.WALK, Cat.MOV_ANY), km: Int = 5) =
         AppSettings(anaMode = mode.name, catEnabled = Cat.values().associate { it.name to (it in on) }, catKm = Cat.values().associate { it.name to km })
@@ -125,7 +127,7 @@ class H14Round5TomorrowReserveTest {
         assertEquals(TomorrowKind.OTHER_CATEGORY, TomorrowReservePolicy.list(card(Cat.MOV_ANY, walk2), target, s).kind)
     }
 
-    @Test fun detailNeedsTheSameCardAndOneFreeJoin() {
+    @Test fun detailNeedsTheSameCardAndTheVideoReserveKey() {
         val c = card(Cat.WALK, walk2)
         assertEquals(TomorrowKind.RESERVE, TomorrowReservePolicy.detail(c, free(walk2), target).kind)
         assertEquals(TomorrowKind.MISMATCH, TomorrowReservePolicy.detail(c, free(walk500), target).kind)
@@ -135,8 +137,9 @@ class H14Round5TomorrowReserveTest {
         // Review P1-5: an unread period, or a reservation for another day, never passes as this card.
         assertEquals(TomorrowKind.MISMATCH, TomorrowReservePolicy.detail(c, TomorrowDetail(walk2, null, false, null, 1, true, "5ptに参加予約"), target).kind)
         assertEquals(TomorrowKind.MISMATCH, TomorrowReservePolicy.detail(c, free(walk2, reservedDay = "2026-12-05"), target).kind)
-        assertEquals(TomorrowKind.JOIN_UNCLEAR, TomorrowReservePolicy.detail(c, free(walk2, joinLabel = "動画を見て8pt~に参加予約"), target).kind)
-        assertEquals(TomorrowKind.JOIN_UNCLEAR, TomorrowReservePolicy.detail(c, free(walk2, joins = 2), target).kind)
+        // R5b: the free 「5ptに参加予約」 alone is never enough; the video key decides (the free control is never used).
+        assertEquals(TomorrowKind.JOIN_UNCLEAR, TomorrowReservePolicy.detail(c, free(walk2, video = false), target).kind)
+        assertEquals(TomorrowKind.RESERVE, TomorrowReservePolicy.detail(c, free(walk2, joins = 0), target).kind)
     }
 
     @Test fun storeAllowsOneUnlockVideoPerTabAndDay() {
@@ -196,7 +199,7 @@ class H14Round5TomorrowReserveTest {
         val r = run(stuck, settings(AnaMode.BOTH, Cat.WALK, Cat.MOV_ANY), store("s"))
         assertTrue(r.stoppedEarly); assertEquals(1, stuck.unlocks.size); assertTrue(stuck.joins.isEmpty())
         val st = store("n")
-        val noReceipt = FakePort(mapOf(Cat.WALK to listOf(a)), mutableSetOf(), details(a), receipt = false)
+        val noReceipt = FakePort(mapOf(Cat.WALK to listOf(a)), mutableSetOf(), details(a), outcome = ReserveOutcome("UNCONFIRMED", "x"))
         val r2 = run(noReceipt, settings(AnaMode.BOTH, Cat.WALK), st)
         assertEquals(1, r2.unconfirmed); assertFalse(r2.complete)
         val retry = FakePort(mapOf(Cat.WALK to listOf(a)), mutableSetOf(), details(a))
