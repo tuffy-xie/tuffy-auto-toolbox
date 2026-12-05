@@ -1,5 +1,48 @@
 package com.anapocket.auto
 
+/** What the 「再開する」 loop needs from the device; the acceptance tests replace it (user acceptance 12/06 02:58 item 2). */
+interface ResumeTapPort {
+    /** Taps already counted for this interrupted attempt, read from the ledger: it survives ANA restarts and routine retries. */
+    fun used():Int
+    /** ANA's own interrupted-Boost prompt is on screen (waits a bounded time). */
+    suspend fun promptShown():Boolean
+    /** Counts tap [used]+1 on the ledger BEFORE the tap is sent; false if the ledger row moved. */
+    fun consume(used:Int):Boolean
+    /** Re-finds 「再開する」 and taps it; false if it was not tapped (the counted tap stays counted). */
+    suspend fun tapResume():Boolean
+    /** ANA's own panel settled this attempt, or the attempt was resolved otherwise: nothing more to tap. */
+    suspend fun resolved():Boolean
+    suspend fun restart():Boolean
+    /** Sets this card aside for today (ledger), after one more restart and ANA's own close when [restart]. */
+    suspend fun setAside(restart:Boolean,why:String)
+    fun note(tag:String,detail:String="")
+}
+enum class ResumeEnd { RESOLVED, SET_ASIDE }
+enum class JoinedPromptAction { CLOSE_FOR_SET_ASIDE, RESUME_BOUND, SET_ASIDE }
+/**
+ * 12/06 02:30 user rule: tap ANA's own 「再開する」 directly, at most [ChallengeRecoveryPolicy.RESUME_TAP_LIMIT] times for one
+ * interrupted attempt, restarting ANA between taps; a resolved resume ends at once; at the limit, or whenever the loop
+ * cannot go on (prompt gone, count not recorded, restart failed), only this card is set aside and the run continues.
+ * The count is persisted before each tap, so a kill between the count and the tap can never yield a sixth tap.
+ */
+object ResumeTapLoop {
+    suspend fun run(p:ResumeTapPort,limit:Int=ChallengeRecoveryPolicy.RESUME_TAP_LIMIT):ResumeEnd {
+        while(true){
+            val used=p.used()
+            if(used>=limit){p.setAside(true,"tap_limit_reached");return ResumeEnd.SET_ASIDE}
+            if(!p.promptShown()){p.setAside(false,"prompt_absent");return ResumeEnd.SET_ASIDE}
+            if(!p.consume(used)){
+                val now=p.used()
+                if(now<=used){p.setAside(false,"count_not_recorded");return ResumeEnd.SET_ASIDE}
+                p.note("count_moved","used=$used now=$now");continue // another writer counted: re-read, the limit still holds
+            }
+            if(p.tapResume()&&p.resolved())return ResumeEnd.RESOLVED
+            if(used+1>=limit){p.setAside(true,"tap_limit_reached");return ResumeEnd.SET_ASIDE}
+            if(!p.restart()){p.setAside(false,"restart_failed");return ResumeEnd.SET_ASIDE}
+        }
+    }
+}
+
 /** A manual restart can observe the same dispatched ad, never reserve a replacement. */
 object ChallengeRecoveryPolicy {
     /** Navigation authority only. It grants neither receipt confirmation nor a replacement ad. */
@@ -35,6 +78,16 @@ object ChallengeRecoveryPolicy {
     /** 12/06 02:30 user rule: ANA's own 「再開する」 may be tapped up to five times for one interrupted attempt. */
     const val RESUME_TAP_LIMIT=5
     fun mayTapResume(used:Int)=used in 0 until RESUME_TAP_LIMIT
+    /**
+     * The interrupted-Boost prompt over an already joined card. A card set aside at its limit may own it, so it is closed
+     * first (a 「再開する」 there could be that card's sixth tap); only a prompt over this card's own detail is resumed; any
+     * other prompt sets only this card aside.
+     */
+    fun joinedPromptAction(abandonedToday:Boolean,identityBound:Boolean)=when{
+        abandonedToday->JoinedPromptAction.CLOSE_FOR_SET_ASIDE
+        identityBound->JoinedPromptAction.RESUME_BOUND
+        else->JoinedPromptAction.SET_ASIDE
+    }
     /** ANA's negative button on the interrupted-Boost prompt; 「やめる」 was observed on device, the others are its usual wording. */
     fun resumeCloseLabel(label:String)=label.trim() in setOf("やめる","キャンセル","閉じる")
     /** An attempt that already used resume taps may still be read (never clicked) from ANA's own Boost panel. */

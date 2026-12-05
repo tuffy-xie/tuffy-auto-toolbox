@@ -23,7 +23,10 @@ object TravelSelection {
     // R5b: a finished evening reservation pass's rows are history for the target day, not an open ad of that day.
     private fun unresolvedLast(rows:org.json.JSONArray)=(0 until rows.length()).filterNot{ReserveDay.handedOver(rows.getJSONObject(it))}
         .mapNotNull{val ads=rows.getJSONObject(it).optJSONArray("ads");ads?.optJSONObject(ads.length()-1)}
-        .filter{!it.optBoolean("confirmed")&&!it.optBoolean("officialNoGain")&&it.optString("state") in setOf("AD_OPENING","AD_PLAYING","AD_CLOSE_AVAILABLE","UNCONFIRMED")}
+        .filter{unresolvedTravelAd(it)}
+    /** A2 (12/06 02:58 item 2): an attempt set aside at its resume limit stays recorded but no longer holds the independent tasks. */
+    fun unresolvedTravelAd(ad:org.json.JSONObject)=!ad.optBoolean("confirmed")&&!ad.optBoolean("officialNoGain")&&!ad.optBoolean("resumeAbandoned")&&
+        ad.optString("state") in setOf("AD_OPENING","AD_PLAYING","AD_CLOSE_AVAILABLE","UNCONFIRMED")
     fun hasUnresolvedAd(ctx:Context,date:String):Boolean=unresolvedLast(ChallengeStore.rows(ctx,date)).isNotEmpty()
     /** (startedAt, finishedAt) of each unresolved travel ad; finishedAt is 0 while that ad has not ended. */
     fun unresolvedAdTimes(ctx:Context,date:String)=unresolvedLast(ChallengeStore.rows(ctx,date)).map{it.optLong("startedAt") to it.optLong("finishedAt")}

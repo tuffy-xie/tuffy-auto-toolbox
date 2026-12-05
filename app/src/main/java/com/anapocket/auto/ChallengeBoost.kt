@@ -778,25 +778,39 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
      */
     private suspend fun relaxedResume(runId:String,date:String,row:JSONObject,ad:JSONObject,steps:List<Int>):Boolean {
         fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&AccountSafety.authorize(svc,"official_boost_resume")
-        while(true){
-            check(safe()){"official_resume_stopped"}
-            val used=ad.optInt("officialPromptResumeRequests")
-            if(!ChallengeRecoveryPolicy.mayTapResume(used)){abandonResume(runId,date,row,ad);return false}
-            val prompt=awaitResumePrompt(15)
-            if(prompt==null){evidence(runId,"relaxed_resume_prompt_absent","used=$used");return false}
-            check(consumeResumeRequest(date,row,ad,runId,"OFFICIAL_RESUME_OBSERVED",used)){"official_resume_request_not_consumed"}
-            ui.refreshCache()
-            val button=officialResumePrompt()?:run{evidence(runId,"relaxed_resume_prompt_changed","used="+(used+1));return false}
-            evidence(runId,"relaxed_resume_tap","try="+(used+1)+"/"+ChallengeRecoveryPolicy.RESUME_TAP_LIMIT)
-            check(safe()&&tap(button)){"official_resume_dispatch_failed"}
-            if(awaitResumedBoost(runId,date,row,ad,steps)){
-                if(ad.optString("recoveryTrigger")=="official_ad_display_failed_restart_requested")loadFailureCooldown(runId)
-                return true
+        var resolved=false
+        val port=object:ResumeTapPort{
+            override fun used()=ledgerResumeCount(date,row,ad)
+            override suspend fun promptShown():Boolean{check(safe()){"official_resume_stopped"};return awaitResumePrompt(15)!=null}
+            override fun consume(used:Int)=consumeResumeRequest(date,row,ad,runId,"OFFICIAL_RESUME_OBSERVED",used)
+            override suspend fun tapResume():Boolean{
+                ui.refreshCache()
+                val button=officialResumePrompt()?:run{evidence(runId,"relaxed_resume_prompt_changed","used="+ad.optInt("officialPromptResumeRequests"));return false}
+                evidence(runId,"relaxed_resume_tap","try="+ad.optInt("officialPromptResumeRequests")+"/"+ChallengeRecoveryPolicy.RESUME_TAP_LIMIT)
+                check(safe()){"official_resume_stopped"} // a stop is never a set-aside
+                return this@ChallengeTaskController.tap(button)
             }
-            if(row.getJSONArray("ads").length()!=ad.getInt("index")||ad.optBoolean("confirmed")||ad.optBoolean("officialNoGain"))return false
-            // Not resolved: reopen ANA (its prompt comes back for the same interrupted Boost) and tap again, or give up after the limit.
-            if(!restartAnaForResume(runId,date))return false
+            override suspend fun resolved():Boolean{
+                if(awaitResumedBoost(runId,date,row,ad,steps)){
+                    if(ad.optString("recoveryTrigger")=="official_ad_display_failed_restart_requested")loadFailureCooldown(runId)
+                    resolved=true;return true
+                }
+                // The attempt moved on by itself (a new ad, a receipt or ANA's no-gain): nothing more to tap here.
+                return row.getJSONArray("ads").length()!=ad.getInt("index")||ad.optBoolean("confirmed")||ad.optBoolean("officialNoGain")
+            }
+            override suspend fun restart():Boolean{check(safe()){"official_resume_stopped"};return restartAnaForResume(runId,date)}
+            override suspend fun setAside(restart:Boolean,why:String)=abandonResume(runId,date,row,ad,restart,why)
+            override fun note(tag:String,detail:String){Logger.i("CHBOOST","run=$runId relaxed_resume_$tag $detail")}
         }
+        return ResumeTapLoop.run(port)==ResumeEnd.RESOLVED&&resolved
+    }
+    /** The tap count as persisted on the ledger for this same attempt; it survives ANA restarts and routine retries. */
+    private fun ledgerResumeCount(date:String,row:JSONObject,ad:JSONObject):Int {
+        val rows=ChallengeStore.rows(svc,date)
+        val current=(0 until rows.length()).map{rows.getJSONObject(it)}.firstOrNull{it.optString("key")==row.getString("key")}
+        val latest=current?.optJSONArray("ads")?.optJSONObject(ad.getInt("index")-1)
+        return if(latest!=null&&latest.optLong("startedAt")==ad.optLong("startedAt"))latest.optInt("officialPromptResumeRequests")
+            else ad.optInt("officialPromptResumeRequests")
     }
     private suspend fun awaitResumePrompt(seconds:Int):AccessibilityNodeInfo? {
         repeat(seconds){ui.refreshCache();officialResumePrompt()?.let{return it};delay(1000)}
@@ -819,35 +833,43 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         repeat(50){delay(400);ui.refreshCache();if(ui.currentPackage()==pkg&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return true}
         evidence(runId,"relaxed_resume_relaunch_not_observed");return false
     }
-    /** After the tap limit: reopen ANA, close the prompt if it shows (or leave it), and set the card aside for today. */
-    private suspend fun abandonResume(runId:String,date:String,row:JSONObject,ad:JSONObject){
-        var closed=false
-        if(restartAnaForResume(runId,date)){
-            val prompt=awaitResumePrompt(15)
-            // ANA's own negative button on this prompt (observed 「やめる」); the id alone is not enough (Codex 12/06).
-            val close=if(prompt!=null)nodes().singleOrNull{it.viewIdResourceName=="android:id/button2"&&it.isEnabled&&
-                ChallengeRecoveryPolicy.resumeCloseLabel(ui.label(it))} else null
-            if(close!=null){
-                evidence(runId,"relaxed_resume_close_before")
-                if(tap(close)){
-                    // Closed only when the prompt is actually gone.
-                    repeat(8){delay(600);ui.refreshCache();if(officialResumePrompt()==null){closed=true;return@repeat}}
-                    closed=officialResumePrompt()==null
-                }
-            }
-        }
+    /**
+     * Sets this card aside for today. At the tap limit ([restart]) ANA is reopened once more and its own close button is
+     * tapped, or the prompt is left if no close shows; any other reason taps nothing. Whatever the path, the ledger marks the attempt set aside, so it no
+     * longer holds the independent tasks (user rule 12/06 02:30, acceptance 02:58 item 2).
+     */
+    private suspend fun abandonResume(runId:String,date:String,row:JSONObject,ad:JSONObject,restart:Boolean,why:String){
+        // Only the tap limit closes ANA's prompt (02:30 rule); other set-asides leave it, it is closed when it blocks another card.
+        val closed=restart&&restartAnaForResume(runId,date)&&closeResumePrompt(runId)
         val saved=ReliableLedger.updateChallenge(svc,date,row.getString("key")){current->
             val latest=current.getJSONArray("ads").optJSONObject(ad.getInt("index")-1)?:return@updateChallenge null
             if(latest.optLong("startedAt")!=ad.optLong("startedAt")||latest.optBoolean("confirmed"))return@updateChallenge null
             latest.put("resumeAbandoned",true).put("resumeAbandonedAt",System.currentTimeMillis()).put("resumeAbandonRunId",runId)
-                .put("resumeCloseTapped",closed).put("previousFailure",latest.optString("reason")).put("reason","official_resume_abandoned_after_limit")
-            current.put("state","AD_BUDGET_REACHED").put("error","official_resume_abandoned_after_limit");current
+                .put("resumeAbandonReason",why).put("resumeCloseTapped",closed).put("previousFailure",latest.optString("reason"))
+                .put("reason","official_resume_abandoned_$why")
+            current.put("state","AD_BUDGET_REACHED").put("error","official_resume_abandoned_$why");current
         }
         if(saved!=null){saved.keys().forEach{key->row.put(key,saved.get(key))}
             val latest=saved.getJSONArray("ads").getJSONObject(ad.getInt("index")-1);latest.keys().forEach{key->ad.put(key,latest.get(key))}
             row.getJSONArray("ads").put(ad.getInt("index")-1,ad)}
-        evidence(runId,"relaxed_resume_abandoned","closed=$closed saved="+(saved!=null)+" "+row.toString())
+        evidence(runId,"relaxed_resume_abandoned","why=$why closed=$closed saved="+(saved!=null)+" "+row.toString())
     }
+    /** Taps ANA's own negative button on the interrupted-Boost prompt; closed only when the prompt's message is gone. */
+    private suspend fun closeResumePrompt(runId:String):Boolean {
+        fun messageShown()=ui.currentPackage()==pkg&&nodes().any{it.viewIdResourceName=="android:id/message"&&
+            ui.label(it)=="ブーストが中断されているチャレンジが存在します。ブーストを再開しますか？"}
+        if(awaitResumePrompt(15)==null)return false // nothing of ours to close
+        // ANA's own negative button on this prompt (observed 「やめる」); the id alone is not enough (Codex 12/06).
+        val close=nodes().singleOrNull{it.viewIdResourceName=="android:id/button2"&&it.isEnabled&&
+            ChallengeRecoveryPolicy.resumeCloseLabel(ui.label(it))}?:return false
+        evidence(runId,"relaxed_resume_close_before")
+        if(!tap(close))return false
+        repeat(8){delay(600);ui.refreshCache();if(!messageShown())return true}
+        return false
+    }
+    /** Some card of today was set aside at its resume limit; an anonymous interrupted-Boost prompt may still be its. */
+    private fun abandonedResumeToday(date:String):Boolean{val rows=ChallengeStore.rows(svc,date)
+        return (0 until rows.length()).any{resumeAbandoned(rows.getJSONObject(it))}}
     private fun resumeAbandoned(row:JSONObject):Boolean{val a=row.optJSONArray("ads")?:return false
         return a.length()>0&&a.optJSONObject(a.length()-1)?.optBoolean("resumeAbandoned")==true}
 
@@ -1112,7 +1134,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     }
     private suspend fun resumeOfficialInterruptedBoost(runId:String,date:String,row:JSONObject,ad:JSONObject):Boolean {
         val ads=row.getJSONArray("ads")
-        val stepsJson=ad.optJSONArray("boostSteps")?:return false
+        val stepsJson=ad.optJSONArray("boostSteps")
+        // A2: an attempt whose outcome cannot be read is set aside (only this card), never a stop for the whole run.
+        if(stepsJson==null||stepsJson.length()!=5){abandonResume(runId,date,row,ad,false,"steps_missing");return false}
         val steps=(0 until stepsJson.length()).map{stepsJson.getInt(it)}
         val pending=ChallengeStore.rows(svc,date)
         val count=(0 until pending.length()).count{val r=pending.getJSONObject(it)
@@ -1120,7 +1144,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(ReserveDay.handedOver(r,date))ReserveDay.mayOwnAnonymousResume(r,date,MaxBoostCompletionStore.routed(svc,date,r.optString("key")))
             else r.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")&&!PendingInitialJoinStore.isolated(r,date)}
         fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&AccountSafety.authorize(svc,"official_boost_resume")
-        check(safe()&&row.getString("date")==date&&row.optInt("offeredReward")==ad.optInt("offeredBefore")){"official_resume_binding_changed"}
+        check(safe()&&row.getString("date")==date){"official_resume_binding_changed"}
+        if(row.optInt("offeredReward")!=ad.optInt("offeredBefore")){abandonResume(runId,date,row,ad,false,"offered_baseline_changed");return false}
         // 12/06 user rule: the identity gates are dropped; the tap limit remains. Other candidates are logged, not a stop.
         if(count!=1)evidence(runId,"relaxed_resume_candidates","count=$count")
         check(!ad.optBoolean("confirmed")&&ad.getInt("index")==ads.length()){"official_resume_attempt_changed"}
@@ -1433,12 +1458,21 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 } else if (!isolated&&!reconcileJoinedMax(runId, date, row)) {
                     if (row.optString("state") == "JOINED") {
                         if (labels().any { it == "ブーストが中断されているチャレンジが存在します。ブーストを再開しますか？" }) {
-                            val resume = nodes().singleOrNull { it.viewIdResourceName == "android:id/button1" && ui.label(it) == "再開する" }
-                                ?: error("known_joined_resume_button_missing")
                             evidence(runId, "known_joined_official_resume_prompt", row.toString())
-                            check(boundNativeIdentity(row)){"anonymous_official_resume_requires_exact_task_identity"}
-                            check(tap(resume)); delay(1800)
+                            // A2 (12/06 02:58 item 2): a prompt left by a card set aside at its tap limit is closed, never tapped
+                            // again; an unbound prompt sets only this card aside. Neither stops the independent tasks.
+                            when(ChallengeRecoveryPolicy.joinedPromptAction(abandonedResumeToday(date),boundNativeIdentity(row))){
+                                JoinedPromptAction.CLOSE_FOR_SET_ASIDE->if(!closeResumePrompt(runId)){
+                                    evidence(runId,"known_joined_prompt_left_open_set_aside",row.toString());setAside=true}
+                                JoinedPromptAction.SET_ASIDE->{evidence(runId,"known_joined_prompt_unbound_set_aside",row.toString());setAside=true}
+                                JoinedPromptAction.RESUME_BOUND->{
+                                    val resume = nodes().singleOrNull { it.viewIdResourceName == "android:id/button1" && ui.label(it) == "再開する" }
+                                        ?: error("known_joined_resume_button_missing")
+                                    check(tap(resume)); delay(1800)
+                                }
+                            }
                         }
+                        if(!setAside){
                         val savedSteps = last.optJSONArray("boostSteps") ?: ads.getJSONObject(0).optJSONArray("initialBoostSteps")
                             ?: error("known_joined_increment_baseline_missing")
                         val steps = (0 until savedSteps.length()).map { savedSteps.getInt(it) }
@@ -1447,6 +1481,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             row.getInt("boost"), row.getInt("offeredReward"), steps, labels())
                         check(valid()) { "known_joined_baseline_changed" }; delay(1500); check(valid()) { "known_joined_baseline_unstable" }
                         evidence(runId, "known_joined_resume_next_unstarted_boost", row.toString())
+                        }
                     } else if(reconcileRecordedInitialReceipt(runId,date,row,last,pending.size)){
                         // Revalidate only the native receipt recorded during this exact initial watching.
                     } else if(reconcileBoundLateAdvance(runId,date,row,last,pending.size)){
@@ -1460,7 +1495,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         else check(resumed){"official_resume_outcome_not_confirmed"}
                     } else if (AdSignals.loadFailure(labels()) && !last.getBoolean("initialJoin") && !last.optBoolean("confirmed") && last.getInt("index") == ads.length()) {
                         evidence(runId, "pending_official_load_failure_observed", row.toString())
-                        check(recoverOpaque(runId, date, row, last, observedExistingLoadFailure = true)) { "official_load_failure_recovery_not_verified" }
+                        // A2: a load-failed attempt set aside at its resume limit holds only this card.
+                        if(!recoverOpaque(runId, date, row, last, observedExistingLoadFailure = true)){
+                            if(resumeAbandoned(row))setAside=true else error("official_load_failure_recovery_not_verified")}
                     } else if(!ChallengeRecoveryPolicy.canResume(row.getString("state"), last.getString("state"),
                         last.optString("reason"), last.optBoolean("confirmed"), last.getInt("index"), ads.length(),
                         closeDriver.isRecoverableSurface())&&setAsideAfterStaleDetail(engine,runId,date,row)){
