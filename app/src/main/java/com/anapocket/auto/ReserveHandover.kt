@@ -56,11 +56,14 @@ object ReserveHandover {
     /** [button] is null while ANA has it disabled: ownership is still decided on the frame (R5b review 7). */
     private data class Seen(val windowId: Int, val labels: List<String>, val button: AccessibilityNodeInfo?, val text: AccessibilityNodeInfo?)
 
-    private fun window(svc: AutoAccessibilityService): Pair<Int, List<AccessibilityNodeInfo>>? {
+    /** [staleController] (R5b review 10, as 11/03 code43): after restoring ANA's task the last event class may still be our
+     *  own MainActivity while ANA's window is really in front; only the detail/list checks below accept that. */
+    private fun window(svc: AutoAccessibilityService, staleController: Boolean = false): Pair<Int, List<AccessibilityNodeInfo>>? {
         val ui = Ui(svc); ui.refreshCache()
         val root = svc.rootInActiveWindow ?: return null
         val activity = AutoAccessibilityService.foregroundActivity
-        if (root.packageName?.toString() != PKG || !MaxBoostDialogPolicy.nativeHost(activity) || AdSdkWindows.contains(activity)) return null
+        val host = MaxBoostDialogPolicy.nativeHost(activity) || staleController && activity == "com.anapocket.auto.MainActivity"
+        if (root.packageName?.toString() != PKG || !host || AdSdkWindows.contains(activity)) return null
         if (svc.windows.none { it.id == root.windowId && (it.isActive || it.isFocused) }) return null
         return root.windowId to ui.foregroundNodes().filter { it.isVisibleToUser && it.windowId == root.windowId }
     }
@@ -94,13 +97,23 @@ object ReserveHandover {
         return HomeNavigationPolicy.nativeHome(PKG, labels) || HomeNavigationPolicy.nativeDetail(PKG, labels, short) ||
             StartupPolicy.loginContext(PKG, labels)
     }
-    /** After a close: the reservation's own detail (not a today card) is still open under it. */
-    fun reservationDetailOpen(svc: AutoAccessibilityService, title: String): Boolean {
+    /** Pure: this native frame is the detail of [title] for [today] (its own name and day), with no dialog over it. */
+    fun detailOf(ids: Set<String>, labels: List<String>, textName: String?, textDate: String?, title: String, today: String): Boolean {
+        val short = ids.filter { it.startsWith("$PKG:id/") }.map { it.substringAfterLast('/') }.toSet()
+        return HomeNavigationPolicy.nativeDetail(PKG, labels, short) && textName == title && ReserveDay.detailDate(textDate, labels, today, null) &&
+            !dialogTrace(ids, labels) && ids.none { it == "android:id/message" }
+    }
+    /** Pure: ANA's own list or home, nothing over it. */
+    fun listOrHome(ids: Set<String>, labels: List<String>) = !dialogTrace(ids, labels) && ids.none { it == "android:id/message" } &&
+        (HomeNavigationPolicy.nativeHome(PKG, labels) ||
+            labels.any { it in setOf("参加可能", "参加中", "履歴") } && ids.any { it == "$PKG:id/list" || it == "$PKG:id/category_filter_compose_view" })
+    private class Frame(val ids: Set<String>, val labels: List<String>, val name: String?, val date: String?, val close: List<AccessibilityNodeInfo>)
+    private fun frame(svc: AutoAccessibilityService): Frame? {
         val ui = Ui(svc)
-        val (_, ns) = window(svc) ?: return false
-        val labels = ns.map { ui.label(it) }
-        val short = ns.mapNotNull { it.viewIdResourceName }.filter { it.startsWith("$PKG:id/") }.map { it.substringAfterLast('/') }.toSet()
-        return HomeNavigationPolicy.nativeDetail(PKG, labels, short) && labels.contains(title)
+        val (_, ns) = window(svc, staleController = true) ?: return null
+        fun field(id: String) = ns.filter { it.viewIdResourceName == "$PKG:id/$id" }.singleOrNull()?.let { ui.label(it) }
+        return Frame(ns.mapNotNull { it.viewIdResourceName }.toSet(), ns.map { ui.label(it) }, field("text_name"), field("text_date"),
+            ns.filter { it.isEnabled && it.isClickable && it.viewIdResourceName == "$PKG:id/close" })
     }
 
     /** NOT_OURS: nothing a reservation can be proven to own (the old flow decides). CLOSED: verified. OWNED_OPEN: it is
@@ -119,15 +132,28 @@ object ReserveHandover {
      * Before today's journal is driven (after a CLOSED handover, after check-in, at recovery entry): if a reservation's own
      * detail is what is left on screen, close it once with its native 「close」 (navigation only), so the journal starts
      * from ANA's list. True when no reservation detail is left (or ANA is not in front: checked again after restore).
+     * R5b review 10: ANA's frame is read for real (a stale controller event is accepted only here), bounded; an ANA window
+     * that never becomes readable is a stop, not "no detail"; after the close ANA's list or home must be what is left.
      */
     suspend fun leaveReservationDetail(svc: AutoAccessibilityService, today: String, journalTitle: String?): Boolean {
-        val title = reservationTitles(handedOverRows(svc, today), today, lastClosedTitle, journalTitle)
-            .firstOrNull { reservationDetailOpen(svc, it) } ?: return true
-        val (_, ns) = window(svc) ?: return false
-        val close = ns.filter { it.isEnabled && it.isClickable && it.viewIdResourceName == "$PKG:id/close" }.singleOrNull() ?: return false
+        if (svc.rootInActiveWindow?.packageName?.toString() != PKG) return true
+        val titles = reservationTitles(handedOverRows(svc, today), today, lastClosedTitle, journalTitle)
+        if (titles.isEmpty()) return true
+        var f: Frame? = null
+        for (i in 0 until 6) { f = frame(svc); if (f != null) break; delay(500) }
+        val now = f ?: return false
+        val open = titles.filter { detailOf(now.ids, now.labels, now.name, now.date, it, today) }
+        if (open.isEmpty()) return true
+        val title = open.singleOrNull() ?: return false
+        val close = now.close.singleOrNull() ?: return false
         if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested) || !AccountSafety.authorize(svc, "reserve_handover_detail_close")) return false
+        Logger.i("RESERVE", "handover_detail_close title=$title")
         if (!close.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false
-        repeat(10) { delay(500); if (!reservationDetailOpen(svc, title)) return true }
+        repeat(10) {
+            delay(500)
+            val g = frame(svc)
+            if (g != null && !detailOf(g.ids, g.labels, g.name, g.date, title, today) && listOrHome(g.ids, g.labels)) return true
+        }
         return false
     }
 
@@ -197,7 +223,7 @@ object ReserveHandover {
     }
     fun hasHandover(svc: AutoAccessibilityService, today: String = TokyoDate.of()) = handedOverRows(svc, today).any { ReserveDay.handedOver(it, today) }
 
-    /** Last closed reservation's title (for [reservationDetailOpen]); value only. */
+    /** Last closed reservation's title (for [leaveReservationDetail]); value only. */
     @Volatile var lastClosedTitle: String? = null; private set
 
     /**

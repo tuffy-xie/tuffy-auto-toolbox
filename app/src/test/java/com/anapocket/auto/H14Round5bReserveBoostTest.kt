@@ -283,6 +283,22 @@ class H14Round5bReserveBoostTest {
         // Never the journal's own detail, even if it was the last closed title.
         assertEquals(emptySet<String>(), ReserveHandover.reservationTitles(listOf(today), target, "電車で5km移動しよう！", "電車で5km移動しよう！"))
     }
+    @Test fun aReservationDetailIsBoundByItsNameAndDayAndLeftOnlyForAListOrHome() {
+        val p = "us.ana_pocket.ANAPocket:id/"
+        val ids = setOf(p + "design_bottom_sheet", p + "close", p + "text_name", p + "text_date", p + "text_attended")
+        val labels = listOf("徒歩で1km移動しよう！", "2026/12/6", "参加済み")
+        val title = "徒歩で1km移動しよう！"
+        assertTrue(ReserveHandover.detailOf(ids, labels, title, "2026/12/6", title, target))
+        assertFalse(ReserveHandover.detailOf(ids, labels + "明日から", title, "2026/12/6", title, target))
+        assertFalse(ReserveHandover.detailOf(ids, labels, "電車で5km移動しよう！", "2026/12/6", title, target))
+        assertFalse(ReserveHandover.detailOf(ids, labels, title, "2026/12/7", title, target))
+        assertFalse(ReserveHandover.detailOf(ids + "android:id/message", labels, title, "2026/12/6", title, target))
+        assertFalse(ReserveHandover.detailOf(ids + (p + "title_count"), labels, title, "2026/12/6", title, target))
+        assertTrue(ReserveHandover.listOrHome(setOf(p + "list"), listOf("参加可能")))
+        assertFalse(ReserveHandover.listOrHome(setOf(p + "list", p + "title_count"), listOf("参加可能")))
+        assertFalse(ReserveHandover.listOrHome(setOf(p + "list", "android:id/message"), listOf("参加可能")))
+        assertFalse(ReserveHandover.listOrHome(ids, labels))
+    }
     @Test fun todaysJournalActsOnAMaxDialogOnlyWithItsOwnIds() {
         fun ad(m: Long, p: Long?) = JSONObject().put("officialBinding", JSONObject().put("missionId", m).also { if (p != null) it.put("participationId", p) })
         val res = row("BOOST_MAX_CONFIRMED", 5, true, runDay = "2000-01-01").put("key", "WALK|res")
