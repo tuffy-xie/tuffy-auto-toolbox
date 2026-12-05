@@ -131,7 +131,10 @@ object FaultStore {
 object TaskExit {
     suspend fun finish(svc:AutoAccessibilityService,run:String,finished:Boolean,lockAfter:Boolean=true) {
         val ui=Ui(svc);ui.refreshCache();val date=TokyoDate.of()
-        fun pending()=AccountSafetyStore.pending(svc)!=null||(TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date))||OfficialAdStore.attempts(svc,date).any{it.state in setOf(AdState.AD_OPENING,AdState.AD_PLAYING,AdState.AD_CLOSE_AVAILABLE)}
+        // Codex review B4: an open 未完成/待核実 acquisition row (journal only, no ledger row) is pending as well: the run is
+        // never treated as finished for cleanup and the scene is kept.
+        fun pending()=AccountSafetyStore.pending(svc)!=null||(TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date))||OfficialAdStore.attempts(svc,date).any{it.state in setOf(AdState.AD_OPENING,AdState.AD_PLAYING,AdState.AD_CLOSE_AVAILABLE)}||
+            ChallengeScanStore.journalOpenAny(svc,date)
         val n=ui.foregroundNodes().filter{it.isVisibleToUser};val labels=n.map{ui.label(it)}
         val ids=n.mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet()
         val native=HomeNavigationPolicy.nativeDetail(ui.currentPackage(),labels,ids)||labels.any{it in setOf("ホーム","ためる","参加可能","広告視聴")}

@@ -460,13 +460,15 @@ class AutoAccessibilityService : AccessibilityService() {
             try {
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"挑战接取与 Boost")){"foreground_execution_unavailable"}
                 Logger.i("CHBOOST", "START run=$runId categories=$categories budget=$adBudget pilot=$pilot")
+                var state = ""
                 lastSummary = if (BuildConfig.DEBUG && resumePilot != null) ChallengeTaskController(this@AutoAccessibilityService).continuePilot(runId, resumePilot, reviewedNoGain, reviewedReceipt, reviewedInitial, reviewedTitle)
-                    else ChallengeTaskController(this@AutoAccessibilityService).run(runId, categories, allCards, adBudget, pilot,settingsOverride).detail
+                    else ChallengeTaskController(this@AutoAccessibilityService).run(runId, categories, allCards, adBudget, pilot,settingsOverride).also { state = it.state }.detail
                 Evidence.write(this@AutoAccessibilityService, "challenge_result_" + runId + ".txt", lastSummary)
                 RunStore.appendHistory(this@AutoAccessibilityService, runId, lastSummary)
                 Notifier.challengeSummary(this@AutoAccessibilityService, runId, lastSummary)
                 val settings=settingsOverride?:Prefs.loadBlocking(this@AutoAccessibilityService)
-                TaskExit.finish(this@AutoAccessibilityService,runId,allCards&&!pilot&&!ChallengeStore.hasPending(this@AutoAccessibilityService,TokyoDate.of())&&categories.all{CategoryCompletionPolicy.covers(ChallengeStore.coverage(this@AutoAccessibilityService,TokyoDate.of(),it),settings.kmOf(it))})
+                // Codex review B4: this run's own result must be DONE; old coverage and the ledger alone never finish it.
+                TaskExit.finish(this@AutoAccessibilityService,runId,allCards&&!pilot&&state=="DONE"&&!ChallengeStore.hasPending(this@AutoAccessibilityService,TokyoDate.of())&&categories.all{CategoryCompletionPolicy.covers(ChallengeStore.coverage(this@AutoAccessibilityService,TokyoDate.of(),it),settings.kmOf(it))})
             } catch (t: Throwable) {
                 Logger.e("CHBOOST", "controller crashed", t)
                 Notifier.challengeSummary(this@AutoAccessibilityService, runId, "挑战执行中止：" + t.message)

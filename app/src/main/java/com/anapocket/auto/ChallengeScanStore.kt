@@ -17,11 +17,25 @@ object ChallengeScanStore {
     fun sourceComplete(row:JSONObject?):Boolean = row!=null&&
         (if(row.has("scanBasis"))row.optString("scanBasis")=="JOINABLE" else row.optBoolean("bothLists"))&&
         row.optString("state") in setOf("COMPLETED","NO_ELIGIBLE_TASK","PARTIALLY_COMPLETED")
+    /**
+     * Codex review B4: today's acquisition journal (B3's included) still holds an open 未完成/待核実 row for one of these
+     * (column, on, maxMeters) scopes. An unreadable journal counts as open: completion is never inferred from it.
+     */
+    fun journalOpen(c:Context,date:String,scope:List<Triple<Cat,Boolean,Int>>):Boolean {
+        val journal=runCatching{ReliableLedger.read(c,"acquisition",date,"last_run"){null}?.let{JSONObject(it)}}.getOrElse{return true}?:return false
+        if(journal.optString("date",date)!=date)return false
+        return PreviousPendingPolicy.openInScope(journal.optJSONArray("outcomes"),scope).isNotEmpty()
+    }
+    fun journalOpen(c:Context,date:String,cat:Cat,km:Int)=journalOpen(c,date,listOf(Triple(cat,true,km*1000)))
+    /** Every column the user has on, at its current limit. */
+    fun journalOpenAny(c:Context,date:String):Boolean { val st=Prefs.loadBlocking(c)
+        return journalOpen(c,date,Cat.values().map{Triple(it,st.catOn(it),st.kmOf(it)*1000)}) }
     fun complete(c:Context,date:String,cat:Cat,km:Int):Boolean {
         val r=read(c,date,cat)?:return false
         val rows=ChallengeStore.rows(c,date)
         // R5b review: last evening's reservations are history for the target day; they neither complete nor hold a category.
-        val pending=(0 until rows.length()).map{rows.getJSONObject(it)}.any{it.optString("cat")==cat.name&&!ReserveDay.handedOver(it)&&it.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}
+        val pending=(0 until rows.length()).map{rows.getJSONObject(it)}.any{it.optString("cat")==cat.name&&!ReserveDay.handedOver(it)&&it.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}||
+            journalOpen(c,date,cat,km)
         return ChallengeScanPolicy.reusable(status(c,date,cat,km),r.optInt("maxKm"),km,sourceComplete(r),pending)
     }
     fun confirmedRows(rows:JSONArray,date:String,cat:Cat,maxMeters:Int):Boolean {
@@ -49,6 +63,8 @@ object ChallengeScanStore {
         val scan=read(c,date,cat)?:return null
         if(scan.optString("date")!=date||scan.optString("cat")!=cat.name||scan.optInt("maxKm")!=km||!sourceComplete(scan))return null
         if(scan.optString("state")=="PARTIALLY_COMPLETED"&&scan.optString("reason").isNotBlank())return null
+        // Codex review B4: an open journal row of this column (B3's NO_ELIGIBLE_TASK days included) needs a fresh sweep.
+        if(journalOpen(c,date,cat,km))return null
         val rows=ChallengeStore.rows(c,date);val active=JSONArray();var isolated=false
         for(i in 0 until rows.length()){
             val row=rows.getJSONObject(i)

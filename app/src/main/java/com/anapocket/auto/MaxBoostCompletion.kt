@@ -26,8 +26,10 @@ object MaxBoostDialogPolicy {
             setOf("android:id/message","android:id/button1","android:id/button2").all{it in ids}
     fun completedRestartAllowed(sameDay:Boolean,bound:Boolean,unresolved:Boolean,sdk:Boolean,used:Boolean,daily:Int,live:Boolean)=
         sameDay&&bound&&!unresolved&&!sdk&&!used&&daily<3&&live
+    /** Codex review B4: ANA's own title of the bound card, compared as the full normalized title (full-width digits too). */
+    fun sameTitle(fields:Map<String,String>,binding:MaxBoostBinding)=fields["text_name"]?.let{Cards.sameListTitle(it,binding.title)}==true
     fun resumeIdentity(fields:Map<String,String>,binding:MaxBoostBinding)=
-        fields["text_name"]==binding.title&&AnaCalendarDate.same(fields["text_date"],binding.date)&&
+        sameTitle(fields,binding)&&AnaCalendarDate.same(fields["text_date"],binding.date)&&
             ChallengeDetailReceipt.attendedOn(fields["text_attended"],binding.date)
     fun finalResumeAllowed(bound:Boolean,sameDay:Boolean,unresolved:Boolean,sdk:Boolean,used:Boolean,visibleIdentity:Boolean)=
         bound&&sameDay&&!unresolved&&!sdk&&!used&&visibleIdentity
@@ -59,7 +61,7 @@ object MaxBoostDialogPolicy {
         if(resumeShape(pkg,activity,foreground,ids,labels))return MaxBoostPage.RESUME_PROMPT
         if(hasCopy(labels))return MaxBoostPage.MAX_DIALOG
         if(detail)return if(binding==null||
-            fields["text_name"]==binding.title&&ReserveDay.detailDate(fields["text_date"],labels,binding.date))MaxBoostPage.DETAIL else MaxBoostPage.OTHER
+            sameTitle(fields,binding)&&ReserveDay.detailDate(fields["text_date"],labels,binding.date))MaxBoostPage.DETAIL else MaxBoostPage.OTHER
         if(ids.any{it in setOf("android:id/message","android:id/button1","android:id/button2",PACKAGE+":id/image_close",PACKAGE+":id/title_count",PACKAGE+":id/title_join",PACKAGE+":id/button_no",PACKAGE+":id/button_no_text")})return MaxBoostPage.OTHER
         if(labels.any{it in setOf("参加可能","参加中","履歴")}&&ids.any{it==PACKAGE+":id/list"||it==PACKAGE+":id/category_filter_compose_view"})return MaxBoostPage.LIST
         if(HomeNavigationPolicy.nativeHome(pkg,labels))return MaxBoostPage.HOME

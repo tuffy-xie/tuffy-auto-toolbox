@@ -193,7 +193,7 @@ object MaxBoostCoordinator {
         val rows=ChallengeStore.rows(svc,date)
         val visibleBinding=if(journal==null)(0 until rows.length()).map{rows.getJSONObject(it)}.filterNot{ReserveDay.handedOver(it)}
             .mapNotNull{MaxBoostCompletionStore.fromRow(it,date)}.singleOrNull{
-            snapshot.fields["text_name"]==it.title&&AnaCalendarDate.same(snapshot.fields["text_date"],it.date)&&
+            MaxBoostDialogPolicy.sameTitle(snapshot.fields,it)&&AnaCalendarDate.same(snapshot.fields["text_date"],it.date)&&
                 ChallengeDetailReceipt.attendedOn(snapshot.fields["text_attended"],it.date)
         } else null
         val binding=journal?:visibleBinding?:if(journal==null)confirmLateMax(svc,run,date,snapshot) else null

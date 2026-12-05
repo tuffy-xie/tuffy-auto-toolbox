@@ -114,7 +114,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return !blocked()&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==row.optString("date")&&
             ui.currentPackage()==pkg&&AutoAccessibilityService.foregroundActivity=="us.ana_pocket.ANAPocket.views.home.HomeActivity"&&
             !closeDriver.isRecoverableSurface()&&!ChallengeSignals.dialog(labels())&&
-            field("text_name")==row.optString("title")&&AnaCalendarDate.same(field("text_date"),a.date)&&
+            field("text_name")?.let{Cards.sameListTitle(it,row.optString("title"))}==true&&AnaCalendarDate.same(field("text_date"),a.date)&&
             byId("text_attended")==null&&byId("button_join")?.isClickable==true&&byId("button_join_boost")?.isClickable==true&&
             field("button_join_boost_point_text")==ad.optInt("expectedJoinReward").toString()+"pt"&&
             ChallengeSignals.increments(labels())==(ad.optJSONArray("initialBoostSteps")?.let{t->(0 until t.length()).map{t.getInt(it)}}?:emptyList<Int>())
@@ -153,6 +153,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(!cleanIsolationPage())return
         for(row in rows){
             val a=SubmittedUnknownIsolation.binding(row)?:continue
+            // Codex review B4: a 参加中 node of this title with an unreadable date, or one shared by several required
+            // columns, proves neither presence nor absence: the row stays UNKNOWN.
+            if(row.optString("key") in engine.participatingAmbiguous){evidence(run,"submitted_unknown_participating_ambiguous",row.toString());continue}
             val matches=official.count{it.key==row.optString("key")&&it.meters==row.optInt("meters")&&it.title==row.optString("title")}
             val ads=row.getJSONArray("ads");val last=ads.getJSONObject(ads.length()-1)
             // Codex review B3: zero matches prove absence only for a title the 参加中 reading can place; else it stays UNKNOWN.
@@ -1634,6 +1637,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     // complete joinable snapshot → process → complete re-scan until nothing actionable remains. Local records
                     // never gate the column; ANA's joinable list does. Pilot (!allCards) keeps one card of one snapshot.
                     var lastPlan=emptyList<ChallengeCard>()
+                    val provisional=mutableListOf<ChallengeCard>()
                     sweep=ColumnSweepRunner<ChallengeCard>{it.key}.run(allCards,attemptedKeys,
                         scan={engine.scanFilteredColumn(cat,settings.kmOf(cat)*1000).also{s->scanned=true;lastPlan=s.cards;seenInPlans.addAll(s.cards.map{it.key})}},
                         mayRetry={c->ChallengeStore.find(svc,date,c.key).let{r->r==null||(r.optJSONArray("ads")?.length()?:0)==0||InitialRejoinPolicy.mayRejoin(r,date,true)}},
@@ -1691,8 +1695,18 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             categoryEpoch=navigationEpoch
                         },
                         onStep={pass,step->
-                            Logger.i("CHSWEEP","run=$runId category=$cat pass=$pass verdict=${step.verdict} process=${step.process.size} pending_review=${step.pendingReview.size}")
-                            if(step.verdict!=ColumnSweepPolicy.Verdict.PROCESS){
+                            // Codex review B4: a scan step, not the column's result (published after carried cards below).
+                            Logger.i("CHSWEEP","run=$runId category=$cat pass=$pass scan_step=${step.verdict} process=${step.process.size} pending_review=${step.pendingReview.size}")
+                            if(step.verdict==ColumnSweepPolicy.Verdict.PROCESS){
+                                // Codex review B4: an unplaced title is written the moment a scan finds it, so a stop or an error
+                                // while other cards are processed never loses it; a later placement closes it (CLEARED below).
+                                for(k in step.pendingReview.filter{it.startsWith(ColumnSweepPolicy.UNCLEAR_PREFIX)}){
+                                    val t=k.removePrefix(ColumnSweepPolicy.UNCLEAR_PREFIX);val card=ChallengeCard(cat,t,Dist.parse(t)?.meters,t)
+                                    if(provisional.none{it.key==card.key})provisional.add(card)
+                                    if(PreviousPendingPolicy.last(outcomes,card.key)?.optString("outcome")!="UNCERTAIN")
+                                        record(card,"UNCERTAIN",PreviousPendingPolicy.PROVISIONAL)
+                                }
+                            }else{
                                 // Still joinable after its attempt(s), or a same-day card that could not be placed: listed one by
                                 // one as unfinished in the journal and the summary, never dropped or invented.
                                 for(k in step.pendingReview){
@@ -1711,24 +1725,40 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     // Codex review B3 (B-B): before this column's verdict, status and coverage are written, every open card of
                     // this column (an earlier run's, or one that failed in this run) that the complete final re-scan no longer
                     // shows and the ledger does not prove joined is listed 未完成/待核実; leaving the list is not a result.
+                    // Codex review B4: an unplaced title this sweep wrote down and later placed or settled (not in the final
+                    // 待核実 list) is closed by name; only a finished complete sweep closes it, a stopped one keeps it open.
+                    if(allCards&&result.verdict!=null)for(card in provisional){
+                        val last=PreviousPendingPolicy.last(outcomes,card.key)
+                        if(card.key !in listedPending&&last!=null&&last.optString("outcome")=="UNCERTAIN"&&last.optString("reason").let{
+                                it==PreviousPendingPolicy.PROVISIONAL||it.startsWith("column_recheck_not_placed_")})
+                            record(card,PreviousPendingPolicy.CLEARED,"placed_or_settled_by_later_scan")
+                    }
+                    val scopeMeters=settings.kmOf(cat)*1000
                     val carriedHere=if(allCards&&result.verdict!=null)PreviousPendingPolicy.carried(outcomes,lastPlan.map{it.key}.toSet()+listedPending){c->
-                        c.cat==cat&&ChallengeStore.find(svc,date,c.key)?.optBoolean("joined")!=true} else emptyList()
+                        // Codex review B4: out-of-scope history stays in the journal without holding the column; ANA's own
+                        // proof on the ledger (joined, or Boost max observed/confirmed) closes it.
+                        c.cat==cat&&(c.meters==null||c.meters<=scopeMeters)&&ChallengeStore.find(svc,date,c.key).let{r->
+                            r?.optBoolean("joined")!=true&&r?.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}} else emptyList()
                     for(card in carriedHere){
                         record(card,"UNCERTAIN","absent_from_fresh_joinable_list_state_unverified")
                         listedPending.add(card.key)
                         pendingLines.add(cat.name+" · "+card.title+"（未完成，复查列表已不见，待核实）")
                     }
                     // allCards: the final complete re-scan decides; a card still joinable, an unclear one, or an open one
-                    // that left the list unverified keeps the column open.
-                    val joinIssues=(if(allCards)ColumnSweepPolicy.pending(result.verdict) else categoryIssues>0)||carriedHere.isNotEmpty()
+                    // that left the list unverified keeps the column open. Codex review B4: a single-card scan never
+                    // completes a column (it does not read unclear cards); its status stays partial and is never reused.
+                    val joinIssues=(if(allCards)ColumnSweepPolicy.pending(result.verdict) else true)||carriedHere.isNotEmpty()
                     val complete=scanned&&live()&&(!allCards||result.verdict!=null)
                     val status=ChallengeScanPolicy.finish(complete,true,AutoAccessibilityService.stopRequested,TokyoDate.of()==date,eligible,joinIssues||boostPending)
+                    val columnPass=complete&&allCards&&result.verdict==ColumnSweepPolicy.Verdict.PASS&&carriedHere.isEmpty()
+                    Logger.i("CHSWEEP","run=$runId category=$cat column_result=${if(columnPass)"PASS" else (result.verdict?.name?:"NOT_FINISHED")+(if(carriedHere.isEmpty())"" else "+CARRIED_PENDING")} carried=${carriedHere.size}")
                     ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,status,eligible=eligible,basis="JOINABLE",
-                        reason=when{allCards&&result.verdict!=ColumnSweepPolicy.Verdict.PASS->"column_recheck_"+(result.verdict?.name?:"NOT_FINISHED")
+                        reason=when{!allCards->"single_card_scan_not_column_complete"
+                            allCards&&result.verdict!=ColumnSweepPolicy.Verdict.PASS->"column_recheck_"+(result.verdict?.name?:"NOT_FINISHED")
                             carriedHere.isNotEmpty()->"open_cards_absent_unverified";categoryIssues>0->"local_acquisition_issues_kept_in_journal";else->""})
                     // Codex review 12/06 B / B3: the column's km coverage (read by TaskExit) is written only for a verified
                     // complete column (never by the single-card pilot, which does not read unclear cards).
-                    if(complete&&allCards&&result.verdict==ColumnSweepPolicy.Verdict.PASS&&carriedHere.isEmpty())ChallengeStore.setCoverage(svc,date,cat,settings.kmOf(cat))
+                    if(columnPass)ChallengeStore.setCoverage(svc,date,cat,settings.kmOf(cat))
                     if(allCards&&result.verdict==null)pendingLines.add(cat.name+" · 栏目复查未完成（中途停止）")
                     partial=partial||joinIssues||boostPending
                 }catch(t:Exception){
