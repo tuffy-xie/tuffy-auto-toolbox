@@ -32,7 +32,7 @@ class H14Round4iPreDepartureErrorTest {
         dispatch:Long=dispatched,end:Long=finished)=SubmittedUnknownIsolationPolicy.preDepartureError(initial,state,reason,departed,dispatch,end)
     private fun absent(r:JSONObject,clean:Boolean=true,stable:Long=15_000,daily:Boolean=false):Boolean {
         val a=SubmittedUnknownIsolation.binding(r)!!;val last=r.getJSONArray("ads").getJSONObject(0)
-        return SubmittedUnknownIsolationPolicy.mayIsolateAbsent(a,today,last.optBoolean("initialJoin"),last.optString("reason"),clean,stable,daily)
+        return SubmittedUnknownIsolationPolicy.mayIsolateAbsent(a,today,last.optBoolean("initialJoin"),last.optString("reason")?:"",clean,stable,daily)
     }
 
     @Test fun theRecordedRowIsAnErrorBeforeAnyAdWindow(){
