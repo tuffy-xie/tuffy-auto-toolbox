@@ -210,6 +210,10 @@ object ReserveHandover {
         if (!anonymousResumeIsReservations(rows, today) { MaxBoostCompletionStore.routed(svc, today, it.optString("key")) }) return false
         val no = ns.filter { it.viewIdResourceName == "android:id/button2" && it.isEnabled && it.isClickable && ui.label(it).contains("やめる") }.singleOrNull() ?: return false
         if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested) || !AccountSafety.authorize(svc, "reserve_handover_resume_decline")) return false
+        // Codex review A5: at most one decline per day, its intent committed before the tap and kept across restarts, so a
+        // prompt that comes back is never declined in a loop (it is left for the reserved tasks' own Max flow instead).
+        val once = svc.getSharedPreferences("reserve_handover_decline_v1", android.content.Context.MODE_PRIVATE)
+        if (once.getBoolean("declined_$today", false) || !once.edit().putBoolean("declined_$today", true).commit()) return false
         Evidence.write(svc, "reserve_handover_resume_decline_" + run + "_" + System.currentTimeMillis() + ".txt",
             "window=" + id + ";JST=" + TokyoDate.time() + ";anonymous_resume_only_reservation_could_own;declined;no_resume;ledger_unchanged")
         if (!no.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false

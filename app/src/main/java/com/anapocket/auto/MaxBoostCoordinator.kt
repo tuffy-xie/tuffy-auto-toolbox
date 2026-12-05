@@ -26,6 +26,9 @@ object MaxBoostCompletionStore {
     fun read(c:android.content.Context,v:MaxBoostBinding):JSONObject?=ReliableLedger.read(c,AREA,v.date,v.key){null}?.let{JSONObject(it)}
     /** The row's final max dialog was closed and its page verified (journal phase ROUTED). */
     fun routed(c:android.content.Context,date:String,key:String)=ReliableLedger.read(c,AREA,date,key){null}?.let{JSONObject(it).optString("phase")=="ROUTED"}==true
+    /** The row's max journal phase, or null when it has none (Codex review A5: an unrouted 5/5 may own a prompt). */
+    fun phase(c:android.content.Context,date:String,key:String):String?=
+        runCatching{ReliableLedger.read(c,AREA,date,key){null}?.let{JSONObject(it).optString("phase")}}.getOrElse{"UNREADABLE"}
     fun pending(c:android.content.Context,date:String):MaxBoostBinding? {
         val rows=ChallengeStore.rows(c,date);val found=mutableListOf<MaxBoostBinding>()
         for(i in 0 until rows.length()){
@@ -304,9 +307,10 @@ object MaxBoostCoordinator {
                 // Codex review round 4: the same 「再開する」 quota as every other entry: a prompt another card's open
                 // interruption may own is never tapped here, nor one for a card whose own five are spent.
                 val today=ChallengeStore.rows(svc,binding.date).let{a->(0 until a.length()).map{a.getJSONObject(it)}}
+                fun others(rows:List<JSONObject>)=ChallengeRecoveryPolicy.otherOpen(rows,binding.key,binding.date){MaxBoostCompletionStore.phase(svc,binding.date,it.optString("key"))}
                 // Codex review A4: refused by quota or ownership (never a sixth tap, never another card's prompt): named apart
                 // from an identity failure, so the run reports this card's interruption as held, not an unknown screen.
-                if(ChallengeRecoveryPolicy.otherOpen(today,binding.key)||today.any{it.optString("key")==binding.key&&ChallengeRecoveryPolicy.atResumeLimit(it)}){
+                if(others(today)||today.any{it.optString("key")==binding.key&&(ChallengeRecoveryPolicy.atResumeLimit(it)||ResumeQuota.needsRestart(it))}){
                     quotaHeld=true;return false}
                 val old=MaxBoostCompletionStore.read(svc,binding)?:return false
                 val unresolved=TravelSelection.hasUnresolvedAd(svc,binding.date)||OfficialAdStore.attempts(svc,binding.date).any{!it.terminal||it.state==AdState.UNCONFIRMED}
@@ -316,17 +320,19 @@ object MaxBoostCoordinator {
                     unresolved,AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity),old.optBoolean("finalResumeRequested"),
                     MaxBoostDialogPolicy.resumeIdentity(observed.fields,binding)))return false
                 if(observed.frame.page!=MaxBoostPage.RESUME_PROMPT)return false
-                MaxBoostCompletionStore.update(svc,binding){it.put("finalResumeRequested",true).put("finalResumeIntentAt",System.currentTimeMillis()).put("finalResumeRun",run)}
-                // Codex review A4: the Max final 「再開する」 is counted on the bound attempt, in the same quota as the official loop
-                // and the joined detail (rowTaps), before it is sent; no quota left or a stop: nothing is tapped.
+                // Codex review A4–A5: the Max final 「再開する」 is counted on the row's interruption account (next to the ads,
+                // never inside them, so this binding's ads digest is unchanged), in the same quota as the official loop and the
+                // joined detail, inside the ledger transaction (stop, ownership and limit re-checked there), before it is sent.
                 var ordinal=0
                 ReliableLedger.updateChallenge(svc,binding.date,binding.key){cur->
-                    if(AutoAccessibilityService.stopRequested||ChallengeRecoveryPolicy.rowTaps(cur)>=ChallengeRecoveryPolicy.RESUME_TAP_LIMIT)return@updateChallenge null
                     val ad=cur.optJSONArray("ads")?.optJSONObject(binding.adIndex-1)?:return@updateChallenge null
                     if(ad.optLong("startedAt")!=binding.adStarted||cur.optJSONArray("ads")?.length()!=binding.adIndex)return@updateChallenge null
-                    ordinal=ad.optInt("officialPromptResumeRequests")+1
-                    ad.put("officialPromptResumeRequests",ordinal).put("officialPromptResumeAt",System.currentTimeMillis()).put("maxFinalResumeOrdinal",ordinal);cur
+                    if(others(ChallengeStore.rows(svc,binding.date).let{a->(0 until a.length()).map{a.getJSONObject(it)}}))return@updateChallenge null
+                    ordinal=ResumeQuota.consume(cur,ResumeQuota.counted(cur),AutoAccessibilityService.stopRequested)?:return@updateChallenge null
+                    cur
                 }?:run{quotaHeld=!AutoAccessibilityService.stopRequested;return false}
+                // The one-final-resume mark is written only once the tap is counted (a refused count leaves no mark).
+                MaxBoostCompletionStore.update(svc,binding){it.put("finalResumeRequested",true).put("finalResumeIntentAt",System.currentTimeMillis()).put("finalResumeRun",run).put("finalResumeOrdinal",ordinal)}
                 val ui=Ui(svc);ui.refreshCache();val root=svc.rootInActiveWindow?:return false
                 val ns=ui.foregroundNodes().filter{it.windowId==root.windowId&&it.isVisibleToUser}
                 val labels=ns.map{ui.label(it)};val ids=ns.mapNotNull{it.viewIdResourceName}.toSet()
@@ -334,18 +340,21 @@ object MaxBoostCoordinator {
                 if(!allowed()||fresh.frame!=observed.frame||!MaxBoostDialogPolicy.resumeIdentity(fresh.fields,binding)||!MaxBoostDialogPolicy.resumeShape(root.packageName?.toString(),AutoAccessibilityService.foregroundActivity,
                     svc.windows.any{it.id==root.windowId&&(it.isActive||it.isFocused)},ids,labels))return false
                 val button=ns.singleOrNull{it.isEnabled&&it.viewIdResourceName=="android:id/button1"&&ui.label(it)=="再開する"}?:return false
-                val sent=ui.clickSemantic(button)
+                // Codex review A5: the last stop check and the click under the lock requestStop takes.
+                val sent=ui.clickSemanticSent(button){!AutoAccessibilityService.stopRequested}
                 MaxBoostCompletionStore.update(svc,binding){it.put("finalResumeDispatched",sent)}
                 if(sent)runCatching{ReliableLedger.updateChallenge(svc,binding.date,binding.key){cur->
                     val ad=cur.optJSONArray("ads")?.optJSONObject(binding.adIndex-1)?:return@updateChallenge null
                     if(ad.optLong("startedAt")!=binding.adStarted)return@updateChallenge null
-                    ChallengeRecoveryPolicy.addSentOrdinal(ad,ordinal);cur}}
+                    ResumeQuota.markSent(cur,ordinal);cur}}
                 Logger.i("MAXBOOST","run=$run key=${binding.key} bound_final_resume=$sent original_ads_unchanged=true")
                 return sent
             }
             override suspend fun dismissed(page:MaxBoostPage){
                 check(MaxBoostCompletionStore.valid(svc,binding)){"MAX_BOOST_DIALOG_DISMISS_FAILED:binding_changed_after_close"}
                 MaxBoostCompletionStore.update(svc,binding){it.put("phase","DISMISSED").put("verifiedPage",page.name)}
+                // Codex review A5: the final dialog closed and verified ends any interruption this row counted (row account only).
+                runCatching{ReliableLedger.updateChallenge(svc,binding.date,binding.key){cur->ResumeQuota.settle(cur);cur}}
                 Logger.i("MAXBOOST","run=$run key=${binding.key} closed_verified=true page=$page")
             }
             override suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean {

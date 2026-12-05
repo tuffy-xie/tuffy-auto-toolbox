@@ -625,6 +625,28 @@ class Ui(private val svc: AutoAccessibilityService) {
         }?:ObservedTapResult(accepted,null,"callback_timeout")
     }
 
+    /**
+     * Codex review A5: the last stop check ([mayDispatch]) and the dispatch of one tap happen under the lock
+     * [AutoAccessibilityService.requestStop] takes, so a stop either comes before the check or after the dispatch.
+     * True once Android accepted the gesture: that is a sent tap, whatever its completion callback says later.
+     */
+    fun tapSent(x:Int,y:Int,mayDispatch:()->Boolean):Boolean {
+        if(!actionAllowed())return false
+        val gd=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply{moveTo(x.toFloat(),y.toFloat())},0,60)).build()
+        return synchronized(ReliableLedger){mayDispatch()&&svc.dispatchGesture(gd,null,null)}
+    }
+    /** [clickSemantic] with the same stop/dispatch serialization as [tapSent]. */
+    fun clickSemanticSent(n:AccessibilityNodeInfo,mayDispatch:()->Boolean):Boolean {
+        if(!actionAllowed())return false
+        var cur:AccessibilityNodeInfo?=n;var guard=0
+        while(cur!=null&&guard<8){
+            val c=cur
+            if(c.isClickable)return synchronized(ReliableLedger){mayDispatch()&&c.performAction(AccessibilityNodeInfo.ACTION_CLICK)}
+            cur=c.parent;guard++
+        }
+        return false
+    }
+
     suspend fun tap(x: Int, y: Int): Boolean {
         if(!actionAllowed())return false
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }

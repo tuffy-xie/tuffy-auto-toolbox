@@ -11,6 +11,11 @@ interface ResumeTapPort {
     fun otherOpen():Boolean=false
     /** A stop, a lock or a date change: the loop ends by throwing, never as a set-aside (Codex review round 3). */
     fun stopped():Boolean=false
+    /**
+     * Codex review A5 (02:30 rule): a tap of this interruption was counted and no ANA restart was recorded after it (a
+     * previous entry or run ended between the tap and the restart): ANA is restarted before the next tap.
+     */
+    fun needsRestart():Boolean=false
     /** ANA's own interrupted-Boost prompt is on screen (waits a bounded time). */
     suspend fun promptShown():Boolean
     /** Counts tap [used]+1 on the ledger BEFORE the tap is sent; false if the ledger row moved. */
@@ -19,6 +24,7 @@ interface ResumeTapPort {
     suspend fun tapResume():Boolean
     /** ANA's own panel settled this attempt, or the attempt was resolved otherwise: nothing more to tap. */
     suspend fun resolved():Boolean
+    /** Restarts ANA; true only when the restart is also recorded on this interruption's account. */
     suspend fun restart():Boolean
     /**
      * Sets this card aside for today (ledger). Only at this interruption's own tap limit ([restart]) is ANA reopened once
@@ -47,6 +53,13 @@ object ResumeTapLoop {
             val used=p.used()
             if(used>=limit)return aside(true,"tap_limit_reached")
             if(p.otherOpen())return aside(false,"prompt_may_belong_to_another_open_interruption")
+            // Codex review A5: the restart between two taps is proved on the account, across entries and runs.
+            if(p.needsRestart()){
+                check(!p.stopped()){"official_resume_stopped"}
+                if(!p.restart())return aside(false,"restart_failed")
+                p.note("restart_before_next_tap","used=$used")
+                continue
+            }
             if(!p.promptShown())return aside(false,"prompt_absent")
             if(!p.consume(used)){
                 val now=p.used()
@@ -106,33 +119,45 @@ object ChallengeRecoveryPolicy {
     fun joinedPromptAction(otherOpen:Boolean,identityBound:Boolean,used:Int)=
         if(otherOpen||!identityBound||used>=RESUME_TAP_LIMIT)JoinedPromptAction.SET_ASIDE else JoinedPromptAction.RESUME_BOUND
     /**
-     * Codex review round 4: an interruption that took at least one 「再開する」 and is not resolved (set aside or not): an
-     * anonymous prompt may still be its, so another card never spends taps on it (no split count, never its sixth tap).
+     * Codex review rounds 4–A5: an interruption that may own ANA's anonymous prompt, so another card never spends taps on it
+     * (no split count, never its sixth tap):
+     * - its account counted a tap and was not settled or closed at its limit;
+     * - its last attempt is unresolved and may have been dispatched (Codex A5: a reservation proved never dispatched, or a
+     *   row set aside by the read-only isolation, owns no prompt);
+     * - a handed-over reservation or a today 5/5 whose final max dialog was never verified closed ([maxPhase] not ROUTED).
      */
-    fun openInterruption(row:org.json.JSONObject):Boolean {
-        // A joined card is open from its first counted tap until its own bound panel was seen settled at that count.
+    fun openInterruption(row:org.json.JSONObject,date:String?=null,maxPhase:(org.json.JSONObject)->String? ={null}):Boolean {
+        // An account that counted a tap and was neither settled nor closed at its limit (any entry, the Max one included).
+        if(ResumeQuota.stored(row)&&ResumeQuota.counted(row)>0)return !ResumeQuota.closedAtLimit(row)
+        // Older builds: a joined card is open from its first counted tap until its own bound panel was seen settled.
         if(row.optString("state")=="JOINED"&&row.optInt("joinedPromptResumeRequests")>row.optInt("joinedPromptResumeSettled"))return true
+        if(date!=null){
+            val phase=maxPhase(row)
+            if(ReserveDay.handedOver(row,date)&&ReserveDay.mayOwnAnonymousResume(row,date,phase=="ROUTED"))return true
+            if(!ReserveDay.handedOver(row,date)&&row.optBoolean("joined")&&row.optInt("boost")>=5&&phase!=null&&phase!="ROUTED")return true
+        }
         val ads=row.optJSONArray("ads")?:return false
         val last=ads.optJSONObject(ads.length()-1)?:return false
-        // Codex review A4: any unresolved last attempt may own an anonymous prompt, tapped or not (a reservation row too).
-        return !last.optBoolean("confirmed")&&!last.optBoolean("officialNoGain")&&!InitialRejoinPolicy.resolved(last)
+        if(last.optBoolean("confirmed")||last.optBoolean("officialNoGain")||InitialRejoinPolicy.resolved(last))return false
+        if(last.optBoolean("resumeCloseTapped"))return false
+        // Written but provably never dispatched (no departure either): ANA has nothing of it to resume.
+        val phase=last.optString("dispatchPhase")
+        if(phase.isNotEmpty()&&phase!="DISPATCHED"&&!last.optBoolean("adDepartureObserved"))return false
+        if(date!=null&&(PendingInitialJoinStore.isolated(row,date)||SubmittedUnknownIsolation.isolated(row,date)))return false
+        return true
     }
-    fun otherOpen(rows:List<org.json.JSONObject>,key:String)=rows.any{it.optString("key")!=key&&openInterruption(it)}
+    fun otherOpen(rows:List<org.json.JSONObject>,key:String,date:String?=null,maxPhase:(org.json.JSONObject)->String? ={null})=
+        rows.any{it.optString("key")!=key&&openInterruption(it,date,maxPhase)}
     /**
-     * Codex review A4: every 「再開する」 spent on a row's last attempt, whichever entry sent it (the official loop and the Max
-     * final dialog count on the attempt, the joined detail on the row): one quota for that interruption.
+     * Codex review A5: the one card whose open interruption may own ANA's anonymous prompt, or null when none or several.
+     * A Max final dialog held by quota hands the prompt to the official recovery only for that sole owner.
      */
-    fun rowTaps(row:org.json.JSONObject):Int {
-        val ads=row.optJSONArray("ads");val last=ads?.optJSONObject(ads.length()-1)
-        return row.optInt("joinedPromptResumeRequests")+(last?.optInt("officialPromptResumeRequests")?:0)
-    }
+    fun soleOpenOwner(rows:List<org.json.JSONObject>,date:String,maxPhase:(org.json.JSONObject)->String? ={null}):String?=
+        rows.filter{openInterruption(it,date,maxPhase)}.singleOrNull()?.optString("key")?.takeIf{it.isNotBlank()}
+    /** Codex review A5: every 「再開する」 of the row's current interruption, whichever entry sent it (one account). */
+    fun rowTaps(row:org.json.JSONObject):Int=ResumeQuota.counted(row)
     /** A card whose interruption used all five taps (its own entries are set aside before any prompt search). */
-    fun atResumeLimit(row:org.json.JSONObject):Boolean {
-        if(rowTaps(row)>=RESUME_TAP_LIMIT)return true
-        val ads=row.optJSONArray("ads")?:return false
-        val last=ads.optJSONObject(ads.length()-1)?:return false
-        return last.optInt("officialPromptResumeRequests")>=RESUME_TAP_LIMIT
-    }
+    fun atResumeLimit(row:org.json.JSONObject):Boolean=ResumeQuota.counted(row)>=RESUME_TAP_LIMIT
     /**
      * Codex review A4: taps that actually went out are recorded one ordinal at a time (a counted tap whose button was gone
      * is not sent); the close needs five distinct sent ordinals. Returns the number of sent taps after adding [ordinal].
@@ -186,6 +211,77 @@ object ChallengeRecoveryPolicy {
             taskState in setOf("AD_OPENING", "UNCONFIRMED") &&
             (adState in setOf("AD_OPENING", "AD_PLAYING", "AD_CLOSE_AVAILABLE") ||
                 adState == "UNCONFIRMED" && reason in setOf("ad_timeout_95s", "ad_part_timeout_95s", "ad_timeout_300s", "process_or_run_interrupted", "user_stopped"))
+}
+
+/**
+ * Codex review A5 (02:30 rule): one account per interruption, kept on the challenge row next to (never inside) its `ads`,
+ * so the Max binding digest of `ads` is unchanged. The interruption is the row's last attempt and the generation after a
+ * settled resume (a resolved resume ends that interruption; a later prompt is a new one). Every entry (official loop,
+ * joined detail, Max final dialog) counts, sends, restarts and closes on this same account, inside the ledger's own
+ * transaction (the lock [AutoAccessibilityService.requestStop] also takes). A missing account is seeded from the older
+ * per-entry fields, so counts written by earlier builds still hold.
+ */
+object ResumeQuota {
+    const val FIELD="resumeQuota"
+    private fun last(row:org.json.JSONObject)=row.optJSONArray("ads")?.let{it.optJSONObject(it.length()-1)}
+    fun attempt(row:org.json.JSONObject):String=last(row)?.let{it.optString("runId")+"|"+it.optInt("index")+"|"+it.optLong("startedAt")}?:"row"
+    private fun fresh(row:org.json.JSONObject,gen:Int,seed:Boolean):org.json.JSONObject {
+        val a=last(row)
+        val legacyJoined=if(seed)(row.optInt("joinedPromptResumeRequests")-row.optInt("joinedPromptResumeSettled")).coerceAtLeast(0) else 0
+        val counted=(if(seed)a?.optInt("officialPromptResumeRequests")?:0 else 0)+legacyJoined
+        val sent=org.json.JSONArray()
+        if(seed)a?.optJSONArray("officialPromptResumeSentOrdinals")?.let{s->for(i in 0 until s.length())if(s.optInt(i) in 1..counted)sent.put(s.optInt(i))}
+        return org.json.JSONObject().put("attempt",attempt(row)).put("gen",gen).put("counted",counted).put("sent",sent)
+            .put("restartedAfter",0).put("closeIntent",seed&&a?.optBoolean("resumeCloseIntent")==true)
+    }
+    /** The current interruption's account (a new one is not stored until a mutation below writes it). */
+    fun view(row:org.json.JSONObject):org.json.JSONObject {
+        val acc=row.optJSONObject(FIELD)
+        if(acc==null)return fresh(row,0,true)
+        if(acc.optString("attempt")!=attempt(row))return fresh(row,acc.optInt("gen")+1,true)
+        if(acc.optBoolean("settled"))return fresh(row,acc.optInt("gen")+1,false)
+        return acc
+    }
+    /** This interruption's own account is on the row (written by this build, same attempt, not settled). */
+    fun stored(row:org.json.JSONObject)=row.optJSONObject(FIELD)?.let{it.optString("attempt")==attempt(row)&&!it.optBoolean("settled")}==true
+    fun counted(row:org.json.JSONObject)=view(row).optInt("counted")
+    fun sent(row:org.json.JSONObject)=view(row).optJSONArray("sent")?.length()?:0
+    fun needsRestart(row:org.json.JSONObject)=view(row).let{it.optInt("counted")>=1&&it.optInt("restartedAfter")<it.optInt("counted")}
+    fun closeIntent(row:org.json.JSONObject)=view(row).optBoolean("closeIntent")
+    /** Its five sent taps were followed by its own verified close: the prompt is gone, it owns nothing any more. */
+    fun closedAtLimit(row:org.json.JSONObject)=view(row).optBoolean("closeConfirmed")
+    /**
+     * Counts tap [expected]+1 (call inside the ledger transaction, before the tap). Refused when stopped, when the count
+     * moved, at the limit, or when a previous tap of this interruption was not followed by a recorded ANA restart.
+     */
+    fun consume(row:org.json.JSONObject,expected:Int,stopped:Boolean,now:Long=System.currentTimeMillis()):Int? {
+        val v=view(row)
+        val counted=v.optInt("counted")
+        if(stopped||counted!=expected||counted>=ChallengeRecoveryPolicy.RESUME_TAP_LIMIT)return null
+        if(counted>=1&&v.optInt("restartedAfter")<counted)return null
+        v.put("counted",counted+1).put("countedAt",now);row.put(FIELD,v)
+        return counted+1
+    }
+    /** Records that the tap with [ordinal] actually went out; returns the number of distinct sent taps. */
+    fun markSent(row:org.json.JSONObject,ordinal:Int):Int {
+        val v=view(row);val s=v.optJSONArray("sent")?:org.json.JSONArray().also{v.put("sent",it)}
+        if(ordinal in 1..v.optInt("counted")&&(0 until s.length()).none{s.optInt(it)==ordinal})s.put(ordinal)
+        row.put(FIELD,v);return s.length()
+    }
+    /** An ANA restart after the last counted tap (inside the ledger transaction). */
+    fun markRestarted(row:org.json.JSONObject,stopped:Boolean):Boolean {
+        if(stopped)return false
+        val v=view(row);v.put("restartedAfter",v.optInt("counted"));row.put(FIELD,v);return true
+    }
+    /** The single close of this interruption: only after five sent taps, never twice, never after a stop. */
+    fun markCloseIntent(row:org.json.JSONObject,stopped:Boolean,otherOpen:Boolean):Boolean {
+        val v=view(row)
+        if(!ChallengeRecoveryPolicy.mayCloseAtLimit(v.optJSONArray("sent")?.length()?:0,otherOpen,v.optBoolean("closeIntent"))||stopped)return false
+        v.put("closeIntent",true).put("closeIntentAt",System.currentTimeMillis());row.put(FIELD,v);return true
+    }
+    fun markClosed(row:org.json.JSONObject){val v=view(row);v.put("closeConfirmed",true);row.put(FIELD,v)}
+    /** A resolved resume ends this interruption; a later prompt on the same attempt starts a new account. */
+    fun settle(row:org.json.JSONObject){val v=view(row);if(v.optInt("counted")>0){v.put("settled",true).put("settledAt",System.currentTimeMillis());row.put(FIELD,v)}}
 }
 
 /**
