@@ -65,8 +65,9 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(OfficialAdStore.attempts(svc,date).any{!it.terminal||it.state==AdState.UNCONFIRMED})
                     return RoutineStepResult("DEFERRED","先核对已预留的每日广告，未重新打开观看")
                 val result=StartupFlow(svc).prepare(run)
-                // Monthly badge video: once a day, bounded, never fails the startup step.
-                if(result.ok)MedalVideoTask(svc).runOnce(run)
+                // Monthly badge video: once a day, bounded, never fails the startup step. R5b review 8: not ahead of a pending
+                // max journal (check-in-first path); the end-of-run chance below takes it.
+                if(result.ok&&!checkinFirst)MedalVideoTask(svc).runOnce(run)
                 return RoutineStepResult(if(result.ok)result.loginState else "BLOCKED",if(result.ok)LoginBonusStore.label(svc,date) else result.reason,result.ok)
             }
             override suspend fun challenges():RoutineStepResult{

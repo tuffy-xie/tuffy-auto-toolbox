@@ -70,8 +70,8 @@ object ReserveHandover {
         val (id, ns) = window(svc) ?: return null
         val labels = ns.map { ui.label(it) }
         if (!boostDialog(ns.count { it.viewIdResourceName == "$PKG:id/title_count" }, labels)) return null
+        // R5b review 8: the dialog's shape alone decides "visible"; two or no button_no only means nothing may be tapped.
         val no = ns.filter { it.viewIdResourceName == "$PKG:id/button_no" }
-        if (no.size > 1) return null
         val button = no.singleOrNull()?.takeIf { it.isEnabled }
         val text = ns.filter { it.viewIdResourceName == "$PKG:id/button_no_text" }.singleOrNull()
         return Seen(id, labels, button, text)
@@ -134,9 +134,30 @@ object ReserveHandover {
      */
     fun anonymousResumeIsReservations(rows: List<JSONObject>, today: String, routed: (JSONObject) -> Boolean): Boolean {
         val reservations = rows.count { ReserveDay.mayOwnAnonymousResume(it, today, routed(it)) }
+        // R5b review 8: a today 5/5 whose final close was never verified (not ROUTED) could own it too.
         val todays = rows.count { !ReserveDay.handedOver(it, today) &&
-            (it.optString("state") in setOf("AD_OPENING", "UNCONFIRMED", "JOINED") || it.optBoolean("joined") && it.optInt("boost") < 5) }
+            (it.optString("state") in setOf("AD_OPENING", "UNCONFIRMED", "JOINED") || it.optBoolean("joined") && (it.optInt("boost") < 5 || !routed(it))) }
         return reservations == 1 && todays == 0
+    }
+
+    /**
+     * Pure (R5b review 8): with handed-over reservations in the ledger, today's max journal may act on ANA's max dialog only
+     * when ANA's own complete ids prove it is that today row's: one of its ads recorded exactly these ids; or, for an old row
+     * that never recorded ids, no handed-over reservation recorded this mission at all. Unreadable ids prove nothing.
+     */
+    fun journalOwns(rows: List<JSONObject>, key: String, missionId: Long?, participationId: Long?, today: String): Boolean {
+        if (missionId == null || participationId == null) return false
+        val row = rows.singleOrNull { it.optString("key") == key } ?: return false
+        if (ReserveDay.handedOver(row, today)) return false
+        fun ids(r: JSONObject) = ads(r).flatMap { ad -> listOf(ad.optJSONObject("officialReceiptIdentity"), ad.optJSONObject("officialBinding")).filterNotNull() }
+        val own = ids(row)
+        if (own.isNotEmpty()) return own.any { it.optLong("missionId") == missionId && it.optLong("participationId", -1L) == participationId }
+        return rows.filter { ReserveDay.handedOver(it, today) }.none { r -> ids(r).any { it.optLong("missionId") == missionId } }
+    }
+    /** [journalOwns] on the live ledger and ANA's ids read now (no ledger write). */
+    suspend fun journalOwnsNow(svc: AutoAccessibilityService, key: String, date: String): Boolean {
+        val id = Ui(svc).officialChallengeIdentity()
+        return journalOwns(handedOverRows(svc, date), key, id?.missionId, id?.participationId, date)
     }
 
     /** Declines ANA's anonymous resume prompt with its native 「やめる」 only when [anonymousResumeIsReservations]; verified gone. */

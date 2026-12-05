@@ -151,6 +151,17 @@ object MaxBoostCoordinator {
         // R5b review 4/5/6: last evening's reservation may have left an ordinary Boost prompt or its max dialog: a dialog
         // bound to it by ANA's own ids is only closed, before today's journal or any other binding looks at the screen.
         // Proven to be the reservation's but not verified closed: nobody else acts on it (stop, scene kept).
+        // R5b review 7/8: on a day after a reservation pass, ANA's check-in offer in front (left under a closed reservation
+        // dialog, or shown when ANA comes back) is handled once through the normal startup gate before today's journal is
+        // driven; the journal never runs over it.
+        suspend fun checkinBeforeJournal(){
+            if(journal==null||ReserveDay.active!=null||!ReserveHandover.hasHandover(svc,date)||!ReserveHandover.checkinInFront(svc))return
+            val allow=OfficialAdStore.attempts(svc,date).none{!it.terminal||it.state==AdState.UNCONFIRMED}&&!TravelSelection.hasUnresolvedAd(svc,date)&&
+                !RewardClaimPolicy.loginOpen(LoginBonusStore.read(svc,date)?.optString("state"))
+            val gate=StartupFlow(svc).prepare(run+"_handover_login",launch=false,allowLoginSubmission=allow)
+            if(!gate.ok||ReserveHandover.checkinInFront(svc))
+                throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_checkin_unresolved")
+        }
         suspend fun handover():Boolean {
             if(!ReserveHandover.dialogVisible(svc))return false
             return when(ReserveHandover.closeLeftover(svc,run)){
@@ -160,19 +171,18 @@ object MaxBoostCoordinator {
                     // Today's journal then starts from ANA's list, not from the reservation's own detail.
                     if(journal!=null&&!ReserveHandover.leaveReservationDetail(svc))
                         throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_detail_left_open")
-                    // R5b review 7: a check-in offer under it belongs to today's startup (DailyRoutine runs it first on the
-                    // next attempt); today's journal is not driven over it.
-                    if(journal!=null&&ReserveHandover.checkinInFront(svc))
-                        throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_checkin_first")
+                    checkinBeforeJournal()
                     true}
             }
         }
         if(handover()&&journal==null)return
+        checkinBeforeJournal()
         if(journal==null&&!visible(svc))return
         if(journal!=null&&Ui(svc).currentPackage()!=MaxBoostDialogPolicy.PACKAGE){
             // Restore the existing system task only; a failed completion never grants a blind launcher reset.
             if(!AdTaskReturn.restore(svc,date,run))throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","existing_completion_task_unavailable")
             handover()
+            checkinBeforeJournal()
         }
         val snapshot=MaxBoostUi(svc).capture(journal)
         val rows=ChallengeStore.rows(svc,date)
@@ -207,15 +217,17 @@ object MaxBoostCoordinator {
         // that row the only candidate (the policy then checks it alone, so another same-amount 5/5 cannot block it). Complete
         // ids that name no today row bind nothing. Without complete ids: the old all-rows uniqueness, reservations included.
         val official=Ui(svc).officialChallengeIdentity()
-        fun idRow(rows:org.json.JSONArray)=if(official?.participationId==null)null else list(rows).filterNot{ReserveDay.handedOver(it)}.filter{r->
-            lastBinding(r)?.let{it.optLong("missionId")==official.missionId&&it.optLong("participationId",-1L)==official.participationId}==true}.singleOrNull()
+        fun idRows(rows:org.json.JSONArray)=if(official?.participationId==null)emptyList() else list(rows).filterNot{ReserveDay.handedOver(it)}.filter{r->
+            lastBinding(r)?.let{it.optLong("missionId")==official.missionId&&it.optLong("participationId",-1L)==official.participationId}==true}
         val byIds=official?.participationId!=null
         // R5b review 7: the all-rows rule keeps reservations in the ambiguity check but never selects (or writes) one.
         fun todayOnly(rows:org.json.JSONArray,k:String?)=k?.takeIf{key->list(rows).none{it.optString("key")==key&&ReserveDay.handedOver(it)}}
         fun choose(rows:org.json.JSONArray):String? {
             if(byIds){
-                val bound=idRow(rows)
-                if(bound!=null)return LateMaxDialogPolicy.pick(listOf(lateRow(bound,date)),TokyoDate.of(),frame.reward)
+                // R5b review 8: one hit binds it alone; several hits are ambiguous (stop); only zero hits may fall back.
+                val hits=idRows(rows)
+                if(hits.size>1)return null
+                if(hits.size==1)return LateMaxDialogPolicy.pick(listOf(lateRow(hits.single(),date)),TokyoDate.of(),frame.reward)
                 // Old rows saved before dispatch bindings existed: the old all-rows rule, only with no reservation around.
                 if(list(rows).any{ReserveDay.handedOver(it)})return null
                 return todayOnly(rows,allRowsPick(rows))?.takeIf{k->list(rows).firstOrNull{it.optString("key")==k}?.let{lastBinding(it)}==null}
@@ -260,6 +272,10 @@ object MaxBoostCoordinator {
             override suspend fun frame()=screen.capture(binding).frame
             override suspend fun reserveAttempt(number:Int){
                 check(MaxBoostCompletionStore.valid(svc,binding)){"MAX_BOOST_DIALOG_DISMISS_FAILED:binding_changed_before_action"}
+                // R5b review 8: on a day after a reservation pass, a same-amount max dialog may be the reservation's. Today's
+                // journal spends no attempt and taps nothing unless ANA's own ids prove the dialog is its row's.
+                if(ReserveDay.active==null&&ReserveHandover.hasHandover(svc,binding.date)&&!ReserveHandover.journalOwnsNow(svc,binding.key,binding.date))
+                    throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","reserve_handover_dialog_owner_unproven")
                 MaxBoostCompletionStore.update(svc,binding){j->
                     check(j.optInt("attempts")==number-1&&number<=3)
                     val actions=j.optJSONArray("actions")?:org.json.JSONArray().also{j.put("actions",it)}

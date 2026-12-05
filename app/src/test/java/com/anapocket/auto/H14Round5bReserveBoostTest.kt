@@ -270,7 +270,27 @@ class H14Round5bReserveBoostTest {
         val todayPending = row("JOINED", 2, true, source = null)
         assertFalse(ReserveHandover.anonymousResumeIsReservations(listOf(res, todayPending), target) { false }) // a today row could own it
         assertFalse(ReserveHandover.anonymousResumeIsReservations(listOf(res, JSONObject(res.toString()).put("key", "WALK|b")), target) { false })
-        assertTrue(ReserveHandover.anonymousResumeIsReservations(listOf(res, row("BOOST_MAX_CONFIRMED", 5, true, source = null)), target) { false })
+        // R5b review 8: a today 5/5 not yet ROUTED could own it too; once ROUTED it cannot.
+        val todayMax = row("BOOST_MAX_CONFIRMED", 5, true, source = null).put("key", "WALK|today")
+        assertFalse(ReserveHandover.anonymousResumeIsReservations(listOf(res, todayMax), target) { false })
+        assertTrue(ReserveHandover.anonymousResumeIsReservations(listOf(res, todayMax), target) { it.optString("key") == "WALK|today" })
+    }
+    @Test fun todaysJournalActsOnAMaxDialogOnlyWithItsOwnIds() {
+        fun ad(m: Long, p: Long?) = JSONObject().put("officialBinding", JSONObject().put("missionId", m).also { if (p != null) it.put("participationId", p) })
+        val res = row("BOOST_MAX_CONFIRMED", 5, true, runDay = "2000-01-01").put("key", "WALK|res")
+            .put("ads", org.json.JSONArray().put(ad(7, 70)))
+        val today = row("BOOST_MAX_CONFIRMED", 5, true, source = null).put("key", "WALK|today")
+            .put("ads", org.json.JSONArray().put(ad(9, null)).put(ad(9, 90)))
+        val rows = listOf(res, today)
+        assertTrue(ReserveHandover.journalOwns(rows, "WALK|today", 9, 90, target))
+        assertFalse(ReserveHandover.journalOwns(rows, "WALK|today", 7, 70, target))     // the reservation's dialog
+        assertFalse(ReserveHandover.journalOwns(rows, "WALK|today", null, null, target)) // unreadable ids prove nothing
+        assertFalse(ReserveHandover.journalOwns(rows, "WALK|today", 9, null, target))
+        assertFalse(ReserveHandover.journalOwns(rows, "WALK|res", 7, 70, target))       // never a reservation's journal
+        // An old today row without recorded ids: only when no reservation recorded that mission.
+        val legacy = row("BOOST_MAX_CONFIRMED", 5, true, source = null).put("key", "WALK|old").put("ads", org.json.JSONArray().put(JSONObject()))
+        assertTrue(ReserveHandover.journalOwns(listOf(res, legacy), "WALK|old", 9, 90, target))
+        assertFalse(ReserveHandover.journalOwns(listOf(res, legacy), "WALK|old", 7, 71, target))
     }
     @Test fun aReservationStoppedAtZeroLeavesItsPromptButATodayCardNever() {
         val p = "us.ana_pocket.ANAPocket:id/"
