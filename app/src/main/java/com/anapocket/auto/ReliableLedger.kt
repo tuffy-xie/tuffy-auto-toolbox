@@ -51,6 +51,19 @@ object ReliableLedger {
             while(cursor.moveToNext())out.put(JSONObject(cursor.getString(0)))
         };return out
     }
+    /**
+     * Display only (H14 R5b UI): the day's challenge rows without importing, opening or writing anything, and without ever
+     * setting the global failure flag. Null when the ledger is not open yet or anything cannot be read.
+     */
+    @Synchronized fun challengesPeek(c:Context,date:String):JSONArray? = try {
+        val d=if(failed)null else helper?.readableDatabase
+        if(d==null)null else {
+            val imported=d.rawQuery("SELECT 1 FROM imports WHERE area='challenge' AND scope=?",arrayOf(date)).use{it.moveToFirst()}
+            if(!imported)JSONArray(c.getSharedPreferences("challenge_boost_v1",0).getString("day_"+date,"[]"))
+            else JSONArray().also{out->d.rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? ORDER BY ordinal",arrayOf(date)).use{cursor->
+                while(cursor.moveToNext())out.put(JSONObject(cursor.getString(0)))}}
+        }
+    } catch(t:Exception){null}
     @Synchronized fun challenge(c:Context,date:String,key:String):JSONObject? {
         importChallenges(c,date)
         return db(c).rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? AND identity=?",arrayOf(date,key)).use{if(it.moveToFirst())JSONObject(it.getString(0)) else null}

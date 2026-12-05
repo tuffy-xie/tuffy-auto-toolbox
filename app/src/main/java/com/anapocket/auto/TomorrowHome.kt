@@ -31,16 +31,26 @@ object TomorrowHome {
         return TomorrowWindowPolicy.nextSlot(now, start)?.let { "今晚 " + hm(it) } ?: ("明晚 " + hm(start))
     }
 
-    /** Pure: the card's right-hand value. */
-    fun value(mode: AnaMode, c: Counts): String = when {
-        c.reserved == 0 && c.open == 0 -> if (mode.tomorrow) "尚未预约" else "未开启"
-        else -> "已约 ${c.reserved} · 5/5 ${c.maxed}" + if (c.open > 0) " · 未结 ${c.open}" else ""
+    private val ISO = Regex("^\\d{4}-(\\d{2})-(\\d{2})$")
+    /** Pure: 「2026-12-06」 → 「12/06」; anything else → 「—」. */
+    fun shortDay(day: String?): String = day?.let { ISO.matchEntire(it) }?.let { it.groupValues[1] + "/" + it.groupValues[2] } ?: "—"
+
+    /** Pure: the card's right-hand value. [c] null: this block could not be read (shown as such, never as zero). */
+    fun value(mode: AnaMode, enabled: Boolean, c: Counts?): String = when {
+        c == null -> "—"
+        c.reserved > 0 || c.open > 0 -> "已约 ${c.reserved} · 5/5 ${c.maxed}" + if (c.open > 0) " · 未结 ${c.open}" else ""
+        !mode.tomorrow -> "未开启"
+        !enabled -> "自动预约已关闭"
+        else -> "暂无本机预约记录"
     }
 
     /** Pure: the card's detail lines. [lastToday]/[lastYesterday] are [TomorrowReserveLog] lines of the run days. */
-    fun detail(mode: AnaMode, now: Int, hour: Int, minute: Int, lastToday: String?, lastYesterday: String?): String {
-        val plan = if (mode.tomorrow) "下次计划：" + next(now, hour, minute) + "　时段 " + slots(hour, minute)
-            else "未开启：在「ANA 任务」选「今日+明日」或「只做明日」后，晚间自动预约"
+    fun detail(mode: AnaMode, enabled: Boolean, now: Int, hour: Int, minute: Int, lastToday: String?, lastYesterday: String?): String {
+        val plan = when {
+            !mode.tomorrow -> "未开启：在「ANA 任务」选「今日+明日」或「只做明日」后，晚间自动预约"
+            !enabled -> "自动预约已关闭（「每日自动运行」未开）　时段 " + slots(hour, minute)
+            else -> "下次计划：" + next(now, hour, minute) + "　时段 " + slots(hour, minute)
+        }
         val last = lastToday?.let { "今晚：$it" } ?: lastYesterday?.let { "昨晚：$it" } ?: "暂无预约记录"
         return plan + "\n" + last
     }
@@ -48,6 +58,6 @@ object TomorrowHome {
     /** Pure: the records page section: run day → target day, then that pass's line; newest first. */
     fun record(entries: List<Triple<String, String?, String?>>): String =
         entries.filter { it.third != null }.joinToString("\n\n") { (day, target, line) ->
-            day.substring(5).replace('-', '/') + " 晚 → 目标 " + (target?.substring(5)?.replace('-', '/') ?: "—") + "\n" + line
+            shortDay(day) + " 晚 → 目标 " + shortDay(target) + "\n" + line
         }.ifBlank { "暂无明日预约记录" }
 }
