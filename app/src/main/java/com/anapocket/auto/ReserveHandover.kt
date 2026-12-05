@@ -103,8 +103,11 @@ object ReserveHandover {
         return HomeNavigationPolicy.nativeDetail(PKG, labels, short) && textName == title && ReserveDay.detailDate(textDate, labels, today, null) &&
             !dialogTrace(ids, labels) && ids.none { it == "android:id/message" }
     }
-    /** Pure: ANA's own list or home, nothing over it. */
-    fun listOrHome(ids: Set<String>, labels: List<String>) = !dialogTrace(ids, labels) && ids.none { it == "android:id/message" } &&
+    /** Overlay markers the max journal's own classifier refuses on a list/home (MaxBoostDialogPolicy.classify), plus a detail layer. */
+    private val NOT_CLEAN = setOf("android:id/message", "android:id/button1", "android:id/button2", "$PKG:id/image_close", "$PKG:id/title_count",
+        "$PKG:id/title_join", "$PKG:id/button_no", "$PKG:id/button_no_text", "$PKG:id/design_bottom_sheet")
+    /** Pure: ANA's own list or home, nothing over it (R5b review 12: the classifier's exclusions, and no detail sheet). */
+    fun listOrHome(ids: Set<String>, labels: List<String>) = !dialogTrace(ids, labels) && ids.none { it in NOT_CLEAN } &&
         (HomeNavigationPolicy.nativeHome(PKG, labels) ||
             labels.any { it in setOf("参加可能", "参加中", "履歴") } && ids.any { it == "$PKG:id/list" || it == "$PKG:id/category_filter_compose_view" })
     private class Frame(val windowId: Int, val ids: Set<String>, val labels: List<String>, val name: String?, val date: String?, val close: List<AccessibilityNodeInfo>)

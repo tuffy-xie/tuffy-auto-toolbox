@@ -308,6 +308,10 @@ class H14Round5bReserveBoostTest {
         assertTrue(ReserveHandover.listOrHome(setOf(p + "list"), listOf("参加可能")))
         assertFalse(ReserveHandover.listOrHome(setOf(p + "list", p + "title_count"), listOf("参加可能")))
         assertFalse(ReserveHandover.listOrHome(setOf(p + "list", "android:id/message"), listOf("参加可能")))
+        // R5b review 12: the journal classifier's own overlay markers and a detail sheet are never "clean".
+        for (m in listOf(p + "image_close", p + "title_join", p + "button_no", "android:id/button1", p + "design_bottom_sheet"))
+            assertFalse(m, ReserveHandover.listOrHome(setOf(p + "list", m), listOf("参加可能")))
+        assertTrue(ReserveHandover.listOrHome(setOf(p + "list", p + "text_name"), listOf("参加可能")))  // list cards carry text_name
         assertFalse(ReserveHandover.listOrHome(ids, labels))
     }
     @Test fun todaysJournalActsOnAMaxDialogOnlyWithItsOwnIds() {

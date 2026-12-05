@@ -49,7 +49,7 @@ class AutoAccessibilityService : AccessibilityService() {
 
         fun trigger(reason: String): Boolean = triggerRoutine(reason)
 
-        fun triggerRoutine(reason:String,originalMode:RoutineRunMode?=null):Boolean { val s=instance?:return false; s.startDailyRoutine(reason,originalMode); return true }
+        fun triggerRoutine(reason:String):Boolean { val s=instance?:return false; s.startDailyRoutine(reason); return true }
 
         fun triggerTomorrow(reason:String):Boolean { val s=instance?:return false; return s.startTomorrowReserve(reason) }
 
@@ -334,7 +334,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 val finalState=RoutineRetryPolicy.terminalState(endState,if(currentRunId==run)stopReason else "",cancelled)
                 if(currentRunId==run){isRunning=false;stopRequested=false;RunStore.setLastRunAt(this@AutoAccessibilityService,System.currentTimeMillis());RunForegroundService.stop(this@AutoAccessibilityService)}
                 Logger.i("ROUTINE","run=$run terminal=$finalState reported=$endState cancelled=$cancelled")
-                RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,mode.challengesOnly)
+                RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail)
                 DailyDigest.evaluate(this@AutoAccessibilityService)
             }
         }

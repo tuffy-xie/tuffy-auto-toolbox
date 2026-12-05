@@ -106,10 +106,7 @@ object RoutineRetry {
     }
 
     /** Called when a routine run ends; schedules the next retry or records why there is none. */
-    /** [challengesOnly] (R5b review 10/11): a manual 「仅重新扫描出行」 run never queues, replaces or withdraws a retry: the
-     *  day's own retry state (a queued full retry, its no-fill mark, counts) stays exactly as the last full run left it. */
-    @Synchronized fun afterRun(c:Context,run:String,state:String,detail:String,challengesOnly:Boolean=false) {
-        if(challengesOnly){Logger.i("RETRY","run=$run challenges_only_scan state=$state retry_state_untouched");return}
+    @Synchronized fun afterRun(c:Context,run:String,state:String,detail:String) {
         try {
             val date=TokyoDate.of();val p=sp(c)
             val fp=progress(c,date);val last=p.getString("fp_$date",null)
