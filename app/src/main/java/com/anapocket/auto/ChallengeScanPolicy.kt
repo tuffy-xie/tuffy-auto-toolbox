@@ -58,6 +58,37 @@ object ChallengeScanPolicy {
     }
 }
 
+/**
+ * 12/06 user acceptance (栏目复查为准): a column passes only when a complete fresh 参加可能 snapshot, read AFTER processing,
+ * holds no eligible card that is still actionable. Business state comes from ANA's own lists, not from local records:
+ * a joined card has left the joinable list and is never joined again; a card with no local record is simply processed.
+ * A card still joinable after its attempt is either retried once (nothing was dispatched, or the re-join rule allows it)
+ * or kept as 待核实 without blocking any other card. Incomplete scans, leftovers and passes without progress never pass.
+ */
+object ColumnSweepPolicy {
+    const val MAX_PASSES=4
+    enum class Verdict { PROCESS, PASS, PENDING_REVIEW, NO_PROGRESS }
+    data class Step(val verdict:Verdict,val process:List<String>,val pendingReview:List<String>)
+    /**
+     * [planKeys] eligible keys (distance only) of a complete fresh joinable snapshot; [attempted] keys already processed
+     * this run; [retryable] attempted keys that may be tried once more; [exempt] keys deliberately never joined here
+     * (last evening's reservation hand-over): neither processed nor counted against the column.
+     */
+    fun decide(pass:Int,planKeys:List<String>,attempted:Set<String>,retryable:Set<String>,exempt:Set<String>):Step {
+        val open=planKeys.distinct().filter{it !in exempt}
+        val process=open.filter{it !in attempted||it in retryable}
+        val review=open.filter{it in attempted&&it !in retryable}
+        return when {
+            process.isEmpty()&&review.isEmpty()->Step(Verdict.PASS,emptyList(),emptyList())
+            process.isEmpty()->Step(Verdict.PENDING_REVIEW,emptyList(),review)
+            pass>=MAX_PASSES->Step(Verdict.NO_PROGRESS,emptyList(),open)
+            else->Step(Verdict.PROCESS,process,review)
+        }
+    }
+    /** The column's status input: anything but a verified PASS keeps it partial. */
+    fun pending(verdict:Verdict?)=verdict!=Verdict.PASS
+}
+
 /** Equality to today's native task date, never <= today or the in-progress total. */
 object ParticipatingDayPolicy {
     fun current(nativeTaskDate:String?,date:String)=DailyCardDeadline.matches(nativeTaskDate,date)

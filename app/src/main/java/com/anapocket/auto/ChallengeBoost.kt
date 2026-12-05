@@ -1500,20 +1500,38 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     continue
                 }
                 var eligible=0;var categoryIssues=0;var scanned=false
+                var sweep:ColumnSweepPolicy.Verdict?=null
                 try{
                     ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,ChallengeScanStatus.SCANNING)
                     ChallengeStore.setCoverage(svc,date,cat,0)
                     check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false)){"category_filter_unreachable_"+cat}
                     var categoryEpoch=navigationEpoch
-                    // One complete joinable snapshot, and at most one bounded recheck. No persistent cursor.
-                    for(pass in 0 until if(allCards)2 else 1){
+                    // 12/06 user acceptance: complete joinable snapshot → process → complete re-scan, until the re-scan
+                    // leaves nothing actionable (ColumnSweepPolicy). No persistent cursor; local records never gate it.
+                    val retried=mutableSetOf<String>()
+                    var pass=0
+                    while(true){
                         val plan=engine.scanFilteredChallenges(cat,settings.kmOf(cat)*1000)
                         scanned=true;seenInPlans.addAll(plan.map{it.key})
-                        val fresh=plan.filter{it.key !in attemptedKeys}.let{if(allCards)it else it.take(1)}
+                        // Pilot/single card (!allCards): unchanged, the first fresh card of one snapshot, no sweep verdict.
+                        val exempt=plan.filter{c->ChallengeStore.find(svc,date,c.key)?.let{ReserveDay.handedOver(it)}==true}.map{it.key}.toSet()
+                        val retryable=plan.filter{c->c.key in attemptedKeys&&c.key !in retried&&ChallengeStore.find(svc,date,c.key).let{r->
+                            r==null||(r.optJSONArray("ads")?.length()?:0)==0||InitialRejoinPolicy.mayRejoin(r,date,true)}}.map{it.key}.toSet()
+                        val step=ColumnSweepPolicy.decide(pass,plan.map{it.key},attemptedKeys,retryable,exempt)
+                        if(allCards){
+                            sweep=step.verdict
+                            Logger.i("CHSWEEP","run=$runId category=$cat pass=$pass verdict=${step.verdict} process=${step.process.size} pending_review=${step.pendingReview.size}")
+                            // Still joinable after its attempt(s): listed as unfinished in the journal, never dropped or invented.
+                            if(step.verdict!=ColumnSweepPolicy.Verdict.PROCESS){
+                                plan.filter{it.key in step.pendingReview}.forEach{record(it,"UNCERTAIN","column_recheck_still_joinable_"+step.verdict.name)}
+                                break
+                            }
+                        }
+                        val fresh=(if(allCards)plan.filter{it.key in step.process} else plan.filter{it.key !in attemptedKeys}.take(1))
                         if(fresh.isEmpty())break
-                        while(live()&&TravelSelection.enabled(svc,cat)){
-                            val card=CategoryRunSelection.takeNext(fresh,attemptedKeys)?:break
-                            eligible++
+                        for(card in fresh){
+                            if(!live()||!TravelSelection.enabled(svc,cat))break
+                            if(card.key in attemptedKeys)retried.add(card.key) else {attemptedKeys.add(card.key);eligible++}
                             val existing=ChallengeStore.find(svc,date,card.key)
                             var rejoinRow:JSONObject?=null
                             // R5b review 2: last evening's reservation of this same card is history: never re-joined, never a category issue.
@@ -1555,18 +1573,24 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 record(card,if(submitted||reason.contains("unreachable"))"UNCERTAIN" else "LOCAL_FAILURE",reason)
                             }
                         }
-                        if(!live()||!allCards||pass==1||categoryIssues==0&&categoryEpoch==navigationEpoch)break
+                        if(!live()||!allCards){sweep=null;break} // no final re-scan: never a PASS
+                        // Always re-read the whole column after processing; a clean pass is not assumed complete.
                         check(independentPage()){"acquisition_navigation_not_safe"}
                         check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false)){"category_recheck_unreachable_"+cat}
                         categoryEpoch=navigationEpoch
+                        pass++
                     }
                     val known=ChallengeStore.rows(svc,date)
                     val boostPending=(0 until known.length()).any{val r=known.getJSONObject(it);r.optString("cat")==cat.name&&!ReserveDay.handedOver(r)&&r.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}
-                    val complete=scanned&&live()
-                    val status=ChallengeScanPolicy.finish(complete,true,AutoAccessibilityService.stopRequested,TokyoDate.of()==date,eligible,categoryIssues>0||boostPending)
-                    ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,status,eligible=eligible,basis="JOINABLE",reason=if(categoryIssues>0)"local_acquisition_issues_kept_in_journal" else "")
+                    // allCards: the final complete re-scan decides; a card that failed earlier but has left the joinable list
+                    // (joined on its retry) no longer keeps the column open, a card still joinable always does.
+                    val joinIssues=if(allCards)ColumnSweepPolicy.pending(sweep) else categoryIssues>0
+                    val complete=scanned&&live()&&(!allCards||sweep!=null)
+                    val status=ChallengeScanPolicy.finish(complete,true,AutoAccessibilityService.stopRequested,TokyoDate.of()==date,eligible,joinIssues||boostPending)
+                    ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,status,eligible=eligible,basis="JOINABLE",
+                        reason=when{allCards&&sweep!=ColumnSweepPolicy.Verdict.PASS->"column_recheck_"+(sweep?.name?:"NOT_FINISHED");categoryIssues>0->"local_acquisition_issues_kept_in_journal";else->""})
                     if(complete)ChallengeStore.setCoverage(svc,date,cat,settings.kmOf(cat))
-                    partial=partial||categoryIssues>0||boostPending
+                    partial=partial||joinIssues||boostPending
                 }catch(t:Exception){
                     if(t is kotlinx.coroutines.CancellationException)throw t
                     if(t is MaxBoostCompletionFailure||t.message.orEmpty().contains("durable_ledger")||t.message.orEmpty().contains("identity")||!independentPage())throw t

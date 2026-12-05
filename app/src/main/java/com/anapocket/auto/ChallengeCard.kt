@@ -40,12 +40,24 @@ object Cards {
         "^(移動手段問わず|自転車|徒歩|車、電車、モノレール|車|新幹線|飛行機)\\s*で?\\s*(\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\s*(km|m)(?![a-z])"
     )
 
+    /**
+     * 12/06 user acceptance: a same-day card may carry a leading tag (【クーポン】, 【動画を見て最大200pt】, an emoji). The tag
+     * is neither a filter nor an authorisation: it is only stripped so the category word is read. A non-daily marker
+     * inside the tag (毎週/週間/毎月/1ヶ月) still keeps the card out; the native same-day deadline is checked separately.
+     */
+    private val leadingTags = Regex("^(?:(?:【[^】]{1,40}】|\\[[^\\]]{1,40}\\]|<[^>]{1,40}>|〈[^〉]{1,40}〉|《[^》]{1,40}》|[^\\p{L}\\p{N}\\s【\\[<〈《]{1,4})\\s*)+")
+    private val nonDailyTag = Regex("週間|毎週|毎月|1[ヶか]月")
+    private fun withoutLeadingTags(t: String): String? {
+        val tag = leadingTags.find(t)?.value ?: return t
+        return if (nonDailyTag.containsMatchIn(tag)) null else t.substring(tag.length)
+    }
+
     /** 从一条可读文本构造卡片；不像「当日距离挑战」标题则返回 null。 */
     fun fromTitle(raw: String?): ChallengeCard? {
         if (raw.isNullOrBlank()) return null
         val t = Dist.normalize(raw).trim()
         if (t.length < 4) return null
-        val m = strictRe.find(t)
+        val m = withoutLeadingTags(t)?.let { strictRe.find(it) }
         if (m == null) {
             // Observed under WALK with a same-day native deadline. Never accept weekly/compound titles.
             // 11/11: ANA prefixed the same card with an end-date tag, e.g. "【11/13終了】元気にお出かけ💪1日5km歩こう🚶".
