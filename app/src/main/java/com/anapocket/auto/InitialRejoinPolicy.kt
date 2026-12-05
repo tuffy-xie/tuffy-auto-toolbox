@@ -19,6 +19,9 @@ object InitialRejoinPolicy {
         val first=ads.optJSONObject(0)?:return false
         val iso=row.optJSONObject("submittedUnknownIsolation")
         val absent=iso!=null&&iso.optString("kind")==SubmittedUnknownIsolationPolicy.KIND_ABSENT&&SubmittedUnknownIsolation.isolated(row,today)
+        // R4i review 12/05: a first attempt whose ad window was never seen (ANA's error before departure) is set aside only;
+        // it never earns the re-join, so a mistaken absence reading can never start another join ad.
+        if(!first.optBoolean("adDepartureObserved"))return false
         return mayRejoin(row.optString("date"),today,row.optBoolean("joined"),ads.length(),first.optBoolean("initialJoin"),
             first.optBoolean("confirmed"),first.optBoolean("officialNoGain"),absent,inFreshJoinableList,row.has("rejoin"))
     }

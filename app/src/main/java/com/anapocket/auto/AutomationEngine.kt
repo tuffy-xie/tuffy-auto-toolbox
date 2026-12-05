@@ -371,13 +371,7 @@ class AutomationEngine(
         return false
     }
     /** Only 参加中 → 進行中 and this exact business day; yesterday's PROCESSING is excluded. */
-    /**
-     * 12/05 review: true only when the last [auditParticipating] stopped at a list end it could verify (no forward scroll,
-     * nothing loading), not when it gave up on a page that stopped moving.
-     */
-    @Volatile var lastAuditEndVerified=false;private set
     suspend fun auditParticipating(run:String, requiredKeys:Set<String> = emptySet()):List<ChallengeCard> {
-        lastAuditEndVerified=false
         check(ensureListPage() && ensureChallengeTab()) { "participating_list_unreachable" }
         val filters={ui.activeLabels(pkg=pkg).contains("進行中")}
         // 11/27 00:36–01:18: a second audit in the same run found 参加中 already selected but scrolled down by the
@@ -400,11 +394,7 @@ class AutomationEngine(
             dumpUi("participating_in_progress_"+run+"_"+page)
             val signature=dailyPositionSignature()
             stable=if(signature==previous)stable+1 else 0;previous=signature
-            if(stable>=3&&!list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}){
-                lastAuditEndVerified=!ChallengeScanPolicy.listLoading(ns.map{n->
-                    val r=Rect();n.getBoundsInScreen(r);ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)})
-                return found.values.toList()
-            }
+            if(stable>=3&&!list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD})return found.values.toList()
             val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(500)
             if(!moved||dailyPositionSignature()==signature){val(w,h)=screen();swipeListWithFallback(w,h,false)}
             if(stable>=5&&dailyPositionSignature()==signature)return found.values.toList()

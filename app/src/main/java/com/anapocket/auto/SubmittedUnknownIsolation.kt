@@ -29,15 +29,15 @@ object SubmittedUnknownIsolationPolicy {
     /**
      * A first-join ad that timed out and is missing from a complete read-only scan of ANA's participating list. It is set
      * aside so the rest of the day can run. The recorded attempt still blocks any re-join, so nothing is replayed.
-     * [auditEndVerified]: the participating audit stopped at a verified list end (no forward scroll), not on a stuck page.
-     * Required for the pre-departure error shape; the older timeout shapes keep their original proof.
+     * The pre-departure error shape (no ad window ever opened) is set aside the same way but never earns the re-join
+     * (InitialRejoinPolicy), so this read can never start another join ad (review 12/05).
      */
     fun mayIsolateAbsent(a:SubmittedUnknown,today:String,initial:Boolean,reason:String,cleanNative:Boolean,stableMs:Long,
-        dailyPending:Boolean,auditEndVerified:Boolean=false):Boolean {
+        dailyPending:Boolean):Boolean {
         // 11/27 00:34: 徒歩で5km's first-join ad stayed open the full 300 s (ad_timeout_300s) and was absent from today's
         // 参加中 list afterwards; every run then stopped for review. Same proof as the 95 s case, nothing replayed.
         val timedOut=(ChallengeRecoveryPolicy.reviewableFailure(reason,true)||reason=="ad_timeout_300s")&&a.departed
-        val preDeparture=reason==OFFICIAL_ERROR&&a.preDepartureError&&!a.departed&&auditEndVerified
+        val preDeparture=reason==OFFICIAL_ERROR&&a.preDepartureError&&!a.departed
         return initial&&(timedOut||preDeparture)&&pending(a,today,true)&&cleanNative&&stableMs>=15_000&&!dailyPending
     }
     /** Reuse native navigation classifiers; a Boost modal still owns the screen. */

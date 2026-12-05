@@ -31,9 +31,9 @@ class H14Round4iPreDepartureErrorTest {
     }
     private fun pre(initial:Boolean=true,state:String="FAILED",reason:String="official_error_dialog",departed:Boolean=false,
         dispatch:Long=dispatched,end:Long=finished)=SubmittedUnknownIsolationPolicy.preDepartureError(initial,state,reason,departed,dispatch,end)
-    private fun absent(r:JSONObject,clean:Boolean=true,stable:Long=15_000,daily:Boolean=false,auditEnd:Boolean=true):Boolean {
+    private fun absent(r:JSONObject,clean:Boolean=true,stable:Long=15_000,daily:Boolean=false):Boolean {
         val a=SubmittedUnknownIsolation.binding(r)!!;val ads=r.getJSONArray("ads");val last=ads.getJSONObject(ads.length()-1)
-        return SubmittedUnknownIsolationPolicy.mayIsolateAbsent(a,today,last.optBoolean("initialJoin"),last.optString("reason")?:"",clean,stable,daily,auditEnd)
+        return SubmittedUnknownIsolationPolicy.mayIsolateAbsent(a,today,last.optBoolean("initialJoin"),last.optString("reason")?:"",clean,stable,daily)
     }
     private fun proof(r:JSONObject,kind:String=SubmittedUnknownIsolationPolicy.KIND_ABSENT):JSONObject {
         val a=SubmittedUnknownIsolation.binding(r)!!
@@ -58,13 +58,9 @@ class H14Round4iPreDepartureErrorTest {
         assertTrue(pre(end=dispatched+5_000))
         assertFalse(pre(end=dispatched+5_001))
     }
-    @Test fun absentFromAVerifiedCompleteAuditIsSetAside(){
+    @Test fun absentFromTheParticipatingAuditIsSetAside(){
         assertTrue(absent(row()))
         assertFalse(absent(row(),clean=false));assertFalse(absent(row(),stable=14_999));assertFalse(absent(row(),daily=true))
-    }
-    /** Review 12/05: a stuck or unverified 参加中 audit is not proof of absence for this shape. */
-    @Test fun anUnverifiedAuditEndKeepsItForReview(){
-        assertFalse(absent(row(),auditEnd=false))
     }
     @Test fun anErrorAfterTheAdOpenedOrTooLateStaysForReview(){
         assertFalse(absent(row{put("finishedAt",dispatched+6_000)}))
@@ -88,39 +84,34 @@ class H14Round4iPreDepartureErrorTest {
     }
     @Test fun earlierRulesAreUnchanged(){
         val a=SubmittedUnknown(today,key,run,started,1,1,false,false,"DISPATCHED",1)
-        assertFalse(SubmittedUnknownIsolationPolicy.mayIsolateAbsent(a,today,true,"official_error_dialog",true,15_000,false,true))
+        assertFalse(SubmittedUnknownIsolationPolicy.mayIsolateAbsent(a,today,true,"official_error_dialog",true,15_000,false))
         assertFalse(SubmittedUnknownIsolationPolicy.mayIsolateAbsent(a,today,true,"ad_timeout_95s",true,15_000,false))
         assertTrue(SubmittedUnknownIsolationPolicy.mayIsolateAbsent(a.copy(departed=true),today,true,"ad_timeout_95s",true,15_000,false))
         assertTrue(SubmittedUnknownIsolationPolicy.mayIsolate(a.copy(departed=true),today,true,true,15_000,false))
     }
-    /** After the absent proof the existing single re-join applies, and only once. */
-    @Test fun theIsolatedRowGetsTheOneApprovedRejoin(){
+    /**
+     * Review 12/05 (round 2): this shape is set aside only. It never earns the single re-join, so even a mistaken absence
+     * reading can never start another join ad; the rest of the day runs and the card itself is left for the user.
+     */
+    @Test fun theErrorShapeIsSetAsideButNeverRejoined(){
         val r=proof(row())
         assertTrue(SubmittedUnknownIsolation.isolated(r,today))
         assertTrue(PendingInitialJoinStore.isolated(r,today))
+        assertFalse(InitialRejoinPolicy.mayRejoin(r,today,true))
         assertFalse(InitialRejoinPolicy.mayRejoin(r,today,false))
+        assertTrue(ChallengeStore.unconfirmedAd(r))  // the fact stays recorded, never upgraded
+    }
+    /** The approved re-join of the older timed-out shape (ad window seen) is unchanged. */
+    @Test fun theTimedOutShapeKeepsItsOneRejoin(){
+        val r=row{put("adDepartureObserved",true).put("state","UNCONFIRMED").put("reason","ad_timeout_95s")}
+        assertTrue(absent(r));proof(r)
         assertTrue(InitialRejoinPolicy.mayRejoin(r,today,true))
         val again=InitialRejoinPolicy.prepare(r,"CHnext",started+2)
         assertFalse(InitialRejoinPolicy.mayRejoin(again,today,true))
-        assertFalse(ChallengeStore.unconfirmedAd(again))
     }
-    /** Review 12/05: the re-join hits the same error → set aside again, never a third attempt, the day continues. */
-    @Test fun aSecondErrorAfterTheRejoinIsSetAsideWithoutAThirdAttempt(){
-        val again=InitialRejoinPolicy.prepare(proof(row()),"CHnext",started+2)
-        again.remove("submittedUnknownIsolation")
-        again.getJSONArray("ads").put(ad(index=2,runId="CHnext",start=started+10_000,dispatch=started+10_200,end=started+10_600))
-        again.put("state","UNCONFIRMED")
-        val a=SubmittedUnknownIsolation.binding(again)!!
-        assertEquals(2,a.index);assertEquals(2,a.count);assertEquals(1,a.pendingPerTask);assertTrue(a.preDepartureError)
-        assertTrue(absent(again))
-        proof(again)
-        assertTrue(SubmittedUnknownIsolation.isolated(again,today))
-        assertFalse(InitialRejoinPolicy.mayRejoin(again,today,true))
-        assertTrue(ChallengeStore.unconfirmedAd(again))
-    }
-    /** Review 12/05: after a successful re-join and five Boosts the resolved first attempt does not break scan reuse. */
+    /** Review 12/05: after a re-join and five Boosts the resolved first attempt does not break scan reuse. */
     @Test fun aResolvedFirstAttemptDoesNotBreakConfirmedRows(){
-        val done=InitialRejoinPolicy.prepare(proof(row()),"CHnext",started+2)
+        val done=InitialRejoinPolicy.prepare(proof(row{put("adDepartureObserved",true).put("state","UNCONFIRMED").put("reason","ad_timeout_95s")}),"CHnext",started+2)
         val ads=done.getJSONArray("ads")
         for(i in 0..5)ads.put(JSONObject().put("runId","CHnext").put("index",i+2).put("initialJoin",i==0).put("confirmed",true).put("state","REWARD_CONFIRMED"))
         done.put("joined",true).put("boost",5).put("state","BOOST_MAX_CONFIRMED")
