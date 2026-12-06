@@ -803,8 +803,17 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
      * After that ANA is reopened once more and the prompt closed, or left alone if no close shows; the card is set aside.
      * Every tap is counted on the latest ledger row before it is sent; outcomes come only from ANA's own panel.
      */
+    /** Codex B18j (2): an open interruption of today's (JST) ledger, or a handed-over reservation, that may own ANA's resume prompt. */
+    private fun todayMayOwnResumePrompt():Boolean {
+        val today=TokyoDate.of();val rows=ChallengeStore.rows(svc,today)
+        return (0 until rows.length()).map{rows.getJSONObject(it)}.any{r->
+            if(ReserveDay.handedOver(r,today))ReserveDay.mayOwnAnonymousResume(r,today,MaxBoostCompletionStore.routed(svc,today,r.optString("key")))
+            else r.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")&&!PendingInitialJoinStore.isolated(r,today)}
+    }
+    /** Codex B18j (1): from 23:23 a reservation's resume loop sends no new tap (an ad already started may still settle). */
+    private fun reserveResumeClosed(date:String)=ReserveDay.reserving(date)&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute())
     private suspend fun relaxedResume(runId:String,date:String,row:JSONObject,ad:JSONObject,steps:List<Int>):Boolean {
-        fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&AccountSafety.authorize(svc,"official_boost_resume")
+        fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&!reserveResumeClosed(date)&&AccountSafety.authorize(svc,"official_boost_resume")
         var resolved=false
         fun ledgerRow()=ChallengeStore.find(svc,date,row.getString("key"))?:row
         val port=object:ResumeTapPort{
@@ -812,8 +821,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             override fun used()=ResumeQuota.counted(ledgerRow())
             // Codex B16 install gate (2): an older attempt of this same card may own the prompt (ownership unclear): set aside
             // before any restart or tap, exactly like another card's open interruption.
-            override fun otherOpen()=resumeOthersOpen(date,row.getString("key"))||ResumeQuota.ownershipUnclear(ledgerRow())
-            override fun stopped()=AutoAccessibilityService.stopRequested||blocked()||!ReserveDay.live(date)
+            override fun otherOpen()=resumeOthersOpen(date,row.getString("key"))||ResumeQuota.ownershipUnclear(ledgerRow())||
+                (ReserveDay.reserving(date)&&todayMayOwnResumePrompt())
+            override fun stopped()=AutoAccessibilityService.stopRequested||blocked()||!ReserveDay.live(date)||reserveResumeClosed(date)
             override fun needsRestart()=ResumeQuota.needsRestart(ledgerRow())
             override suspend fun promptShown():Boolean{check(safe()){"official_resume_stopped"};return awaitResumePrompt(15)!=null}
             // Codex review A6 (2): the ordinal this entry counted is the one its tap records (never a later re-read count).
@@ -827,6 +837,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 check(safe()){"official_resume_stopped"} // a stop is never a set-aside
                 // Codex review A5: the last stop check and the dispatch under one lock; Android accepting the gesture is a
                 // sent tap (one ordinal per tap, the close needs five sent); a tap refused because of a stop is a stop.
+                check(!reserveResumeClosed(date)){"official_resume_stopped"} // Codex B18j (1): right before the gesture
                 val sent=tapSent(button)
                 if(sent){markResumeTapSent(date,row,ad,counted);delay(600);ui.refreshCache()}
                 else check(!AutoAccessibilityService.stopRequested){"official_resume_stopped"}
@@ -1556,6 +1567,43 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             active=null;activeRow=null
         }
         return ChallengeStore.find(svc,date,card.key)?:row
+    }
+
+    /**
+     * 12/06 22:44 (user rule, resume-prompt-relaxed): in the evening pass ANA's 「ブーストを再開しますか？」 for this pass's own
+     * interrupted reservation is answered 「再開する」 through today's official loop (at most five taps, ANA restarted between
+     * them, set aside after five), and the card is then boosted on to 5/5 in the same pass. Never やめる: a reservation not
+     * resumed tonight counts as joined tomorrow and can no longer be boosted. Null: nothing of this pass to resume.
+     */
+    suspend fun resumeReservedInterrupted(engine:AutomationEngine,runId:String,pass:ReserveDay.Pass,adBudget:Int=6):JSONObject? {
+        val date=pass.target
+        check(ReserveDay.active==pass&&ReserveDay.live(date)&&!AutoAccessibilityService.stopRequested&&!blocked()){"tomorrow_reserve_stopped"}
+        check(ReserveDay.mayDispatch(TomorrowClock.nowMinute())){"tomorrow_reserve_dispatch_window_closed"}
+        ui.refreshCache()
+        if(officialResumePrompt()==null)return null
+        val rows=ChallengeStore.rows(svc,date)
+        // Only this pass's own joined reservation with an open (unconfirmed) last Boost ad; exactly one, else nothing is tapped.
+        val open=(0 until rows.length()).map{rows.getJSONObject(it)}.filter{r->
+            r.optString("reserveSource")==ReserveDay.SOURCE&&r.optString("reserveRunDay")==pass.runDay&&r.optBoolean("joined")&&
+                r.optInt("boost") in 0..4&&r.optJSONArray("ads")?.let{a->a.length()>0&&!a.getJSONObject(a.length()-1).optBoolean("confirmed")}==true}
+        val row=open.singleOrNull()?:run{evidence(runId,"tomorrow_resume_owner_not_single","count="+open.size);return null}
+        // Codex B18j (2): the prompt could belong to an interruption in today's (JST) ledger: then nothing is tapped or counted.
+        if(todayMayOwnResumePrompt()){evidence(runId,"tomorrow_resume_today_may_own_prompt",row.toString());return null}
+        val ads=row.getJSONArray("ads");val last=ads.getJSONObject(ads.length()-1)
+        evidence(runId,"tomorrow_resume_reserved_before",row.toString())
+        try {
+            val resumed=resumeOfficialInterruptedBoost(runId,date,row,last)
+            Logger.i("TOMORROW","run=$runId resume_reserved key="+row.optString("key")+" resumed=$resumed")
+            if(resumed){
+                // Codex B18j (3): always through boost(): at 5/5 it skips the loop and writes BOOST_MAX_CONFIRMED + the Max finish;
+                // below 5 it boosts on (and stops by itself at 23:23 like every reservation).
+                val now=ChallengeStore.find(svc,date,row.getString("key"))?:row
+                boost(runId,date,now,adBudget,engine)
+            }
+        } finally {
+            active=null;activeRow=null
+        }
+        return ChallengeStore.find(svc,date,row.getString("key"))?:row
     }
 
     suspend fun run(runId: String, categories: List<Cat>, allCards: Boolean = false, adBudget: Int = 6, pilot: Boolean = false, settingsOverride:AppSettings?=null, reuseCompleted:Boolean=false,

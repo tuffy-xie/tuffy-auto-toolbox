@@ -24,7 +24,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     /** Codex B18i-4: the foreground window is HyperOS's launcher (Recents), read from the live active root. */
     private fun launcherInFront(): Boolean { val r = ctx.rootInActiveWindow ?: return false; return r.packageName?.toString() == "com.miui.home" }
     private var promptRestarts = 0
-    private var resumeDeclines = 0
+    private var resumeTries = 0
     private val RESUME_MESSAGE = "ブーストが中断されているチャレンジが存在します。ブーストを再開しますか？"
     /**
      * 12/06 22:25 real run: a pass stopped by the user mid-Boost left ANA's own 「2回目のブーストをしますか？」 prompt open, and every
@@ -36,7 +36,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         // Codex B18i-2: a blocked page that this restart recovers is not a failure; any earlier failure is kept.
         val failedBefore = failed
         val ok = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
-        if (ok || promptRestarts >= 1 || stopped()) return ok
+        if (ok || stopped()) return ok
         val ui = Ui(ctx)
         // Codex B18i: package, window id, text and the button all come from one and the same active root.
         fun promptWindow(): Int? { val r = ctx.rootInActiveWindow ?: return null
@@ -53,31 +53,24 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
                 "${StartupPolicy.ANA}:id/button_no" in ids && "${StartupPolicy.ANA}:id/title_count" in ids && l.none { it.contains("5/5") || it.contains("ブーストMAX") }
             return if (ordinary && !MaxBoostCoordinator.visible(ctx)) r.windowId else null }
         // 12/06 22:40 real run: after ANA was restarted, its own 「ブーストが中断されているチャレンジが存在します。ブーストを再開しますか？」
-        // blocked every page. The pass never resumes a Boost it is not tracking: it answers やめる once (at most twice per pass),
-        // the card keeps its state (the 00:03 run continues it), and the page is prepared once more.
-        if (resumeDeclines < 2) {
-            fun resumeNo(): android.view.accessibility.AccessibilityNodeInfo? { val r = ctx.rootInActiveWindow ?: return null
-                if (r.packageName?.toString() != StartupPolicy.ANA) return null
-                val ns = ArrayList<android.view.accessibility.AccessibilityNodeInfo>(); val q = ArrayDeque(listOf(r))
-                while (q.isNotEmpty() && ns.size < 300) { val n = q.removeFirst(); ns += n; for (i in 0 until n.childCount) n.getChild(i)?.let { q.addLast(it) } }
-                if (ns.none { it.viewIdResourceName == "android:id/message" && ui.label(it).trim() == RESUME_MESSAGE }) return null
-                if (ns.none { it.viewIdResourceName == "android:id/button1" && ui.label(it).trim() == "再開する" }) return null
-                return ns.singleOrNull { it.viewIdResourceName == "android:id/button2" && ui.label(it).trim() == "やめる" && it.isEnabled && it.isClickable } }
-            if (resumeNo() != null) {
-                kotlinx.coroutines.delay(800)
-                val no = resumeNo()
-                if (no == null || stopped() || !AccountSafety.authorize(ctx, "tomorrow_resume_decline")) return false
-                resumeDeclines++; failed = true
-                val clicked = no.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
-                Logger.w("TOMORROW", "run=$run resume_prompt_declined page=$cat clicked=$clicked n=$resumeDeclines")
-                if (!clicked) return false
-                kotlinx.coroutines.delay(1500)
-                if (stopped() || resumeNo() != null) return false
-                val again = guarded("prepare $cat after_resume_decline", false) { e.prepareTomorrowCategory(cat) }
-                if (again) failed = failedBefore
-                return again
-            }
+        // blocked every page. User rule (resume-prompt-relaxed): answer 再開する, never やめる (a reservation not resumed tonight
+        // can no longer be boosted tomorrow). Today's official loop does the taps (five at most, ANA restarted between them) and
+        // the card is boosted on to 5/5; then the page is prepared once more.
+        suspend fun resumed(): Boolean? {
+            if (resumeTries >= 2 || stopped()) return null
+            ui.refreshCache()
+            if (ui.foregroundNodes().none { it.viewIdResourceName == "android:id/message" && ui.label(it).trim() == RESUME_MESSAGE }) return null
+            resumeTries++; failed = true
+            val row = guarded<JSONObject?>("resume_reserved", null) { controller.resumeReservedInterrupted(e, "CH" + java.util.UUID.randomUUID(), pass) }
+            Logger.w("TOMORROW", "run=$run resume_prompt page=$cat n=$resumeTries boost=" + row?.optInt("boost") + " state=" + row?.optString("state"))
+            if (row == null || stopped()) return false
+            kotlinx.coroutines.delay(1500)
+            val again = guarded("prepare $cat after_resume", false) { e.prepareTomorrowCategory(cat) }
+            if (again) failed = failedBefore
+            return again
         }
+        resumed()?.let { return it }
+        if (promptRestarts >= 1) return false
         val w1 = promptWindow() ?: return false
         kotlinx.coroutines.delay(800)
         if (promptWindow() != w1 || stopped() || !AccountSafety.authorize(ctx, "tomorrow_leftover_prompt_restart")) return false
@@ -103,8 +96,9 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         kotlinx.coroutines.delay(1500)
         if (stopped()) return false
         val again = guarded("prepare $cat after_prompt_restart", false) { e.prepareTomorrowCategory(cat) }
-        if (again) failed = failedBefore
-        return again
+        if (again) { failed = failedBefore; return true }
+        // Codex B18i-5 (1): the restarted ANA usually asks 再開しますか？ next; that goes through the same resume.
+        return resumed() == true
     }
     override suspend fun locked() = guarded("locked", null) { e.tomorrowLocked() }
     override suspend fun unlock(beforeTap: () -> Boolean) = guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
