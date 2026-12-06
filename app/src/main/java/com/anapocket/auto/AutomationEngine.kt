@@ -765,12 +765,12 @@ class AutomationEngine(
     /** Codex review B10: true only when the list is verified back on 「今日」 (or was never left); any failure is reported. */
     suspend fun tomorrowResetToToday():Boolean{
         if(limitedAbort||ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return false
-        // Codex review B11: switches only from a date control read as 「明日」; an unread one (null) is never tapped (no
-        // coordinate fallback in selectDate) and stays unverified.
-        return runCatching{ensureListPage()&&TomorrowBackPolicy.of(dateLabel()).let{when(it){
-            TomorrowBackPolicy.DONE->true
-            TomorrowBackPolicy.SWITCH->selectDate(0)&&run{ui.refreshCache();dateLabel()=="今日"}
-            else->false}}}.getOrElse{
+        // Codex review B11/B12: only the date control itself (the one visible 「今日/明日」 node in the control band of ANA's
+        // foreground window) is read and tapped; never a coordinate. Done only when that control reads 「今日」 and the list is shown.
+        return runCatching{ensureListPage()&&when(TomorrowBackPolicy.of(dateControls().map{ui.label(it)})){
+            TomorrowBackPolicy.DONE->listShown()
+            TomorrowBackPolicy.SWITCH->switchControlToToday()
+            else->false}}.getOrElse{
             if(it is kotlinx.coroutines.CancellationException)throw it;false}
     }
     @Volatile var tomorrowPage:Cat?=null;private set
@@ -1287,6 +1287,27 @@ class AutomationEngine(
             l == "今日" || l == "明日"
         }.minByOrNull { topOf(it) } ?: return null
         return ui.label(n)
+    }
+
+    /** Codex review B12: visible 「今日/明日」 nodes in the date control band of ANA's foreground window (exactly one = the control). */
+    private fun dateControls() = ui.activeNodes(pkg = pkg, foregroundOnly = true).filter {
+        it.isVisibleToUser && ui.label(it).let { l -> l == "今日" || l == "明日" } && topOf(it) in 300..700
+    }
+    private fun listShown() = ui.activeNodes(pkg = pkg, foregroundOnly = true).any { it.isVisibleToUser && it.viewIdResourceName == "$pkg:id/list" }
+    /** Codex review B12: the evening pass's way back. Node clicks only (no coordinate fallback); an unclear menu is left untapped. */
+    private suspend fun switchControlToToday(): Boolean {
+        val control = dateControls().singleOrNull()?.takeIf { ui.label(it) == "明日" } ?: return false
+        val cb = Rect(); control.getBoundsInScreen(cb)
+        if (!ui.click(control)) return false
+        delay(1300); ui.refreshCache()
+        val option = ui.activeNodes(pkg = pkg, foregroundOnly = true).filter { n ->
+            val b = Rect(); n.getBoundsInScreen(b); n.isVisibleToUser && ui.label(n) == "今日" && topOf(n) > 560 && b != cb
+        }.singleOrNull() ?: run { Logger.w("CHAL", "back_to_today option_unclear"); return false }
+        if (!ui.click(option)) return false
+        delay(1700); ui.refreshCache()
+        val ok = TomorrowBackPolicy.of(dateControls().map { ui.label(it) }) == TomorrowBackPolicy.DONE && listShown()
+        Logger.i("CHAL", "back_to_today verified=$ok")
+        return ok
     }
 
     private suspend fun selectDate(dayOffset: Int): Boolean {

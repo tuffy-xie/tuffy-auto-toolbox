@@ -8,10 +8,10 @@ import org.junit.Test
 class StateIntegrityRound11Test {
     /** Codex B11: an unread date control is never tapped; only 「明日」 is switched, only 「今日」 is done. */
     @Test fun theWayBackNeverTapsAnUnreadDateControl(){
-        assertEquals(TomorrowBackPolicy.UNREAD,TomorrowBackPolicy.of(null))
-        assertEquals(TomorrowBackPolicy.UNREAD,TomorrowBackPolicy.of(""))
-        assertEquals(TomorrowBackPolicy.SWITCH,TomorrowBackPolicy.of("明日"))
-        assertEquals(TomorrowBackPolicy.DONE,TomorrowBackPolicy.of("今日"))
+        assertEquals(TomorrowBackPolicy.UNREAD,TomorrowBackPolicy.of(emptyList()))
+        assertEquals(TomorrowBackPolicy.UNREAD,TomorrowBackPolicy.of(listOf("")))
+        assertEquals(TomorrowBackPolicy.SWITCH,TomorrowBackPolicy.of(listOf("明日")))
+        assertEquals(TomorrowBackPolicy.DONE,TomorrowBackPolicy.of(listOf("今日")))
     }
 
     /** Codex B11: a safety hold, a newer run or an abort (each skips the way back) never leaves the pass complete. */

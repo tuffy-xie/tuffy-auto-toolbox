@@ -78,10 +78,21 @@ object TomorrowAlarm {
 object TomorrowReserveLog {
     private const val NAME = "tomorrow_reserve_runs_v1"
     private fun sp(c: Context) = c.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-    /** Codex review B10: the disk result is returned (a failed commit is never taken as saved). */
-    fun write(c: Context, day: String, s: TomorrowSummary, run: String): Boolean =
-        sp(c).edit().putString(day, JSONObject().put("run", run).put("target", s.target).put("line", s.line()).put("complete", s.complete)
+    private fun runOf(c: Context, day: String) = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("run") }.getOrNull() }
+    /**
+     * Codex review B12: a pass first marks the day as its own, not complete, so an older same-day result (complete or not) is
+     * replaced on disk before any work, and an older run that wakes up later can no longer write over it ([write]).
+     */
+    @Synchronized fun begin(c: Context, day: String, target: String, run: String): Boolean =
+        sp(c).edit().putString(day, JSONObject().put("run", run).put("target", target).put("line", "未收尾（本轮已开始，尚无结果）")
+            .put("complete", false).put("at", System.currentTimeMillis()).toString()).commit()
+    /** Codex review B10: the disk result is returned (a failed commit is never taken as saved). B12: only the day's latest run writes. */
+    @Synchronized fun write(c: Context, day: String, s: TomorrowSummary, run: String): Boolean {
+        val owner = runOf(c, day)
+        if (!TomorrowLogPolicy.mayWrite(owner, run)) { Logger.w("TOMORROW", "run=$run log_write_refused owner=$owner"); return false }
+        return sp(c).edit().putString(day, JSONObject().put("run", run).put("target", s.target).put("line", s.line()).put("complete", s.complete)
             .put("reserved", s.reserved).put("videos", s.videos).put("at", System.currentTimeMillis()).toString()).commit()
+    }
     fun line(c: Context, day: String = TokyoDate.of()): String? = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("line") }.getOrNull() }
     /**
      * Display only (H14 R5b UI, Codex UI review 3): the preferences file parsed as it is on disk, without loading it through
@@ -106,14 +117,19 @@ object TomorrowReserveLog {
     fun complete(c: Context, day: String = TokyoDate.of()) = TomorrowLogPolicy.completeOnDisk(displaySnapshot(c), day)
 }
 
-/** Way back to 「今日」 after the pass (pure, tested): only a date control read as 「明日」 is switched. */
+/**
+ * Way back to 「今日」 after the pass (pure, tested). Codex review B12: from the labels of every visible 「今日/明日」 node in
+ * the date control band; only exactly one is the control (none or several = unread, nothing tapped).
+ */
 object TomorrowBackPolicy {
     const val DONE = "DONE"; const val SWITCH = "SWITCH"; const val UNREAD = "UNREAD"
-    fun of(label: String?) = when (label) { "今日" -> DONE; "明日" -> SWITCH; else -> UNREAD }
+    fun of(controls: List<String>) = when (controls.singleOrNull()) { "今日" -> DONE; "明日" -> SWITCH; else -> UNREAD }
 }
 
 /** Pure, tested. */
 object TomorrowLogPolicy {
+    /** Codex review B12: the day's record belongs to the run that marked it last ([TomorrowReserveLog.begin]). */
+    fun mayWrite(owner: String?, run: String) = owner == run
     fun completeOnDisk(snapshot: Map<String, String?>?, day: String): Boolean =
         snapshot?.get(day)?.let { runCatching { JSONObject(it).optBoolean("complete") }.getOrNull() } == true
     /** Every reason a finished-looking pass is not complete: stop, date change, swallowed failure, a newer run, a safety hold, an abort. */
@@ -128,6 +144,10 @@ object TomorrowReserveStep {
         val engine = AutomationEngine(svc, settings)
         // R5b: [ReserveDay] lets the challenge flow record under the target day while every action is gated by today and 23:30.
         val pass = ReserveDay.begin(day, run)
+        // Codex review B12: the day is marked as this run's (not complete) before any work; a pass that could not mark it never
+        // ends as complete.
+        val begun = TomorrowReserveLog.begin(svc, day, pass.target, run)
+        if (!begun) Logger.e("TOMORROW", "run=$run log_begin_failed")
         val port = EngineTomorrowPort(engine, svc, day, run, pass)
         val ranSummary = try {
             check(!MaxBoostCoordinator.visible(svc)) { "max_boost_dialog_open_before_tomorrow_pass" }
@@ -139,7 +159,7 @@ object TomorrowReserveStep {
         // way back) never leaves the pass saved as complete.
         // Codex review B11: also a newer run, a safety hold or an abort (each of them skips the way back to 「今日」 below).
         fun final(s: TomorrowSummary) = if (TomorrowLogPolicy.stopped(AutoAccessibilityService.stopRequested, TokyoDate.of() == day, port.failed,
-                AutoAccessibilityService.currentRunId == run, AccountSafetyStore.pending(svc) != null, engine.limitedAbort)) s.copy(stoppedEarly = true) else s
+                AutoAccessibilityService.currentRunId == run, AccountSafetyStore.pending(svc) != null, engine.limitedAbort) || !begun) s.copy(stoppedEarly = true) else s
         var summary = final(ranSummary)
         // Review P1-6 + R5b review 2/3: only a pass that ended normally (no early stop, no exception, no swallowed navigation
         // failure), is still the current run, on ANA's own page and with no safety hold, tidies up; an unfinished pass keeps
@@ -164,6 +184,12 @@ object TomorrowReserveStep {
             summary = summary.copy(stoppedEarly = true)
             saved = TomorrowReserveLog.write(svc, day, summary, run)
             Logger.e("TOMORROW", "run=$run log_commit_failed rewrite_incomplete_saved=$saved")
+        } else if (summary.complete && final(summary).stoppedEarly) {
+            // Codex review B12: a safety hold latches before its stop request (outside this lock): looked at once more after the
+            // commit, and a complete pass is rewritten as not complete.
+            summary = summary.copy(stoppedEarly = true)
+            saved = TomorrowReserveLog.write(svc, day, summary, run)
+            Logger.w("TOMORROW", "run=$run stopped_after_commit rewrite_incomplete_saved=$saved")
         }
         val rows = JSONArray()
         summary.outcomes.forEach { o -> rows.put(JSONObject().put("result", o.result).put("reason", o.reason).put("page", o.card.page.name)
