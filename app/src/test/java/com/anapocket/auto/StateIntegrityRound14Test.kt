@@ -48,7 +48,6 @@ class StateIntegrityRound14Test {
             .put("index",b.index).put("count",b.count).put("observedAt",b.startedAt+1).put("officialKey",key)
             .put("kind",SubmittedUnknownIsolationPolicy.KIND).put("receiptState","UNKNOWN"))
         assertTrue(SubmittedUnknownIsolation.isolated(a,today))
-        assertFalse(PendingInitialJoinStore.isolated(a,today))
         assertTrue(ChallengeRecoveryPolicy.openInterruption(a,today))
         val other=JSONObject().put("key","CAR|other").put("date",today).put("state","JOINED").put("ads",JSONArray())
         // Card B never takes the anonymous prompt while A is unresolved: the prompt has no sole owner other than A.

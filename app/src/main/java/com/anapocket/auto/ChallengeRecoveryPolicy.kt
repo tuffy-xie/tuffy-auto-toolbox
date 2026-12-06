@@ -155,7 +155,7 @@ object ChallengeRecoveryPolicy {
         // Codex B16 install gate (3): the read-only isolation of a submitted-unknown Boost only lifts the navigation gate; its
         // receipt is still UNKNOWN, so the anonymous prompt may be its own and it stays a possible owner (another card never
         // spends a tap on it). An isolated pending initial join is not a Boost interruption and owns no such prompt.
-        if(date!=null&&PendingInitialJoinStore.isolated(row,date))return false
+        if(date!=null&&last.optBoolean("initialJoin")&&PendingInitialJoinStore.isolated(row,date))return false
         return true
     }
     fun otherOpen(rows:List<org.json.JSONObject>,key:String,date:String?=null,maxPhase:(org.json.JSONObject)->String? ={null})=
