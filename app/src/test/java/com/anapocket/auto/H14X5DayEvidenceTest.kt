@@ -161,6 +161,18 @@ class H14X5DayEvidenceTest {
         assertTrue(svc.indexOf("currentRunDay=runDay") in 0 until svc.indexOf("currentRunId=run"))
     }
 
+    @Test fun anUnreadableJournalHoldsTheDayOnlyWhenTravelIsInScope() {
+        val bad = listOf(DayCompletion.JOURNAL_UNREADABLE)
+        assertEquals(bad, DayCompletion.journalInScope(bad, true))
+        assertEquals(emptyList<String>(), DayCompletion.journalInScope(bad, false))
+        assertEquals(listOf("徒步 · B（待核实）"), DayCompletion.journalInScope(listOf("徒步 · B（待核实）", DayCompletion.JOURNAL_UNREADABLE), false))
+        // The same text ChallengeScanStore.journalOpenTitles returns on a read failure.
+        assertTrue(File("src/main/java/com/anapocket/auto/ChallengeScanStore.kt").readText().contains("\"" + DayCompletion.JOURNAL_UNREADABLE + "\""))
+        // No travel at all and only the unreadable line: the day completes; with a column on it does not.
+        assertTrue(DayCompletion.judge(facts(columns = emptyMap(), rows = emptyList(), journal = DayCompletion.journalInScope(bad, false))).complete)
+        assertFalse(DayCompletion.judge(facts(journal = DayCompletion.journalInScope(bad, true))).complete)
+    }
+
     @Test fun theThreeReadersTakeCompletionOnlyFromTheSharedVerdict() {
         fun src(n: String) = File("src/main/java/com/anapocket/auto/$n").readText()
         for (n in listOf("MainActivity.kt", "RoutineSummary.kt", "DailyDigest.kt"))

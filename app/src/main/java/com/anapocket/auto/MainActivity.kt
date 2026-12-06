@@ -394,6 +394,12 @@ class MainActivity:AppCompatActivity(){
   // H14 X6 (Codex X5 review a3): 「全部完成」 is the shared threshold — evidence, this day's own final DONE, nothing running —
   // the same one the routine summary title and the digest use. A PARTIALLY_COMPLETED day is never shown complete.
   showResultsOnly=DayCompletion.shownComplete(s.evidenceComplete,routine?.optString("state"),finished&&routine?.optString("date")==s.date,running)
+  // Codex X6 review a3: a finished day with every evidence but no final DONE (e.g. PARTIALLY_COMPLETED) says why it is not
+  // 「全部完成」, instead of only offering 「继续」 with the notice hidden.
+  if(!running&&safety==null&&!failed&&!s.incomplete&&finished&&!showResultsOnly){
+   findViewById<View>(R.id.homeNotice).visibility=View.VISIBLE
+   tv(R.id.tvHomeResult).text="本轮未记为全部完成"
+   tv(R.id.tvHomeReason).text="最终状态："+RoutinePolicy.stageLabel(routine?.optString("state").orEmpty())+"；各项证据已齐，可继续复核"}
   val hero=tv(R.id.tvHeroStatus);val heroText=when{running->"运行中";safety!=null->"已暂停";showResultsOnly->"全部完成";failed->"已停止";else->""}
   hero.text=heroText;hero.visibility=if(heroText.isEmpty())View.GONE else View.VISIBLE
   hero.setTextColor(color(when{running->R.color.brand;showResultsOnly->R.color.accent;else->R.color.warn}))

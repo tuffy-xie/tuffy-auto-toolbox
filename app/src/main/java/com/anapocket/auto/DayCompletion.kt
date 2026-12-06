@@ -35,6 +35,11 @@ object DayCompletion {
     fun inScope(f: Facts): List<JSONObject> =
         f.rows.filter { ReserveDay.handedOver(it, f.today) || it.optString("cat") in f.columns.keys }
 
+    const val JOURNAL_UNREADABLE = "接取记录无法读取，状态待核实"
+    /** Pure: an unreadable journal holds the day only when travel is in scope; real open titles are always kept. */
+    fun journalInScope(lines: List<String>, travelInScope: Boolean): List<String> =
+        if (travelInScope) lines else lines.filter { it != JOURNAL_UNREADABLE }
+
     /** The stores read once for [judge] (same reads the three callers made before; no write of its own). */
     fun facts(c: android.content.Context, date: String, s: AppSettings): Facts {
         val a = ChallengeStore.rows(c, date)
@@ -45,9 +50,10 @@ object DayCompletion {
             rows = (0 until a.length()).map { a.getJSONObject(it) },
             // Codex X5 review b1: an unreadable journal holds the day only when travel is in scope (a column on, or a
             // reservation handed over to today); with no travel at all it is not evidence any item needs.
-            journalOpen = runCatching { ChallengeScanStore.journalOpenTitles(c, date) }.getOrElse {
+            // Codex X6 review b1: journalOpenTitles already turns a read failure into this one line, so it is filtered here.
+            journalOpen = (runCatching { ChallengeScanStore.journalOpenTitles(c, date) }.getOrElse { listOf(JOURNAL_UNREADABLE) }).let { l ->
                 val handover = (0 until a.length()).any { i -> ReserveDay.handedOver(a.getJSONObject(i), date) }
-                if (Cat.values().any { s.catOn(it) } || handover) listOf("接取记录无法读取，状态待核实") else emptyList() },
+                journalInScope(l, Cat.values().any { s.catOn(it) } || handover) },
             adsOn = s.adEnabled, official = OfficialAdStore.counter(c, date),
             login = LoginBonusStore.read(c, date)?.optString("state").orEmpty(),
             rewardOn = s.rewardEnabled, rewardDone = s.rewardEnabled && RewardClaimStore.done(c, date, RewardRange.of(s.rewardRange)),
