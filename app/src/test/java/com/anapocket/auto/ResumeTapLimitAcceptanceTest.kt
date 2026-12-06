@@ -20,7 +20,8 @@ class ResumeTapLimitAcceptanceTest {
 
     class Port(val l:Ledger, val prompt:()->Boolean={true}, val resolvesAtTap:Int?=null, val restartOk:()->Boolean={true},
         val killAfterConsume:Boolean=false, val retryAtRestart:Int?=null, val otherWriter:((Ledger,Int)->Unit)?=null,
-        val other:()->Boolean={false}, val stop:()->Boolean={false}, val writeOk:Boolean=true):ResumeTapPort {
+        val other:()->Boolean={false}, val stop:()->Boolean={false}, val writeOk:Boolean=true,
+        val tapRefusedForToday:Boolean=false):ResumeTapPort {
         var restarts=0; var promptChecks=0; val notes=mutableListOf<String>()
         override fun used()=l.count
         override fun otherOpen()=other()
@@ -29,12 +30,13 @@ class ResumeTapLimitAcceptanceTest {
         override fun consume(used:Int):Boolean{otherWriter?.invoke(l,used)
             if(l.count!=used)return false
             l.count=used+1;return true}
-        override suspend fun tapResume():Boolean{
+        override suspend fun tapResume():ResumeTapResult{
             if(killAfterConsume)throw IllegalStateException("process_killed_between_count_and_tap")
+            if(tapRefusedForToday)return ResumeTapResult.REFUSED_FOR_TODAY
             // Every tap ANA receives was counted first, and never beyond the limit.
             assertTrue("tap ${l.tapsSent+1} was not counted first",l.tapsSent<l.count)
             assertTrue("sixth tap",l.tapsSent<5)
-            l.tapsSent++;return true
+            l.tapsSent++;return ResumeTapResult.SENT
         }
         override suspend fun resolved()=resolvesAtTap!=null&&l.tapsSent>=resolvesAtTap
         override suspend fun restart():Boolean{restarts++
@@ -46,6 +48,18 @@ class ResumeTapLimitAcceptanceTest {
     private fun run(p:Port)=runBlocking{ResumeTapLoop.run(p)}
 
     @Test fun theLimitIsFive(){assertEquals(5,limit)}
+
+    @Test fun dispatchRefusedForTodayLeavesAnaAloneEvenAtTheFifthCount(){
+        for(initialCount in listOf(0,4)){
+            val ledger=Ledger().apply{count=initialCount}
+            val port=Port(ledger,tapRefusedForToday=true)
+            assertEquals(ResumeEnd.SET_ASIDE,run(port))
+            assertEquals(initialCount+1,ledger.count)
+            assertEquals(0,ledger.tapsSent)
+            assertEquals(0,port.restarts)
+            assertEquals(listOf(false to "prompt_may_belong_to_another_open_interruption"),ledger.asides)
+        }
+    }
 
     @Test fun theCountSurvivesAnaRestartsAndWholeRunRetriesAndNeverReachesASixthTap(){
         val l=Ledger()

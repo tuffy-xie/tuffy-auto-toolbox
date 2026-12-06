@@ -20,8 +20,8 @@ interface ResumeTapPort {
     suspend fun promptShown():Boolean
     /** Counts tap [used]+1 on the ledger BEFORE the tap is sent; false if the ledger row moved. */
     fun consume(used:Int):Boolean
-    /** Re-finds 「再開する」 and taps it; false if it was not tapped (the counted tap stays counted). */
-    suspend fun tapResume():Boolean
+    /** Re-finds 「再開する」 and attempts dispatch. A refused tap stays counted. */
+    suspend fun tapResume():ResumeTapResult
     /** ANA's own panel settled this attempt, or the attempt was resolved otherwise: nothing more to tap. */
     suspend fun resolved():Boolean
     /** Restarts ANA; true only when the restart is also recorded on this interruption's account. */
@@ -35,6 +35,7 @@ interface ResumeTapPort {
 }
 /** [SET_ASIDE_NOT_RECORDED]: the set-aside could not be written; the caller reports it by name (Codex review round 3). */
 enum class ResumeEnd { RESOLVED, SET_ASIDE, SET_ASIDE_NOT_RECORDED }
+enum class ResumeTapResult { SENT, NOT_SENT, REFUSED_FOR_TODAY }
 enum class JoinedPromptAction { RESUME_BOUND, SET_ASIDE }
 /**
  * 12/06 02:30 user rule: tap ANA's own 「再開する」 directly, at most [ChallengeRecoveryPolicy.RESUME_TAP_LIMIT] times for one
@@ -66,10 +67,12 @@ object ResumeTapLoop {
                 if(now<=used)return aside(false,"count_not_recorded")
                 p.note("count_moved","used=$used now=$now");continue // another writer counted: re-read, the limit still holds
             }
-            if(p.tapResume()&&p.resolved())return ResumeEnd.RESOLVED
+            when(p.tapResume()){
+                ResumeTapResult.SENT->if(p.resolved())return ResumeEnd.RESOLVED
+                ResumeTapResult.REFUSED_FOR_TODAY->return aside(false,"prompt_may_belong_to_another_open_interruption")
+                ResumeTapResult.NOT_SENT->Unit
+            }
             if(used+1>=limit)return aside(true,"tap_limit_reached")
-            // Codex B18k (P1-2): a tap refused because another interruption may own the prompt sets aside at once (no restart).
-            if(p.otherOpen())return aside(false,"prompt_may_belong_to_another_open_interruption")
             if(!p.restart())return aside(false,"restart_failed")
         }
     }

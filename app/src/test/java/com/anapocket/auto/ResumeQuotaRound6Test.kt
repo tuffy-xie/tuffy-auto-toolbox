@@ -145,7 +145,7 @@ class ResumeQuotaRound6Test {
         override fun needsRestart()=ResumeQuota.needsRestart(r)
         override suspend fun promptShown():Boolean{log+="prompt";return true}
         override fun consume(used:Int)=ResumeQuota.consume(r,used,false)!=null
-        override suspend fun tapResume():Boolean{log+="tap";ResumeQuota.markSent(r,ResumeQuota.counted(r));return true}
+        override suspend fun tapResume():ResumeTapResult{log+="tap";ResumeQuota.markSent(r,ResumeQuota.counted(r));return ResumeTapResult.SENT}
         override suspend fun resolved()=true
         override suspend fun restart():Boolean{log+="restart";return ResumeQuota.markRestarted(r,false)}
         override suspend fun setAside(restart:Boolean,why:String)=true

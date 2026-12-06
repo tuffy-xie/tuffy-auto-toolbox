@@ -806,8 +806,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     /**
      * Codex B18j round 2 (1): today's (JST) ledger may own ANA's anonymous resume prompt: the same ownership rule today's
      * own recovery uses ([ChallengeRecoveryPolicy.openInterruption] with today's max journal phases: counted taps, a possibly
-     * dispatched attempt, a handed-over reservation, a 5/5 not ROUTED), or today's unproven limited video join. Read through
-     * ReliableLedger only, so it may run inside a ledger transaction and under [Ui.tapSent]'s lock.
+     * dispatched attempt, a handed-over reservation, a 5/5 not ROUTED), or today's unproven limited video join.
+     * Reads the hold from preferences and the challenge and MAX state through ReliableLedger.
      */
     private fun todayMayOwnResumePrompt():Boolean {
         val today=TokyoDate.of()
@@ -838,21 +838,29 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // Codex review A6 (2): the ordinal this entry counted is the one its tap records (never a later re-read count).
             var ordinal=0
             override fun consume(used:Int)=consumeResumeRequest(date,row,ad,runId,"OFFICIAL_RESUME_OBSERVED",used).also{if(it)ordinal=used+1}
-            override suspend fun tapResume():Boolean{
+            override suspend fun tapResume():ResumeTapResult{
                 ui.refreshCache()
                 val counted=ordinal
-                val button=officialResumePrompt()?:run{evidence(runId,"relaxed_resume_prompt_changed","used=$counted");return false}
-                evidence(runId,"relaxed_resume_tap","try=$counted/"+ChallengeRecoveryPolicy.RESUME_TAP_LIMIT)
+                val button=officialResumePrompt()?:run{
+                    evidence(runId,"relaxed_resume_prompt_changed","used=$counted")
+                    return ResumeTapResult.NOT_SENT
+                }
                 check(safe()){"official_resume_stopped"} // a stop is never a set-aside
                 // Codex review A5: the last stop check and the dispatch under one lock; Android accepting the gesture is a
                 // sent tap (one ordinal per tap, the close needs five sent); a tap refused because of a stop is a stop.
-                check(!reserveResumeClosed(date)){"official_resume_stopped"} // Codex B18j (1): right before the gesture
-                // Codex B18j round 2 (1)(2): the cutoff and today's ownership again inside the dispatch lock.
-                val sent=tapSent(button){!reserveTapRefused(date)}
-                if(!sent)check(!reserveResumeClosed(date)){"official_resume_stopped"}
-                if(sent){markResumeTapSent(date,row,ad,counted);delay(600);ui.refreshCache()}
-                else check(!AutoAccessibilityService.stopRequested){"official_resume_stopped"}
-                return sent
+                var todayMayOwn=false
+                val sent=tapSent(button){
+                    todayMayOwn=ReserveDay.reserving(date)&&todayMayOwnResumePrompt()
+                    !todayMayOwn&&!reserveResumeClosed(date)
+                }
+                if(!sent){
+                    check(!AutoAccessibilityService.stopRequested&&!reserveResumeClosed(date)){"official_resume_stopped"}
+                    return if(todayMayOwn)ResumeTapResult.REFUSED_FOR_TODAY else ResumeTapResult.NOT_SENT
+                }
+                markResumeTapSent(date,row,ad,counted)
+                evidence(runId,"relaxed_resume_tap","try=$counted/"+ChallengeRecoveryPolicy.RESUME_TAP_LIMIT)
+                delay(600);ui.refreshCache()
+                return ResumeTapResult.SENT
             }
             override suspend fun resolved():Boolean{
                 if(awaitResumedBoost(runId,date,row,ad,steps)){
