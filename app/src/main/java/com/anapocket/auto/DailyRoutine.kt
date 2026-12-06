@@ -208,9 +208,15 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         }finally{overlay.hide()}
         // Codex review B8 (2): decided once more right before it is saved (the summary build sits in between).
         val settled=RoutineFinalPolicy.settle(result,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
-        val summary=RoutineSummary.build(svc,date,settled,run)
-        val saved=RoutineFinalPolicy.settle(settled,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
-        RoutineStore.finish(svc,date,run,saved,summary)
+        val built=RoutineSummary.build(svc,date,settled,run)
+        // Codex review B9: the last stop/date check and the save under the lock requestStop takes, so a stop can no longer land
+        // between them. A result changed by that check gets its own short summary (never the finished one built before).
+        val saved:RoutineOutcome;val summary:String
+        synchronized(ReliableLedger){
+            saved=RoutineFinalPolicy.settle(settled,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
+            summary=if(saved.state==settled.state)built else RoutineFinalPolicy.changedSummary(saved)
+            RoutineStore.finish(svc,date,run,saved,summary)
+        }
         Evidence.write(svc,"routine_"+run+"_result.json",RoutineStore.read(svc,date).toString())
         return saved to summary
     }

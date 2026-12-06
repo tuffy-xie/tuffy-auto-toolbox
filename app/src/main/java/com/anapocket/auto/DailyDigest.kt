@@ -15,6 +15,9 @@ data class DigestApp(val title:String,val finished:Boolean,val done:Int,val tota
  */
 object DigestPolicy {
     const val DEADLINE_HOUR=10
+    /** Codex review B9: the day's own final DONE, fully written (finishedAt last), for this date: anything else is not ✅. */
+    fun routineFinished(routine:org.json.JSONObject?,date:String)=routine!=null&&routine.optString("state")=="DONE"&&
+        routine.has("finishedAt")&&routine.optString("date")==date
     fun ready(ana:DigestAna?,apps:List<DigestApp>)=(ana!=null||apps.isNotEmpty())&&(ana==null||ana.done)&&apps.all{it.finished}
     /** 10:00, or an hour after the latest enabled check-in when that is later; never after 23:00. */
     fun deadlineMinutes(checkinMinutes:List<Int>)=maxOf(DEADLINE_HOUR*60,(checkinMinutes.maxOrNull()?:0)+60).coerceAtMost(23*60)
@@ -70,7 +73,8 @@ object DailyDigest {
         // 12/04 review: a limited step that is not started, partial or unconfirmed keeps the day open (only when ticked).
         val limitedHold=LimitedStepReport.dayHold(s.limitedEnabled,LimitedStepReport.rowsNewestFirst(routine,RoutineStore.history(c)),date)
         // Codex review B8 (2): the day's own saved result must be a finished one; a stopped, blocked or running day is never ✅.
-        val routineFinished=routine?.optString("state") !in setOf("STOPPED","BLOCKED","RUNNING")&&routine?.optString("date",date)==date
+        // Codex review B9: only a fully written final DONE of this very day (finishedAt is written last) counts.
+        val routineFinished=DigestPolicy.routineFinished(routine,date)
         val restDone=!AutoAccessibilityService.isRunning&&safety==null&&travelDone&&(!s.adEnabled||official==25)&&login.isNotEmpty()&&routineFinished
         val done=restDone&&limitedHold==null
         val reason=when{AutoAccessibilityService.isRunning||routine?.optString("state")=="RUNNING"->"仍在执行";routine==null->"今天还没运行"

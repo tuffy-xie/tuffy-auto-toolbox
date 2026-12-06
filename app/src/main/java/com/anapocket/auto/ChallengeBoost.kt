@@ -941,14 +941,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         // sent, no other open interruption could own the prompt, and no close was attempted for it before. The intent is
         // written first, so a crash between the close and its record never closes twice.
         val ledgerNow=ChallengeStore.find(svc,date,row.getString("key"))
-        val mayClose=restart&&ledgerNow!=null&&ledgerAd(date,row,ad)!=null&&ChallengeRecoveryPolicy.mayCloseAtLimit(ResumeQuota.sent(ledgerNow),
+        // Codex review B9/A9: the close is authorised only by the sent taps of this very attempt (the account's anchor).
+        val mayClose=restart&&ledgerNow!=null&&ledgerAd(date,row,ad)!=null&&ResumeQuota.attempt(ledgerNow)==ResumeQuota.attemptOf(ad)&&ChallengeRecoveryPolicy.mayCloseAtLimit(ResumeQuota.sent(ledgerNow),
             resumeOthersOpen(date,row.getString("key")),ResumeQuota.closeIntent(ledgerNow))
         // Codex review A5: after the last restart and the prompt's evidence, the current prompt, the ledger and the unique
         // owner are checked again and the one-time close intent is written in one ledger transaction, right before the close.
         val closed=mayClose&&restartAnaForResume(runId,date)&&closeResumePrompt(runId,date){
             ReliableLedger.updateChallenge(svc,date,row.getString("key")){current->
                 val latest=current.getJSONArray("ads").optJSONObject(ad.getInt("index")-1)?:return@updateChallenge null
-                if(latest.optLong("startedAt")!=ad.optLong("startedAt"))return@updateChallenge null
+                if(latest.optLong("startedAt")!=ad.optLong("startedAt")||ResumeQuota.attempt(current)!=ResumeQuota.attemptOf(ad))return@updateChallenge null
                 if(!ResumeQuota.markCloseIntent(current,AutoAccessibilityService.stopRequested,resumeOthersOpen(date,row.getString("key"))))return@updateChallenge null
                 latest.put("resumeCloseIntent",true).put("resumeCloseIntentAt",System.currentTimeMillis());current
             }!=null
@@ -1285,6 +1286,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     }
     private suspend fun resumeOfficialInterruptedBoost(runId:String,date:String,row:JSONObject,ad:JSONObject):Boolean {
         val ads=row.getJSONArray("ads")
+        // Codex review B9/A9 (P0-2): the resume is for the attempt the account is anchored on. When the tail is a newer attempt
+        // only reserved (never dispatched) the prompt's owner is unclear: no tap, no close; only this card waits, others go on.
+        if(ResumeQuota.attempt(row)!=ResumeQuota.attemptOf(ad)){
+            evidence(runId,"official_resume_target_not_anchor","anchor="+ResumeQuota.attempt(row)+" target="+ResumeQuota.attemptOf(ad))
+            holdAside(date,row);return false
+        }
         val stepsJson=ad.optJSONArray("boostSteps")
         // A2: an attempt whose outcome cannot be read is set aside (only this card), never a stop for the whole run.
         if(stepsJson==null||stepsJson.length()!=5){if(!abandonResume(runId,date,row,ad,false,"steps_missing"))holdAside(date,row);return false}

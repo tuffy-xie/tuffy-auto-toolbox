@@ -99,7 +99,10 @@ object TomorrowReservePolicy {
     fun unlockDialog(labels: List<String>) = labels.any { Dist.normalize(it).contains("動画を見てロックを解除") }
     fun reservedReceipt(labels: List<String>) = labels.any { Dist.normalize(it).contains("参加予約ができました") }
     /** 「参加予約日：2026/12/5」 on the detail: the card is reserved for that day. */
-    fun reservedDay(labels: List<String>) = labels.firstOrNull { Dist.normalize(it).contains("参加予約日") }?.let { day(it) }
+    // Codex review B9: a 参加予約日 label whose date is not valid is a mismatch ("unreadable"), never "no reservation shown".
+    // (A label without any date text keeps the earlier reading: no day.)
+    fun reservedDay(labels: List<String>) = labels.firstOrNull { Dist.normalize(it).contains("参加予約日") }?.let {
+        day(it) ?: if (dateRe.containsMatchIn(Dist.normalize(it))) "unreadable" else null }
 
     /**
      * Only tomorrow's regular daily travel cards are reserved: the same titles the 00:03 run joins, of an enabled category,
@@ -300,7 +303,10 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
             // Codex review B8 (4): a locked-read candidate with an unread period that the new list does not show again with a
             // valid period (same title) is listed as PERIOD_UNREAD; the page is not done.
             for (u in carriedUnread) {
-                val again = cards.any { Dist.normalize(it.title).trim() == Dist.normalize(u.title).trim() && TomorrowReservePolicy.day(it.period) != null }
+                // Codex review B9: read again on the target day (a same-title card of another day settles nothing); and only when
+                // that title shows once in the new list (two of them: which one was the unread card is unknown).
+                val same = cards.filter { Dist.normalize(it.title).trim() == Dist.normalize(u.title).trim() }
+                val again = same.size == 1 && TomorrowReservePolicy.day(same.single().period) == target
                 if (!again) { out.add(TomorrowOutcome(u, TomorrowReservePolicy.identity(u), "PERIOD_UNREAD", "period_unread_before_unlock_not_read_again"))
                     port.log("TOMORROW result=PERIOD_UNREAD reason=period_unread_before_unlock_not_read_again page=${u.page} title=${u.title}"); pageResult = "PARTIAL" }
             }

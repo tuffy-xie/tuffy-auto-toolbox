@@ -109,24 +109,30 @@ object TomorrowReserveStep {
         // R5b: [ReserveDay] lets the challenge flow record under the target day while every action is gated by today and 23:30.
         val pass = ReserveDay.begin(day, run)
         val port = EngineTomorrowPort(engine, svc, day, run, pass)
-        val summary = try {
+        val ranSummary = try {
             check(!MaxBoostCoordinator.visible(svc)) { "max_boost_dialog_open_before_tomorrow_pass" }
             TomorrowReserveRunner(port, TomorrowReserveStore.of(svc), settings, day, run).run()
         } finally {
             ReserveDay.end(pass)
         }
+        // Codex review B9: a stop, a date change or a swallowed navigation failure after the last page (detail close, the
+        // way back) never leaves the pass saved as complete.
+        fun final(s: TomorrowSummary) = if (AutoAccessibilityService.stopRequested || TokyoDate.of() != day || port.failed) s.copy(stoppedEarly = true) else s
+        var summary = final(ranSummary)
         // Review P1-6 + R5b review 2/3: only a pass that ended normally (no early stop, no exception, no swallowed navigation
         // failure), is still the current run, on ANA's own page and with no safety hold, tidies up; an unfinished pass keeps
         // its scene for the lock-only exit.
         if (summary.ran && !summary.stoppedEarly && !port.failed && AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort)
             runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
+        summary = final(summary) // the way back to 「今日」 may itself be stopped
         val rows = JSONArray()
         summary.outcomes.forEach { o -> rows.put(JSONObject().put("result", o.result).put("reason", o.reason).put("page", o.card.page.name)
             .put("period", o.card.period.orEmpty()).put("title", o.card.title)) }
         val pages = JSONArray(); summary.pages.forEach { pages.put(JSONObject().put("cat", it.cat.name).put("result", it.result).put("videos", it.videos)) }
         Evidence.write(svc, "tomorrow_${run}_${System.currentTimeMillis()}.json", JSONObject().put("day", day).put("target", summary.target).put("run", run)
             .put("ran", summary.ran).put("complete", summary.complete).put("pages", pages).put("outcomes", rows).toString(2))
-        TomorrowReserveLog.write(svc, day, summary, run)
+        // The last check and the save under the lock requestStop takes.
+        synchronized(ReliableLedger) { summary = final(summary); TomorrowReserveLog.write(svc, day, summary, run) }
         Logger.i("TOMORROW", "END run=$run target=${summary.target} " + summary.line())
         return summary
     }

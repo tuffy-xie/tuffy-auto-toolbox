@@ -134,11 +134,13 @@ object ChallengeScanStore {
         Logger.i("CHSCAN",row.toString())
     }
     fun audit(c:Context,date:String)=JSONArray(sp(c).getString("history_"+date,"[]"))
-    @Synchronized fun reset(c:Context,date:String,run:String) {
+    // Codex review B9 (lock cycle): never holds this store's monitor while writing ChallengeStore's coverage (commit takes
+    // ReliableLedger then this store; ChallengeStore takes ReliableLedger inside its own monitor): each write locks on its own.
+    fun reset(c:Context,date:String,run:String) {
         val st=Prefs.loadBlocking(c)
         for(cat in TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,st)){
-            record(c,date,cat,st.kmOf(cat),run,ChallengeScanStatus.NOT_SCANNED,reason="manual_scan_projection_reset_history_retained")
             ChallengeStore.setCoverage(c,date,cat,0)
+            record(c,date,cat,st.kmOf(cat),run,ChallengeScanStatus.NOT_SCANNED,reason="manual_scan_projection_reset_history_retained")
         }
     }
     fun pendingReviewAllowed(c:Context):Boolean = ChallengeScanEntryPolicy.preservingReview(
