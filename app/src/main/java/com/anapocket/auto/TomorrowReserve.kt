@@ -84,8 +84,9 @@ data class TomorrowVerdict(val kind: TomorrowKind, val reason: String, val card:
 object TomorrowReservePolicy {
     private val dateRe = Regex("(\\d{4})/(\\d{1,2})/(\\d{1,2})")
     /** "YYYY-MM-DD" of the first "YYYY/M/D" in a label. */
+    // Codex review B8 (4): an impossible date (2026/2/30) is an unread period, never "another day".
     fun day(label: String?): String? = label?.let { dateRe.find(Dist.normalize(it)) }?.let { m ->
-        "%04d-%02d-%02d".format(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt()) }
+        runCatching { LocalDate.of(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt()).toString() }.getOrNull() }
     fun target(today: String): String = LocalDate.parse(today).plusDays(1).toString()
     fun identity(c: TomorrowCard) = Dist.normalize(c.title).trim() + "|" + (day(c.period) ?: "?")
 
@@ -244,6 +245,9 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
             var cards = port.scan(cat)
             if (cards == null) { pages.add(TomorrowPage(cat, "SCAN_FAILED")); port.log("TOMORROW page=$cat scan_failed"); continue }
             var videos = 0
+            // Codex review B8 (4): unread-period candidates of the first (locked) read; the scan after the unlock replaces the
+            // list, so each one must be read again there with a valid period, or it stays PERIOD_UNREAD.
+            var carriedUnread = emptyList<TomorrowCard>()
             if (lock) {
                 // An empty list under the lock may be a read problem as well as an empty day: never a video for it (review P1-4).
                 if (cards.isEmpty()) { pages.add(TomorrowPage(cat, "LOCKED_EMPTY")); port.log("TOMORROW page=$cat locked empty_list no_video"); continue }
@@ -255,6 +259,7 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                     pages.add(TomorrowPage(cat, if (unread.isEmpty()) "NOTHING_TO_RESERVE" else "PERIOD_UNREAD"))
                     port.log("TOMORROW page=$cat locked nothing_to_reserve no_video period_unread=${unread.size}"); continue
                 }
+                carriedUnread = cards.filter { TomorrowReservePolicy.list(it, target, settings).kind == TomorrowKind.PERIOD_UNREAD }
                 if (!store.mayUnlock(target, cat)) { pages.add(TomorrowPage(cat, "LOCKED_VIDEO_USED")); port.log("TOMORROW page=$cat locked state=" + store.tabState(target, cat) + " no_second_video"); continue }
                 if (port.stopped()) { stoppedEarly = true; break }
                 var dispatched = false
@@ -280,6 +285,8 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 if (!again) { pages.add(TomorrowPage(cat, "UNLOCK_UNCONFIRMED", videos)); continue }
                 cards = port.scan(cat)
                 if (cards == null) { pages.add(TomorrowPage(cat, "SCAN_FAILED", videos)); port.log("TOMORROW page=$cat scan_failed_after_unlock"); continue }
+                // Codex review B8 (4): an empty list right after the unlock is a read problem, never "all done".
+                if (cards.isEmpty()) { pages.add(TomorrowPage(cat, "EMPTY_UNCONFIRMED", videos)); port.log("TOMORROW page=$cat unlocked_empty_after_video"); continue }
             } else {
                 // H14 R5c (Codex review R5c-2): "no lock text" read before the list loaded is not proof. The lock is read
                 // again after the scan; a lock that is not clearly absent then, or an empty list, records nothing about the
@@ -290,6 +297,13 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 if (store.tabState(target, cat) == null) store.tab(target, cat, run, "OBSERVED_UNLOCKED")
             }
             var pageResult = "DONE"
+            // Codex review B8 (4): a locked-read candidate with an unread period that the new list does not show again with a
+            // valid period (same title) is listed as PERIOD_UNREAD; the page is not done.
+            for (u in carriedUnread) {
+                val again = cards.any { Dist.normalize(it.title).trim() == Dist.normalize(u.title).trim() && TomorrowReservePolicy.day(it.period) != null }
+                if (!again) { out.add(TomorrowOutcome(u, TomorrowReservePolicy.identity(u), "PERIOD_UNREAD", "period_unread_before_unlock_not_read_again"))
+                    port.log("TOMORROW result=PERIOD_UNREAD reason=period_unread_before_unlock_not_read_again page=${u.page} title=${u.title}"); pageResult = "PARTIAL" }
+            }
             for (c in cards) {
                 val id = TomorrowReservePolicy.identity(c)
                 fun record(result: String, reason: String) {

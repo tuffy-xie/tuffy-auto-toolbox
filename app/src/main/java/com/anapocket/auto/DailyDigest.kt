@@ -69,7 +69,9 @@ object DailyDigest {
         val routine=RoutineStore.read(c,date)
         // 12/04 review: a limited step that is not started, partial or unconfirmed keeps the day open (only when ticked).
         val limitedHold=LimitedStepReport.dayHold(s.limitedEnabled,LimitedStepReport.rowsNewestFirst(routine,RoutineStore.history(c)),date)
-        val restDone=!AutoAccessibilityService.isRunning&&safety==null&&travelDone&&(!s.adEnabled||official==25)&&login.isNotEmpty()
+        // Codex review B8 (2): the day's own saved result must be a finished one; a stopped, blocked or running day is never ✅.
+        val routineFinished=routine?.optString("state") !in setOf("STOPPED","BLOCKED","RUNNING")&&routine?.optString("date",date)==date
+        val restDone=!AutoAccessibilityService.isRunning&&safety==null&&travelDone&&(!s.adEnabled||official==25)&&login.isNotEmpty()&&routineFinished
         val done=restDone&&limitedHold==null
         val reason=when{AutoAccessibilityService.isRunning||routine?.optString("state")=="RUNNING"->"仍在执行";routine==null->"今天还没运行"
             restDone&&limitedHold!=null->limitedHold;else->TaskFailureText.short(routine.optString("detail"))}

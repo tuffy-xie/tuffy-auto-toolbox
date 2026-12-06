@@ -256,7 +256,8 @@ object MaxBoostCoordinator {
                 .put("afterSerial",current.getInt("boost")+2).put("offeredAfter",ad.getInt("expectedOfferedAfter"))
                 .put("reason","late_official_max_dialog_unique_pending_exact_reward").put("receiptObservedAt",now)
                 .put("firstUnconfirmedAt",ad.optLong("finishedAt")).put("finishedAt",now).put("lateMaxReviewRunId",run)
-            current.put("boost",5).put("state","BOOST_MAX_CONFIRMED").put("offeredReward",ad.getInt("expectedOfferedAfter"))
+            // Codex review B8/A8 (3): the late 5/5 leaves the same pending-route mark as the normal one (owner until ROUTED).
+            current.put("boost",5).put("state","BOOST_MAX_CONFIRMED").put("maxFinalPending",true).put("offeredReward",ad.getInt("expectedOfferedAfter"))
             current.remove("error");current
         }?:return null
         Logger.i("MAXBOOST","run=$run late_official_max_dialog_bound key=$key reward=${frame.reward}")

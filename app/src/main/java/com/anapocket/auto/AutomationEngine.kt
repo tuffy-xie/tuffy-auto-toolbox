@@ -592,7 +592,10 @@ class AutomationEngine(
     @Volatile var limitedAbort=false;private set
     private fun cardPeriod(title:AccessibilityNodeInfo)=nativeCardFields(title).singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)}
     /** Every card on the prepared category page with its own native period text. Read-only. */
-    suspend fun scanLimitedCards(cat:Cat):List<LimitedListCard> {
+    suspend fun scanLimitedCards(cat:Cat,strict:Boolean=false):List<LimitedListCard> {
+        // Codex review B8 (4): [strict] (tomorrow's reservation) never returns a partial read as the page's list: a lost list
+        // node, a stuck position that could still scroll, or the screen budget used up is a failed scan, not "these cards".
+        fun partial(why:String):List<LimitedListCard> {check(!strict){"tomorrow_list_scan_incomplete_"+why};return emptyList()}
         check(activeFilteredCategory==cat&&ensureListPage()){"limited_category_context_lost"}
         check(scrollToTop()){"limited_top_not_verified"}
         val found=linkedMapOf<String,LimitedListCard>();var previous="";var stable=0
@@ -602,13 +605,16 @@ class AutomationEngine(
             for(n in ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/text_name"&&topOf(it) in 400..(h*.86).toInt()}){
                 val title=ui.label(n).trim();if(title.isNotEmpty()){val p=cardPeriod(n);found.putIfAbsent(title+"|"+p,LimitedListCard(cat,title,p))}
             }
-            val list=ui.activeNodes(pkg=pkg,foregroundOnly=true).firstOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}?:return found.values.toList()
+            val list=ui.activeNodes(pkg=pkg,foregroundOnly=true).firstOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}
+                ?:return partial("list_lost").ifEmpty{found.values.toList()}
             val signature=dailyPositionSignature();stable=if(signature==previous)stable+1 else 0;previous=signature
-            if(stable>=3&&!list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}||stable>=5)return found.values.toList()
+            val canForward=list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}
+            if(stable>=3&&!canForward)return found.values.toList()
+            if(stable>=5)return partial("stuck_with_scroll_left").ifEmpty{found.values.toList()}
             val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(650)
             if(!moved||dailyPositionSignature()==signature){val(w,hh)=screen();swipeListWithFallback(w,hh,false)}
         }
-        return found.values.toList()
+        return partial("screen_budget").ifEmpty{found.values.toList()}
     }
     private fun limitedSheetNodes():List<AccessibilityNodeInfo> {
         ui.refreshCache()
@@ -767,7 +773,7 @@ class AutomationEngine(
         if(ok)tomorrowPage=cat
         return ok
     }
-    suspend fun scanTomorrowCards(cat:Cat):List<TomorrowCard> = scanLimitedCards(cat).map{TomorrowCard(cat,it.title,it.deadline)}
+    suspend fun scanTomorrowCards(cat:Cat):List<TomorrowCard> = scanLimitedCards(cat,strict=true).map{TomorrowCard(cat,it.title,it.deadline)}
     suspend fun openTomorrowCard(card:TomorrowCard)=openLimitedCard(LimitedListCard(card.page,card.title,card.period))
 
     // ------------------------------------------------------------ 基础能力

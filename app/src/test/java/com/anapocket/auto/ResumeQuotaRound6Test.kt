@@ -86,7 +86,9 @@ class ResumeQuotaRound6Test {
         assertEquals(0,ResumeQuota.counted(r));assertFalse(ResumeQuota.stored(r))
         assertEquals(1,ResumeQuota.consume(r,0,false))
         ResumeQuota.settle(r)
-        assertEquals(0,ResumeQuota.counted(r));assertFalse(ResumeQuota.needsRestart(r))
+        // Codex review B8/A8 (P0): settling the attempt's result never reopens its quota (the same old prompt may be shown
+        // again): the count and the restart gate stay on the same attempt.
+        assertEquals(1,ResumeQuota.counted(r));assertTrue(ResumeQuota.needsRestart(r))
         // A settled account no longer makes this (confirmed) attempt an open interruption.
         r.getJSONArray("ads").getJSONObject(1).put("confirmed",true)
         assertFalse(ChallengeRecoveryPolicy.openInterruption(r))

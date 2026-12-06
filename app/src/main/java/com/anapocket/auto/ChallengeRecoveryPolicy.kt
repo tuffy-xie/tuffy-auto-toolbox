@@ -128,7 +128,8 @@ object ChallengeRecoveryPolicy {
      */
     fun openInterruption(row:org.json.JSONObject,date:String?=null,maxPhase:(org.json.JSONObject)->String? ={null}):Boolean {
         // An account that counted a tap and was neither settled nor closed at its limit (any entry, the Max one included).
-        if(ResumeQuota.stored(row)&&ResumeQuota.counted(row)>0)return !ResumeQuota.closedAtLimit(row)
+        // Codex review B8/A8 (3): a closed account no longer returns early; a today 5/5 whose max is not routed still owns.
+        if(ResumeQuota.stored(row)&&ResumeQuota.counted(row)>0&&!ResumeQuota.closedAtLimit(row))return true
         // Codex review A6 (6): this attempt's own account, settled or closed, ends it; older fields never reopen it.
         val ownEnded=ResumeQuota.ended(row)
         // Older builds: a joined card is open from its first counted tap until its own bound panel was seen settled.
@@ -141,8 +142,9 @@ object ChallengeRecoveryPolicy {
             if(!ReserveDay.handedOver(row,date)&&row.optBoolean("joined")&&row.optInt("boost")>=5&&phase!="ROUTED"&&
                 (phase!=null||row.optBoolean("maxFinalPending")||row.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")))return true
         }
-        val ads=row.optJSONArray("ads")?:return false
-        val last=ads.optJSONObject(ads.length()-1)?:return false
+        // Codex review B8/A8 (2): the attempt that may own the prompt is the account's anchor (a newer attempt only reserved,
+        // never dispatched, hides nothing behind it), the same one every entry counts, sends and settles on.
+        val last=ResumeQuota.anchor(row)?:return false
         if(last.optBoolean("confirmed")||last.optBoolean("officialNoGain")||InitialRejoinPolicy.resolved(last))return false
         if(last.optBoolean("resumeCloseTapped"))return false
         if(ownEnded)return false
@@ -235,6 +237,9 @@ object ResumeQuota {
      * (RESERVED, no departure: proved never dispatched) owns no prompt and never opens a fresh account, so an old prompt
      * still on screen after it keeps counting on the old account (never a sixth tap, never a tap without the restart).
      */
+    fun anchor(row:org.json.JSONObject)=last(row)
+    /** Codex review A8 (2): the identity of one attempt, the same string [attempt] gives for the account's anchor. */
+    fun attemptOf(ad:org.json.JSONObject)=ad.optString("runId")+"|"+ad.optInt("index")+"|"+ad.optLong("startedAt")
     private fun last(row:org.json.JSONObject):org.json.JSONObject?{
         val ads=row.optJSONArray("ads")?:return null
         for(i in ads.length()-1 downTo 0){val a=ads.optJSONObject(i)?:continue
@@ -242,7 +247,7 @@ object ResumeQuota {
             return a}
         return null
     }
-    fun attempt(row:org.json.JSONObject):String=last(row)?.let{it.optString("runId")+"|"+it.optInt("index")+"|"+it.optLong("startedAt")}?:"row"
+    fun attempt(row:org.json.JSONObject):String=last(row)?.let{attemptOf(it)}?:"row"
     private fun fresh(row:org.json.JSONObject,gen:Int,seed:Boolean):org.json.JSONObject {
         val a=last(row)
         val legacyJoined=if(seed)(row.optInt("joinedPromptResumeRequests")-row.optInt("joinedPromptResumeSettled")).coerceAtLeast(0) else 0
@@ -257,7 +262,9 @@ object ResumeQuota {
         val acc=row.optJSONObject(FIELD)
         if(acc==null)return fresh(row,0,true)
         if(acc.optString("attempt")!=attempt(row))return fresh(row,acc.optInt("gen")+1,true)
-        if(acc.optBoolean("settled"))return fresh(row,acc.optInt("gen")+1,false)
+        // Codex review B8/A8 (P0): settling an attempt's result never reopens its quota. A prompt seen again for the same
+        // attempt (the old one re-shown after a read-only settle) keeps counting on the same account: never a sixth tap,
+        // never a tap without the restart. Only a new attempt that may have gone out starts a new account.
         return acc
     }
     /** This interruption's own account is on the row (written by this build, same attempt, not settled). */
@@ -280,6 +287,8 @@ object ResumeQuota {
         val counted=v.optInt("counted")
         if(stopped||counted!=expected||counted>=ChallengeRecoveryPolicy.RESUME_TAP_LIMIT)return null
         if(counted>=1&&v.optInt("restartedAfter")<counted)return null
+        // A tap on a settled account reopens it (the interruption is live again), on the same count.
+        v.remove("settled")
         v.put("counted",counted+1).put("countedAt",now);row.put(FIELD,v)
         return counted+1
     }

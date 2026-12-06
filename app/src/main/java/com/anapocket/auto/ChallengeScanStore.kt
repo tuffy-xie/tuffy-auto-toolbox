@@ -12,9 +12,17 @@ object ChallengeScanStore {
         val r=read(c,date,cat)?:return ChallengeScanStatus.NOT_SCANNED
         if(r.optInt("maxKm")!=km)return ChallengeScanStatus.NOT_SCANNED
         val state=runCatching{ChallengeScanStatus.valueOf(r.getString("state"))}.getOrDefault(ChallengeScanStatus.SCAN_FAILED)
+        // Codex review B8 (1): a finished-looking state its run never committed (killed or stopped before) is not finished.
+        if(state in FINISHED&&!committed(r))return ChallengeScanStatus.PARTIALLY_COMPLETED
         return if(state==ChallengeScanStatus.SCANNING&&!AutoAccessibilityService.isRunning)ChallengeScanStatus.SCAN_FAILED else state
     }
-    fun sourceComplete(row:JSONObject?):Boolean = row!=null&&
+    private val FINISHED=setOf(ChallengeScanStatus.COMPLETED,ChallengeScanStatus.NO_ELIGIBLE_TASK)
+    /** Codex review B8 (1): this row's own run committed it ([commit]). */
+    fun committed(row:JSONObject?)=row!=null&&row.optString("committedRun").let{it.isNotBlank()&&it==row.optString("runId")}
+    /** Codex review B8 (1): the column's coverage counts only behind its own committed scan row (read by TaskExit). */
+    fun coveredKm(c:Context,date:String,cat:Cat,stored:Int):Int =
+        if(stored<=0)stored else runCatching{read(c,date,cat)}.getOrNull()?.takeIf{it.optString("date")==date&&committed(it)}?.let{stored}?:0
+    fun sourceComplete(row:JSONObject?):Boolean = row!=null&&committed(row)&&
         (if(row.has("scanBasis"))row.optString("scanBasis")=="JOINABLE" else row.optBoolean("bothLists"))&&
         row.optString("state") in setOf("COMPLETED","NO_ELIGIBLE_TASK","PARTIALLY_COMPLETED")
     /**
@@ -46,12 +54,21 @@ object ChallengeScanStore {
      * Codex review B7 (4): the last step of one column's completion: the status row of [run] is marked committed after its
      * coverage was written, unless a stop or a date change came in meanwhile. False leaves it uncommitted (never reused).
      */
-    @Synchronized fun commit(c:Context,date:String,cat:Cat,run:String,live:()->Boolean):Boolean {
-        val row=read(c,date,cat)?:return false
-        if(row.optString("runId")!=run||row.optString("date")!=date||!live())return false
-        row.put("committedRun",run)
-        return sp(c).edit().putString(date+":"+cat.name,row.toString()).commit()
-    }
+    fun commit(c:Context,date:String,cat:Cat,run:String,live:()->Boolean):Boolean =
+        // Codex review B8 (1): the last stop/date check and the commit write under the lock requestStop takes (taken before
+        // this store's own monitor, never inside it), so a stop can never land between them.
+        synchronized(ReliableLedger){synchronized(this){
+            val row=read(c,date,cat)?:return false
+            if(row.optString("runId")!=run||row.optString("date")!=date||!live())return false
+            val before=row.toString()
+            row.put("committedRun",run)
+            val ok=sp(c).edit().putString(date+":"+cat.name,row.toString()).commit()
+            // A failed disk write may still be visible in memory: put the uncommitted row back so nothing reads it committed.
+            if(!ok)sp(c).edit().putString(date+":"+cat.name,before).commit()
+            ok
+        }}
+    /** Codex review B8 (1): the column's scan row still belongs to [run] (a later run's state is never cleared by this one). */
+    fun owns(c:Context,date:String,cat:Cat,run:String)=runOf(c,date,cat)==run
     /** Codex review B6 (4): the run that wrote this column's current scan state (a debug exit checks it is its own). */
     fun runOf(c:Context,date:String,cat:Cat):String?=runCatching{read(c,date,cat)}.getOrNull()?.takeIf{it.optString("date")==date}?.optString("runId")
     /** Every column the user has on, at its current limit. */

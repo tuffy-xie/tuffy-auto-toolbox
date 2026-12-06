@@ -7,19 +7,23 @@ import org.json.JSONObject
 object RoutineStore {
     private fun sp(c:Context)=c.getSharedPreferences("ana_daily_routine_v1",Context.MODE_PRIVATE)
     @Synchronized fun read(c:Context,date:String=TokyoDate.of()):JSONObject?=sp(c).getString("day_"+date,null)?.let{JSONObject(it)}
-    @Synchronized fun update(c:Context,date:String,runId:String,stage:String,state:String,detail:String){
-        val row=merged(read(c,date),date,runId,stage,state,detail,System.currentTimeMillis())
+    @Synchronized fun update(c:Context,date:String,runId:String,stage:String,state:String,detail:String,final:Boolean=false){
+        val row=merged(read(c,date),date,runId,stage,state,detail,System.currentTimeMillis(),final)
         check(sp(c).edit().putString("day_"+date,row.toString()).commit()){ "routine_state_write_failed" }
     }
-    /** The day row after one step update: the same run keeps its earlier steps, a new run starts a fresh row. Pure. */
-    fun merged(prev:JSONObject?,date:String,runId:String,stage:String,state:String,detail:String,now:Long):JSONObject{
+    /**
+     * The day row after one step update: the same run keeps its earlier steps, a new run starts a fresh row. Pure.
+     * Codex review B8: a step's result stays in `steps` (and `stageState`); the day's own `state` is RUNNING until [finish]
+     * publishes the final, re-checked outcome, so a step's DONE never reads as a finished day (a crash after it included).
+     */
+    fun merged(prev:JSONObject?,date:String,runId:String,stage:String,state:String,detail:String,now:Long,final:Boolean=false):JSONObject{
         val row=prev?.takeIf{it.optString("runId")==runId}?:JSONObject().put("date",date).put("runId",runId).put("startedAt",now).put("steps",JSONObject())
-        row.put("stage",stage).put("state",state).put("detail",detail).put("updatedAt",now)
+        row.put("stage",stage).put("state",if(final)state else "RUNNING").put("stageState",state).put("detail",detail).put("updatedAt",now)
         row.getJSONObject("steps").put(stage,JSONObject().put("state",state).put("detail",detail))
         return row
     }
     @Synchronized fun finish(c:Context,date:String,runId:String,outcome:RoutineOutcome,summary:String){
-        update(c,date,runId,outcome.state,outcome.state,outcome.detail)
+        update(c,date,runId,outcome.state,outcome.state,outcome.detail,final=true)
         val row=read(c,date)!!.put("summary",summary).put("finishedAt",System.currentTimeMillis())
         val a=JSONArray(sp(c).getString("history","[]"));a.put(row)
         val keep=JSONArray();for(i in (a.length()-20).coerceAtLeast(0) until a.length())keep.put(a.getJSONObject(i))
@@ -27,7 +31,7 @@ object RoutineStore {
     }
     fun history(c:Context)=JSONArray(sp(c).getString("history","[]"))
     fun reconcile(c:Context){val d=TokyoDate.of();val row=read(c,d)
-        if(row?.optString("state")=="RUNNING")update(c,d,row.getString("runId"),"BLOCKED","BLOCKED","上次执行已中断，原观看记录保留")
+        if(row?.optString("state")=="RUNNING")update(c,d,row.getString("runId"),"BLOCKED","BLOCKED","上次执行已中断，原观看记录保留",final=true)
         val login=LoginBonusStore.read(c,d)
         if(login?.optString("state") in setOf("AD_OPENING","AD_PLAYING")){
             login!!.put("state","UNCONFIRMED").put("reason","process_interrupted").put("finishedAt",System.currentTimeMillis());LoginBonusStore.save(c,d,login)
@@ -202,8 +206,12 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             Evidence.write(svc,"routine_"+run+"_result.json",RoutineStore.read(svc,date).toString())
             return failed to summary
         }finally{overlay.hide()}
-        val summary=RoutineSummary.build(svc,date,result,run);RoutineStore.finish(svc,date,run,result,summary)
+        // Codex review B8 (2): decided once more right before it is saved (the summary build sits in between).
+        val settled=RoutineFinalPolicy.settle(result,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
+        val summary=RoutineSummary.build(svc,date,settled,run)
+        val saved=RoutineFinalPolicy.settle(settled,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
+        RoutineStore.finish(svc,date,run,saved,summary)
         Evidence.write(svc,"routine_"+run+"_result.json",RoutineStore.read(svc,date).toString())
-        return result to summary
+        return saved to summary
     }
 }

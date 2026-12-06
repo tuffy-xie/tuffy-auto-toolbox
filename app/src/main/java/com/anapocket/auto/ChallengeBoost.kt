@@ -39,7 +39,9 @@ object ChallengeStore {
     @Synchronized fun setCoverage(ctx: Context, date: String, cat: Cat, maxKm: Int) {
         check(sp(ctx).edit().putInt("covered_" + date + "_" + cat.name, maxKm).commit()) { "category_progress_write_failed" }
     }
-    fun coverage(ctx: Context, date: String, cat: Cat): Int = sp(ctx).getInt("covered_" + date + "_" + cat.name, 0)
+    // Codex review B8 (1): a positive coverage left by a run killed before its commit never counts.
+    fun coverage(ctx: Context, date: String, cat: Cat): Int =
+        ChallengeScanStore.coveredKm(ctx, date, cat, sp(ctx).getInt("covered_" + date + "_" + cat.name, 0))
     fun pendingRows(ctx:Context,date:String):List<JSONObject> {
         val a=rows(ctx,date)
         return (0 until a.length()).map{a.getJSONObject(it)}.filter{it.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED","PILOT_JOIN_CONFIRMED","AD_BUDGET_REACHED")&&!ReserveDay.handedOver(it)}
@@ -829,7 +831,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             override suspend fun resolved():Boolean{
                 if(awaitResumedBoost(runId,date,row,ad,steps)){
                     if(ad.optString("recoveryTrigger")=="official_ad_display_failed_restart_requested")loadFailureCooldown(runId)
-                    settleResumeQuota(date,row);resolved=true;return true
+                    settleResumeQuota(date,row,ad);resolved=true;return true
                 }
                 // The attempt moved on by itself (a new ad, a receipt or ANA's no-gain): nothing more to tap here.
                 return row.getJSONArray("ads").length()!=ad.getInt("index")||ad.optBoolean("confirmed")||ad.optBoolean("officialNoGain")
@@ -876,8 +878,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(!ResumeQuota.markRestarted(cur,AutoAccessibilityService.stopRequested,covers))return@updateChallenge null;cur}
             ?.also{row.put(ResumeQuota.FIELD,it.optJSONObject(ResumeQuota.FIELD))}!=null
     /** A resolved resume ends this interruption's account (a later prompt is a new interruption). */
-    private fun settleResumeQuota(date:String,row:JSONObject){
-        runCatching{ReliableLedger.updateChallenge(svc,date,row.getString("key")){cur->ResumeQuota.settle(cur);cur}}.getOrNull()
+    private fun settleResumeQuota(date:String,row:JSONObject,ad:JSONObject?=null){
+        // Codex review B8/A8 (2): with a bound attempt, only that attempt's own account is settled.
+        runCatching{ReliableLedger.updateChallenge(svc,date,row.getString("key")){cur->
+            if(ad!=null&&ResumeQuota.attempt(cur)!=ResumeQuota.attemptOf(ad))return@updateChallenge null
+            ResumeQuota.settle(cur);cur}}.getOrNull()
             ?.let{row.put(ResumeQuota.FIELD,it.optJSONObject(ResumeQuota.FIELD))}
     }
     /** Codex review rounds 4–5: set aside on the ledger, or held in this process because the set-aside write failed. */
@@ -892,6 +897,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         runCatching{ReliableLedger.updateChallenge(svc,date,row.getString("key")){current->
             val latest=current.getJSONArray("ads").optJSONObject(ad.getInt("index")-1)?:return@updateChallenge null
             if(latest.optLong("startedAt")!=ad.optLong("startedAt")||counted>ResumeQuota.counted(current))return@updateChallenge null
+            // Codex review B8/A8 (2): the sent record goes to the same anchored attempt the count was taken for.
+            if(ResumeQuota.attempt(current)!=ResumeQuota.attemptOf(ad))return@updateChallenge null
             // Codex review A5: the account is what every entry reads; the attempt's own ordinals stay as the older record.
             ResumeQuota.markSent(current,counted);ChallengeRecoveryPolicy.addSentOrdinal(latest,counted);current
         }}.getOrNull()?.let{saved->
@@ -1219,7 +1226,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             change(current,latest)
             // Codex review A7 (P0): a trusted result of this same bound attempt (late receipt, read-only panel) ends its
             // interruption in the same transaction; its resume account is settled with it, never left open.
-            if(ResumeQuota.attempt(current)==ad.optString("runId")+"|"+ad.optInt("index")+"|"+ad.optLong("startedAt"))ResumeQuota.settle(current)
+            if(ResumeQuota.attempt(current)==ResumeQuota.attemptOf(ad))ResumeQuota.settle(current)
             current
         }?:return false
         val committed=saved.getJSONArray("ads").getJSONObject(expected.index-1)
@@ -1331,6 +1338,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val latest=current.getJSONArray("ads").optJSONObject(ad.getInt("index")-1)?:return@updateChallenge null
             if(current.getJSONArray("ads").length()!=ad.getInt("index")||latest.optLong("startedAt")!=ad.optLong("startedAt")||
                 latest.optString("runId")!=ad.optString("runId")||latest.optBoolean("confirmed"))return@updateChallenge null
+            // Codex review B8/A8 (2): the account is debited only for the attempt it is anchored on; a target that is not that
+            // attempt (ownership unclear) is refused here, so the count, the ad's mirror and the sent record name one ad.
+            if(ResumeQuota.attempt(current)!=ResumeQuota.attemptOf(ad))return@updateChallenge null
             // Codex review A5: one account for the interruption (whichever entry counted before), the stop, the restart after
             // the previous tap and ownership all checked inside this transaction (the lock requestStop takes).
             if(resumeOthersOpen(date,row.getString("key")))return@updateChallenge null
@@ -1945,9 +1955,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     // committed last, with the stop and the date checked once more, and only a committed PASS is logged as PASS.
                     ChallengeStore.setCoverage(svc,date,cat,if(columnPass)settings.kmOf(cat) else 0)
                     val committed=ChallengeScanStore.commit(svc,date,cat,runId){!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date}
-                    if(columnPass&&!committed){ChallengeStore.setCoverage(svc,date,cat,0);pendingLines.add(cat.name+" · 栏目完成未能落定（停止或跨日），待核实")}
+                    // Codex review B8 (1): cleared only while the column's scan row is still this run's (never a later run's).
+                    if(columnPass&&!committed){if(ChallengeScanStore.owns(svc,date,cat,runId))ChallengeStore.setCoverage(svc,date,cat,0);pendingLines.add(cat.name+" · 栏目完成未能落定（停止或跨日），待核实")}
                     val columnPassed=columnPass&&committed
-                    Logger.i("CHSWEEP","run=$runId category=$cat column_result=${if(columnPassed)"PASS" else "NOT_PASS("+(result.verdict?.name?:"NOT_FINISHED")+(if(carriedHere.isEmpty())"" else "+CARRIED_PENDING")+(if(openFinal.isEmpty())"" else "+JOURNAL_OPEN")+(if(snap.live)"" else "+STOPPED")+(if(columnPass&&!committed)"+UNCOMMITTED" else "")+")"} carried=${carriedHere.size} open=${openFinal.size}")
+                    Logger.i("CHSWEEP","run=$runId category=$cat column_result=${if(columnPassed)"PASS" else "NOT_PASS("+(result.verdict?.name?:"NOT_FINISHED")+(if(carriedHere.isEmpty())"" else "+CARRIED_PENDING")+(if(openFinal.isEmpty())"" else "+JOURNAL_OPEN")+(if(snap.live)"" else "+STOPPED")+(if(!committed)"+UNCOMMITTED" else "")+")"} carried=${carriedHere.size} open=${openFinal.size}")
                     if(allCards&&result.verdict==null)pendingLines.add(cat.name+" · 栏目复查未完成（中途停止）")
                     partial=partial||joinIssues||boostPending||!committed
                 }catch(t:Exception){
