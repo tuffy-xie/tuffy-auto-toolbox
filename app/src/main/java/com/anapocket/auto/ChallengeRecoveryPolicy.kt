@@ -248,6 +248,23 @@ object ResumeQuota {
         return null
     }
     fun attempt(row:org.json.JSONObject):String=last(row)?.let{attemptOf(it)}?:"row"
+    /**
+     * Codex review B10–B14 (P0, ARMED new anchor): the newest attempt is ARMED (its gesture may or may not have gone out) and
+     * its ad never left the page, while an older attempt of this row already used resume taps. A prompt on screen may then
+     * still be the older one: whose it is cannot be told, so no tap is counted and no close is made on either account
+     * (the callers hold the card for review). A newest attempt that was dispatched, or whose ad was seen, owns the prompt.
+     */
+    fun ownershipUnclear(row:org.json.JSONObject):Boolean{
+        val ads=row.optJSONArray("ads")?:return false
+        val a=last(row)?:return false
+        if(a.optString("dispatchPhase")!="ARMED"||a.optBoolean("adDepartureObserved"))return false
+        val acc=row.optJSONObject(FIELD)
+        if(acc!=null&&acc.optString("attempt")!=attemptOf(a)&&acc.optInt("counted")>=1&&!acc.optBoolean("closeConfirmed"))return true
+        // Accounts written by earlier builds: any older attempt with a counted official tap, or unsettled joined taps.
+        val idx=a.optInt("index")
+        val olderTapped=(0 until ads.length()).mapNotNull{ads.optJSONObject(it)}.any{it.optInt("index")<idx&&it.optInt("officialPromptResumeRequests")>=1}
+        return olderTapped||row.optInt("joinedPromptResumeRequests")>row.optInt("joinedPromptResumeSettled")
+    }
     private fun fresh(row:org.json.JSONObject,gen:Int,seed:Boolean):org.json.JSONObject {
         val a=last(row)
         val legacyJoined=if(seed)(row.optInt("joinedPromptResumeRequests")-row.optInt("joinedPromptResumeSettled")).coerceAtLeast(0) else 0
@@ -283,6 +300,7 @@ object ResumeQuota {
      * moved, at the limit, or when a previous tap of this interruption was not followed by a recorded ANA restart.
      */
     fun consume(row:org.json.JSONObject,expected:Int,stopped:Boolean,now:Long=System.currentTimeMillis()):Int? {
+        if(ownershipUnclear(row))return null
         val v=view(row)
         val counted=v.optInt("counted")
         if(stopped||counted!=expected||counted>=ChallengeRecoveryPolicy.RESUME_TAP_LIMIT)return null
@@ -306,6 +324,7 @@ object ResumeQuota {
     }
     /** The single close of this interruption: only after five sent taps, never twice, never after a stop. */
     fun markCloseIntent(row:org.json.JSONObject,stopped:Boolean,otherOpen:Boolean):Boolean {
+        if(ownershipUnclear(row))return false
         val v=view(row)
         if(!ChallengeRecoveryPolicy.mayCloseAtLimit(v.optJSONArray("sent")?.length()?:0,otherOpen,v.optBoolean("closeIntent"))||stopped)return false
         v.put("closeIntent",true).put("closeIntentAt",System.currentTimeMillis());row.put(FIELD,v);return true

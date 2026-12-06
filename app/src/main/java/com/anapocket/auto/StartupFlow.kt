@@ -87,7 +87,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
         // R5b review 3: before today's check-in, a Boost dialog left by last evening's reservation (bound by ANA's own ids)
         // is only closed; anything it cannot bind is left to the flow below exactly as before.
         val handover=recordLogin&&ReserveDay.active==null&&ChallengeStore.rows(svc,date).let{a->(0 until a.length()).any{ReserveDay.handedOver(a.getJSONObject(it))}}
-        var closed=0;var stable=0
+        var closed=0;var stable=0;var googleSeen=0;var googleBacks=0
         if(handover){delay(1200);val r=ReserveHandover.closeLeftover(svc,run)
             if(r!=ReserveHandover.Close.NOT_OURS)closed++
             if(r==ReserveHandover.Close.CLOSED)proof(run,"reserve_handover_dialog_closed","close_only;ledger_unchanged")}
@@ -123,6 +123,20 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             val context=StartupPolicy.loginContext(ui.currentPackage(),ls);val login=StartupPolicy.loginOffer(ui.currentPackage(),ls,ii)
             // A known daily reward is never a generic dismissible popup, including transient/incomplete layouts.
             if(context&&!login){stable=0;delay(650);continue}
+            // 12/06 01:02 (device): after the CAR 10km Max dialog was closed, Google's own page (gms OctarineActivity) came to
+            // the front outside any live ad flow; this loop did not know it and the restore ended BLOCKED, and so did every
+            // later pass. Seen on two reads in a row: one Back, at most two per prepare; nothing tapped, no reward inferred.
+            if(GoogleAdPageReturnPolicy.page(ui.currentPackage(),AutoAccessibilityService.foregroundActivity)){
+                googleSeen++
+                if(googleSeen>=2){
+                    if(googleBacks>=GoogleAdPageReturnPolicy.MAX_BACKS)return StartupResult(false,"BLOCKED",closed,"Google页面返回次数已达上限")
+                    proof(run,"google_page_before_back","gms_octarine_in_front;navigation_only;no_reward_inferred;back="+(googleBacks+1))
+                    googleBacks++;googleSeen=0
+                    if(!ui.back())return StartupResult(false,"BLOCKED",closed,"Google页面返回失败")
+                    stable=0;until=maxOf(until,SystemClock.elapsedRealtime()+15_000L);delay(1200);continue
+                }
+                stable=0;delay(650);continue
+            }else googleSeen=0
             if(!context&&StartupPolicy.nativeBrowser(ui.currentPackage(),AutoAccessibilityService.foregroundActivity,ii)){
                 val browserClose=node("close")?:return StartupResult(false,"BLOCKED",closed,"ANA内网页关闭控件不可用")
                 proof(run,"native_browser_before_close","observed_ANA_WebViewActivity_toolbar;navigation_only;no_reward_claim")
