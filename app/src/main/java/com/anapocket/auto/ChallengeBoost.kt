@@ -186,8 +186,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 android.os.SystemClock.elapsedRealtime()-start,OfficialAdStore.attempts(svc,date).any{!it.terminal})){
                 evidence(run,"submitted_unknown_isolation_before",row.toString())
                 check(SubmittedUnknownIsolation.save(svc,date,row,if(absent)SubmittedUnknownIsolationPolicy.KIND_ABSENT else SubmittedUnknownIsolationPolicy.KIND){
+                    // Codex review B10: this check runs inside the ledger transaction: read the daily journal without the
+                    // OfficialAdStore monitor (that store takes its monitor, then the ledger: the reverse order).
                     TokyoDate.of()==date&&cleanIsolationPage()&&AccountSafety.authorize(svc,"submitted_unknown_isolation_commit")&&
-                        OfficialAdStore.attempts(svc,date).none{!it.terminal}
+                        OfficialAdStore.attemptsInLedger(svc,date).none{!it.terminal}
                 }){"isolation_identity_or_page_changed"}
                 evidence(run,"submitted_unknown_isolated_never_replay",row.toString())
             }

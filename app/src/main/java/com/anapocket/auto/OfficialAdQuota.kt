@@ -22,6 +22,15 @@ object OfficialAdStore {
         check(list.size<=DAILY_AD_LIMIT+reviewKeys(c,date,list).size){"official_verified_replacement_limit"}
         return list
     }
+    /**
+     * Codex review B10 (lock order): the same daily journal read without this store's monitor, for callers already inside a
+     * ReliableLedger transaction (every write of this journal goes through ReliableLedger, so the view is consistent there).
+     * [attempts] takes this monitor and then ReliableLedger; calling it inside a ledger transaction reversed that order.
+     */
+    fun attemptsInLedger(c:Context,date:String):List<AdAttempt>{
+        val a=JSONArray(ReliableLedger.read(c,"officialAds",date,"day"){sp(c).getString("day_"+date,"[]")})
+        return (0 until a.length()).map{AdAttempt.fromJson(a.getJSONObject(it))}
+    }
     private fun save(c:Context,date:String,rows:List<AdAttempt>){
         val previous=attempts(c,date)
         check(rows.size>=previous.size&&previous.indices.all{i->val old=previous[i];val next=rows[i]

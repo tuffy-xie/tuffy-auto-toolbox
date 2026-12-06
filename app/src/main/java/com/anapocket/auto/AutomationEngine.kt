@@ -762,9 +762,11 @@ class AutomationEngine(
         return TomorrowDetail(d.title,period,d.attended,TomorrowReservePolicy.reservedDay(labels),d.joinButtons,d.joinClickable,d.joinLabel,video)
     }
     /** Leaves the list on 今日 so the next 00:03 run starts from the page it always starts from. Only on ANA's own page. */
-    suspend fun tomorrowResetToToday(){
-        if(limitedAbort||ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return
-        runCatching{if(ensureListPage()&&dateLabel()=="明日")selectDate(0)}
+    /** Codex review B10: true only when the list is verified back on 「今日」 (or was never left); any failure is reported. */
+    suspend fun tomorrowResetToToday():Boolean{
+        if(limitedAbort||ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return false
+        return runCatching{ensureListPage()&&(dateLabel()=="今日"||selectDate(0)&&run{ui.refreshCache();dateLabel()=="今日"})}.getOrElse{
+            if(it is kotlinx.coroutines.CancellationException)throw it;false}
     }
     @Volatile var tomorrowPage:Cat?=null;private set
     suspend fun prepareTomorrowCategory(cat:Cat):Boolean {

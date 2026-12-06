@@ -60,7 +60,9 @@ object RoutineFinalPolicy {
         else->o
     }
     /** A result changed by the last check never carries the summary built for the finished-looking one. */
-    fun changedSummary(o:RoutineOutcome)="今日流程未完成（"+o.state+"）："+o.detail+"\n逐项结果见各阶段记录，原观看记录保留，未重播"
+    // Codex review B10: never carries the earlier (finished-looking) detail text, only the state and the reason of the change.
+    fun changedSummary(o:RoutineOutcome)="今日流程未完成（"+o.state+"）："+
+        (if(o.state=="STOPPED")"收尾前已按请求停止" else "收尾前手机任务日期已变化")+"\n逐项结果见各阶段记录，原观看记录保留，未重播"
 }
 
 /** Old unknown rows do not block a capped day; unknowns created by this run do. */

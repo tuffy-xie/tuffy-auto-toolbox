@@ -139,8 +139,10 @@ object ChallengeScanStore {
     fun reset(c:Context,date:String,run:String) {
         val st=Prefs.loadBlocking(c)
         for(cat in TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,st)){
-            ChallengeStore.setCoverage(c,date,cat,0)
+            // Codex review B10: the scan row first (a crash after it leaves a positive coverage that counts only behind a
+            // committed row, so it reads 0), then the coverage.
             record(c,date,cat,st.kmOf(cat),run,ChallengeScanStatus.NOT_SCANNED,reason="manual_scan_projection_reset_history_retained")
+            ChallengeStore.setCoverage(c,date,cat,0)
         }
     }
     fun pendingReviewAllowed(c:Context):Boolean = ChallengeScanEntryPolicy.preservingReview(

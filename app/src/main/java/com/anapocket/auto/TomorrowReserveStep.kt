@@ -78,10 +78,10 @@ object TomorrowAlarm {
 object TomorrowReserveLog {
     private const val NAME = "tomorrow_reserve_runs_v1"
     private fun sp(c: Context) = c.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-    fun write(c: Context, day: String, s: TomorrowSummary, run: String) {
+    /** Codex review B10: the disk result is returned (a failed commit is never taken as saved). */
+    fun write(c: Context, day: String, s: TomorrowSummary, run: String): Boolean =
         sp(c).edit().putString(day, JSONObject().put("run", run).put("target", s.target).put("line", s.line()).put("complete", s.complete)
             .put("reserved", s.reserved).put("videos", s.videos).put("at", System.currentTimeMillis()).toString()).commit()
-    }
     fun line(c: Context, day: String = TokyoDate.of()): String? = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("line") }.getOrNull() }
     /**
      * Display only (H14 R5b UI, Codex UI review 3): the preferences file parsed as it is on disk, without loading it through
@@ -122,17 +122,25 @@ object TomorrowReserveStep {
         // Review P1-6 + R5b review 2/3: only a pass that ended normally (no early stop, no exception, no swallowed navigation
         // failure), is still the current run, on ANA's own page and with no safety hold, tidies up; an unfinished pass keeps
         // its scene for the lock-only exit.
-        if (summary.ran && !summary.stoppedEarly && !port.failed && AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort)
-            runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
+        if (summary.ran && !summary.stoppedEarly && !port.failed && AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort) {
+            // Codex review B10: a way back to 「今日」 that failed, threw or timed out is reported (never swallowed as done).
+            val back = runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
+                .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; false } == true
+            if (!back) { Logger.w("TOMORROW", "run=$run back_to_today_not_verified"); summary = summary.copy(stoppedEarly = true) }
+        }
         summary = final(summary) // the way back to 「今日」 may itself be stopped
+        // Codex review B10: the last check and the save under the lock requestStop takes; a save that did not reach the disk is
+        // put back as not complete. The evidence file is written after it, from the very same summary.
+        synchronized(ReliableLedger) {
+            summary = final(summary)
+            if (!TomorrowReserveLog.write(svc, day, summary, run)) { summary = summary.copy(stoppedEarly = true); TomorrowReserveLog.write(svc, day, summary, run) }
+        }
         val rows = JSONArray()
         summary.outcomes.forEach { o -> rows.put(JSONObject().put("result", o.result).put("reason", o.reason).put("page", o.card.page.name)
             .put("period", o.card.period.orEmpty()).put("title", o.card.title)) }
         val pages = JSONArray(); summary.pages.forEach { pages.put(JSONObject().put("cat", it.cat.name).put("result", it.result).put("videos", it.videos)) }
         Evidence.write(svc, "tomorrow_${run}_${System.currentTimeMillis()}.json", JSONObject().put("day", day).put("target", summary.target).put("run", run)
             .put("ran", summary.ran).put("complete", summary.complete).put("pages", pages).put("outcomes", rows).toString(2))
-        // The last check and the save under the lock requestStop takes.
-        synchronized(ReliableLedger) { summary = final(summary); TomorrowReserveLog.write(svc, day, summary, run) }
         Logger.i("TOMORROW", "END run=$run target=${summary.target} " + summary.line())
         return summary
     }
