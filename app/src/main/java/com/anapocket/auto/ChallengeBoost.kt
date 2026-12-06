@@ -803,13 +803,21 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
      * After that ANA is reopened once more and the prompt closed, or left alone if no close shows; the card is set aside.
      * Every tap is counted on the latest ledger row before it is sent; outcomes come only from ANA's own panel.
      */
-    /** Codex B18j (2): an open interruption of today's (JST) ledger, or a handed-over reservation, that may own ANA's resume prompt. */
+    /**
+     * Codex B18j round 2 (1): today's (JST) ledger may own ANA's anonymous resume prompt: the same ownership rule today's
+     * own recovery uses ([ChallengeRecoveryPolicy.openInterruption] with today's max journal phases: counted taps, a possibly
+     * dispatched attempt, a handed-over reservation, a 5/5 not ROUTED), or today's unproven limited video join. Read through
+     * ReliableLedger only, so it may run inside a ledger transaction and under [Ui.tapSent]'s lock.
+     */
     private fun todayMayOwnResumePrompt():Boolean {
-        val today=TokyoDate.of();val rows=ChallengeStore.rows(svc,today)
-        return (0 until rows.length()).map{rows.getJSONObject(it)}.any{r->
-            if(ReserveDay.handedOver(r,today))ReserveDay.mayOwnAnonymousResume(r,today,MaxBoostCompletionStore.routed(svc,today,r.optString("key")))
-            else r.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")&&!PendingInitialJoinStore.isolated(r,today)}
+        val today=TokyoDate.of()
+        if(LimitedVideoHold.active(svc,today))return true
+        val a=ReliableLedger.challenges(svc,today)
+        return (0 until a.length()).map{a.getJSONObject(it)}.any{r->
+            ChallengeRecoveryPolicy.openInterruption(r,today){MaxBoostCompletionStore.phase(svc,today,it.optString("key"))}}
     }
+    /** Codex B18j round 2 (1)+(2): a reservation's tap is refused when today may own the prompt or the 23:23 cutoff passed. */
+    private fun reserveTapRefused(date:String)=ReserveDay.reserving(date)&&(reserveResumeClosed(date)||todayMayOwnResumePrompt())
     /** Codex B18j (1): from 23:23 a reservation's resume loop sends no new tap (an ad already started may still settle). */
     private fun reserveResumeClosed(date:String)=ReserveDay.reserving(date)&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute())
     private suspend fun relaxedResume(runId:String,date:String,row:JSONObject,ad:JSONObject,steps:List<Int>):Boolean {
@@ -838,7 +846,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 // Codex review A5: the last stop check and the dispatch under one lock; Android accepting the gesture is a
                 // sent tap (one ordinal per tap, the close needs five sent); a tap refused because of a stop is a stop.
                 check(!reserveResumeClosed(date)){"official_resume_stopped"} // Codex B18j (1): right before the gesture
-                val sent=tapSent(button)
+                // Codex B18j round 2 (1)(2): the cutoff and today's ownership again inside the dispatch lock.
+                val sent=tapSent(button){!reserveTapRefused(date)}
+                if(!sent)check(!reserveResumeClosed(date)){"official_resume_stopped"}
                 if(sent){markResumeTapSent(date,row,ad,counted);delay(600);ui.refreshCache()}
                 else check(!AutoAccessibilityService.stopRequested){"official_resume_stopped"}
                 return sent
@@ -854,7 +864,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             override suspend fun restart():Boolean{check(safe()){"official_resume_stopped"}
                 val covers=ResumeQuota.counted(ledgerRow())
                 return restartAnaForResume(runId,date)&&markResumeRestarted(date,row,covers)}
-            override suspend fun setAside(restart:Boolean,why:String):Boolean=abandonResume(runId,date,row,ad,restart,why)
+            // Codex B18j round 2 (2): a reservation at its limit is only set aside; ANA's prompt stays, nothing is closed.
+            override suspend fun setAside(restart:Boolean,why:String):Boolean=abandonResume(runId,date,row,ad,restart&&!ReserveDay.reserving(date),why)
             override fun note(tag:String,detail:String){Logger.i("CHBOOST","run=$runId relaxed_resume_$tag $detail")}
         }
         return when(ResumeTapLoop.run(port)){
@@ -884,10 +895,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return ChallengeRecoveryPolicy.otherOpen((0 until a.length()).map{a.getJSONObject(it)},key,date){MaxBoostCompletionStore.phase(svc,date,it.optString("key"))}
     }
     /** Codex review A5: a tap whose last stop check and dispatch share the requestStop lock; true once Android accepted it. */
-    private fun tapSent(n:AccessibilityNodeInfo):Boolean {
+    private fun tapSent(n:AccessibilityNodeInfo,extra:()->Boolean={true}):Boolean {
         if(!n.refresh()||!n.isVisibleToUser||!n.isEnabled)return false
         val r=Rect();n.getBoundsInScreen(r)
-        return r.width()>0&&r.height()>0&&ui.tapSent(r.centerX(),r.centerY()){!AutoAccessibilityService.stopRequested}
+        return r.width()>0&&r.height()>0&&ui.tapSent(r.centerX(),r.centerY()){!AutoAccessibilityService.stopRequested&&extra()}
     }
     /** The account's restart after its last counted tap, written in the ledger transaction (refused after a stop). */
     private fun markResumeRestarted(date:String,row:JSONObject,covers:Int):Boolean=
@@ -1368,6 +1379,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // Codex review A5: one account for the interruption (whichever entry counted before), the stop, the restart after
             // the previous tap and ownership all checked inside this transaction (the lock requestStop takes).
             if(resumeOthersOpen(date,row.getString("key")))return@updateChallenge null
+            // Codex B18j round 2 (1)(2): a reservation's count also checks today's ownership and the 23:23 cutoff in here.
+            if(reserveTapRefused(date))return@updateChallenge null
             val n=ResumeQuota.consume(current,used,AutoAccessibilityService.stopRequested)?:return@updateChallenge null
             if(stage!=null)latest.put("nativeRecoveryStage",stage)
             // The attempt's own count mirrors the account (older readers: panel reads, restart navigation gates).
@@ -1414,6 +1427,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val finalLoading=finalNodes.any{n->val b=Rect();n.getBoundsInScreen(b);ChallengeRecoveryPolicy.blockingOfficialLoading(n.viewIdResourceName,n.className.toString(),b.contains(svc.resources.displayMetrics.widthPixels/2,svc.resources.displayMetrics.heightPixels/2))}
             if(closeDriver.isRecoverableSurface()||!stableIdentity||finalLoading||
                 OpaqueRecoveryPolicy.outcome(row.getInt("boost"),ad.getInt("offeredBefore"),ad.getInt("expectedOfferedAfter"),steps,finalLabels)!=outcome)continue
+            // Codex B18j round 2 (3): a reservation's resumed 5th is recorded only on ANA's own max copy in the stable frame,
+            // the same evidence the normal reservation receipt needs.
+            if(outcome=="ADVANCED"&&ReserveDay.reserving(date)&&row.getInt("boost")==4&&!MaxBoostDialogPolicy.hasCopy(finalLabels))continue
             val finalOffered=ChallengeSignals.offeredReward(finalLabels)
             if(!commitReviewedBoost(date,row,ad){current,latest->
                 latest.put("previousFailure",latest.optString("reason")).put("finishedAt",System.currentTimeMillis()).put("officialPromptOutcome",outcome)
