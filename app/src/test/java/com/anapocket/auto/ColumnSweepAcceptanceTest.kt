@@ -224,10 +224,12 @@ class ColumnSweepAcceptanceTest {
     @Test fun reconciliationUsesOfficialStateNotLocalRecords(){
         assertEquals(ColumnSweepPolicy.Verdict.PASS,ColumnSweepPolicy.decide(1,emptyList(),setOf("BIKE|a"),emptySet(),emptySet()).verdict)
         assertEquals(listOf("BIKE|b"),ColumnSweepPolicy.decide(0,listOf("BIKE|b"),emptySet(),emptySet(),emptySet()).process)
-        // Last evening's hand-over is neither joined again nor a column issue.
+        // Last evening's hand-over is never joined again. H14 cross-day (user 12/06 「待核实的不能隐去」): still joinable today
+        // it is 待核実 by name (was PASS); the independent 2 km card is still joined in the same sweep.
         val ana=FakeAna(mapOf(Cat.BIKE to listOf(e("自転車で5km移動しよう！"),e("自転車で2km移動しよう！"))))
         val r=sweepColumn(ana,Cat.BIKE,km5,handedOver=setOf("BIKE|自転車で5km移動しよう！"))
-        assertEquals(ColumnSweepPolicy.Verdict.PASS,r.verdict);assertNull(ana.processed["自転車で5km移動しよう！"])
+        assertEquals(ColumnSweepPolicy.Verdict.PENDING_REVIEW,r.verdict);assertEquals(listOf("BIKE|自転車で5km移動しよう！"),r.pendingReview)
+        assertNull(ana.processed["自転車で5km移動しよう！"]);assertEquals(1,ana.processed["自転車で2km移動しよう！"])
         // A pending-review card is reported while independent cards are still processed in the same pass.
         val s=ColumnSweepPolicy.decide(1,listOf("BIKE|u","BIKE|v"),setOf("BIKE|u"),emptySet(),emptySet())
         assertEquals(ColumnSweepPolicy.Verdict.PROCESS,s.verdict);assertEquals(listOf("BIKE|v"),s.process);assertEquals(listOf("BIKE|u"),s.pendingReview)
@@ -273,9 +275,15 @@ class ColumnSweepAcceptanceTest {
         assertTrue(TodayColumnFilter.read(listOf(NativeCardText(t,tomorrow)),date,Cat.BIKE,km5).cards.isEmpty())
         // Only the selected column: the filter gives every card the selected column, other columns are separate sweeps.
         assertEquals(setOf(Cat.WALK),TodayColumnFilter.read(listOf(NativeCardText("徒歩で5km移動しよう！",today)),date,Cat.WALK,km5).cards.map{it.cat}.toSet())
-        // Last evening's reservation record for today's card is exempt; a record under another date is not this card.
+        // Last evening's reservation record for today's card is exempt (never joined here); a record under another date is not
+        // this card. H14 cross-day (user 12/06 「待核实的不能隐去」): but ANA still listing that key as joinable today means the
+        // reservation is not today's confirmed card: 待核実 by name, never a PASS (was PASS before).
         val ana3=FakeAna(mapOf(Cat.BIKE to listOf(e(t,today))))
-        assertEquals(ColumnSweepPolicy.Verdict.PASS,sweepColumn(ana3,Cat.BIKE,km5,handedOver=setOf("BIKE|$t")).verdict);assertTrue(ana3.processed.isEmpty())
+        val held=sweepColumn(ana3,Cat.BIKE,km5,handedOver=setOf("BIKE|$t"))
+        assertEquals(ColumnSweepPolicy.Verdict.PENDING_REVIEW,held.verdict);assertEquals(listOf("BIKE|$t"),held.pendingReview);assertTrue(ana3.processed.isEmpty())
+        // Not in today's joinable list (ANA's 参加中 holds the reserved card): nothing held, the column passes.
+        val ana4=FakeAna(mapOf(Cat.BIKE to listOf(e("自転車で2km移動しよう！"))),alreadyJoined=mapOf(Cat.BIKE to listOf(t)))
+        assertEquals(ColumnSweepPolicy.Verdict.PASS,sweepColumn(ana4,Cat.BIKE,km5,handedOver=setOf("BIKE|$t")).verdict);assertNull(ana4.processed[t])
     }
 
     @Test fun joinStateAndRewardStateAreDistinct(){

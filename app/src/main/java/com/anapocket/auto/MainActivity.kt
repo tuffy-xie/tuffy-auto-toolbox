@@ -306,15 +306,18 @@ class MainActivity:AppCompatActivity(){
   val c=DailyAdStore.counters(this,date);val official=OfficialAdStore.counter(this,date)
   val a=ChallengeStore.rows(this,date);val items=(0 until a.length()).map{a.getJSONObject(it)};val routine=RoutineStore.read(this,date);val login=LoginBonusStore.read(this,date)?.optString("state").orEmpty()
   val tiles=modes.associateWith{cat->val enabled=s.catOn(cat);val km=s.kmOf(cat);val catRows=items.filter{it.optString("cat")==cat.name}
-   val maxedStates=setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED");val unknown=catRows.any{it.optString("state") !in maxedStates}
+   // H14 cross-day (user 12/06): last evening's reservations count only when settled (HomeStatusPolicy.rowDone).
+   val unknown=catRows.any{!HomeStatusPolicy.rowDone(it,date)}
    val complete=enabled&&km>0&&ChallengeScanStore.complete(this,date,cat,km)
-   TileSnap(enabled,km,complete&&!unknown,unknown,catRows.size,catRows.count{it.optString("state") in maxedStates},
+   TileSnap(enabled,km,complete&&!unknown,unknown,catRows.size,catRows.count{HomeStatusPolicy.rowDone(it,date)},
     if(enabled&&km>0&&catRows.isEmpty()&&!complete)ChallengeScanPolicy.label(ChallengeScanStore.status(this,date,cat,km)) else "",catRows.count{it.optInt("boost")==5})}
   val hasTodayWork=routine!=null||items.isNotEmpty()||c.started>0||login in setOf("UNCONFIRMED","FAILED","REWARD_CONFIRMED")
   val rewardPending=s.rewardEnabled&&!RewardClaimStore.done(this,date,RewardRange.of(s.rewardRange))
   // 12/04 review: an open limited step (not started, partial, unconfirmed) also leaves the day incomplete.
   val limitedHold=LimitedStepReport.dayHold(s.limitedEnabled,LimitedStepReport.rowsNewestFirst(routine,RoutineStore.history(this)),date)
-  val incomplete=hasTodayWork&&(modes.filter{s.catOn(it)}.any{!ChallengeScanStore.complete(this,date,it,s.kmOf(it))}||(s.adEnabled&&official!=25)||login in setOf("UNCONFIRMED","FAILED")||rewardPending||limitedHold!=null)
+  // H14 cross-day (user 12/06): each required item needs its own evidence; last evening's unsettled reservations keep it open.
+  val incomplete=HomeStatusPolicy.incomplete(hasTodayWork,modes.filter{s.catOn(it)}.any{!ChallengeScanStore.complete(this,date,it,s.kmOf(it))},
+   HomeStatusPolicy.handoverOpen(items,date).size,s.adEnabled,official,login,rewardPending,limitedHold!=null)
   val history=if(records)RoutineStore.history(this).let{h->(0 until h.length()).map{h.getJSONObject(it)}.takeLast(5).reversed().joinToString("\n\n"){it.optString("date")+" · "+RoutinePolicy.stageLabel(it.optString("state"))+"\n"+it.optString("summary",it.optString("detail"))}.ifBlank{"尚无执行结果"}} else null
   // H14 R5b UI (Codex UI reviews 1–4): tomorrow's block never touches the business ledger. It reads one file-level snapshot of
   // the evening pass's own summary log; any failure only marks this block as unreadable, never the page as 「任务账本暂不可用」.

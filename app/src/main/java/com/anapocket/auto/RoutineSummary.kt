@@ -21,10 +21,12 @@ object RoutineSummary {
   val s=Prefs.loadBlocking(c);val a=ChallengeStore.rows(c,date);val rows=(0 until a.length()).map{a.getJSONObject(it)}
   val done=mutableListOf<String>();val pending=mutableListOf<String>();val disabled=mutableListOf<String>();val unknown=mutableListOf<String>()
   for(cat in listOf(Cat.WALK,Cat.BIKE,Cat.CAR,Cat.MOV_ANY,Cat.SHINKANSEN,Cat.FLIGHT)){
-   val rr=rows.filter{it.optString("cat")==cat.name};val unresolved=rr.any{it.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}
+   val rr=rows.filter{it.optString("cat")==cat.name};val unresolved=rr.any{!HomeStatusPolicy.rowDone(it,date)}
    if(rr.any{ChallengeStore.unconfirmedAd(it)})unknown.add(cat.title+"广告回执")
    when{!s.catOn(cat)->disabled.add(cat.title);unresolved->pending.add(cat.title);ChallengeScanStore.complete(c,date,cat,s.kmOf(cat))->done.add(cat.title+if(rr.isEmpty())"（可接取列表范围内无候选）" else "（本机记录均5/5）");else->pending.add(cat.title)}
   }
+  // H14 cross-day (user 12/06): last evening's reservations not settled for today are listed by name, never hidden.
+  HomeStatusPolicy.handoverOpen(rows.filter{r->s.catOn(Cat.ofName(r.optString("cat"))?:return@filter true)},date).forEach{unknown.add(HomeStatusPolicy.handoverLine(it))}
   // Codex review B5 (1): every open 未完成/待核実 card of today's journal (current scope) is listed by name, not only its column.
   runCatching{ChallengeScanStore.journalOpenTitles(c,date)}.getOrElse{listOf("接取记录无法读取，状态待核实")}.distinct().forEach{unknown.add(it)}
   // 12/03 review: the limited step, read back from this run's persisted steps (absent = this run never reached it).

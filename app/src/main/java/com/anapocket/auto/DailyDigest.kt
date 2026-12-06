@@ -67,7 +67,8 @@ object DailyDigest {
         val official=OfficialAdStore.counter(c,date)
         val login=LoginBonusStore.read(c,date)?.optString("state").orEmpty()
         val safety=AccountSafetyStore.pending(c)
-        val travelDone=cats.all{ChallengeScanStore.complete(c,date,it,s.kmOf(it))}&&rows.all{it.optString("state") in maxed}
+        // H14 cross-day (user 12/06): last evening's reservations count only when settled for today.
+        val travelDone=cats.all{ChallengeScanStore.complete(c,date,it,s.kmOf(it))}&&rows.all{HomeStatusPolicy.rowDone(it,date)}
         // An unconfirmed login ad is never replayed and nobody can act on it, so it shows in the line but does not hold the day open.
         val routine=RoutineStore.read(c,date)
         // 12/04 review: a limited step that is not started, partial or unconfirmed keeps the day open (only when ticked).

@@ -1970,11 +1970,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 for(k in step.pendingReview){
                                     val card=lastPlan.firstOrNull{it.key==k}?:k.removePrefix(ColumnSweepPolicy.UNCLEAR_PREFIX).let{t->ChallengeCard(cat,t,Dist.parse(t)?.meters,t)}
                                     val unplaced=k.startsWith(ColumnSweepPolicy.UNCLEAR_PREFIX)
+                                    // H14 cross-day (user 12/06): last evening's reservation of this key, still joinable today (never joined here).
+                                    val heldReservation=!unplaced&&ChallengeStore.find(svc,date,card.key)?.let{ReserveDay.handedOver(it,date)}==true
                                     // Codex review B5 (3): a final not_placed never overwrites a business-open row; still listed below.
                                     if(!unplaced||PreviousPendingPolicy.mayWriteStructural(PreviousPendingPolicy.last(outcomes,card.key)))
-                                        record(card,"UNCERTAIN","column_recheck_"+(if(unplaced)"not_placed_" else "still_joinable_")+step.verdict.name)
+                                        record(card,"UNCERTAIN","column_recheck_"+(if(unplaced)"not_placed_" else if(heldReservation)"reserved_last_evening_still_joinable_" else "still_joinable_")+step.verdict.name)
                                     listedPending.add(card.key)
-                                    pendingLines.add(cat.name+" · "+card.title+(if(k.startsWith(ColumnSweepPolicy.UNCLEAR_PREFIX))"（未能识别，待核实）" else "（仍可接取，待核实）"))
+                                    pendingLines.add(cat.name+" · "+card.title+(if(unplaced)"（未能识别，待核实）" else if(heldReservation)"（昨晚预约过，今日仍可接取，未再接，待核实）" else "（仍可接取，待核实）"))
                                 }
                             }
                         })

@@ -77,12 +77,16 @@ object ColumnSweepPolicy {
     /** [unclear] same-day candidates of the snapshot that could not be placed (Codex review 12/06 A): never a PASS. */
     fun decide(pass:Int,planKeys:List<String>,attempted:Set<String>,retryable:Set<String>,exempt:Set<String>,unclear:List<String> = emptyList()):Step {
         val open=planKeys.distinct().filter{it !in exempt}
+        // H14 cross-day (user 12/06 「待核实的不能隐去」): last evening's reservation is still never joined here, but a card of its
+        // key that ANA lists as joinable TODAY shows that reservation is not today's confirmed card (attribution / identity
+        // unproven, or a second instance): 待核実, listed, never a PASS.
+        val held=planKeys.distinct().filter{it in exempt}
         val process=open.filter{it !in attempted||it in retryable}
-        val review=open.filter{it in attempted&&it !in retryable}+unclear.distinct().map{UNCLEAR_PREFIX+it}
+        val review=open.filter{it in attempted&&it !in retryable}+held+unclear.distinct().map{UNCLEAR_PREFIX+it}
         return when {
             process.isEmpty()&&review.isEmpty()->Step(Verdict.PASS,emptyList(),emptyList())
             process.isEmpty()->Step(Verdict.PENDING_REVIEW,emptyList(),review)
-            pass>=MAX_PASSES->Step(Verdict.NO_PROGRESS,emptyList(),open+unclear.distinct().map{UNCLEAR_PREFIX+it})
+            pass>=MAX_PASSES->Step(Verdict.NO_PROGRESS,emptyList(),open+held+unclear.distinct().map{UNCLEAR_PREFIX+it})
             else->Step(Verdict.PROCESS,process,review)
         }
     }

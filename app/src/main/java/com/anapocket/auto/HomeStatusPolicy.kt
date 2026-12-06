@@ -1,5 +1,7 @@
 package com.anapocket.auto
 
+import org.json.JSONObject
+
 /** Pure decisions for the home screen, kept out of the Activity so they can be unit tested. */
 object HomeStatusPolicy {
     enum class Primary { STOP, SAFETY, DONE, CONTINUE, START }
@@ -8,6 +10,40 @@ object HomeStatusPolicy {
     /** The day is over and nothing is left: the main button reports that instead of offering another run. */
     fun resultsOnly(finished: Boolean, failed: Boolean, incomplete: Boolean, running: Boolean, safetyPending: Boolean) =
         finished && !failed && !incomplete && !running && !safetyPending
+
+    private val MAXED = setOf("BOOST_MAX_CONFIRMED", "BOOST_MAX_OBSERVED")
+    /** ANA's check-in was seen through: its reward confirmed, or the run saw ANA's home with no offer at all. */
+    val LOGIN_EVIDENCE = setOf("REWARD_CONFIRMED", "NOT_PRESENT")
+
+    /**
+     * H14 cross-day (user 12/06 「今日与明日状态不冲突」): one of last evening's reservations, read on its target day [today],
+     * counts as done only when its attribution (written by the pass of the day before, recorded under [today]) and its
+     * identity (one card key and title) are on the row and ANA confirmed 5/5. Anything else the pass left stays 待核実.
+     */
+    fun handoverSettled(row: JSONObject, today: String): Boolean =
+        row.optString("date") == today && row.optString("key").isNotBlank() && row.optString("title").isNotBlank() &&
+            runCatching { TomorrowReservePolicy.target(row.optString("reserveRunDay")) == today }.getOrDefault(false) &&
+            row.optBoolean("joined") && row.optInt("boost") == 5 && row.optString("state") == "BOOST_MAX_CONFIRMED"
+    /** Last evening's reservations of [today]'s ledger that are not [handoverSettled]: listed and keep the day open. */
+    fun handoverOpen(rows: List<JSONObject>, today: String): List<JSONObject> =
+        rows.filter { ReserveDay.handedOver(it, today) && !handoverSettled(it, today) }
+    /** A travel row of [today]'s ledger counts as done: today's own rows by their max state, last evening's by [handoverSettled]. */
+    fun rowDone(row: JSONObject, today: String): Boolean =
+        if (ReserveDay.handedOver(row, today)) handoverSettled(row, today) else row.optString("state") in MAXED
+    /** One line per open reservation, by name (never hidden behind its column). */
+    fun handoverLine(row: JSONObject): String =
+        (Cat.ofName(row.optString("cat"))?.title ?: row.optString("cat")) + " · " + row.optString("title") +
+            "（昨晚预约，" + (if (row.optBoolean("joined")) "Boost " + row.optInt("boost") + "/5 未确认满5次" else "预约未确认") + "，待核实）"
+
+    /**
+     * The day still has work: every required item needs its own evidence before the home page may say 「全部完成」.
+     * [travelIncomplete] some enabled column is not complete; [handoverOpen] reservations of last evening not settled;
+     * ads need ANA's 25/25 when on; check-in needs [LOGIN_EVIDENCE]; rewards and the limited step need their own result.
+     */
+    fun incomplete(hasTodayWork: Boolean, travelIncomplete: Boolean, handoverOpen: Int, adsOn: Boolean, official: Int?,
+                   login: String, rewardPending: Boolean, limitedHold: Boolean): Boolean =
+        hasTodayWork && (travelIncomplete || handoverOpen > 0 || (adsOn && official != 25) || login !in LOGIN_EVIDENCE ||
+            rewardPending || limitedHold)
 
     fun primary(running: Boolean, safetyPending: Boolean, resultsOnly: Boolean, hasTodayWork: Boolean) = when {
         running -> Primary.STOP
