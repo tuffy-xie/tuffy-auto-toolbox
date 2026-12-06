@@ -765,7 +765,12 @@ class AutomationEngine(
     /** Codex review B10: true only when the list is verified back on 「今日」 (or was never left); any failure is reported. */
     suspend fun tomorrowResetToToday():Boolean{
         if(limitedAbort||ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return false
-        return runCatching{ensureListPage()&&(dateLabel()=="今日"||selectDate(0)&&run{ui.refreshCache();dateLabel()=="今日"})}.getOrElse{
+        // Codex review B11: switches only from a date control read as 「明日」; an unread one (null) is never tapped (no
+        // coordinate fallback in selectDate) and stays unverified.
+        return runCatching{ensureListPage()&&TomorrowBackPolicy.of(dateLabel()).let{when(it){
+            TomorrowBackPolicy.DONE->true
+            TomorrowBackPolicy.SWITCH->selectDate(0)&&run{ui.refreshCache();dateLabel()=="今日"}
+            else->false}}}.getOrElse{
             if(it is kotlinx.coroutines.CancellationException)throw it;false}
     }
     @Volatile var tomorrowPage:Cat?=null;private set

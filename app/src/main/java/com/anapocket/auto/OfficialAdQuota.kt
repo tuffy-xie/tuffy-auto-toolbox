@@ -16,7 +16,9 @@ object OfficialAdQuota {
 /** Separate journal: do not rewrite or recycle R32-R42 attempt identities to hide unsuccessful starts. */
 object OfficialAdStore {
     private fun sp(c:Context)=c.getSharedPreferences("ana_official_ads_v1",Context.MODE_PRIVATE)
-    @Synchronized fun attempts(c:Context,date:String):List<AdAttempt>{
+    @Synchronized fun attempts(c:Context,date:String):List<AdAttempt> = checkedJournal(c,date)
+    /** Claude B11 self-review: one read with every integrity check, shared by [attempts] and [attemptsInLedger] (no lock here). */
+    private fun checkedJournal(c:Context,date:String):List<AdAttempt>{
         val a=JSONArray(ReliableLedger.read(c,"officialAds",date,"day"){sp(c).getString("day_"+date,"[]")});val list=(0 until a.length()).map{AdAttempt.fromJson(a.getJSONObject(it))}
         check(list.size<=DAILY_AD_LIMIT+OfficialLoadFailurePolicy.MAX_REVIEWS && list.map{it.index}.distinct().size==list.size && list.all{it.date==date && it.runId.isNotBlank() && it.index>0}){"official_journal_corrupt"}
         check(list.size<=DAILY_AD_LIMIT+reviewKeys(c,date,list).size){"official_verified_replacement_limit"}
@@ -27,10 +29,8 @@ object OfficialAdStore {
      * ReliableLedger transaction (every write of this journal goes through ReliableLedger, so the view is consistent there).
      * [attempts] takes this monitor and then ReliableLedger; calling it inside a ledger transaction reversed that order.
      */
-    fun attemptsInLedger(c:Context,date:String):List<AdAttempt>{
-        val a=JSONArray(ReliableLedger.read(c,"officialAds",date,"day"){sp(c).getString("day_"+date,"[]")})
-        return (0 until a.length()).map{AdAttempt.fromJson(a.getJSONObject(it))}
-    }
+    // Claude B11 self-review: the same integrity checks as [attempts]; a corrupt journal throws (the isolation never commits).
+    fun attemptsInLedger(c:Context,date:String):List<AdAttempt> = checkedJournal(c,date)
     private fun save(c:Context,date:String,rows:List<AdAttempt>){
         val previous=attempts(c,date)
         check(rows.size>=previous.size&&previous.indices.all{i->val old=previous[i];val next=rows[i]
