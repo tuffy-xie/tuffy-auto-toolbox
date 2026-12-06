@@ -662,6 +662,12 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
     }
     suspend fun run(runId: String, reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): DailyAdResult {
         val date = TokyoDate.of()
+        // Codex B18b gate (1): every daily-ad entry (routine or manual): a leftover ad window of an unproven limited video
+        // join is never taken over as a daily ad.
+        if (LimitedVideoHold.active(svc, date) && AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)) {
+            Logger.w("ADTASK", "run=$runId limited_video_hold_ad_window_in_front; nothing started")
+            return DailyAdResult(runId, date, 0, 0, 0, 0, 0, false, false, "limited_video_ad_window_in_front", "限定任务留下的广告界面仍在前台；未开始每日广告")
+        }
         var detail = ""
         var blockedReason = ""
         var limit = false

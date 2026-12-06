@@ -17,7 +17,7 @@ class LimitedVideoJoinTest {
                        val armOk: Boolean = true, val cards: Int = 1) : LimitedPort {
         var videoTaps = 0; var plainTaps = 0; var opens = 0; var reopenedDetail = false; var hold = false
         override fun armVideoHold(id: String): Boolean { if (armOk) hold = true; return armOk }
-        override fun clearVideoHold() { hold = false }
+        override fun clearVideoHold(id: String) { hold = false }
         override fun stopped() = false
         override suspend fun prepare(cat: Cat) = true
         override suspend fun scan(cat: Cat) = (0 until cards).map { LimitedListCard(Cat.WALK, "徒歩2㎞で達成！Oisixの「おせち」をお得にGETしよう！", "2026/12/2${5 - it}まで") }
@@ -79,6 +79,18 @@ class LimitedVideoJoinTest {
         val noArm = Port(VideoJoinTap.RETURNED, shows = true, armOk = false); val st = store()
         assertEquals("MANUAL:video_hold_not_saved", run(noArm, st).outcomes.single().let { it.result + ":" + it.reason })
         assertEquals(0, noArm.videoTaps); assertFalse(st.blocks(id()))
+    }
+
+    /** Codex B18b gate (3): a second card never writes over, nor clears, the first card's unproven hold. */
+    @Test fun aSecondCardNeverReplacesOrClearsTheFirstHold() {
+        val p = FileSharedPreferences(File(tmp.root, "hold.prefs")); val d = "2026-12-06"
+        assertTrue(LimitedVideoHold.arm(p, d, "A|2026-12-25", "RT_1"))
+        assertFalse(LimitedVideoHold.arm(p, d, "B|2026-12-24", "RT_1"))
+        assertFalse(LimitedVideoHold.arm(p, d, "B|2026-12-24", "RT_2"))
+        LimitedVideoHold.clear(p, d, "RT_1", "B|2026-12-24"); LimitedVideoHold.clear(p, d, "RT_2", "A|2026-12-25")
+        assertTrue(LimitedVideoHold.owner(p, d)!!.startsWith("RT_1|A|2026-12-25|"))
+        LimitedVideoHold.clear(p, d, "RT_1", "A|2026-12-25"); assertNull(LimitedVideoHold.owner(p, d))
+        assertTrue(LimitedVideoHold.arm(p, "2026-12-07", "B|2026-12-24", "RT_3"))   // another day is its own
     }
 
     @Test fun anUnusableVideoKeyStaysManualAndAPlainJoinStaysPlain() {

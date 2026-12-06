@@ -6,7 +6,7 @@ import org.json.JSONObject
 /** The device side of [LimitedPort]: AutomationEngine's own list, detail and plain-join helpers. */
 class EngineLimitedPort(private val e: AutomationEngine, private val ctx: android.content.Context? = null, private val date: String = "", private val run: String = "") : LimitedPort {
     override fun armVideoHold(id: String) = ctx != null && date.isNotEmpty() && LimitedVideoHold.arm(ctx, date, id, run)
-    override fun clearVideoHold() { if (ctx != null) LimitedVideoHold.clear(ctx, date, run) }
+    override fun clearVideoHold(id: String) { if (ctx != null) LimitedVideoHold.clear(ctx, date, run, id) }
     override fun stopped() = AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected()
     override suspend fun prepare(cat: Cat) = runCatching { e.prepareFilteredCategory(cat, allowLoginSubmission = false) }
         .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; Logger.w("LIMITED", "prepare $cat failed: " + it.message); false }

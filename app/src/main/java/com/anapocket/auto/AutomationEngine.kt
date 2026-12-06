@@ -678,8 +678,10 @@ class AutomationEngine(
         val key=limitedVideoJoinKey(limitedSheetNodes())?:return VideoJoinTap.NOT_SENT
         val r=Rect();key.getBoundsInScreen(r);if(r.width()<=0||r.height()<=0)return VideoJoinTap.NOT_SENT
         dumpUi("limited_video_join_before")
-        if(!ui.tap(r.centerX(),r.centerY())){Logger.w("LIMITED","video_join_tap_not_sent");return VideoJoinTap.NOT_SENT}
-        Logger.i("LIMITED","video_join_tap sent bounds=$r")
+        // Codex B18b gate (2): a false return may still have reached ANA (completion callback timed out): once the tap is
+        // attempted it counts as sent; only the join check below decides, and an unproven one is never replayed.
+        val sent=ui.tap(r.centerX(),r.centerY())
+        Logger.i("LIMITED","video_join_tap attempted sent=$sent bounds=$r")
         delay(3000)
         val close=AdUiClose(svc);close.beginFlow()
         val until=SystemClock.elapsedRealtime()+180_000L;var left=false

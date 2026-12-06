@@ -205,6 +205,8 @@ object StalledAdRestart {
     }
     /** User-directed for a timed-out daily ad: remove the observed ANA task and reopen. No ledger write, no new viewing. */
     suspend fun recoverBlankDaily(svc:AutoAccessibilityService,date:String,run:String):Boolean {
+        // Codex B18b gate (1): an unproven limited video join may own the window; it is never removed as a daily ad's.
+        if(LimitedVideoHold.active(svc,date)){Logger.i("ADBLANK","run=$run limited_video_hold; daily restart held");return false}
         val rows=OfficialAdStore.attempts(svc,date);val a=rows.lastOrNull()?:return false
         if(!OfficialLoadFailurePolicy.blankStall(a)||OfficialLoadFailurePolicy.key(a) in OfficialAdStore.reviewedKeys(svc,date)||
             OfficialAdStore.hasRecordedReceipt(svc,date,a))return false
@@ -259,6 +261,7 @@ object StalledAdRestart {
         mark(svc,b,"BLOCKED_NO_REPEAT");Logger.w("ADRESTART","run=$run relaunch_not_observed");return false
     }
     suspend fun recover(svc:AutoAccessibilityService,date:String,run:String,stage:String):Boolean {
+        if(LimitedVideoHold.active(svc,date)){Logger.i("ADRESTART","run=$run limited_video_hold; restart held");return false}
         val b=bound(svc,date,stage)?:return false
         val daily=OfficialAdStore.attempts(svc,date)
         if(StalledAdRestartPolicy.refused(stage,AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity),TravelSelection.hasUnresolvedAd(svc,date),

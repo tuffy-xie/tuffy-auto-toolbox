@@ -99,10 +99,19 @@ class LimitedTaskStore(private val p: SharedPreferences) {
 object LimitedVideoHold {
     private const val NAME = "limited_video_hold_v1"
     private fun sp(c: Context) = c.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-    fun arm(c: Context, date: String, id: String, run: String): Boolean = sp(c).edit().putString(date, "$run|$id|" + System.currentTimeMillis()).commit()
-    fun clear(c: Context, date: String, run: String) { if (sp(c).getString(date, null)?.substringBefore('|') == run) sp(c).edit().remove(date).commit() }
+    /** Codex B18b gate (3): never written over an earlier unproven hold: while one is set, no further video join that day. */
+    fun arm(c: Context, date: String, id: String, run: String) = arm(sp(c), date, id, run)
+    @Synchronized fun arm(p: SharedPreferences, date: String, id: String, run: String): Boolean =
+        p.getString(date, null) == null && p.edit().putString(date, "$run|$id|" + System.currentTimeMillis()).commit()
+    /** Only the hold this run armed for this very card. */
+    fun clear(c: Context, date: String, run: String, id: String) = clear(sp(c), date, run, id)
+    @Synchronized fun clear(p: SharedPreferences, date: String, run: String, id: String) {
+        val v = p.getString(date, null) ?: return
+        if (v.substringBefore('|') == run && v.substringAfter('|').substringBeforeLast('|') == id) p.edit().remove(date).commit()
+    }
     fun active(c: Context, date: String) = sp(c).getString(date, null) != null
     fun byRun(c: Context, date: String, run: String) = sp(c).getString(date, null)?.substringBefore('|') == run
+    fun owner(p: SharedPreferences, date: String) = p.getString(date, null)
 }
 
 /** When the limited step may start (R4h: right after travel): ticked, travel settled (not blocked), not stopping, same business day. */
@@ -123,7 +132,7 @@ interface LimitedPort {
     suspend fun tapVideoJoin(): VideoJoinTap = VideoJoinTap.NOT_SENT
     /** Codex B18 gate (1): the day's hold, written before the video tap ([arm] false = nothing is tapped), cleared once joined. */
     fun armVideoHold(id: String): Boolean = true
-    fun clearVideoHold() {}
+    fun clearVideoHold(id: String) {}
     suspend fun joinedObserved(card: LimitedListCard): Boolean
     suspend fun close()
     fun log(line: String)
@@ -269,7 +278,7 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                         // Nothing sent: free to try again next run. Anything sent and unproven is never tapped again.
                         store.finish(id, run, if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why)
                         record(if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why, d.modes)
-                        if (joined || tap == VideoJoinTap.NOT_SENT) port.clearVideoHold()
+                        if (joined || tap == VideoJoinTap.NOT_SENT) port.clearVideoHold(id)
                         // An unproven video ends the whole limited step here: nothing more is opened or tapped over it.
                         else break
                     }
