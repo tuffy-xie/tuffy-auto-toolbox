@@ -2269,24 +2269,38 @@ class AutomationEngine(
 
     /** 回到列表顶部：内容连续两次不变才算到底，避免单次无效滑动误判。 */
     private suspend fun scrollToTop(): Boolean {
-        val (w, h) = screen()
-        var prev = ""
-        var sameStreak = 0
-        // 挑战列表很长（实测 40+ 屏），16 次上滑远不够回到顶部
-        repeat(50) {
-            val labels = ui.activeLabels(pkg = pkg)
-            if (labels.isEmpty()) { delay(500); return@repeat }
-            val sig = labels.joinToString("|")
-            if (sig == prev) sameStreak++ else sameStreak = 0
-            prev = sig
-            if (sameStreak >= 2) return true
-            val moved = swipeListWithFallback(w, h, towardTop = true)
-            if (moved) sameStreak = 0 else sameStreak++
-            if (sameStreak >= 2) return true
-            delay(350)
+        // 12/06 user + Codex: measure before shortening. Shadow only: the native list's own "can scroll back" answer and the
+        // swipes this call spent are logged; the decision below is unchanged.
+        val t0 = System.currentTimeMillis()
+        val nativeTop = nativeListAtTop()
+        var swipes = 0
+        val ok = run {
+            val (w, h) = screen()
+            var prev = ""
+            var sameStreak = 0
+            // 挑战列表很长（实测 40+ 屏），16 次上滑远不够回到顶部
+            repeat(50) {
+                val labels = ui.activeLabels(pkg = pkg)
+                if (labels.isEmpty()) { delay(500); return@repeat }
+                val sig = labels.joinToString("|")
+                if (sig == prev) sameStreak++ else sameStreak = 0
+                prev = sig
+                if (sameStreak >= 2) return@run true
+                val moved = swipeListWithFallback(w, h, towardTop = true); swipes++
+                if (moved) sameStreak = 0 else sameStreak++
+                if (sameStreak >= 2) return@run true
+                delay(350)
+            }
+            false
         }
-        return false
+        Logger.i("TOPSHADOW", "nativeTop=$nativeTop swipes=$swipes ok=$ok ms=${System.currentTimeMillis() - t0}")
+        return ok
     }
+    /** null: no visible native list node; true: the list offers no backward scroll (it says it is at its top). */
+    private fun nativeListAtTop(): Boolean? = runCatching {
+        val list = ui.activeNodes(pkg = pkg, foregroundOnly = true).firstOrNull { it.isVisibleToUser && it.viewIdResourceName == "$pkg:id/list" } ?: return@runCatching null
+        list.actionList.none { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD || it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id }
+    }.getOrNull()
 
     /**
      * 从列表顶部逐屏下滚，按「分类 + 距离 + 标题」三重校验定位卡片后打开。
