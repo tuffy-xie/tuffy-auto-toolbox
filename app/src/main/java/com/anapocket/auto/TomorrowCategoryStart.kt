@@ -67,6 +67,12 @@ object TomorrowCategoryStart {
     fun tappedSelected(target:Cat, tiles:List<Tile>, tapped:Int):Boolean =
         tiles.none{it.kind==Kind.UNCLEAR} && tiles.indices.filter{tiles[it].kind==Kind.SELECTED}==listOf(tapped) &&
             tiles.getOrNull(tapped)?.cat==target
+    /**
+     * 12/06 19:53 real run (B18d): after BIKE / CAR was tapped ANA scrolled the strip, so the tapped bounds no longer held
+     * that tile and both pages failed with category_selection_not_verified although the next page saw SELECTED:BIKE.
+     * Accepted with the same strict reading as [decide]'s ACCEPT: every tile clear, exactly one selected, and it is [target].
+     */
+    fun selectedAfterStripMoved(target:Cat, tiles:List<Tile>):Boolean = decide(target,tiles).action==Action.ACCEPT
     /** The visible regular cards must not all belong to another category (an empty or unparsable list says nothing). */
     fun listAgrees(target:Cat, parsed:List<Cat>):Boolean = parsed.isEmpty() || target in parsed
 }

@@ -385,6 +385,8 @@ class AutomationEngine(
                             val (after,afterTiles)=tomorrowTiles()
                             val at=after.indexOfFirst{n->Rect().also{n.getBoundsInScreen(it)}==tapped}
                             if(at>=0&&TomorrowCategoryStart.tappedSelected(cat,afterTiles,at))return finishTomorrowCategory(cat,"tapped")
+                            // 12/06 19:53: ANA scrolls the strip after BIKE/CAR is selected; the selected tile moved, not the selection.
+                            if(TomorrowCategoryStart.selectedAfterStripMoved(cat,afterTiles))return finishTomorrowCategory(cat,"tapped_strip_moved")
                             delay(400)
                         }
                         error("category_selection_not_verified_"+cat)

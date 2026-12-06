@@ -98,6 +98,17 @@ class H14TomorrowCategoryStartTest {
         assertFalse(TomorrowCategoryStart.tappedSelected(Cat.BIKE,ok,-1))
         assertFalse(TomorrowCategoryStart.tappedSelected(Cat.BIKE,ok,7))
     }
+    @Test fun selectionSurvivesTheStripScrollingAfterTheTap() {
+        // 12/06 19:53 real run: tapped BIKE at index 3, ANA scrolled the strip; BIKE is selected at another index.
+        assertTrue(TomorrowCategoryStart.selectedAfterStripMoved(Cat.BIKE,listOf(icon(Cat.WALK),sel(Cat.BIKE),icon(Cat.CAR),icon(null))))
+        assertTrue(TomorrowCategoryStart.selectedAfterStripMoved(Cat.CAR,listOf(icon(Cat.BIKE),sel(Cat.CAR),icon(null))))
+        // The old selection still showing, another category selected, two selected, unclear or nothing selected: not accepted.
+        assertFalse(TomorrowCategoryStart.selectedAfterStripMoved(Cat.BIKE,listOf(sel(Cat.WALK),icon(Cat.BIKE))))
+        assertFalse(TomorrowCategoryStart.selectedAfterStripMoved(Cat.BIKE,listOf(sel(Cat.WALK),sel(Cat.BIKE))))
+        assertFalse(TomorrowCategoryStart.selectedAfterStripMoved(Cat.BIKE,listOf(TomorrowCategoryStart.UNCLEAR,sel(Cat.BIKE))))
+        assertFalse(TomorrowCategoryStart.selectedAfterStripMoved(Cat.BIKE,listOf(icon(Cat.CAR),icon(null))))
+        assertFalse(TomorrowCategoryStart.selectedAfterStripMoved(Cat.BIKE,emptyList()))
+    }
     @Test fun listMustNotBelongEntirelyToAnotherCategory() {
         assertTrue(TomorrowCategoryStart.listAgrees(Cat.WALK,emptyList()))
         assertTrue(TomorrowCategoryStart.listAgrees(Cat.WALK,listOf(Cat.WALK,Cat.WALK)))
