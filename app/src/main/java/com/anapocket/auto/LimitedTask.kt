@@ -91,6 +91,20 @@ class LimitedTaskStore(private val p: SharedPreferences) {
     }
 }
 
+/**
+ * Codex B18 gate (1): a limited video join is not in any challenge or daily-ad ledger. From right before its tap until the
+ * join is proven, the day carries this hold: no challenge recovery may claim ANA's anonymous 「再開する」 as its own, and the
+ * run that left it unproven goes no further (no daily ads, no rewards, no restart loop) so a leftover ad is never taken over.
+ */
+object LimitedVideoHold {
+    private const val NAME = "limited_video_hold_v1"
+    private fun sp(c: Context) = c.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+    fun arm(c: Context, date: String, id: String, run: String): Boolean = sp(c).edit().putString(date, "$run|$id|" + System.currentTimeMillis()).commit()
+    fun clear(c: Context, date: String, run: String) { if (sp(c).getString(date, null)?.substringBefore('|') == run) sp(c).edit().remove(date).commit() }
+    fun active(c: Context, date: String) = sp(c).getString(date, null) != null
+    fun byRun(c: Context, date: String, run: String) = sp(c).getString(date, null)?.substringBefore('|') == run
+}
+
 /** When the limited step may start (R4h: right after travel): ticked, travel settled (not blocked), not stopping, same business day. */
 object LimitedStepGate {
     fun mayRun(travelState: String, stopRequested: Boolean, sameDay: Boolean, ticked: Boolean) =
@@ -107,6 +121,9 @@ interface LimitedPort {
     suspend fun tapPlainJoin(): Boolean
     /** 12/06 user: ANA's video join key on the open sheet, the video watched and closed, ANA back in front. */
     suspend fun tapVideoJoin(): VideoJoinTap = VideoJoinTap.NOT_SENT
+    /** Codex B18 gate (1): the day's hold, written before the video tap ([arm] false = nothing is tapped), cleared once joined. */
+    fun armVideoHold(id: String): Boolean = true
+    fun clearVideoHold() {}
     suspend fun joinedObserved(card: LimitedListCard): Boolean
     suspend fun close()
     fun log(line: String)
@@ -235,6 +252,9 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                 LimitedKind.JOIN_VIDEO -> {
                     if (videoJoins >= maxVideoJoins) record("DEFERRED", "video_join_budget", d.modes)
                     else if (!store.reserve(id, run)) record("ALREADY_HANDLED", "reservation_refused")
+                    else if (!port.armVideoHold(id)) {
+                        store.finish(id, run, "MANUAL", "video_hold_not_saved"); record("MANUAL", "video_hold_not_saved", d.modes)
+                    }
                     else {
                         joins++; videoJoins++
                         val tap = port.tapVideoJoin()
@@ -249,6 +269,9 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                         // Nothing sent: free to try again next run. Anything sent and unproven is never tapped again.
                         store.finish(id, run, if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why)
                         record(if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why, d.modes)
+                        if (joined || tap == VideoJoinTap.NOT_SENT) port.clearVideoHold()
+                        // An unproven video ends the whole limited step here: nothing more is opened or tapped over it.
+                        else break
                     }
                 }
                 else -> { store.note(id, run, d.kind.name, d.reason); record(d.kind.name, d.reason, d.modes) }

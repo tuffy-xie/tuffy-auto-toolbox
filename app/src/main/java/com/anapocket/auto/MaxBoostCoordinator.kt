@@ -308,7 +308,8 @@ object MaxBoostCoordinator {
                 // Codex review round 4: the same 「再開する」 quota as every other entry: a prompt another card's open
                 // interruption may own is never tapped here, nor one for a card whose own five are spent.
                 val today=ChallengeStore.rows(svc,binding.date).let{a->(0 until a.length()).map{a.getJSONObject(it)}}
-                fun others(rows:List<JSONObject>)=ChallengeRecoveryPolicy.otherOpen(rows,binding.key,binding.date){MaxBoostCompletionStore.phase(svc,binding.date,it.optString("key"))}
+                // Codex B18 gate (1): an unproven limited video join of the day may own the prompt too.
+                fun others(rows:List<JSONObject>)=LimitedVideoHold.active(svc,binding.date)||ChallengeRecoveryPolicy.otherOpen(rows,binding.key,binding.date){MaxBoostCompletionStore.phase(svc,binding.date,it.optString("key"))}
                 // Codex review A4: refused by quota or ownership (never a sixth tap, never another card's prompt): named apart
                 // from an identity failure, so the run reports this card's interruption as held, not an unknown screen.
                 if(others(today)||today.any{it.optString("key")==binding.key&&(ChallengeRecoveryPolicy.atResumeLimit(it)||ResumeQuota.needsRestart(it))}){

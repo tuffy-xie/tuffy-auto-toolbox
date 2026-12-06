@@ -867,6 +867,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
      * transaction without taking the two locks in the opposite order of ChallengeStore.rows.
      */
     private fun resumeOthersOpen(date:String,key:String):Boolean{
+        // Codex B18 gate (1): an unproven limited video join of the day may own the anonymous prompt too.
+        if(LimitedVideoHold.active(svc,date))return true
         val a=ReliableLedger.challenges(svc,date)
         return ChallengeRecoveryPolicy.otherOpen((0 until a.length()).map{a.getJSONObject(it)},key,date){MaxBoostCompletionStore.phase(svc,date,it.optString("key"))}
     }
@@ -1604,7 +1606,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 // the prompt only when it is in front and exactly one open interruption owns it; anything else stays a halt.
                 ui.refreshCache()
                 val rowsNow=todayRows(date)
-                val owner=ChallengeRecoveryPolicy.soleOpenOwner(rowsNow,date){MaxBoostCompletionStore.phase(svc,date,it.optString("key"))}
+                val owner=if(LimitedVideoHold.active(svc,date))null else ChallengeRecoveryPolicy.soleOpenOwner(rowsNow,date){MaxBoostCompletionStore.phase(svc,date,it.optString("key"))}
                 // Only a card the official recovery itself resumes (not a 5/5 or a handed-over reservation, whose prompt is Max's).
                 val ownerRow=rowsNow.firstOrNull{it.optString("key")==owner}
                 val officialOwns=ownerRow!=null&&ownerRow.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")&&
@@ -1635,7 +1637,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 // exactly one interruption may own it) is recovered first; otherwise the shared modal is reported by name.
                 val row = recoverablePending.singleOrNull() ?: run{
                     ui.refreshCache()
-                    val owner=if(officialResumePrompt()!=null)ChallengeRecoveryPolicy.soleOpenOwner(todayRows(date),date){MaxBoostCompletionStore.phase(svc,date,it.optString("key"))} else null
+                    val owner=if(officialResumePrompt()!=null&&!LimitedVideoHold.active(svc,date))ChallengeRecoveryPolicy.soleOpenOwner(todayRows(date),date){MaxBoostCompletionStore.phase(svc,date,it.optString("key"))} else null
                     recoverablePending.firstOrNull{it.optString("key")==owner}
                         ?:error(if(officialResumePrompt()!=null)"shared_resume_prompt_owner_ambiguous" else "multiple_unconfirmed_challenges_require_review")
                 }

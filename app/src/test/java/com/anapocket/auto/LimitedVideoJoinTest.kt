@@ -13,16 +13,19 @@ class LimitedVideoJoinTest {
     private val oisix = "徒歩2㎞で達成！Oisixの「おせち」をお得にGETしよう！"
     private val card = LimitedListCard(Cat.WALK, oisix, "2026/12/25まで")
 
-    private class Port(val tap: VideoJoinTap, val shows: Boolean, val attendedOnReopen: Boolean = false, val videoOk: Boolean = true) : LimitedPort {
-        var videoTaps = 0; var plainTaps = 0; var opens = 0; var reopenedDetail = false
+    private class Port(val tap: VideoJoinTap, val shows: Boolean, val attendedOnReopen: Boolean = false, val videoOk: Boolean = true,
+                       val armOk: Boolean = true, val cards: Int = 1) : LimitedPort {
+        var videoTaps = 0; var plainTaps = 0; var opens = 0; var reopenedDetail = false; var hold = false
+        override fun armVideoHold(id: String): Boolean { if (armOk) hold = true; return armOk }
+        override fun clearVideoHold() { hold = false }
         override fun stopped() = false
         override suspend fun prepare(cat: Cat) = true
-        override suspend fun scan(cat: Cat) = listOf(LimitedListCard(Cat.WALK, "徒歩2㎞で達成！Oisixの「おせち」をお得にGETしよう！", "2026/12/25まで"))
+        override suspend fun scan(cat: Cat) = (0 until cards).map { LimitedListCard(Cat.WALK, "徒歩2㎞で達成！Oisixの「おせち」をお得にGETしよう！", "2026/12/2${5 - it}まで") }
         override suspend fun open(card: LimitedListCard): Boolean { opens++; return true }
         override suspend fun detail(): LimitedDetail {
             val again = videoTaps > 0
             if (again) reopenedDetail = true
-            return LimitedDetail("徒歩2㎞で達成！Oisixの「おせち」をお得にGETしよう！", "2026/12/25まで", again && attendedOnReopen, 0, false, "", true,
+            return LimitedDetail("徒歩2㎞で達成！Oisixの「おせち」をお得にGETしよう！", null, again && attendedOnReopen, 0, false, "", true,
                 listOf("徒歩で2km移動"), videoOk)
         }
         override suspend fun tapPlainJoin(): Boolean { plainTaps++; return true }
@@ -64,6 +67,18 @@ class LimitedVideoJoinTest {
         val again = Port(VideoJoinTap.STUCK, false)
         assertEquals("UNCONFIRMED:video_not_returned", run(again, st).outcomes.single().let { it.result + ":" + it.reason })
         assertEquals(1, again.videoTaps); assertTrue(st.blocks(id()))
+    }
+
+    /** Codex B18 gate (1)/(2): the day's hold is armed before the tap, cleared only once joined; an unproven video ends the step. */
+    @Test fun theHoldIsClearedOnlyWhenJoinedAndAnUnprovenVideoEndsTheStep() {
+        val ok = Port(VideoJoinTap.RETURNED, shows = true); run(ok); assertFalse(ok.hold)
+        val stuck = Port(VideoJoinTap.STUCK, shows = false, cards = 2)
+        val r = run(stuck)
+        assertTrue(stuck.hold); assertEquals(1, stuck.videoTaps)
+        assertEquals(1, r.outcomes.size); assertEquals(1, r.cardsUnvisited); assertEquals(LimitedCoverage.PARTIAL, r.coverage)
+        val noArm = Port(VideoJoinTap.RETURNED, shows = true, armOk = false); val st = store()
+        assertEquals("MANUAL:video_hold_not_saved", run(noArm, st).outcomes.single().let { it.result + ":" + it.reason })
+        assertEquals(0, noArm.videoTaps); assertFalse(st.blocks(id()))
     }
 
     @Test fun anUnusableVideoKeyStaysManualAndAPlainJoinStaysPlain() {

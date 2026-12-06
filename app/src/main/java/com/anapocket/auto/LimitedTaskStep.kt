@@ -4,7 +4,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** The device side of [LimitedPort]: AutomationEngine's own list, detail and plain-join helpers. */
-class EngineLimitedPort(private val e: AutomationEngine) : LimitedPort {
+class EngineLimitedPort(private val e: AutomationEngine, private val ctx: android.content.Context? = null, private val date: String = "", private val run: String = "") : LimitedPort {
+    override fun armVideoHold(id: String) = ctx != null && date.isNotEmpty() && LimitedVideoHold.arm(ctx, date, id, run)
+    override fun clearVideoHold() { if (ctx != null) LimitedVideoHold.clear(ctx, date, run) }
     override fun stopped() = AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected()
     override suspend fun prepare(cat: Cat) = runCatching { e.prepareFilteredCategory(cat, allowLoginSubmission = false) }
         .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; Logger.w("LIMITED", "prepare $cat failed: " + it.message); false }
@@ -24,7 +26,7 @@ object LimitedTaskStep {
     /** After the regular day only; never changes the day's state. The summary is written to evidence and the log. */
     suspend fun run(svc: AutoAccessibilityService, run: String, date: String): LimitedSummary {
         val settings = Prefs.loadBlocking(svc)
-        val summary = LimitedTaskRunner(EngineLimitedPort(AutomationEngine(svc, settings)), LimitedTaskStore.of(svc), settings, date, run).run()
+        val summary = LimitedTaskRunner(EngineLimitedPort(AutomationEngine(svc, settings), svc, date, run),LimitedTaskStore.of(svc), settings, date, run).run()
         val rows = JSONArray()
         summary.outcomes.forEach { o ->
             rows.put(JSONObject().put("result", o.result).put("reason", o.reason).put("page", o.card.page.name)

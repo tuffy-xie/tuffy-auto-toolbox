@@ -684,14 +684,15 @@ class AutomationEngine(
         val close=AdUiClose(svc);close.beginFlow()
         val until=SystemClock.elapsedRealtime()+180_000L;var left=false
         while(SystemClock.elapsedRealtime()<until){
-            if(stop||!AutoAccessibilityService.isConnected())return if(left)VideoJoinTap.STUCK else VideoJoinTap.NOT_SENT
+            // Codex B18 gate (2): once the tap went out, nothing here is "not sent" any more (never replayed).
+            if(stop||!AutoAccessibilityService.isConnected()){limitedAbort=true;return VideoJoinTap.STUCK}
             close.restoreAdAfterStore();ui.refreshCache()
             val inAd=ui.currentPackage()!=pkg||close.isRecoverableSurface()||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
             if(inAd)left=true
             if(!inAd){
                 if(left){delay(1500);dumpUi("limited_video_join_after");Logger.i("LIMITED","video_join_returned");return VideoJoinTap.RETURNED}
-                // ANA still in front 60 s after the tap and no video ever started: nothing went out.
-                if(SystemClock.elapsedRealtime()>until-120_000L){Logger.w("LIMITED","video_join_never_started");dumpUi("limited_video_join_never_started");return VideoJoinTap.NOT_SENT}
+                // ANA still in front 60 s after the tap and no video seen: the join check decides (an unproven join is never replayed).
+                if(SystemClock.elapsedRealtime()>until-120_000L){Logger.w("LIMITED","video_join_never_started");dumpUi("limited_video_join_never_started");return VideoJoinTap.RETURNED}
                 delay(1000);continue
             }
             val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
@@ -707,7 +708,7 @@ class AutomationEngine(
         }
         Logger.w("LIMITED","video_join_not_closed_in_180s")
         limitedAbort=true
-        return if(left)VideoJoinTap.STUCK else VideoJoinTap.NOT_SENT
+        return VideoJoinTap.STUCK
     }
     /** ANA's ordinary join only; the video-boost join is never touched here. */
     suspend fun tapLimitedPlainJoin():Boolean {

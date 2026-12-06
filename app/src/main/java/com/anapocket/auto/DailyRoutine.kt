@@ -135,6 +135,11 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             override suspend fun ads():RoutineStepResult{
                 if(challengesOnly)return RoutineStepResult("UNCHANGED","本次仅处理出行；每日广告记录保持，官方 "+(OfficialAdStore.counter(svc,date)?.toString()?:"未核对")+"/25")
                 if(!settings.adEnabled)return RoutineStepResult("DISABLED","每日广告已在设置中关闭")
+                // Codex B18 gate (1): this run left a limited video join unproven: no daily ad may take over what it left.
+                if(LimitedVideoHold.byRun(svc,date,run))return RoutineStepResult("BLOCKED","限定任务的广告参加未确认收尾，本轮不进每日广告；未重播",false)
+                // A later run of the same day: a leftover ad window is never taken as a daily ad.
+                if(LimitedVideoHold.active(svc,date)&&AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
+                    return RoutineStepResult("BLOCKED","限定任务留下的广告界面仍在前台，本轮不进每日广告；未重播",false)
                 val official=OfficialAdStore.observation(svc,date)
                 if(RoutinePolicy.reuseAds(previous?.optString("date")==date&&official?.optString("date")==date,
                     previous?.optJSONObject("steps")?.optJSONObject("ADS")?.optString("state"),
@@ -156,6 +161,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 val latest=Prefs.loadBlocking(svc)
                 if(!latest.rewardEnabled)return RoutineStepResult("DISABLED","领取报酬未开启")
                 if(challengesOnly)return RoutineStepResult("UNCHANGED","本次仅处理出行；领取报酬留到下次")
+                if(LimitedVideoHold.byRun(svc,date,run))return RoutineStepResult("DEFERRED","限定任务的广告参加未确认收尾，领取报酬留到之后继续")
                 // An open ad, a viewing still in flight or a safety check is never walked away from. A settled stop (11/24: a daily
                 // UNKNOWN kept without replay) no longer defers the rewards: they expire, and that stop lasts the whole day.
                 if(!RewardClaimPolicy.mayRun(MaxBoostCoordinator.visible(svc),AccountSafetyStore.pending(svc)!=null,
@@ -180,6 +186,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 // so the in-run budget follows that cap instead of stopping at 3 and waiting 10-120 min for an alarm.
                 while(outcome.state=="BLOCKED"&&!AutoAccessibilityService.stopRequested&&restarts<StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
                     // The stage that stopped, not the last one run: travel can stop while ads still ran after it.
+                    // Codex B18 gate (1): no restart loop over a limited video this run left unproven.
+                    if(LimitedVideoHold.byRun(svc,date,run))break
                     val stage=if(outcome.detail.contains("MAX_BOOST_"))"MAX_BOOST" else outcome.steps.entries.firstOrNull{it.value.state=="BLOCKED"}?.key?:outcome.steps.keys.lastOrNull()?:break
                     if(!StalledAdRestart.recoverBlankDaily(svc,date,run)&&!StalledAdRestart.recover(svc,date,run,stage))break
                     restarts++
