@@ -1567,9 +1567,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         // one that reaches only another column never overwrites them; a later outcome of the same key supersedes them.
         val outcomes=JSONArray().also{o->PreviousPendingPolicy.open(previousJournal?.optJSONArray("outcomes")).forEach{r->
             o.put(JSONObject(r.toString()).put("carriedFromRun",previousJournal?.optString("runId").orEmpty()))}}
-        fun record(card:ChallengeCard,outcome:String,reason:String=""){
+        fun record(card:ChallengeCard,outcome:String,reason:String="",instanceUnbound:Boolean=false){
             outcomes.put(JSONObject().put("key",card.key).put("cat",card.cat.name).put("meters",card.meters)
-                .put("outcome",outcome).put("reason",reason.take(300)).put("at",System.currentTimeMillis()))
+                .put("outcome",outcome).put("reason",reason.take(300)).put("at",System.currentTimeMillis())
+                .apply{if(instanceUnbound)put(PreviousPendingPolicy.INSTANCE_UNBOUND,true)})
             // Short existing FULL transaction; no UI action runs inside it, no advertisement row is written.
             ReliableLedger.put(svc,"acquisition",date,"last_run",JSONObject().put("date",date).put("runId",runId).put("outcomes",outcomes).toString())
             Logger.i("ACQUIRE","run=$runId key=${card.key} result=$outcome reason=${reason.take(160)}")
@@ -1858,7 +1859,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 if(t is MaxBoostCompletionFailure||reason.contains("durable_ledger")||reason.contains("identity")||
                                     !independentPage())throw t
                                 categoryIssues++;if(!allCards)partial=true
-                                record(card,if(submitted||reason.contains("unreachable"))"UNCERTAIN" else "LOCAL_FAILURE",reason)
+                                // Codex B15 install gate (2): a failure with nothing submitted never reached this card's own detail
+                                // proof, so a later same-title card's JOINED cannot be shown to be this instance.
+                                record(card,if(submitted||reason.contains("unreachable"))"UNCERTAIN" else "LOCAL_FAILURE",reason,instanceUnbound=!submitted)
                             }
                             CardStep.NEXT
                         },

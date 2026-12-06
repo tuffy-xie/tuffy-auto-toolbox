@@ -23,9 +23,33 @@ class StateIntegrityRound13Test {
         assertFalse(ResumeQuota.markCloseIntent(r,false,false))
     }
 
-    /** Once B is dispatched or its ad was seen, B owns the prompt (a new interruption): its own account starts at zero. */
-    @Test fun aDispatchedOrSeenNewAttemptOwnsThePrompt(){
-        for(b in listOf(ad(2,"DISPATCHED",false),ad(2,"ARMED",true))){
+    /** Codex B15 gate: DISPATCHED without the ad seen is just as unclear; no write ends the ambiguity by itself. */
+    @Test fun aDispatchedAttemptWithoutItsAdIsUnclearAndWritesNothing(){
+        val r=row(ad(1,"DISPATCHED",true))
+        ResumeQuota.consume(r,0,false);ResumeQuota.markSent(r,1);ResumeQuota.markRestarted(r,false)
+        r.getJSONArray("ads").put(ad(2,"DISPATCHED",false))
+        assertTrue(ResumeQuota.ownershipUnclear(r))
+        val before=r.getJSONObject(ResumeQuota.FIELD).toString()
+        assertFalse(ResumeQuota.markRestarted(r,false))
+        ResumeQuota.markSent(r,1);ResumeQuota.markClosed(r);ResumeQuota.settle(r)
+        assertEquals(before,r.getJSONObject(ResumeQuota.FIELD).toString())   // the older account is untouched
+        assertTrue(ResumeQuota.ownershipUnclear(r))
+        assertNull(ResumeQuota.consume(r,0,false))
+    }
+
+    /** Codex B15 gate: a failure that never bound its instance is not closed by a same-key JOINED; a bound one is. */
+    @Test fun anUnboundFailureStaysOpenAfterASameKeyJoin(){
+        fun j(vararg rows:JSONObject)=JSONArray().apply{rows.forEach{put(it)}}
+        val fail=JSONObject().put("key","CAR|x").put("outcome","LOCAL_FAILURE").put("reason","open_failed").put(PreviousPendingPolicy.INSTANCE_UNBOUND,true)
+        val joined=JSONObject().put("key","CAR|x").put("outcome","JOINED")
+        assertEquals(listOf("LOCAL_FAILURE"),PreviousPendingPolicy.open(j(fail,joined)).map{it.optString("outcome")})
+        val bound=JSONObject().put("key","CAR|x").put("outcome","UNCERTAIN").put("reason","submitted")
+        assertTrue(PreviousPendingPolicy.open(j(bound,joined)).isEmpty())
+    }
+
+    /** Once B's ad was seen, B owns the prompt (a new interruption): its own account starts at zero. */
+    @Test fun aSeenNewAttemptOwnsThePrompt(){
+        for(b in listOf(ad(2,"DISPATCHED",true),ad(2,"ARMED",true))){
             val r=row(ad(1,"DISPATCHED",true))
             ResumeQuota.consume(r,0,false);ResumeQuota.markSent(r,1);ResumeQuota.markRestarted(r,false)
             r.getJSONArray("ads").put(b)

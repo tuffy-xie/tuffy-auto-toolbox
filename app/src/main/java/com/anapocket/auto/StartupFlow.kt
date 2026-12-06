@@ -132,6 +132,9 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                     if(googleBacks>=GoogleAdPageReturnPolicy.MAX_BACKS)return StartupResult(false,"BLOCKED",closed,"Google页面返回次数已达上限")
                     proof(run,"google_page_before_back","gms_octarine_in_front;navigation_only;no_reward_inferred;back="+(googleBacks+1))
                     googleBacks++;googleSeen=0
+                    // Codex B15: the evidence write may suspend; the page is looked at once more right before the Back.
+                    ui.refreshCache()
+                    if(!GoogleAdPageReturnPolicy.page(ui.currentPackage(),AutoAccessibilityService.foregroundActivity)){stable=0;continue}
                     if(!ui.back())return StartupResult(false,"BLOCKED",closed,"Google页面返回失败")
                     stable=0;until=maxOf(until,SystemClock.elapsedRealtime()+15_000L);delay(1200);continue
                 }

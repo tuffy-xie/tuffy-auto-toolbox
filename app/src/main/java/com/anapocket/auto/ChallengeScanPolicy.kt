@@ -277,6 +277,7 @@ object PreviousPendingPolicy {
     private val OPEN=BUSINESS+STEP
     /** A provisional 待核実 written when a scan first finds an unplaced title; [CLEARED] closes it after a later placement. */
     const val PROVISIONAL="column_scan_not_placed_provisional"
+    const val INSTANCE_UNBOUND="instanceUnbound"
     const val CLEARED="CLEARED"
     /**
      * Each key's last outcome. A plan or processing step (PLANNED / INSPECTING) never supersedes an earlier business-open
@@ -292,6 +293,9 @@ object PreviousPendingPolicy {
             val prev=last[r.optString("key")]?.optString("outcome")
             if(o in STEP&&prev in BUSINESS)continue
             if(o=="SKIPPED"&&prev in BUSINESS)continue
+            // Codex B15 install gate (2): a business-open failure that never bound its card instance (nothing submitted) is
+            // not closed by a later JOINED of the same key: only same title and date, so it stays 待核実 and holds the column.
+            if(o=="JOINED"&&prev in BUSINESS&&last[r.optString("key")]?.optBoolean(INSTANCE_UNBOUND)==true)continue
             last[r.optString("key")]=r
         }
         return last.values

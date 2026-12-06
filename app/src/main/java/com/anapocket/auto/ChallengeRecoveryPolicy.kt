@@ -257,7 +257,9 @@ object ResumeQuota {
     fun ownershipUnclear(row:org.json.JSONObject):Boolean{
         val ads=row.optJSONArray("ads")?:return false
         val a=last(row)?:return false
-        if(a.optString("dispatchPhase")!="ARMED"||a.optBoolean("adDepartureObserved"))return false
+        // Codex B15 install gate (1): DISPATCHED only says the gesture completed, not that ANA opened B's ad; without the ad
+        // seen leave, ARMED and DISPATCHED are alike.
+        if(a.optBoolean("adDepartureObserved"))return false
         val acc=row.optJSONObject(FIELD)
         if(acc!=null&&acc.optString("attempt")!=attemptOf(a)&&acc.optInt("counted")>=1&&!acc.optBoolean("closeConfirmed"))return true
         // Accounts written by earlier builds: any older attempt with a counted official tap, or unsettled joined taps.
@@ -312,13 +314,16 @@ object ResumeQuota {
     }
     /** Records that the tap with [ordinal] actually went out; returns the number of distinct sent taps. */
     fun markSent(row:org.json.JSONObject,ordinal:Int):Int {
+        // Codex B15 install gate (1): while ownership is unclear nothing is written (writing would replace the older
+        // attempt's account with the new attempt's zero one and so end the ambiguity by itself).
+        if(ownershipUnclear(row))return view(row).optJSONArray("sent")?.length()?:0
         val v=view(row);val s=v.optJSONArray("sent")?:org.json.JSONArray().also{v.put("sent",it)}
         if(ordinal in 1..v.optInt("counted")&&(0 until s.length()).none{s.optInt(it)==ordinal})s.put(ordinal)
         row.put(FIELD,v);return s.length()
     }
     /** An ANA restart after the last counted tap (inside the ledger transaction). */
     fun markRestarted(row:org.json.JSONObject,stopped:Boolean,covers:Int=view(row).optInt("counted")):Boolean {
-        if(stopped)return false
+        if(stopped||ownershipUnclear(row))return false
         // Codex review A6 (2): the restart covers the taps counted before it began ([covers]), never one counted meanwhile.
         val v=view(row);v.put("restartedAfter",maxOf(v.optInt("restartedAfter"),minOf(covers,v.optInt("counted"))));row.put(FIELD,v);return true
     }
@@ -329,9 +334,9 @@ object ResumeQuota {
         if(!ChallengeRecoveryPolicy.mayCloseAtLimit(v.optJSONArray("sent")?.length()?:0,otherOpen,v.optBoolean("closeIntent"))||stopped)return false
         v.put("closeIntent",true).put("closeIntentAt",System.currentTimeMillis());row.put(FIELD,v);return true
     }
-    fun markClosed(row:org.json.JSONObject){val v=view(row);v.put("closeConfirmed",true);row.put(FIELD,v)}
+    fun markClosed(row:org.json.JSONObject){if(ownershipUnclear(row))return;val v=view(row);v.put("closeConfirmed",true);row.put(FIELD,v)}
     /** A resolved resume ends this interruption; a later prompt on the same attempt starts a new account. */
-    fun settle(row:org.json.JSONObject){val v=view(row);if(v.optInt("counted")>0){v.put("settled",true).put("settledAt",System.currentTimeMillis());row.put(FIELD,v)}}
+    fun settle(row:org.json.JSONObject){if(ownershipUnclear(row))return;val v=view(row);if(v.optInt("counted")>0){v.put("settled",true).put("settledAt",System.currentTimeMillis());row.put(FIELD,v)}}
 }
 
 /**
