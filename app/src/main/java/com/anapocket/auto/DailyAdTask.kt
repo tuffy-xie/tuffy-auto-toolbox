@@ -556,6 +556,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             return why
         }
         evidence(runId,"recover_existing_"+original.index+"_before",original.toJson().toString())
+        // Codex B18c gate (1): an unproven limited video join may own whatever ad window is left; an old daily ad never takes it.
+        if(LimitedVideoHold.active(svc,date))return fail("limited_video_hold_may_own_window")
         if(!departed)return fail("original_ad_departure_proof_missing")
         if(ui.currentPackage()!=pkg&&!AdTaskReturn.restoreOrRelaunchIfGone(svc,date,runId))return fail("original_ana_task_unavailable")
         ui.refreshCache();closeDriver.beginFlow()
