@@ -157,9 +157,12 @@ object Scheduler {
 
     /** Same-day retry of a stopped routine (see RoutineRetry). */
     /** True only when the alarm was handed to AlarmManager (review R2: callers withdraw their pending mark otherwise). */
-    fun scheduleRoutineRetry(ctx: Context, at: Long): Boolean {
+    fun scheduleRoutineRetry(ctx: Context, at: Long, date:String, sourceRun:String): Boolean {
+        if(TokyoDate.of()!=date||TokyoDate.of(at)!=date)return false
         return try {
-            val pi = pending(ctx, REQ_ROUTINE_RETRY, Intent(ctx, AlarmReceiver::class.java).putExtra("routineRetry", true))
+            val intent=Intent(ctx,AlarmReceiver::class.java).putExtra("routineRetry",true)
+                .putExtra("retryDay",date).putExtra("retrySourceRun",sourceRun)
+            val pi = pending(ctx, REQ_ROUTINE_RETRY, intent)
             val alm = am(ctx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alm.canScheduleExactAlarms()) alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
             else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)

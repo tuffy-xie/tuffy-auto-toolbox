@@ -22,15 +22,16 @@ object RoutineStore {
         row.getJSONObject("steps").put(stage,JSONObject().put("state",state).put("detail",detail))
         return row
     }
-    @Synchronized fun finish(c:Context,date:String,runId:String,outcome:RoutineOutcome,summary:String){
-        update(c,date,runId,outcome.state,outcome.state,outcome.detail,final=true)
-        val row=read(c,date)!!.put("summary",summary).put("finishedAt",System.currentTimeMillis())
+    @Synchronized fun finish(c:Context,date:String,runId:String,outcome:RoutineOutcome,summary:String,evidenceComplete:Boolean=false){
+        val now=System.currentTimeMillis()
+        val row=merged(read(c,date),date,runId,outcome.state,outcome.state,outcome.detail,now,final=true)
+            .put("summary",summary).put("finishedAt",now).put("evidenceComplete",evidenceComplete)
         val a=JSONArray(sp(c).getString("history","[]"));a.put(row)
         val keep=JSONArray();for(i in (a.length()-20).coerceAtLeast(0) until a.length())keep.put(a.getJSONObject(i))
         check(sp(c).edit().putString("day_"+date,row.toString()).putString("history",keep.toString()).commit())
     }
     fun history(c:Context)=JSONArray(sp(c).getString("history","[]"))
-    fun reconcile(c:Context){val d=TokyoDate.of();val row=read(c,d)
+    fun reconcile(c:Context,d:String=TokyoDate.of()){val row=read(c,d)
         if(row?.optString("state")=="RUNNING")update(c,d,row.getString("runId"),"BLOCKED","BLOCKED","上次执行已中断，原观看记录保留",final=true)
         val login=LoginBonusStore.read(c,d)
         if(login?.optString("state") in setOf("AD_OPENING","AD_PLAYING")){
@@ -216,7 +217,11 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             return failed to summary
         }finally{overlay.hide()}
         // Codex review B8 (2): decided once more right before it is saved (the summary build sits in between).
-        val settled=RoutineFinalPolicy.settle(result,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
+        val verdict=DayCompletion.judge(DayCompletion.facts(svc,date,Prefs.loadBlocking(svc)))
+        val checked=if(result.state=="DONE"&&!challengesOnly&&!verdict.complete)
+            result.copy(state="PARTIALLY_COMPLETED",detail="今日任务仍有待核对的证据")
+            else result
+        val settled=RoutineFinalPolicy.settle(checked,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
         val built=RoutineSummary.build(svc,date,settled,run)
         // Codex review B9: the last stop/date check and the save under the lock requestStop takes, so a stop can no longer land
         // between them. A result changed by that check gets its own short summary (never the finished one built before).
@@ -224,7 +229,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         synchronized(ReliableLedger){
             saved=RoutineFinalPolicy.settle(settled,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
             summary=if(saved.state==settled.state)built else RoutineFinalPolicy.changedSummary(saved)
-            RoutineStore.finish(svc,date,run,saved,summary)
+            RoutineStore.finish(svc,date,run,saved,summary,evidenceComplete=!challengesOnly&&verdict.complete)
         }
         Evidence.write(svc,"routine_"+run+"_result.json",RoutineStore.read(svc,date).toString())
         return saved to summary

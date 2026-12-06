@@ -282,7 +282,12 @@ object PreviousPendingPolicy {
     /** A provisional 待核実 written when a scan first finds an unplaced title; [CLEARED] closes it after a later placement. */
     const val PROVISIONAL="column_scan_not_placed_provisional"
     const val INSTANCE_UNBOUND="instanceUnbound"
+    const val OBSERVATION_ID="observationId"
     const val CLEARED="CLEARED"
+    fun hasOfficialIdentity(row:org.json.JSONObject)=
+        row.optString("date").isNotBlank()&&row.optLong("missionId")>0&&row.optLong("participationId")>0
+    fun requiresInstance(row:org.json.JSONObject):Boolean =
+        row.optString("outcome") in BUSINESS&&!structural(row)
     /**
      * Each key's last outcome. A plan or processing step (PLANNED / INSPECTING) never supersedes an earlier business-open
      * outcome (the failure keeps its reason), but stays open itself until a result follows (Codex review B6 (1)). SKIPPED
@@ -291,9 +296,22 @@ object PreviousPendingPolicy {
      */
     private fun lastByKey(journal:org.json.JSONArray?):Collection<org.json.JSONObject>{
         val last=LinkedHashMap<String,org.json.JSONObject>()
+        val observations=LinkedHashMap<String,org.json.JSONObject>()
         for(i in 0 until (journal?.length()?:0)){
             val r=journal!!.optJSONObject(i)?:continue
             val o=r.optString("outcome")
+            val titleKey=r.optString("key")
+            val observationKey=when{
+                hasOfficialIdentity(r)->"official:"+r.optString("date")+":"+r.optLong("missionId")+":"+r.optLong("participationId")
+                requiresInstance(r)&&r.optString(OBSERVATION_ID).isNotBlank()->"observation:"+r.optString(OBSERVATION_ID)
+                requiresInstance(r)&&r.optLong("at")>0->"legacy:"+i
+                else->null
+            }
+            if(observationKey!=null){
+                observations[observationKey]=r
+                if(last[titleKey]?.optString("outcome") in STEP)last.remove(titleKey)
+                continue
+            }
             val prev=last[r.optString("key")]?.optString("outcome")
             if(o in STEP&&prev in BUSINESS)continue
             if(o=="SKIPPED"&&prev in BUSINESS)continue
@@ -306,12 +324,15 @@ object PreviousPendingPolicy {
             last[r.optString("key")]=if(o in BUSINESS&&prevUnbound&&!r.optBoolean(INSTANCE_UNBOUND))
                 org.json.JSONObject(r.toString()).put(INSTANCE_UNBOUND,true) else r
         }
-        return last.values
+        return observations.values+last.values
     }
     /** The open rows of an earlier journal, copied into a new run's journal so a stopped or partial run never drops them. */
     fun open(journal:org.json.JSONArray?):List<org.json.JSONObject> = lastByKey(journal).filter{it.optString("outcome") in OPEN}
     /** The key's last outcome row (same reading as [open]), or null. */
-    fun last(journal:org.json.JSONArray?,key:String):org.json.JSONObject? = lastByKey(journal).firstOrNull{it.optString("key")==key}
+    fun last(journal:org.json.JSONArray?,key:String):org.json.JSONObject? =
+        lastByKey(journal).filter{it.optString("key")==key}.let{rows->
+            rows.firstOrNull{requiresInstance(it)}?:rows.lastOrNull()
+        }
     /** Codex review B5 (3): an open row written only because a scan could not place the title (no dispatch behind it). */
     fun structural(r:org.json.JSONObject?):Boolean = r!=null&&r.optString("outcome")=="UNCERTAIN"&&
         r.optString("reason").let{it==PROVISIONAL||it.startsWith("column_recheck_not_placed_")}
@@ -326,6 +347,7 @@ object PreviousPendingPolicy {
     fun openTitles(journal:org.json.JSONArray?,scope:List<Triple<Cat,Boolean,Int>>):List<String> =
         openInScope(journal,scope).map{r->(card(r)?.let{it.cat.name+" · "+it.title}?:r.optString("key"))+"（"+
             when(r.optString("outcome")){PLANNED->"已识别未处理";"INSPECTING"->"处理中断";else->r.optString("outcome")}+"，待核实）"}
+            .groupingBy{it}.eachCount().map{(label,count)->if(count==1)label else "$label · ${count}条"}
     /**
      * Codex review B4: an open row counts for a column only while it is in the user's current scope (the column on, its
      * distance within the current limit, or unknown). Out-of-scope history stays in the journal but holds nothing.

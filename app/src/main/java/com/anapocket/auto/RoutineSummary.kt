@@ -1,6 +1,7 @@
 package com.anapocket.auto
 
 import android.content.Context
+import org.json.JSONObject
 
 object RoutineMessage {
  /** H14 X5: [complete] is [DayCompletion]'s verdict, the only source of 「今日任务完成」 (same as the home page and the digest). */
@@ -17,6 +18,14 @@ object RoutineMessage {
  }
 }
 object RoutineSummary {
+ fun display(row:JSONObject,running:Boolean):String{
+  val text=row.optString("summary",row.optString("detail"))
+  if(!row.has("evidenceComplete"))return text
+  val complete=DayCompletion.shownComplete(row.optBoolean("evidenceComplete"),row.optString("state"),row.has("finishedAt"),running)
+  return if(complete&&text.startsWith("Tuffy｜ANA "))
+   "Tuffy｜ANA 今日任务完成｜"+row.optString("date")+text.substringAfter('\n',"").let{if(it.isBlank())"" else "\n"+it}
+  else text
+ }
  fun build(c:Context,date:String,outcome:RoutineOutcome,runId:String):String{
   val s=Prefs.loadBlocking(c);val a=ChallengeStore.rows(c,date);val rows=(0 until a.length()).map{a.getJSONObject(it)}
   val done=mutableListOf<String>();val pending=mutableListOf<String>();val disabled=mutableListOf<String>();val unknown=mutableListOf<String>()
@@ -48,8 +57,6 @@ object RoutineSummary {
    val range=RewardRange.of(s.rewardRange);val n=RewardClaimStore.claimed(RewardClaimStore.read(c,date))
    if(RewardClaimStore.done(c,date,range))done.add("领取报酬（"+range.label+"，"+n+"条）") else pending.add("领取报酬（"+range.label+"，已领"+n+"条）")
   }
-  return RoutineMessage.render(date,done,pending,disabled,unknown,ads,login,if(safety!=null)"请手动处理后回Tuffy复核" else if(outcome.state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"))TaskFailureText.short(outcome.detail) else "",outcome.state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"),
-   // H14 X6: the shared threshold (evidence + this run's final DONE), same as the home page and the digest.
-   DayCompletion.shownComplete(verdict.complete,outcome.state,true,false))
+  return RoutineMessage.render(date,done,pending,disabled,unknown,ads,login,if(safety!=null)"请手动处理后回Tuffy复核" else if(outcome.state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"))TaskFailureText.short(outcome.detail) else "",outcome.state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"),false)
  }
 }

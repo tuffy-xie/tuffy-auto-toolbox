@@ -48,6 +48,7 @@ class CrossDayIsolationTest {
         JSONObject().put("key", key(title)).put("date", TomorrowReservePolicy.target(runDay)).put("cat", cat.name).put("title", title)
             .put("meters", Cards.fromTitle(title)!!.meters).put("runId", "CH_r").put("joined", joined).put("boost", boost).put("state", state)
             .put("ads", JSONArray()).put("reserveSource", ReserveDay.SOURCE).put("reserveRunDay", runDay).put("reserveRun", "TM_2230")
+            .apply { if (boost == 5) withConfirmedFinalBoost() }
     private fun todayRow(cat: Cat, title: String, date: String, state: String, boost: Int) =
         JSONObject().put("key", key(title)).put("date", date).put("cat", cat.name).put("title", title).put("meters", Cards.fromTitle(title)!!.meters)
             .put("joined", true).put("boost", boost).put("state", state).put("ads", JSONArray())
@@ -255,6 +256,7 @@ class CrossDayIsolationTest {
         // A reservation row whose attribution or identity does not hold is 待核実 (written two days earlier, recorded under
         // another date, max only observed, no key).
         assertTrue(HomeStatusPolicy.handoverSettled(reserveRow(Cat.WALK, walk2, "BOOST_MAX_CONFIRMED", true, 5), d1))
+        assertFalse(HomeStatusPolicy.handoverSettled(reserveRow(Cat.WALK, walk2, "BOOST_MAX_CONFIRMED", true, 5).apply{remove("ads")}, d1))
         assertFalse(HomeStatusPolicy.handoverSettled(reserveRow(Cat.WALK, walk2, "BOOST_MAX_CONFIRMED", true, 5, runDay = "2026-12-05"), d1))
         assertFalse(HomeStatusPolicy.handoverSettled(reserveRow(Cat.WALK, walk2, "BOOST_MAX_CONFIRMED", true, 5).put("date", d2), d1))
         assertFalse(HomeStatusPolicy.handoverSettled(reserveRow(Cat.WALK, walk2, "BOOST_MAX_OBSERVED", true, 5), d1))
@@ -309,11 +311,11 @@ class CrossDayIsolationTest {
         for (w in listOf("TomorrowReserveLog.write", "TomorrowReserveLog.begin", "RoutineStore.update", "RoutineStore.finish", "TomorrowReserveStore"))
             assertFalse(w, main.contains(w))
         val showPage = main.lines().single { it.contains("private fun showPage(") }
-        assertTrue(showPage.contains("saveSettings(true)")); assertFalse(showPage.contains("Store.")); assertFalse(showPage.contains("Log."))
+        assertFalse(showPage.contains("saveSettings(")); assertFalse(showPage.contains("Store.")); assertFalse(showPage.contains("Log."))
         // The pass and the day's run save their own results, on disk, before they return.
         val step = src("TomorrowReserveStep.kt")
         assertTrue(step.contains("TomorrowReserveLog.write(svc, day, summary, run)")); assertTrue(step.contains(".commit()"))
-        assertTrue(src("DailyRoutine.kt").contains("RoutineStore.finish(svc,date,run,saved,summary)"))
+        assertTrue(src("DailyRoutine.kt").contains("RoutineStore.finish(svc,date,run,saved,summary,evidenceComplete="))
         // The evening pass never touches today-only stores (check-in, daily ads / 25 counter, rewards, the routine row, limited).
         val pass = src("TomorrowReserve.kt") + step
         for (w in listOf("LoginBonusStore", "OfficialAdStore", "DailyAdStore", "RewardClaim", "RoutineStore", "LimitedTaskStep", "StartupFlow", "CheckinStore"))

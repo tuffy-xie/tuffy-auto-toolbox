@@ -16,7 +16,10 @@ class H14X5DayEvidenceTest {
 
     private fun row(cat: String, title: String, state: String, boost: Int, joined: Boolean = true, runDay: String? = null) = JSONObject()
         .put("date", d1).put("cat", cat).put("key", "$cat|$title").put("title", title).put("state", state).put("boost", boost).put("joined", joined)
-        .apply { if (runDay != null) put("reserveRunDay", runDay).put("reserveSource", ReserveDay.SOURCE) }
+        .apply {
+            if (runDay != null) put("reserveRunDay", runDay).put("reserveSource", ReserveDay.SOURCE)
+            if (runDay != null && boost == 5) withConfirmedFinalBoost()
+        }
 
     private fun facts(
         columns: Map<String, Boolean> = mapOf("WALK" to true, "BIKE" to true),
@@ -98,9 +101,9 @@ class H14X5DayEvidenceTest {
         val v = DayCompletion.judge(facts(rows = listOf(lastEvening), journal = listOf("WALK · C（仍可接取，待核实）")))
         assertEquals(2, v.travelOpen.size)
         assertFalse(v.complete)
-        // The column sweep uses exactly this proof to close a carried open entry.
+        // A title-only lookup cannot close a carried observation.
         val sweep = File("src/main/java/com/anapocket/auto/ChallengeBoost.kt").readText()
-        assertTrue(sweep.contains("fun ledgerJoined(c:ChallengeCard)=ReserveDay.provesTodayJoin(ChallengeStore.find(svc,date,c.key),date)"))
+        assertFalse(sweep.contains("ledger_joined_or_max_observed"))
     }
 
     @Test fun duplicateAndRepeatedEvaluationIsStable() {
@@ -117,14 +120,15 @@ class H14X5DayEvidenceTest {
         fun src(n: String) = File("src/main/java/com/anapocket/auto/$n").readText()
         val svc = src("AutoAccessibilityService.kt")
         val routine = svc.substringAfter("fun startDailyRoutine(").substringBefore("kotlinx.coroutines.delay(ROUTINE_WATCHDOG_MS)")
-        assertTrue(svc.substringAfter("fun startDailyRoutine(").contains("val runDay=TokyoDate.of();currentRunDay=runDay"))
+        assertTrue(routine.contains("runDay:String=TokyoDate.of()"))
+        assertTrue(routine.contains("currentRun=ActiveRun(run,runDay)"))
         for (call in listOf("controllerStarting(this@AutoAccessibilityService,run,mode,runDay)",
                 "defer(this@AutoAccessibilityService,\"foreground_start_temporarily_disallowed\",runDay)",
                 "deferUnstarted(this@AutoAccessibilityService,run,runDay)",
                 "DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay)",
                 "RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)"))
             assertTrue(call, routine.contains(call))
-        assertTrue(svc.contains("val id=currentRunId;val day=currentRunDay;AnaProcessRecovery.markUserStop(this,id,day.ifBlank{TokyoDate.of()})"))
+        assertTrue(svc.contains("stoppedRun.routineDay?.let{AnaProcessRecovery.markUserStop(this,stoppedRun.id,it)}"))
         // Inside the recovery store and the main run, these entries take the frozen day instead of re-reading the clock.
         val rec = src("AnaProcessRecovery.kt")
         for (fn in listOf("fun markUserStop(c:Context,run:String,date:String=TokyoDate.of())", "fun deferUnstarted(c:Context,run:String,date:String=TokyoDate.of())",
@@ -154,11 +158,11 @@ class H14X5DayEvidenceTest {
         assertTrue(title("DONE")); assertFalse(title("PARTIALLY_COMPLETED")); assertFalse(title("STOPPED"))
         fun src(n: String) = File("src/main/java/com/anapocket/auto/$n").readText()
         assertTrue(src("MainActivity.kt").contains("showResultsOnly=DayCompletion.shownComplete("))
-        assertTrue(src("RoutineSummary.kt").contains("DayCompletion.shownComplete(verdict.complete,outcome.state,true,false)"))
+        assertTrue(src("RoutineSummary.kt").contains("DayCompletion.shownComplete(row.optBoolean(\"evidenceComplete\"),row.optString(\"state\"),row.has(\"finishedAt\"),running)"))
         assertTrue(src("DailyDigest.kt").contains("val done=DayCompletion.shownComplete(verdict.complete,routine?.optString(\"state\"),routineFinished,AutoAccessibilityService.isRunning)"))
-        // The run id and its day are published as a pair: the day first, then the id.
-        val svc = src("AutoAccessibilityService.kt").substringAfter("fun startDailyRoutine(")
-        assertTrue(svc.indexOf("currentRunDay=runDay") in 0 until svc.indexOf("currentRunId=run"))
+        val svc = src("AutoAccessibilityService.kt")
+        assertTrue(svc.contains("@Volatile private var currentRun=ActiveRun("))
+        assertFalse(svc.contains("var currentRunDay"))
     }
 
     @Test fun anUnreadableJournalHoldsTheDayOnlyWhenTravelIsInScope() {
@@ -173,21 +177,35 @@ class H14X5DayEvidenceTest {
         assertFalse(DayCompletion.judge(facts(journal = DayCompletion.journalInScope(bad, true))).complete)
     }
 
-    @Test fun openingTheAppStillReArmsTheAlarmsAndTheHomeSaysSo() {
-        // User 12/06 decision A: the open-path schedule stays as it is; the home page states it.
+    @Test fun openingTheAppReadsSettingsAndLeavesSchedulingToTheService() {
         val main = File("src/main/java/com/anapocket/auto/MainActivity.kt").readText()
-        assertTrue(main.contains("Scheduler.schedule(this@MainActivity)"))
-        val layout = File("src/main/res/layout/activity_main.xml").readText()
-        assertTrue(layout.contains("android:id=\"@+id/tvHomeAlarmNote\""))
-        assertTrue(layout.contains("打开 Tuffy 时会补齐每日与晚间定时"))
+        val onCreate = main.substringAfter("override fun onCreate(").substringBefore("private fun setSettingsEntries(")
+        assertFalse(onCreate.contains("Scheduler.schedule(this@MainActivity)"))
+        val svc = File("src/main/java/com/anapocket/auto/AutoAccessibilityService.kt").readText()
+        assertTrue(svc.substringAfter("override fun onServiceConnected(").contains("Scheduler.schedule(this)"))
     }
 
     @Test fun theThreeReadersTakeCompletionOnlyFromTheSharedVerdict() {
         fun src(n: String) = File("src/main/java/com/anapocket/auto/$n").readText()
-        for (n in listOf("MainActivity.kt", "RoutineSummary.kt", "DailyDigest.kt"))
+        for (n in listOf("RoutineSummary.kt", "DailyDigest.kt"))
             assertTrue(n, src(n).contains("DayCompletion.judge(DayCompletion.facts("))
+        assertTrue(src("MainActivity.kt").contains("DayCompletion.judge(facts)"))
         assertTrue(src("MainActivity.kt").contains("val incomplete=hasTodayWork&&!verdict.complete"))
         assertFalse("the old login rule is gone", src("DailyDigest.kt").contains("login.isNotEmpty()"))
         assertFalse(src("RoutineSummary.kt").contains("login==\"已领取\""))
+    }
+
+    @Test fun sameTitleObservationsAreClosedOnlyByTheMatchingOfficialInstance(){
+        val title="WALK|徒歩で1km移動しよう！"
+        fun entry(state:String)=JSONObject().put("key",title).put("cat","WALK").put("date",d1).put("outcome",state)
+        val first=entry("UNCERTAIN").put(PreviousPendingPolicy.OBSERVATION_ID,"a")
+        val second=entry("UNCERTAIN").put(PreviousPendingPolicy.OBSERVATION_ID,"b")
+        val bound=entry("UNCERTAIN").put("missionId",1).put("participationId",2)
+        val different=entry("JOINED").put("missionId",1).put("participationId",3)
+        val nextDay=entry("JOINED").put("date",d2).put("missionId",1).put("participationId",2)
+        val matching=entry("JOINED").put("missionId",1).put("participationId",2)
+        val journal=org.json.JSONArray().put(first).put(second).put(bound).put(different).put(nextDay)
+        assertEquals(listOf(first,second,bound),PreviousPendingPolicy.open(journal))
+        assertEquals(listOf(first,second),PreviousPendingPolicy.open(journal.put(matching)))
     }
 }

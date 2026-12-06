@@ -104,7 +104,7 @@ class MainActivity:AppCompatActivity(){
     .setNegativeButton("关闭截图"){_,_->ScreenshotDiagnostics.stop(this)}.setNeutralButton("取消",null).show();true
   }
   btn(R.id.btnToggleDiagnostics).setOnClickListener{val v=findViewById<View>(R.id.diagnosticPanel);v.visibility=if(v.visibility==View.VISIBLE)View.GONE else View.VISIBLE;refresh()};btn(R.id.btnExport).setOnClickListener{exportLog()};btn(R.id.btnRefresh).setOnClickListener{refresh()}
-  scope.launch{current=Prefs.load(this@MainActivity);applySettings();applying=false;settingsReady=true;setSettingsEntries(true);Scheduler.schedule(this@MainActivity);refresh()};showPage(0)
+  scope.launch{current=Prefs.load(this@MainActivity);applySettings();applying=false;settingsReady=true;setSettingsEntries(true);refresh()};showPage(0)
  }
  /** The entries that open a settings dialog are enabled exactly when the saved settings are loaded (not tied to a refresh). */
  private fun setSettingsEntries(on:Boolean){
@@ -123,7 +123,7 @@ class MainActivity:AppCompatActivity(){
  override fun onStop(){findViewById<ImageView>(R.id.heroImage).setImageDrawable(null);super.onStop()}
  override fun onResume(){super.onResume();refreshJob?.cancel();refreshJob=scope.launch{while(isActive){refresh();delay(if(AutoAccessibilityService.isRunning)1500 else 4000)}}}
  override fun onPause(){refreshJob?.cancel();super.onPause()};override fun onDestroy(){scope.cancel();super.onDestroy()}
- private fun showPage(index:Int){if(page==2&&index!=2&&!applying&&!saveSettings(true))return;page=index
+ private fun showPage(index:Int){page=index
   findViewById<View>(R.id.todayActionBar).visibility=if(index==0)View.VISIBLE else View.GONE
   listOf(R.id.pageToday,R.id.pageRecords,R.id.pageSettings).forEachIndexed{i,id->findViewById<View>(id).visibility=if(i==index)View.VISIBLE else View.GONE}
   listOf(R.id.navToday,R.id.navRecords,R.id.navSettings).forEachIndexed{i,id->btn(id).isSelected=i==index};refresh()
@@ -215,7 +215,11 @@ class MainActivity:AppCompatActivity(){
   // Codex UI review 5: likewise the daily alarm, so an unrelated save never replaces a 00:03 alarm not yet delivered.
   val old=current;current=next;if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled")
   if(old.enabled!=next.enabled||old.hour!=next.hour||old.minute!=next.minute)Scheduler.schedule(this,current.hour,current.minute)
-  if(old.enabled!=next.enabled||old.mode!=next.mode||old.tomorrowHour!=next.tomorrowHour||old.tomorrowMinute!=next.tomorrowMinute)runCatching{Scheduler.scheduleTomorrow(this,current)};CheckinRuntime.updateAnaWindow(this);CheckinScheduler.protection(this);if(!quiet)toast("设置已保存");refresh();return true
+  if(old.enabled!=next.enabled||old.mode!=next.mode||old.tomorrowHour!=next.tomorrowHour||old.tomorrowMinute!=next.tomorrowMinute)runCatching{Scheduler.scheduleTomorrow(this,current)}
+  if(old.enabled!=next.enabled||old.hour!=next.hour||old.minute!=next.minute){
+   CheckinRuntime.updateAnaWindow(this);CheckinScheduler.protection(this)
+  }
+  if(!quiet)toast("设置已保存");refresh();return true
  }
 
  private fun requestChallengeScan(resetOnly:Boolean){
@@ -256,10 +260,10 @@ class MainActivity:AppCompatActivity(){
    .setNegativeButton("保持暂停",null).show()
  }
  private fun showChallenges(){
-  val date=TokyoDate.of();val rows=ChallengeStore.rows(this,date)
+  val date=TokyoDate.of();val rows=ReliableLedger.challengesForDisplay(this,date)
   val pending=(0 until rows.length()).map{rows.getJSONObject(it)}.filter{NativeChallengeReceiptPolicy.pendingForReview(it.optString("state"),PendingInitialJoinStore.isolated(it,date))}
   val row=pending.singleOrNull();val binding=row?.let{PendingInitialJoinStore.binding(it)}
-  val builder=AlertDialog.Builder(this).setTitle("今日出行任务").setMessage(ChallengeStore.summary(this)).setPositiveButton("关闭",null)
+  val builder=AlertDialog.Builder(this).setTitle("今日出行任务").setMessage(ChallengeStore.summary(this,date,rows)).setPositiveButton("关闭",null)
   if(!AutoAccessibilityService.isRunning&&CheckinRuntime.activeApp==null&&binding!=null&&NativeChallengeReceiptPolicy.reviewableInitial(binding,date))
    builder.setNeutralButton("核对原接取回执"){_,_->reviewInitialReceipt(binding)}
   builder.show()
@@ -295,7 +299,7 @@ class MainActivity:AppCompatActivity(){
  }
 
  private fun showAdHistory(){val date=TokyoDate.of();val official=OfficialAdStore.counter(this,date);val f=SimpleDateFormat("HH:mm:ss",Locale.US).apply{timeZone=TimeZone.getTimeZone("Asia/Tokyo")}
-  val body="官方观看次数："+(official?.let{it.toString()+"/25"}?:"尚未核对")+"\n\n"+DailyAdStore.history(this,date,60).joinToString("\n\n"){"#"+it.index+" · "+f.format(Date(it.startedAt))+"\n"+(if(it.completed)"完成已确认" else "完成待核对")+" · "+(if(it.rewardConfirmed)"奖励回执已确认" else "奖励待核对")+(if(it.failureReason.isNotBlank())"\n"+TelegramText.reason(it.failureReason) else "")}
+  val body="官方观看次数："+(official?.let{it.toString()+"/25"}?:"尚未核对")+"\n\n"+DailyAdStore.history(this,date,60,readOnly=true).joinToString("\n\n"){"#"+it.index+" · "+f.format(Date(it.startedAt))+"\n"+(if(it.completed)"完成已确认" else "完成待核对")+" · "+(if(it.rewardConfirmed)"奖励回执已确认" else "奖励待核对")+(if(it.failureReason.isNotBlank())"\n"+TelegramText.reason(it.failureReason) else "")}
   AlertDialog.Builder(this).setTitle("今日广告记录").setMessage(body).setPositiveButton("关闭",null).show()
  }
 
@@ -312,21 +316,25 @@ class MainActivity:AppCompatActivity(){
   val evidenceComplete:Boolean)
  private fun snapshot(s:AppSettings,records:Boolean,settings:Boolean,diagnostics:Boolean):Snap{
   val date=TokyoDate.of();val running=AutoAccessibilityService.isRunning
-  val c=DailyAdStore.counters(this,date);val official=OfficialAdStore.counter(this,date)
-  val a=ChallengeStore.rows(this,date);val items=(0 until a.length()).map{a.getJSONObject(it)};val routine=RoutineStore.read(this,date);val login=LoginBonusStore.read(this,date)?.optString("state").orEmpty()
+  val c=DailyAdStore.counters(this,date,readOnly=true);val official=OfficialAdStore.counter(this,date)
+  val a=ReliableLedger.challengesForDisplay(this,date);val items=(0 until a.length()).map{a.getJSONObject(it)};val routine=RoutineStore.read(this,date);val login=LoginBonusStore.readForDisplay(this,date)?.optString("state").orEmpty()
+  val facts=DayCompletion.facts(this,date,s,a,login)
   val tiles=modes.associateWith{cat->val enabled=s.catOn(cat);val km=s.kmOf(cat);val catRows=items.filter{it.optString("cat")==cat.name}
    // H14 cross-day (user 12/06): last evening's reservations count only when settled (HomeStatusPolicy.rowDone).
    val unknown=catRows.any{!HomeStatusPolicy.rowDone(it,date)}
-   val complete=enabled&&km>0&&ChallengeScanStore.complete(this,date,cat,km)
+   val complete=enabled&&km>0&&facts.columns[cat.name]==true
    TileSnap(enabled,km,complete&&!unknown,unknown,catRows.size,catRows.count{HomeStatusPolicy.rowDone(it,date)},
     if(enabled&&km>0&&catRows.isEmpty()&&!complete)ChallengeScanPolicy.label(ChallengeScanStore.status(this,date,cat,km)) else "",catRows.count{it.optInt("boost")==5})}
   val hasTodayWork=routine!=null||items.isNotEmpty()||c.started>0||login in setOf("UNCONFIRMED","FAILED","REWARD_CONFIRMED")
   // H14 X5: the one completion verdict shared with the routine summary and the digest (DayCompletion); each item needs its
   // own evidence, and today's card lists the same open items by name.
-  val verdict=DayCompletion.judge(DayCompletion.facts(this,date,s))
+  val verdict=DayCompletion.judge(facts)
   val incomplete=hasTodayWork&&!verdict.complete
   val travelOpen=verdict.travelOpen
-  val history=if(records)RoutineStore.history(this).let{h->(0 until h.length()).map{h.getJSONObject(it)}.takeLast(5).reversed().joinToString("\n\n"){it.optString("date")+" · "+RoutinePolicy.stageLabel(it.optString("state"))+"\n"+it.optString("summary",it.optString("detail"))}.ifBlank{"尚无执行结果"}} else null
+  val history=if(records)RoutineStore.history(this).let{h->(0 until h.length()).map{h.getJSONObject(it)}.takeLast(5).reversed().joinToString("\n\n"){
+    it.optString("date")+" · "+RoutinePolicy.stageLabel(it.optString("state"))+"\n"+
+     RoutineSummary.display(it,running&&it.optString("runId")==AutoAccessibilityService.currentRunId)
+   }.ifBlank{"尚无执行结果"}} else null
   // H14 R5b UI (Codex UI reviews 1–4): tomorrow's block never touches the business ledger. It reads one file-level snapshot of
   // the evening pass's own summary log; any failure only marks this block as unreadable, never the page as 「任务账本暂不可用」.
   // An invalid target day is unknown; each run day's log is read once, in three states (entry/none/failed).
@@ -335,8 +343,8 @@ class MainActivity:AppCompatActivity(){
   val logSnapshot=TomorrowReserveLog.displaySnapshot(this)
   val passToday=TomorrowHome.passOf(logSnapshot,date);val passYesterday=TomorrowHome.passOf(logSnapshot,yesterday)
   val tomorrowRecord=if(records)runCatching{TomorrowHome.record(listOf(date to passToday,yesterday to passYesterday))}.getOrDefault("记录读取失败") else null
-  return Snap(date,running,c,official,tiles,login,routine,AccountSafetyStore.pending(this),AnaProcessRecovery.describe(this),incomplete,hasTodayWork,
-   if(records)ChallengeStore.summary(this,date) else null,history,if(diagnostics)"下次计划："+Scheduler.describeNext(s.hour,s.minute) else null,if(settings)TelegramSettingsStore(this).status() else null,
+  return Snap(date,running,c,official,tiles,login,routine,AccountSafetyStore.pending(this),AnaProcessRecovery.describe(this,date),incomplete,hasTodayWork,
+   if(records)ChallengeStore.summary(this,date,a) else null,history,if(diagnostics)"下次计划："+Scheduler.describeNext(s.hour,s.minute) else null,if(settings)TelegramSettingsStore(this).status() else null,
    RewardClaimStore.label(this,date,s),tomorrowTarget,passToday,passYesterday,tomorrowRecord,!verdict.travel,travelOpen,verdict.complete)
  }
  private fun refresh(){

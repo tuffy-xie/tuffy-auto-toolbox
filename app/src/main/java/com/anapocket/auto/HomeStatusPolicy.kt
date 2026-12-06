@@ -18,12 +18,18 @@ object HomeStatusPolicy {
     /**
      * H14 cross-day (user 12/06 「今日与明日状态不冲突」): one of last evening's reservations, read on its target day [today],
      * counts as done only when its attribution (written by the pass of the day before, recorded under [today]) and its
-     * identity (one card key and title) are on the row and ANA confirmed 5/5. Anything else the pass left stays 待核実.
+     * identity (ANA mission and participation IDs) are on the row and ANA confirmed 5/5.
      */
-    fun handoverSettled(row: JSONObject, today: String): Boolean =
-        row.optString("date") == today && row.optString("key").isNotBlank() && row.optString("title").isNotBlank() &&
+    fun handoverSettled(row: JSONObject, today: String): Boolean {
+        val ads=row.optJSONArray("ads")
+        val finalBoost=ads?.optJSONObject(ads.length()-1)
+        return row.optString("date") == today && row.optString("key").isNotBlank() && row.optString("title").isNotBlank() &&
             runCatching { TomorrowReservePolicy.target(row.optString("reserveRunDay")) == today }.getOrDefault(false) &&
-            row.optBoolean("joined") && row.optInt("boost") == 5 && row.optString("state") == "BOOST_MAX_CONFIRMED"
+            row.optBoolean("joined") && row.optInt("boost") == 5 && row.optString("state") == "BOOST_MAX_CONFIRMED" &&
+            finalBoost!=null&&finalBoost.optBoolean("confirmed")&&!finalBoost.optBoolean("initialJoin")&&
+            finalBoost.optJSONObject("officialBinding")?.optInt("boostBefore")==4&&
+            OfficialChallengeBinding.participation(row,finalBoost)!=null
+    }
     /** Last evening's reservations of [today]'s ledger that are not [handoverSettled]: listed and keep the day open. */
     fun handoverOpen(rows: List<JSONObject>, today: String): List<JSONObject> =
         rows.filter { ReserveDay.handedOver(it, today) && !handoverSettled(it, today) }

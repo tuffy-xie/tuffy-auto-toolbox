@@ -89,6 +89,7 @@ object AnaProcessRecovery {
         return ListenableWorker.Result.success()
     }
     fun resumePending(c:Context,date:String=TokyoDate.of()){
+        if(TokyoDate.of()!=date)return
         val row=load(c,date)?:return
         if(row.optString("phase") !in setOf("PENDING","CLAIMED"))return
         val delay=(row.optLong("dueAt")-System.currentTimeMillis()).coerceAtLeast(0)
@@ -96,7 +97,8 @@ object AnaProcessRecovery {
             .setInitialDelay(delay,TimeUnit.MILLISECONDS).setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
         WorkManager.getInstance(c.applicationContext).enqueueUniqueWork(name(date),ExistingWorkPolicy.REPLACE,work)
     }
-    fun describe(c:Context):String?=load(c,TokyoDate.of())?.takeIf{it.optString("phase") in setOf("PENDING","CLAIMED","BLOCKED")}
+    fun describe(c:Context,date:String=TokyoDate.of()):String?=ReliableLedger.readForDisplay(c,AREA,date,"ANA")
+        ?.let{JSONObject(it)}?.takeIf{it.optString("phase") in setOf("PENDING","CLAIMED","BLOCKED")}
         ?.let{row->
             val text=when(row.optString("reason")){
                 "memory_pressure_cooldown"->"连续系统回收，等待内存压力冷却后核对原任务"
@@ -199,7 +201,7 @@ object AnaProcessRecovery {
                 .put("burst",row.optInt("burst")+1).put("total",row.optInt("total")+1)
         }?:return ListenableWorker.Result.success()
         if(claim.optString("lease")!=worker)return ListenableWorker.Result.retry()
-        if(!AutoAccessibilityService.isRunning)svc!!.startDailyRoutine(if(old.optBoolean("sourceLowMemory"))"persistent_low_memory_recovery" else "persistent_unstarted_retry",originalMode)
+        if(!AutoAccessibilityService.isRunning)svc!!.startDailyRoutine(if(old.optBoolean("sourceLowMemory"))"persistent_low_memory_recovery" else "persistent_unstarted_retry",originalMode,date)
         return watchdog(c,date)
     }
 }

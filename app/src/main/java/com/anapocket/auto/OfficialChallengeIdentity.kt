@@ -72,6 +72,16 @@ object OfficialChallengeBinding {
         return observed.missionId==b.getLong("missionId")&&observed.participationId!=null&&
             (ad.optBoolean("initialJoin")||observed.participationId==b.optLong("participationId"))
     }
+    fun participation(row:JSONObject,ad:JSONObject):OfficialChallengeIdentity? {
+        if(!valid(row,ad))return null
+        val binding=ad.getJSONObject("officialBinding")
+        val identity=ad.optJSONObject("officialReceiptIdentity")?:binding
+        val mission=identity.optLong("missionId")
+        val participation=identity.optLong("participationId")
+        if(mission!=binding.optLong("missionId")||participation<=0||
+            !ad.optBoolean("initialJoin")&&participation!=binding.optLong("participationId"))return null
+        return OfficialChallengeIdentity(mission,participation,null)
+    }
     /** The original absent binding is absent forever; a late observation cannot upgrade old UNKNOWN. */
     fun unchanged(old:JSONObject,next:JSONObject):Boolean = listOf("officialBinding","officialReceiptIdentity").all{key->
         if(!old.has(key))key!="officialBinding"||!next.has(key)

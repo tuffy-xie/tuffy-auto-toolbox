@@ -10,6 +10,8 @@ import org.json.JSONObject
 object LoginBonusStore {
     private fun sp(c:Context)=c.getSharedPreferences("ana_login_bonus_v1",Context.MODE_PRIVATE)
     @Synchronized fun read(c:Context,date:String):JSONObject?=ReliableLedger.read(c,"login",date,"day"){sp(c).getString("day_"+date,null)}?.let{JSONObject(it)}
+    fun readForDisplay(c:Context,date:String):JSONObject?=
+        ReliableLedger.readForDisplay(c,"login",date,"day"){sp(c).getString("day_"+date,null)}?.let{JSONObject(it)}
     @Synchronized fun save(c:Context,date:String,row:JSONObject){ReliableLedger.put(c,"login",date,"day",row.toString())}
     @Synchronized fun reserve(c:Context,date:String,run:String):JSONObject? {
         val old=read(c,date)
@@ -17,7 +19,7 @@ object LoginBonusStore {
         return JSONObject().put("runId",run).put("date",date).put("state","AD_OPENING").put("startedAt",System.currentTimeMillis())
             .put("completed",false).put("rewardConfirmed",false).put("dispatchPhase","RESERVED").also{save(c,date,it)}
     }
-    fun label(c:Context,date:String):String=when(read(c,date)?.optString("state")){
+    fun label(c:Context,date:String):String=when(readForDisplay(c,date)?.optString("state")){
         "REWARD_CONFIRMED"->"领奖广告回执已确认"
         "AD_OPENING","AD_PLAYING"->"领奖广告处理中"
         "UNCONFIRMED","FAILED"->"领奖结果待核对"
@@ -64,13 +66,15 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
         // relaunch recovery paths that do not pass the flags — navigates only: no login submission, no login record.
         ReserveDay.active.let{p->prepareGated(run,launch,allowLoginSubmission&&p==null,recordLogin&&p==null)}
     private suspend fun prepareGated(run:String, launch:Boolean,allowLoginSubmission:Boolean,recordLogin:Boolean):StartupResult {
-        val date=TokyoDate.of()
+        val date=AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
+        fun loginRow()=if(ReserveDay.active!=null)LoginBonusStore.readForDisplay(svc,date) else LoginBonusStore.read(svc,date)
+        if(TokyoDate.of()!=date)return StartupResult(false,"BLOCKED",0,"手机日期已变化")
         if(!AccountSafety.authorize(svc,"startup"))return StartupResult(false,"BLOCKED",0,AccountSafety.message(svc))
         if(blocked())return StartupResult(false,"BLOCKED",0,"请亮屏解锁并开启无障碍")
         if(launch){
             ui.refreshCache()
             if(ui.currentPackage()!=pkg){
-                val prior=LoginBonusStore.read(svc,date)
+                val prior=loginRow()
                 if(prior?.optString("state")=="UNCONFIRMED"){
                     // R5b review 2: an evening reservation pass never runs today's login recovery.
                     if(ReserveDay.active!=null)return StartupResult(false,"UNCONFIRMED",0,"reserve_pass_no_login_recovery")
@@ -152,7 +156,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                 delay(900);stable=0;continue
             }
             if(login){
-                val prior=LoginBonusStore.read(svc,date)
+                val prior=loginRow()
                 if(prior?.optString("state")=="REWARD_CONFIRMED"){
                     proof(run,"already_confirmed_login",prior.toString())
                     val dismiss=node("button_ok")?.takeIf{ui.label(it)=="閉じる"}?:return StartupResult(false,"BLOCKED",closed,"已确认签到窗口无法关闭")
@@ -226,7 +230,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                 delay(900);stable=0;continue
             }
             if(sdkSurface() || AdSignals.playSheet(ui.currentPackage(),ls)){
-                val prior=LoginBonusStore.read(svc,date)
+                val prior=loginRow()
                 if(prior?.optString("state")=="UNCONFIRMED"){
                     if(ReserveDay.active!=null)return StartupResult(false,"UNCONFIRMED",closed,"reserve_pass_no_login_recovery")
                     val confirmed=returnTimedOutBlankLogin(run,date,prior)
@@ -251,9 +255,9 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             }
             if(ui.currentPackage()==pkg && AdSignals.error(ls)){proof(run,"startup_error","official_error");return StartupResult(false,"BLOCKED",closed,"ANA Pocket显示网络或广告错误")}
             if(normal()){stable++;if(stable>=6){
-                val old=LoginBonusStore.read(svc,date)
+                val old=loginRow()
                 if(recordLogin&&(old==null||old.optString("state")=="NOT_PRESENT"))LoginBonusStore.save(svc,date,JSONObject().put("date",date).put("runId",run).put("state","NOT_PRESENT").put("checkedAt",System.currentTimeMillis()).put("completed",false).put("rewardConfirmed",false))
-                return StartupResult(true,LoginBonusStore.read(svc,date)?.optString("state")?:"NOT_PRESENT",closed)
+                return StartupResult(true,loginRow()?.optString("state")?:"NOT_PRESENT",closed)
             }}else stable=0
             delay(650)
         }

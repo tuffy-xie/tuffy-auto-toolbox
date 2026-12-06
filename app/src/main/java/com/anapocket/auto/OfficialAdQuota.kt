@@ -16,10 +16,13 @@ object OfficialAdQuota {
 /** Separate journal: do not rewrite or recycle R32-R42 attempt identities to hide unsuccessful starts. */
 object OfficialAdStore {
     private fun sp(c:Context)=c.getSharedPreferences("ana_official_ads_v1",Context.MODE_PRIVATE)
-    @Synchronized fun attempts(c:Context,date:String):List<AdAttempt> = checkedJournal(c,date)
+    @Synchronized fun attempts(c:Context,date:String,readOnly:Boolean=false):List<AdAttempt> = checkedJournal(c,date,readOnly)
     /** Claude B11 self-review: one read with every integrity check, shared by [attempts] and [attemptsInLedger] (no lock here). */
-    private fun checkedJournal(c:Context,date:String):List<AdAttempt>{
-        val a=JSONArray(ReliableLedger.read(c,"officialAds",date,"day"){sp(c).getString("day_"+date,"[]")});val list=(0 until a.length()).map{AdAttempt.fromJson(a.getJSONObject(it))}
+    private fun checkedJournal(c:Context,date:String,readOnly:Boolean=false):List<AdAttempt>{
+        val legacy={sp(c).getString("day_"+date,"[]")}
+        val raw=if(readOnly)ReliableLedger.readForDisplay(c,"officialAds",date,"day",legacy)
+            else ReliableLedger.read(c,"officialAds",date,"day",legacy)
+        val a=JSONArray(raw);val list=(0 until a.length()).map{AdAttempt.fromJson(a.getJSONObject(it))}
         check(list.size<=DAILY_AD_LIMIT+OfficialLoadFailurePolicy.MAX_REVIEWS && list.map{it.index}.distinct().size==list.size && list.all{it.date==date && it.runId.isNotBlank() && it.index>0}){"official_journal_corrupt"}
         check(list.size<=DAILY_AD_LIMIT+reviewKeys(c,date,list).size){"official_verified_replacement_limit"}
         return list

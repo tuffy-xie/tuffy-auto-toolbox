@@ -9,7 +9,8 @@ import org.json.JSONObject
 
 /** Small private rollback journal. FULL synchronous transactions acknowledge durable writes before UI actions. */
 object ReliableLedger {
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"tuffy_ledger_v14.db",null,1){
+    private const val DB_NAME="tuffy_ledger_v14.db"
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,DB_NAME,null,1){
         override fun onConfigure(db:SQLiteDatabase){db.execSQL("PRAGMA synchronous=FULL")}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE records (area TEXT NOT NULL, scope TEXT NOT NULL, identity TEXT NOT NULL, ordinal INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(area,scope,identity))")
@@ -31,13 +32,11 @@ object ReliableLedger {
     }
     @Synchronized private fun importChallenges(c:Context,date:String){
         val d=db(c)
-        val imported=d.rawQuery("SELECT 1 FROM imports WHERE area='challenge' AND scope=?",arrayOf(date)).use{it.moveToFirst()}
-        if(imported)return
-        val legacy=JSONArray(c.getSharedPreferences("challenge_boost_v1",0).getString("day_"+date,"[]"))
-        val keys=mutableSetOf<String>()
+        if(challengesImported(d,date))return
+        val legacy=legacyChallenges(c,date)
         transaction(c){sql->
             for(i in 0 until legacy.length()){
-                val row=legacy.getJSONObject(i);check(row.getString("date")==date&&keys.add(row.getString("key"))){"legacy_challenge_identity_corrupt"}
+                val row=legacy.getJSONObject(i)
                 val values=ContentValues().apply{put("area","challenge");put("scope",date);put("identity",row.getString("key"));put("ordinal",i);put("payload",row.toString())}
                 sql.insertOrThrow("records",null,values)
             }
@@ -46,11 +45,34 @@ object ReliableLedger {
         // The old preferences are retained byte-for-byte; no deletion or in-place schema rewrite.
     }
     @Synchronized fun challenges(c:Context,date:String):JSONArray {
-        importChallenges(c,date);val out=JSONArray()
-        db(c).rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? ORDER BY ordinal",arrayOf(date)).use{cursor->
+        importChallenges(c,date)
+        return queryChallenges(db(c),date)
+    }
+    private fun queryChallenges(db:SQLiteDatabase,date:String):JSONArray {
+        val out=JSONArray()
+        db.rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? ORDER BY ordinal",arrayOf(date)).use{cursor->
             while(cursor.moveToNext())out.put(JSONObject(cursor.getString(0)))
         };return out
     }
+    private fun challengesImported(db:SQLiteDatabase,date:String)=
+        db.rawQuery("SELECT 1 FROM imports WHERE area='challenge' AND scope=?",arrayOf(date)).use{it.moveToFirst()}
+    private fun legacyChallenges(c:Context,date:String):JSONArray {
+        val rows=JSONArray(c.getSharedPreferences("challenge_boost_v1",0).getString("day_"+date,"[]"))
+        val keys=mutableSetOf<String>()
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i)
+            check(row.getString("date")==date&&keys.add(row.getString("key"))){"legacy_challenge_identity_corrupt"}
+        }
+        return rows
+    }
+    private inline fun <T> readExisting(c:Context,read:(SQLiteDatabase)->T):T? {
+        check(!failed){"durable_ledger_unavailable_restart_required"}
+        val path=c.getDatabasePath(DB_NAME)
+        if(!path.exists())return null
+        return SQLiteDatabase.openDatabase(path.path,null,SQLiteDatabase.OPEN_READONLY).use(read)
+    }
+    @Synchronized fun challengesForDisplay(c:Context,date:String):JSONArray =
+        readExisting(c){if(challengesImported(it,date))queryChallenges(it,date) else null}?:legacyChallenges(c,date)
     @Synchronized fun challenge(c:Context,date:String,key:String):JSONObject? {
         importChallenges(c,date)
         return db(c).rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? AND identity=?",arrayOf(date,key)).use{if(it.moveToFirst())JSONObject(it.getString(0)) else null}
@@ -83,11 +105,16 @@ object ReliableLedger {
         return next
     }
     @Synchronized fun read(c:Context,area:String,scope:String,identity:String,legacy:()->String?):String? {
-        val value=db(c).rawQuery("SELECT payload FROM records WHERE area=? AND scope=? AND identity=?",arrayOf(area,scope,identity)).use{if(it.moveToFirst())it.getString(0) else null}
+        val value=queryPayload(db(c),area,scope,identity)
         if(value!=null)return value
         val old=legacy()?:return null
         put(c,area,scope,identity,old);return old
     }
+    @Synchronized fun readForDisplay(c:Context,area:String,scope:String,identity:String,legacy:()->String?={null}):String? =
+        readExisting(c){queryPayload(it,area,scope,identity)}?:legacy()
+    private fun queryPayload(db:SQLiteDatabase,area:String,scope:String,identity:String):String? =
+        db.rawQuery("SELECT payload FROM records WHERE area=? AND scope=? AND identity=?",arrayOf(area,scope,identity))
+            .use{if(it.moveToFirst())it.getString(0) else null}
     @Synchronized fun put(c:Context,area:String,scope:String,identity:String,payload:String){
         transaction(c){sql->sql.execSQL("INSERT OR REPLACE INTO records(area,scope,identity,ordinal,payload) VALUES(?,?,?,0,?)",arrayOf(area,scope,identity,payload))}
     }

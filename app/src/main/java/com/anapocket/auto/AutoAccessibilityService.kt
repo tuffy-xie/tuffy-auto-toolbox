@@ -22,14 +22,10 @@ class AutoAccessibilityService : AccessibilityService() {
         var instance: AutoAccessibilityService? = null
             private set
 
-        @Volatile
-        var currentRunId: String = ""
-            private set
-
-        /** H14 X5: the JST day the current daily routine was started on (blank for other runs); frozen for the run. */
-        @Volatile
-        var currentRunDay: String = ""
-            private set
+        private data class ActiveRun(val id:String,val routineDay:String?=null)
+        @Volatile private var currentRun=ActiveRun("")
+        val currentRunId: String get()=currentRun.id
+        fun activeRoutineDay():String?=currentRun.routineDay.takeIf{isRunning}
 
         @Volatile
         var stopRequested: Boolean = false
@@ -87,8 +83,13 @@ class AutoAccessibilityService : AccessibilityService() {
             .onFailure { Logger.e("ADTASK", "ledger recovery blocked", it) }
         Logger.init(this)
         Notifier.ensureChannel(this)
-        val interruptedRoutine=RoutineStore.read(this)
-        runCatching { RoutineStore.reconcile(this) }
+        val today=TokyoDate.of()
+        val interruptedRoutine=RoutineStore.read(this,today)
+        runCatching {
+            val previous=java.time.LocalDate.parse(today).minusDays(1).toString()
+            if(RoutineStore.read(this,previous)?.optString("state")=="RUNNING")RoutineStore.reconcile(this,previous)
+            RoutineStore.reconcile(this,today)
+        }
         Logger.i("A11Y", "service connected")
         MemoryTrace.record(this,"service_connected",true)
         CheckinRuntime.serviceConnected(this)
@@ -151,19 +152,20 @@ class AutoAccessibilityService : AccessibilityService() {
         // The first reason wins: a user stop followed by the watchdog's must stay a user stop (no retry).
         // Codex review round 4: set under the ledger's lock, so a ledger write that checks the stop inside it either commits
         // before the stop or sees it; a set-aside is never written after a stop.
-        synchronized(ReliableLedger){
+        val stoppedRun=synchronized(ReliableLedger){
             if(!stopRequested)stopReason=reason
             stopRequested = true
+            currentRun
         }
         // H14 X5: a user stop closes only the stopped routine's own day (never the wall-clock day after midnight).
-        if(reason=="user"){val id=currentRunId;val day=currentRunDay;AnaProcessRecovery.markUserStop(this,id,day.ifBlank{TokyoDate.of()})}
+        if(reason=="user")stoppedRun.routineDay?.let{AnaProcessRecovery.markUserStop(this,stoppedRun.id,it)}
         Logger.w("RUN", "stop requested: "+reason)
     }
 
 
     @Synchronized private fun auxiliary(prefix:String,label:String,work:suspend(String)->Unit){
         if(isRunning){Logger.w("AUX","busy, ignored "+prefix);return}
-        val run=prefix+java.util.UUID.randomUUID().toString();currentRunId=run;stopRequested=false;isRunning=true
+        val run=prefix+java.util.UUID.randomUUID().toString();currentRun=ActiveRun(run);stopRequested=false;isRunning=true
         scope.launch{
             val overlay=OverlayKeeper(this@AutoAccessibilityService)
             @Suppress("DEPRECATION") val wake=(getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK,"tuffy:auxiliary")
@@ -178,7 +180,7 @@ class AutoAccessibilityService : AccessibilityService() {
      */
     @Synchronized fun startTomorrowReserve(reason:String):Boolean{
         if(isRunning){Logger.w("TOMORROW","busy, ignored $reason");return false}
-        val run="TM"+java.util.UUID.randomUUID().toString();currentRunId=run;stopRequested=false;stopReason="";isRunning=true
+        val run="TM"+java.util.UUID.randomUUID().toString();currentRun=ActiveRun(run);stopRequested=false;stopReason="";isRunning=true
         val untilStop=((TomorrowWindowPolicy.STOP_MINUTE+5-TomorrowClock.nowMinute()).coerceAtLeast(1))*60_000L
         val deadlineCancel=java.util.concurrent.atomic.AtomicBoolean(false)
         val main=scope.launch{
@@ -259,7 +261,7 @@ class AutoAccessibilityService : AccessibilityService() {
         check(BuildConfig.DEBUG){"debug_only_category_test"};if(isRunning)return
         check(navigateOnly||cat.longDistance){"acceptance_test_only_for_new_modes"}
         val run=(if(navigateOnly)"NAV" else "CH")+java.util.UUID.randomUUID().toString();val date=TokyoDate.of()
-        currentRunId=run;stopRequested=false;isRunning=true
+        currentRun=ActiveRun(run);stopRequested=false;isRunning=true
         scope.launch{
             val overlay=OverlayKeeper(this@AutoAccessibilityService)
             @Suppress("DEPRECATION") val wake=(getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK,"tuffy:category_test")
@@ -299,7 +301,7 @@ class AutoAccessibilityService : AccessibilityService() {
     fun startStartupCheck(){
         check(BuildConfig.DEBUG){"debug_only_startup_test"};if(isRunning)return
         val run="LOGIN"+java.util.UUID.randomUUID().toString();val date=TokyoDate.of()
-        currentRunId=run;stopRequested=false;isRunning=true
+        currentRun=ActiveRun(run);stopRequested=false;isRunning=true
         scope.launch{
             val overlay=OverlayKeeper(this@AutoAccessibilityService)
             @Suppress("DEPRECATION") val wake=(getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK,"tuffy:startup_check")
@@ -313,18 +315,17 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     @Synchronized
-    fun startDailyRoutine(reason:String="manual",originalMode:RoutineRunMode?=null){
+    fun startDailyRoutine(reason:String="manual",originalMode:RoutineRunMode?=null,runDay:String=TokyoDate.of()){
         if(isRunning)return
+        if(TokyoDate.of()!=runDay)return
         val mode=RoutineRunModes.choose(reason,originalMode)
         val run="RT"+java.util.UUID.randomUUID().toString()
         // H14 X3 (Codex X1 review a4): the run's own JST day, carried to its finish so a run that ends after midnight never
         // writes the next day's retry state or cancels the next day's recovery.
-        // H14 X6 (Codex X5 review a1): the day is published BEFORE the id (both @Volatile), so a stop that reads the new id
-        // (requestStop reads the id first) always sees this run's day, never the previous run's.
-        val runDay=TokyoDate.of();currentRunDay=runDay
-        currentRunId=run;stopRequested=false;stopReason="";isRunning=true
+        currentRun=ActiveRun(run,runDay);stopRequested=false;stopReason="";isRunning=true
         val main=scope.launch{
             var endState="BLOCKED";var endDetail="";var cancelled=false
+            var completedSummary:String?=null
             try{
                 AnaProcessRecovery.controllerStarting(this@AutoAccessibilityService,run,mode,runDay)
                 if(!RunForegroundService.ensure(this@AutoAccessibilityService,"每日流程执行中")){
@@ -338,9 +339,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 val (outcome,summary)=DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay)
                 endState=outcome.state;endDetail=outcome.detail
                 AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,outcome.state,runDay)
-                lastSummary=summary
-                RunStore.appendHistory(this@AutoAccessibilityService,run,summary)
-                Notifier.routineSummary(this@AutoAccessibilityService,run,summary)
+                completedSummary=summary
                 Logger.i("ROUTINE","END run=$run state="+outcome.state)
                 if(outcome.state!="DONE")FaultStore.capture(this@AutoAccessibilityService,run,"routine",outcome.detail)
                 TaskExit.finish(this@AutoAccessibilityService,run,TaskExitPolicy.routineFinished(outcome.state))
@@ -357,6 +356,13 @@ class AutoAccessibilityService : AccessibilityService() {
                 // Read before the fields are reset below; the retry decision needs the real ending.
                 val finalState=RoutineRetryPolicy.terminalState(endState,if(currentRunId==run)stopReason else "",cancelled)
                 if(currentRunId==run){isRunning=false;stopRequested=false;RunStore.setLastRunAt(this@AutoAccessibilityService,System.currentTimeMillis());RunForegroundService.stop(this@AutoAccessibilityService)}
+                completedSummary?.let{fallback->runCatching {
+                    val row=RoutineStore.read(this@AutoAccessibilityService,runDay)?.takeIf{it.optString("runId")==run}
+                    val message=row?.let{RoutineSummary.display(it,false)}?:fallback
+                    lastSummary=message
+                    RunStore.appendHistory(this@AutoAccessibilityService,run,message)
+                    Notifier.routineSummary(this@AutoAccessibilityService,run,message)
+                }.onFailure{Logger.w("ROUTINE","run=$run summary_publish_failed "+it.javaClass.simpleName)}}
                 Logger.i("ROUTINE","run=$run terminal=$finalState reported=$endState cancelled=$cancelled")
                 RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)
                 DailyDigest.evaluate(this@AutoAccessibilityService)
@@ -389,7 +395,7 @@ class AutoAccessibilityService : AccessibilityService() {
             return
         }
         val runId = "AD" + java.util.UUID.randomUUID().toString()
-        currentRunId = runId
+        currentRun=ActiveRun(runId)
         stopRequested = false
         isRunning = true
         scope.launch {
@@ -438,7 +444,7 @@ class AutoAccessibilityService : AccessibilityService() {
             return
         }
         val runId = "D" + System.currentTimeMillis()
-        currentRunId = runId
+        currentRun=ActiveRun(runId)
         stopRequested = false
         isRunning = true
         scope.launch {
@@ -475,7 +481,7 @@ class AutoAccessibilityService : AccessibilityService() {
     fun startChallenges(categories: List<Cat> = listOf(Cat.WALK, Cat.BIKE, Cat.MOV_ANY, Cat.CAR), allCards: Boolean = false, adBudget: Int = 6, pilot: Boolean = false, resumePilot: Cat? = null, reviewedNoGain: Boolean = false, reviewedReceipt: Boolean = false, reviewedInitial: Boolean = false, reviewedTitle: String? = null, settingsOverride:AppSettings?=null) {
         if (isRunning) return
         val runId = "CH" + java.util.UUID.randomUUID().toString()
-        currentRunId = runId; stopRequested = false; isRunning = true
+        currentRun=ActiveRun(runId); stopRequested = false; isRunning = true
         scope.launch {
             try {
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"挑战接取与 Boost")){"foreground_execution_unavailable"}
@@ -525,7 +531,7 @@ class AutoAccessibilityService : AccessibilityService() {
         }
 
         val runId = "R" + System.currentTimeMillis()
-        currentRunId = runId
+        currentRun=ActiveRun(runId)
         stopRequested = false
         isRunning = true
 

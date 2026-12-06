@@ -1,8 +1,18 @@
 package com.anapocket.auto
 
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
+
+internal fun JSONObject.withConfirmedFinalBoost():JSONObject {
+    val official=OfficialChallengeIdentity(11L,22L,4)
+    val ad=JSONObject().put("runId","CH_test").put("index",6).put("startedAt",1000L)
+        .put("confirmed",true).put("offeredBefore",100)
+        .put("officialBinding",OfficialChallengeBinding.reserve(official,getString("date"),getString("key"),
+            "CH_test",6,1000L,"TM_test",4,100,false,999L))
+    return put("ads",JSONArray().put(ad))
+}
 
 /**
  * H14 X2 (user 12/06 「一页三选一 + 两张带日期的状态卡」): pure display functions of the two dated cards. Synthetic states only;
@@ -12,7 +22,10 @@ class H14X2HomeCardsTest {
     private val d1 = "2026-12-06"; private val d0 = "2026-12-05"; private val d2 = "2026-12-07"
     private fun row(title: String, state: String, boost: Int, runDay: String? = null, joined: Boolean = true) = JSONObject()
         .put("date", d1).put("cat", "WALK").put("key", "k-$title").put("title", title).put("state", state).put("boost", boost).put("joined", joined)
-        .apply { if (runDay != null) put("reserveRunDay", runDay).put("reserveSource", ReserveDay.SOURCE) }
+        .apply {
+            if (runDay != null) put("reserveRunDay", runDay).put("reserveSource", ReserveDay.SOURCE)
+            if (runDay != null && boost == 5) withConfirmedFinalBoost()
+        }
 
     @Test fun todayLineFollowsCheckinThenTravelThenCounterAndNeedsEvidenceForEach() {
         assertEquals("签到 ✓ → 出行 ✓ → 25次 ✓", HomeStatusPolicy.todayLine("REWARD_CONFIRMED", false, emptyList(), true, 25))

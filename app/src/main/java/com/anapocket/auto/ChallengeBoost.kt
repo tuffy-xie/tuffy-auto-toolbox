@@ -70,8 +70,7 @@ object ChallengeStore {
     @Synchronized fun rows(ctx:Context,date:String):JSONArray=ReliableLedger.challenges(ctx,date)
     @Synchronized fun save(ctx:Context,date:String,row:JSONObject)=ReliableLedger.saveChallenge(ctx,date,row)
     fun find(ctx:Context,date:String,key:String):JSONObject?=ReliableLedger.challenge(ctx,date,key)
-    fun summary(ctx: Context, date: String = TokyoDate.of()): String {
-        val a = rows(ctx, date)
+    fun summary(ctx: Context, date: String = TokyoDate.of(), a:JSONArray=rows(ctx,date)): String {
         return "任务日 $date（手机 JST）\n" + if (a.length() == 0) "尚未执行挑战接取" else (0 until a.length()).joinToString("\n") {
             val r = a.getJSONObject(it)
             val state = when (r.optString("state")) {
@@ -1634,20 +1633,34 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     suspend fun run(runId: String, categories: List<Cat>, allCards: Boolean = false, adBudget: Int = 6, pilot: Boolean = false, settingsOverride:AppSettings?=null, reuseCompleted:Boolean=false,
             /** R5b review 9: only the full daily routine may submit a check-in found in front of a pending max journal. */
             allowLogin:Boolean=false): RoutineStepResult {
-        val date = TokyoDate.of()
+        val date = AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
+        if(TokyoDate.of()!=date)return RoutineStepResult("BLOCKED","手机日期已变化",false)
         val settings = settingsOverride ?: Prefs.loadBlocking(svc)
         val engine = AutomationEngine(svc, settings)
         val overlay = OverlayKeeper(svc)
         val attemptedKeys=mutableSetOf<String>()
         val previousJournal=ReliableLedger.read(svc,"acquisition",date,"last_run"){null}?.let{JSONObject(it)}
-        // Codex review B3: today's open (未完成/待核実) rows of the earlier run start this run's journal, so a stopped run or
-        // one that reaches only another column never overwrites them; a later outcome of the same key supersedes them.
-        val outcomes=JSONArray().also{o->PreviousPendingPolicy.open(previousJournal?.optJSONArray("outcomes")).forEach{r->
-            o.put(JSONObject(r.toString()).put("carriedFromRun",previousJournal?.optString("runId").orEmpty()))}}
-        fun record(card:ChallengeCard,outcome:String,reason:String="",instanceUnbound:Boolean=false){
-            outcomes.put(JSONObject().put("key",card.key).put("cat",card.cat.name).put("meters",card.meters)
-                .put("outcome",outcome).put("reason",reason.take(300)).put("at",System.currentTimeMillis())
-                .apply{if(instanceUnbound)put(PreviousPendingPolicy.INSTANCE_UNBOUND,true)})
+        val outcomes=JSONArray().also{o->PreviousPendingPolicy.open(previousJournal?.optJSONArray("outcomes")).forEachIndexed{i,r->
+            val previousRun=previousJournal?.optString("runId").orEmpty()
+            val copy=JSONObject(r.toString()).put("carriedFromRun",previousRun)
+            if(PreviousPendingPolicy.requiresInstance(copy)&&!PreviousPendingPolicy.hasOfficialIdentity(copy)&&!copy.has(PreviousPendingPolicy.OBSERVATION_ID))
+                copy.put(PreviousPendingPolicy.OBSERVATION_ID,previousRun+":"+i)
+            o.put(copy)
+        }}
+        fun record(card:ChallengeCard,outcome:String,reason:String="",instanceUnbound:Boolean=false,observedRow:JSONObject?=null){
+            val entry=JSONObject().put("key",card.key).put("cat",card.cat.name).put("meters",card.meters)
+                .put("outcome",outcome).put("reason",reason.take(300)).put("at",System.currentTimeMillis()).put("date",date)
+            if(observedRow!=null&&observedRow.optString("date")==date&&!ReserveDay.handedOver(observedRow,date)){
+                val ads=observedRow.optJSONArray("ads")
+                val ad=ads?.optJSONObject(ads.length()-1)?.takeIf{it.optString("runId")==runId}
+                ad?.let{OfficialChallengeBinding.participation(observedRow,it)}?.let{identity->
+                    entry.put("missionId",identity.missionId).put("participationId",identity.participationId)
+                }
+            }
+            if(instanceUnbound)entry.put(PreviousPendingPolicy.INSTANCE_UNBOUND,true)
+            if(PreviousPendingPolicy.requiresInstance(entry)&&!PreviousPendingPolicy.hasOfficialIdentity(entry))
+                entry.put(PreviousPendingPolicy.OBSERVATION_ID,runId+":"+outcomes.length())
+            outcomes.put(entry)
             // Short existing FULL transaction; no UI action runs inside it, no advertisement row is written.
             ReliableLedger.put(svc,"acquisition",date,"last_run",JSONObject().put("date",date).put("runId",runId).put("outcomes",outcomes).toString())
             Logger.i("ACQUIRE","run=$runId key=${card.key} result=$outcome reason=${reason.take(160)}")
@@ -1926,12 +1939,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     categoryEpoch=navigationEpoch
                                 }
                                 if(processChallenge(engine,runId,date,card,adBudget,pilot,rejoinRow)){
-                                    record(card,"JOINED")
+                                    record(card,"JOINED",observedRow=ChallengeStore.find(svc,date,card.key))
                                     pilotResult=RoutineStepResult("PARTIALLY_COMPLETED","试运行："+card.title+" 接取确认，Boost待验证")
                                     return@process CardStep.STOP_COLUMN
                                 }
                                 val saved=ChallengeStore.find(svc,date,card.key)
-                                record(card,if(saved?.optBoolean("joined")==true)"JOINED" else "SKIPPED",if(saved==null)"selection_changed_no_dispatch" else "")
+                                record(card,if(saved?.optBoolean("joined")==true)"JOINED" else "SKIPPED",
+                                    if(saved==null)"selection_changed_no_dispatch" else "",observedRow=saved)
                             }catch(t:Exception){
                                 if(t is kotlinx.coroutines.CancellationException)throw t
                                 val row=ChallengeStore.find(svc,date,card.key)
@@ -1944,7 +1958,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 categoryIssues++;if(!allCards)partial=true
                                 // Codex B15 install gate (2): a failure with nothing submitted never reached this card's own detail
                                 // proof, so a later same-title card's JOINED cannot be shown to be this instance.
-                                record(card,if(submitted||reason.contains("unreachable"))"UNCERTAIN" else "LOCAL_FAILURE",reason,instanceUnbound=!submitted)
+                                record(card,if(submitted||reason.contains("unreachable"))"UNCERTAIN" else "LOCAL_FAILURE",reason,instanceUnbound=!submitted,observedRow=row)
                             }
                             CardStep.NEXT
                         },
@@ -1973,7 +1987,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     // H14 cross-day (user 12/06): last evening's reservation of this key, still joinable today (never joined here).
                                     val heldReservation=!unplaced&&ChallengeStore.find(svc,date,card.key)?.let{ReserveDay.handedOver(it,date)}==true
                                     // Codex review B5 (3): a final not_placed never overwrites a business-open row; still listed below.
-                                    if(!unplaced||PreviousPendingPolicy.mayWriteStructural(PreviousPendingPolicy.last(outcomes,card.key)))
+                                    val last=PreviousPendingPolicy.last(outcomes,card.key)
+                                    if((!unplaced&&last?.let{PreviousPendingPolicy.requiresInstance(it)}!=true)||
+                                        (unplaced&&PreviousPendingPolicy.mayWriteStructural(last)))
                                         record(card,"UNCERTAIN","column_recheck_"+(if(unplaced)"not_placed_" else if(heldReservation)"reserved_last_evening_still_joinable_" else "still_joinable_")+step.verdict.name)
                                     listedPending.add(card.key)
                                     pendingLines.add(cat.name+" · "+card.title+(if(unplaced)"（未能识别，待核实）" else if(heldReservation)"（昨晚预约过，今日仍可接取，未再接，待核实）" else "（仍可接取，待核实）"))
@@ -1998,29 +2014,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             record(card,PreviousPendingPolicy.CLEARED,"placed_or_settled_by_later_scan")
                     }
                     val scopeMeters=settings.kmOf(cat)*1000
-                    // H14 X5: a row handed over from last evening is another instance under the same key; it never closes
-                    // today's open entry (ReserveDay.provesTodayJoin), which stays listed 待核実.
-                    fun ledgerJoined(c:ChallengeCard)=ReserveDay.provesTodayJoin(ChallengeStore.find(svc,date,c.key),date)
                     val exclude=lastPlan.map{it.key}.toSet()+listedPending
-                    // Codex review B6 (3): a structural row (an unplaced title: its date, so its instance, unknown) never borrows
-                    // the ledger's proof of today's same-key card; only a row of today's placed card is closed by it.
-                    val structuralKeys=PreviousPendingPolicy.open(outcomes).filter{PreviousPendingPolicy.structural(it)}
-                        .mapNotNull{PreviousPendingPolicy.card(it)?.key}.toSet()
-                    if(allCards&&result.verdict!=null){
-                        // Codex review B5 (3): an open row of this column that ANA's own proof on the ledger shows joined (or
-                        // Boost max observed/confirmed) is closed in the journal as JOINED (join state only; Boost stays on
-                        // its own row), so resumeState/TaskExit never see a column open that this run let pass.
-                        for(c in PreviousPendingPolicy.carried(outcomes,exclude){c->c.cat==cat&&(c.meters==null||c.meters<=scopeMeters)&&ledgerJoined(c)&&c.key !in structuralKeys})
-                            record(c,"JOINED","ledger_joined_or_max_observed")
-                    }
                     val carriedHere=if(allCards&&result.verdict!=null)PreviousPendingPolicy.carried(outcomes,exclude){c->
                         // Codex review B4: out-of-scope history stays in the journal without holding the column.
-                        c.cat==cat&&(c.meters==null||c.meters<=scopeMeters)&&(!ledgerJoined(c)||c.key in structuralKeys)} else emptyList()
+                        c.cat==cat&&(c.meters==null||c.meters<=scopeMeters)} else emptyList()
                     for(card in carriedHere){
-                        // Codex review B7 (3): an unplaced title (its date, so its instance, unknown) stays structural when it is
-                        // carried, so a later run never closes it with the ledger proof of a same-key card.
-                        record(card,"UNCERTAIN",if(card.key in structuralKeys)"column_recheck_not_placed_absent_unverified"
-                            else "absent_from_fresh_joinable_list_state_unverified")
                         listedPending.add(card.key)
                         pendingLines.add(cat.name+" · "+card.title+"（未完成，复查列表已不见，待核实）")
                     }

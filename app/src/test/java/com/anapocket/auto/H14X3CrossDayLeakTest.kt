@@ -29,7 +29,7 @@ class H14X3CrossDayLeakTest {
     @Test fun theRunsOwnDayIsCarriedToEveryFinishPath() {
         val svc = src("AutoAccessibilityService.kt")
         val routine = svc.substringAfter("fun startDailyRoutine(").substringBefore("kotlinx.coroutines.delay(ROUTINE_WATCHDOG_MS)")
-        assertTrue(routine.contains("val runDay=TokyoDate.of()"))
+        assertTrue(routine.contains("runDay:String=TokyoDate.of()"))
         assertEquals(3, Regex("controllerFinished\\([^)]*,runDay\\)").findAll(routine).count())
         assertFalse(Regex("controllerFinished\\(this@AutoAccessibilityService,\"?\\w+\"?\\)").containsMatchIn(routine))
         assertTrue(routine.contains("RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)"))

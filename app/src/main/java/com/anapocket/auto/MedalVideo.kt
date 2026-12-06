@@ -66,7 +66,8 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
 
     /** Never throws and never blocks the routine: four minutes at most, then ANA is left on its home. */
     suspend fun runOnce(run:String) {
-        val date=TokyoDate.of()
+        val date=AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
+        if(TokyoDate.of()!=date)return
         if(!MedalVideoPolicy.mayStart(MedalVideoStore.read(svc,date)?.optString("state")?.takeIf{it.isNotBlank()}))return
         try{
             val done=withTimeoutOrNull(4*60_000L){attempt(run,date)}

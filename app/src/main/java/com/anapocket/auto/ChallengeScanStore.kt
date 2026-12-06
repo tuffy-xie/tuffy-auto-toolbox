@@ -30,7 +30,7 @@ object ChallengeScanStore {
      * (column, on, maxMeters) scopes. An unreadable journal counts as open: completion is never inferred from it.
      */
     fun journalOpen(c:Context,date:String,scope:List<Triple<Cat,Boolean,Int>>):Boolean {
-        val journal=runCatching{ReliableLedger.read(c,"acquisition",date,"last_run"){null}?.let{JSONObject(it)}}.getOrElse{return true}?:return false
+        val journal=runCatching{ReliableLedger.readForDisplay(c,"acquisition",date,"last_run")?.let{JSONObject(it)}}.getOrElse{return true}?:return false
         if(journal.optString("date",date)!=date)return false
         return PreviousPendingPolicy.openInScope(journal.optJSONArray("outcomes"),scope).isNotEmpty()
     }
@@ -41,7 +41,7 @@ object ChallengeScanStore {
      */
     fun journalOpenTitles(c:Context,date:String):List<String> {
         val st=Prefs.loadBlocking(c)
-        val journal=runCatching{ReliableLedger.read(c,"acquisition",date,"last_run"){null}?.let{JSONObject(it)}}
+        val journal=runCatching{ReliableLedger.readForDisplay(c,"acquisition",date,"last_run")?.let{JSONObject(it)}}
             .getOrElse{return listOf("接取记录无法读取，状态待核实")}?:return emptyList()
         if(journal.optString("date",date)!=date)return emptyList()
         return PreviousPendingPolicy.openTitles(journal.optJSONArray("outcomes"),Cat.values().map{Triple(it,st.catOn(it),st.kmOf(it)*1000)})
@@ -74,9 +74,9 @@ object ChallengeScanStore {
     /** Every column the user has on, at its current limit. */
     fun journalOpenAny(c:Context,date:String):Boolean { val st=Prefs.loadBlocking(c)
         return journalOpen(c,date,Cat.values().map{Triple(it,st.catOn(it),st.kmOf(it)*1000)}) }
-    fun complete(c:Context,date:String,cat:Cat,km:Int):Boolean {
+    fun complete(c:Context,date:String,cat:Cat,km:Int,snapshot:JSONArray?=null):Boolean {
         val r=read(c,date,cat)?:return false
-        val rows=ChallengeStore.rows(c,date)
+        val rows=snapshot?:ChallengeStore.rows(c,date)
         // R5b review: last evening's reservations are history for the target day; they neither complete nor hold a category.
         val pending=(0 until rows.length()).map{rows.getJSONObject(it)}.any{it.optString("cat")==cat.name&&!ReserveDay.handedOver(it)&&it.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}||
             journalOpen(c,date,cat,km)

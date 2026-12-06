@@ -248,7 +248,7 @@ object DailyAdStore {
     private fun sp(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
     @Synchronized
-    fun attempts(ctx: Context, date: String): List<AdAttempt> {
+    fun attempts(ctx: Context, date: String, readOnly:Boolean=false): List<AdAttempt> {
         val raw = sp(ctx).getString("day_$date", null)
         if (raw == null) {
             val legacy = RunStore.adDone(ctx, date)
@@ -263,8 +263,9 @@ object DailyAdStore {
                 out.all { it.date == date && it.runId.isNotBlank() && it.index in 1..DAILY_AD_LIMIT }) { "invalid_ledger" }
             if (sp(ctx).getInt("schema_$date", 0) < 2) {
                 val migrated = out.map { it.copy(state = AdState.UNCONFIRMED, completed = false, rewardConfirmed = false,
-                    finishedAt = System.currentTimeMillis(), failureReason = "legacy_evidence_requires_review:" + it.failureReason) }
-                save(ctx, date, migrated)
+                    finishedAt = if(readOnly)it.finishedAt.coerceAtLeast(it.startedAt) else System.currentTimeMillis(),
+                    failureReason = "legacy_evidence_requires_review:" + it.failureReason) }
+                if(!readOnly)save(ctx, date, migrated)
                 migrated
             } else out
         } catch (t: Throwable) {
@@ -350,10 +351,11 @@ object DailyAdStore {
         check(sp(ctx).edit().putString("current_state", state.name).putString("state_date", date).commit()) { "state_write_failed" }
     }
 
-    fun allAttempts(ctx:Context,date:String):List<AdAttempt> = attempts(ctx,date)+OfficialAdStore.attempts(ctx,date)
+    fun allAttempts(ctx:Context,date:String,readOnly:Boolean=false):List<AdAttempt> =
+        attempts(ctx,date,readOnly)+OfficialAdStore.attempts(ctx,date,readOnly)
 
-    fun counters(ctx: Context, date: String): AdCounters =
-        AdDayLogic.counters(date, allAttempts(ctx, date))
+    fun counters(ctx: Context, date: String, readOnly:Boolean=false): AdCounters =
+        AdDayLogic.counters(date, allAttempts(ctx, date, readOnly))
 
     fun saveResult(ctx: Context, result: DailyAdResult) {
         check(sp(ctx).edit().putString(KEY_LAST_RESULT, result.toJson().toString()).commit()) { "result_write_failed" }
@@ -362,8 +364,8 @@ object DailyAdStore {
     fun lastResult(ctx: Context): DailyAdResult? =
         DailyAdResult.fromJson(sp(ctx).getString(KEY_LAST_RESULT, null))
 
-    fun history(ctx: Context, date: String, limit: Int = 30): List<AdAttempt> =
-        allAttempts(ctx, date).takeLast(limit).reversed()
+    fun history(ctx: Context, date: String, limit: Int = 30, readOnly:Boolean=false): List<AdAttempt> =
+        allAttempts(ctx, date, readOnly).takeLast(limit).reversed()
 }
 
 
@@ -663,7 +665,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         return true
     }
     suspend fun run(runId: String, reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): DailyAdResult {
-        val date = TokyoDate.of()
+        val date = AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
+        if(TokyoDate.of()!=date)return DailyAdResult(runId,date,0,0,0,0,0,false,false,"date_changed","手机日期已变化")
         // Codex B18b gate (1): every daily-ad entry (routine or manual): a leftover ad window of an unproven limited video
         // join is never taken over as a daily ad.
         if (LimitedVideoHold.active(svc, date) && AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)) {

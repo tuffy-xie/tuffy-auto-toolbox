@@ -19,8 +19,7 @@ object FaultStore {
             ByteArray(n).also{r.readFully(it)}.toString(Charsets.UTF_8)
         }
     }.getOrElse{Logger.tail(500)}.let(DiagnosticPrivacy::redact)
-    private fun state(c:Context):JSONObject {
-        val date=TokyoDate.of()
+    private fun state(c:Context,date:String=TokyoDate.of()):JSONObject {
         return JSONObject().put("date",date).put("deviceTime",TokyoDate.time())
             .put("version",BuildConfig.VERSION_NAME).put("model",Build.MODEL).put("android",Build.VERSION.RELEASE)
             .put("settings",JSONObject(Prefs.loadBlocking(c).toJson()))
@@ -51,12 +50,13 @@ object FaultStore {
         return FaultBudgetPolicy.hasRoom(after.map{TokyoDate.of(it.lastModified())},today,base.walkTopDown().filter{it.isFile}.sumOf{it.length()})
     }
     suspend fun capture(svc:AutoAccessibilityService,run:String,module:String,reason:String,attempt:String=""):String? {
+        val date=ReserveDay.active?.target?:AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
         return try {
             if(!hasCapacity(svc)){Logger.w("FAULT","H14 evidence room could not be made; capture skipped");return null}
             val ui=Ui(svc);ui.refreshCache();val pkg=ui.currentPackage()
             val locked=(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
             val dir=File(root(svc),DiagnosticPrivacy.safeName(run+"_"+module+"_"+attempt+"_"+System.currentTimeMillis())).apply{mkdirs()}
-            val metadata=state(svc).put("runId",run).put("module",module).put("attempt",attempt).put("reason",reason)
+            val metadata=state(svc,date).put("runId",run).put("module",module).put("attempt",attempt).put("reason",reason)
                 .put("foregroundPackage",pkg).put("foregroundActivity",AutoAccessibilityService.foregroundActivity)
                 .put("captureSource","real_accessibility_screen_no_fixture").put("screenshotSaved",false)
             if(DiagnosticPrivacy.canCapture(pkg,locked)) {
@@ -130,7 +130,8 @@ object FaultStore {
 
 object TaskExit {
     suspend fun finish(svc:AutoAccessibilityService,run:String,finished:Boolean,lockAfter:Boolean=true) {
-        val ui=Ui(svc);ui.refreshCache();val date=TokyoDate.of()
+        val date=AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
+        val ui=Ui(svc);ui.refreshCache()
         // Codex review B4: an open 未完成/待核実 acquisition row (journal only, no ledger row) is pending as well: the run is
         // never treated as finished for cleanup and the scene is kept.
         fun pending()=AccountSafetyStore.pending(svc)!=null||(TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date))||OfficialAdStore.attempts(svc,date).any{it.state in setOf(AdState.AD_OPENING,AdState.AD_PLAYING,AdState.AD_CLOSE_AVAILABLE)}||

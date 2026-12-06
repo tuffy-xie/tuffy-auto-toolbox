@@ -1,5 +1,6 @@
 package com.anapocket.auto
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -41,12 +42,13 @@ object DayCompletion {
         if (travelInScope) lines else lines.filter { it != JOURNAL_UNREADABLE }
 
     /** The stores read once for [judge] (same reads the three callers made before; no write of its own). */
-    fun facts(c: android.content.Context, date: String, s: AppSettings): Facts {
-        val a = ChallengeStore.rows(c, date)
+    fun facts(c: android.content.Context,date:String,s:AppSettings,
+        a:JSONArray=ReliableLedger.challengesForDisplay(c,date),
+        login:String=LoginBonusStore.readForDisplay(c,date)?.optString("state").orEmpty()): Facts {
         val routine = RoutineStore.read(c, date)
         return Facts(
             today = date,
-            columns = Cat.values().filter { s.catOn(it) }.associate { it.name to ChallengeScanStore.complete(c, date, it, s.kmOf(it)) },
+            columns = Cat.values().filter { s.catOn(it) }.associate { it.name to ChallengeScanStore.complete(c, date, it, s.kmOf(it), a) },
             rows = (0 until a.length()).map { a.getJSONObject(it) },
             // Codex X5 review b1: an unreadable journal holds the day only when travel is in scope (a column on, or a
             // reservation handed over to today); with no travel at all it is not evidence any item needs.
@@ -55,7 +57,7 @@ object DayCompletion {
                 val handover = (0 until a.length()).any { i -> ReserveDay.handedOver(a.getJSONObject(i), date) }
                 journalInScope(l, Cat.values().any { s.catOn(it) } || handover) },
             adsOn = s.adEnabled, official = OfficialAdStore.counter(c, date),
-            login = LoginBonusStore.read(c, date)?.optString("state").orEmpty(),
+            login = login,
             rewardOn = s.rewardEnabled, rewardDone = s.rewardEnabled && RewardClaimStore.done(c, date, RewardRange.of(s.rewardRange)),
             limitedHold = LimitedStepReport.dayHold(s.limitedEnabled, LimitedStepReport.rowsNewestFirst(routine, RoutineStore.history(c)), date) != null,
             safetyHold = AccountSafetyStore.pending(c) != null,
