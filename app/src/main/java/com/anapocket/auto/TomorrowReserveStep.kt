@@ -84,7 +84,7 @@ object TomorrowReserveLog {
      * replaced on disk before any work, and an older run that wakes up later can no longer write over it ([write]).
      */
     @Synchronized fun begin(c: Context, day: String, target: String, run: String): Boolean =
-        sp(c).edit().putString(day, JSONObject().put("run", run).put("target", target).put("line", "未收尾（本轮已开始，尚无结果）")
+        sp(c).edit().putString(day, JSONObject().put("run", run).put("target", target).put("line", TomorrowLogPolicy.beginLine(line(c, day)))
             .put("complete", false).put("at", System.currentTimeMillis()).toString()).commit()
     /** Codex review B10: the disk result is returned (a failed commit is never taken as saved). B12: only the day's latest run writes. */
     @Synchronized fun write(c: Context, day: String, s: TomorrowSummary, run: String): Boolean {
@@ -130,6 +130,13 @@ object TomorrowBackPolicy {
 object TomorrowLogPolicy {
     /** Codex review B12: the day's record belongs to the run that marked it last ([TomorrowReserveLog.begin]). */
     fun mayWrite(owner: String?, run: String) = owner == run
+    /** Codex review B13: the placeholder keeps the earlier pass's text for the home/records page (never its completion). */
+    fun beginLine(previous: String?): String {
+        // A placeholder left by an interrupted pass passes on only the result it carried.
+        val prev = previous?.let { if (it.startsWith(BEGIN)) it.substringAfter("；上一轮：", "") else it }?.ifBlank { null }
+        return if (prev == null) BEGIN else "$BEGIN；上一轮：$prev"
+    }
+    const val BEGIN = "未收尾（本轮已开始，尚无结果）"
     fun completeOnDisk(snapshot: Map<String, String?>?, day: String): Boolean =
         snapshot?.get(day)?.let { runCatching { JSONObject(it).optBoolean("complete") }.getOrNull() } == true
     /** Every reason a finished-looking pass is not complete: stop, date change, swallowed failure, a newer run, a safety hold, an abort. */
@@ -144,12 +151,15 @@ object TomorrowReserveStep {
         val engine = AutomationEngine(svc, settings)
         // R5b: [ReserveDay] lets the challenge flow record under the target day while every action is gated by today and 23:30.
         val pass = ReserveDay.begin(day, run)
-        // Codex review B12: the day is marked as this run's (not complete) before any work; a pass that could not mark it never
-        // ends as complete.
-        val begun = TomorrowReserveLog.begin(svc, day, pass.target, run)
-        if (!begun) Logger.e("TOMORROW", "run=$run log_begin_failed")
         val port = EngineTomorrowPort(engine, svc, day, run, pass)
+        var begun = false
         val ranSummary = try {
+            // Codex review B12: the day is marked as this run's (not complete) before any work; a pass that could not mark it
+            // never ends as complete. B13: inside the try, so a throw still releases ReserveDay (finally).
+            // B13: an older coroutine that reaches this after a reconnect (a newer run current) never marks the day.
+            check(AutoAccessibilityService.currentRunId == run) { "tomorrow_run_not_current" }
+            begun = TomorrowReserveLog.begin(svc, day, pass.target, run)
+            check(begun) { "tomorrow_log_begin_failed" }
             check(!MaxBoostCoordinator.visible(svc)) { "max_boost_dialog_open_before_tomorrow_pass" }
             TomorrowReserveRunner(port, TomorrowReserveStore.of(svc), settings, day, run).run()
         } finally {

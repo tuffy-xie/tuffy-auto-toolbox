@@ -1298,12 +1298,13 @@ class AutomationEngine(
     private suspend fun switchControlToToday(): Boolean {
         val control = dateControls().singleOrNull()?.takeIf { ui.label(it) == "明日" } ?: return false
         val cb = Rect(); control.getBoundsInScreen(cb)
-        if (!ui.click(control)) return false
+        // Codex review B13: semantic clicks only (ui.click falls back to the node's centre).
+        if (!ui.clickSemantic(control)) return false
         delay(1300); ui.refreshCache()
         val option = ui.activeNodes(pkg = pkg, foregroundOnly = true).filter { n ->
             val b = Rect(); n.getBoundsInScreen(b); n.isVisibleToUser && ui.label(n) == "今日" && topOf(n) > 560 && b != cb
         }.singleOrNull() ?: run { Logger.w("CHAL", "back_to_today option_unclear"); return false }
-        if (!ui.click(option)) return false
+        if (!ui.clickSemantic(option)) return false
         delay(1700); ui.refreshCache()
         val ok = TomorrowBackPolicy.of(dateControls().map { ui.label(it) }) == TomorrowBackPolicy.DONE && listShown()
         Logger.i("CHAL", "back_to_today verified=$ok")

@@ -20,4 +20,15 @@ class StateIntegrityRound12Test {
         assertFalse(TomorrowLogPolicy.mayWrite(null,"TMnew"))
         assertFalse(TomorrowLogPolicy.mayWrite("","TMnew"))
     }
+
+    /** Codex B13: the start placeholder keeps the earlier pass's text (never its completion), without nesting. */
+    @Test fun thePlaceholderKeepsTheEarlierText(){
+        val b=TomorrowLogPolicy.BEGIN
+        assertEquals(b,TomorrowLogPolicy.beginLine(null))
+        assertEquals(b,TomorrowLogPolicy.beginLine(""))
+        val first=TomorrowLogPolicy.beginLine("新约 2 · 已有 3 · 完成")
+        assertEquals("$b；上一轮：新约 2 · 已有 3 · 完成",first)
+        assertEquals(first,TomorrowLogPolicy.beginLine(first))  // an interrupted placeholder passes the same text on
+        assertEquals(b,TomorrowLogPolicy.beginLine(b))
+    }
 }
