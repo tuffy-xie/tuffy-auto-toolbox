@@ -40,6 +40,37 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     }
     override suspend fun close() = guarded("close", Unit) { e.closeLimitedDetail() }
     override fun log(line: String) = Logger.i("TOMORROW", line)
+    private var restarts = 0
+    /** 12/06 (user): at most two Recents restarts per pass; the same HyperOS Recents removal today's run uses. */
+    override suspend fun recoverUntrusted(): Boolean = guarded("recover_untrusted", false) {
+        // Codex B18h: own liveness (not stopped(): after 23:23 a stuck ad is still cleared before 23:30), an ANA ad window
+        // in front right now, unlocked, account safety clear, at most two per pass.
+        fun live() = !AutoAccessibilityService.stopRequested && AutoAccessibilityService.isConnected() && AutoAccessibilityService.currentRunId == run &&
+            TokyoDate.of() == day && TomorrowClock.nowMinute() < TomorrowWindowPolicy.STOP_MINUTE && AccountSafetyStore.pending(ctx) == null &&
+            !(ctx.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
+        // Codex B18h-2/3: the ad evidence is bound to the live active window. The SDK ad class must come from the event of
+        // this very window (same package ANA, same window id as rootInActiveWindow), read twice 0.8 s apart, and once more
+        // right before Recents is sent; anything else ends the pass the old way.
+        fun probe(): Int? { val r = ctx.rootInActiveWindow ?: return null
+            return try { val (cls, pkg, wid) = AutoAccessibilityService.foregroundStamp
+                if (r.packageName?.toString() == StartupPolicy.ANA && pkg == StartupPolicy.ANA && AdSdkWindows.contains(cls) && wid == r.windowId) r.windowId else null }
+            finally { runCatching { @Suppress("DEPRECATION") r.recycle() } } }
+        val w1 = probe()
+        val adInFront = w1 != null && run { kotlinx.coroutines.delay(800); probe() == w1 }
+        if (!live() || !adInFront || restarts >= 2) { Logger.i("TOMORROW", "untrusted_restart_skipped live=${live()} adInFront=$adInFront n=$restarts"); return@guarded false }
+        if (!AccountSafety.authorize(ctx, "tomorrow_stuck_ad_restart")) return@guarded false
+        restarts++
+        // The first dispatched action is Recents: the bound ad window is checked once more just before it is sent.
+        var recentsSent = false
+        val out = ManagedAppCleanup.run(ctx, StartupPolicy.ANA, { live() }) { block ->
+            if (!recentsSent) { if (probe() != w1) { Logger.w("TOMORROW", "untrusted_restart_aborted ad_window_changed"); return@run false }; recentsSent = true }
+            block(); true }
+        if (!recentsSent) { Logger.i("TOMORROW", "untrusted_restart_not_sent n=$restarts"); return@guarded false }
+        val removed = out.optBoolean("recentTaskRemoved")
+        Logger.w("TOMORROW", "run=$run untrusted_restart n=$restarts removed=$removed close=" + out.optString("closeState"))
+        if (removed) kotlinx.coroutines.delay(1500)
+        removed
+    }
 }
 
 /** How a reserveCard row reads back (pure, tested). */

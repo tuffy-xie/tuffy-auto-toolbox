@@ -161,6 +161,41 @@ class H14Round5bReserveBoostTest {
         assertEquals("UNROUTED", st.cardState(target, TomorrowReservePolicy.identity(a))); assertEquals(1, r.held)
     }
 
+    @Test fun aStuckCardRestartsAnaAndThePassGoesOnWithoutTappingItAgain() {
+        // 12/06 21:05 real run: a playable stuck the 20km card; the pass stopped and every later pass was blocked.
+        val st = store(); var recovers = 0
+        val port = object : TomorrowPort by Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("UNCONFIRMED", "error:ad_timeout", 0), ReserveOutcome("RESERVED", "done", 5, true)))) {
+            override suspend fun recoverUntrusted(): Boolean { recovers++; return true }
+        }
+        val r = runBlocking { TomorrowReserveRunner(port, st, settings(), runDay, "TM_1").run() }
+        assertEquals(1, recovers); assertFalse(r.stoppedEarly); assertEquals(1, r.reserved); assertEquals(1, r.unconfirmed)
+        assertEquals("UNCONFIRMED", st.cardState(target, TomorrowReservePolicy.identity(a)))
+        assertEquals("RESERVED", st.cardState(target, TomorrowReservePolicy.identity(b)))
+        // A failed restart keeps the old stop.
+        val st2 = TomorrowReserveStore(FileSharedPreferences(File(tmp.root, "r2.prefs")))
+        val p2 = object : TomorrowPort by Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("UNCONFIRMED", "error:ad_timeout", 0)))) {
+            override suspend fun recoverUntrusted() = false
+        }
+        assertTrue(runBlocking { TomorrowReserveRunner(p2, st2, settings(), runDay, "TM_1").run() }.stoppedEarly)
+        // Codex B18h: a 5/5 whose final dialog did not route (UNROUTED) is never restarted; its dialog stays for the handover.
+        val st3 = TomorrowReserveStore(FileSharedPreferences(File(tmp.root, "r3.prefs"))); var asked = 0
+        val p3 = object : TomorrowPort by Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("RESERVED", "error:MAX_BOOST_DIALOG_DISMISS_FAILED", 5, false)))) {
+            override suspend fun recoverUntrusted(): Boolean { asked++; return true }
+        }
+        assertTrue(runBlocking { TomorrowReserveRunner(p3, st3, settings(), runDay, "TM_1").run() }.stoppedEarly); assertEquals(0, asked)
+        // The restart helper refuses without a live ad window and keeps its own liveness (it may clear after 23:23).
+        val step = File("src/main/java/com/anapocket/auto/TomorrowReserveStep.kt").readText().substringAfter("override suspend fun recoverUntrusted(")
+        assertTrue(step.contains("AutoAccessibilityService.foregroundStamp")); assertTrue(step.contains("wid == r.windowId"))
+        assertTrue(step.contains("probe() != w1")); assertTrue(step.contains("restarts >= 2"))
+        assertFalse(step.substringBefore("override suspend fun").contains("AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)"))
+        val svc = File("src/main/java/com/anapocket/auto/AutoAccessibilityService.kt").readText()
+        assertTrue(svc.contains("foregroundStamp = Triple(component, event.packageName?.toString().orEmpty(), event.windowId)"))
+    }
+    @Test fun theReservationPassNoLongerRefusesTheApprovedSingleBack() {
+        val src = File("src/main/java/com/anapocket/auto/ChallengeBoost.kt").readText()
+        assertFalse(src.contains("stall_back_refused reason=reservation_pass"))
+    }
+
     // ---- R5b review 3: leftover dialog close-only binding
     private fun reservedRow(key: String, pid: Long, runDay: String = "2000-01-01", joined: Boolean = true, dispatched: Boolean = true,
                             source: String? = ReserveDay.SOURCE) = JSONObject().put("key", key).put("date", target).put("joined", joined)

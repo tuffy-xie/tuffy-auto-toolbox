@@ -44,6 +44,9 @@ class AutoAccessibilityService : AccessibilityService() {
 
         @Volatile var foregroundActivity: String = ""
             private set
+        /** Codex B18h-3: package and window id of the event that last set [foregroundActivity] (read together via [foregroundStamp]). */
+        @Volatile var foregroundStamp: Triple<String, String, Int> = Triple("", "", -1)
+            private set
 
         fun isConnected(): Boolean = instance != null
 
@@ -109,7 +112,8 @@ class AutoAccessibilityService : AccessibilityService() {
             val component = event.className?.toString().orEmpty()
             // Generic FrameLayout/View announcements must not erase the actual SDK Activity.
             if (component.contains("Activity") || component.endsWith("Dialog") ||
-                AdSdkWindows.contains(component)) foregroundActivity = component
+                AdSdkWindows.contains(component)) { foregroundActivity = component
+                foregroundStamp = Triple(component, event.packageName?.toString().orEmpty(), event.windowId) }
         }
         if(isRunning && android.os.SystemClock.elapsedRealtime()-lastSafetyScan>500 && safetyScanBusy.compareAndSet(false,true)){
             lastSafetyScan=android.os.SystemClock.elapsedRealtime()

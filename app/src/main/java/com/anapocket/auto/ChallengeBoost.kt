@@ -479,8 +479,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // known, otherwise the node-tree digest, so AppLovin playables get their frozen proof inside this attempt.
             override suspend fun stallProgressKey()=(if(closeDriver.isStallReviewSurface())closeDriver.stallProgressKey() else null)?:closeDriver.stallTreeKey()
             override suspend fun stallBack(animated:Boolean):Boolean {
-                // R5b review 2: no system Back inside a reservation's ad; a stalled one ends UNCONFIRMED and the pass stops.
-                if(ReserveDay.reserving(date)){Logger.i("CHBOOST","stall_back_refused reason=reservation_pass");return false}
+                // 12/06 (user): the reservation pass uses today's approved single Back too (R5b review 2's refusal removed after
+                // a playable stuck the whole evening); every guard below is unchanged and the result is never a receipt.
                 ui.refreshCache()
                 // Review H14-N2/I2 + R2: every refusal is named once; the animated shape is read again on this fresh tree and
                 // the persisted request is checked before anything is written or sent.
