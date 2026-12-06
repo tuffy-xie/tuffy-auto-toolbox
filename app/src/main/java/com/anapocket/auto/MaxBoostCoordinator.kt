@@ -367,8 +367,21 @@ object MaxBoostCoordinator {
                     if(!allowed()||visible(svc))return false
                     attempt++
                     // R5b: a reserved card's final OK returns to the same category on the 明日 page, re-verified there.
-                    try{return if(ReserveDay.reserving(binding.date))engine.prepareTomorrowCategory(c)
-                        else (page==MaxBoostPage.LIST&&engine.keepTodayCategory(c))||engine.prepareFilteredCategory(c,allowLoginSubmission=false)}
+                    try{
+                        if(ReserveDay.reserving(binding.date))return engine.prepareTomorrowCategory(c)
+                        if(page==MaxBoostPage.DETAIL){
+                            val actual=screen.capture(binding).frame
+                            if(actual.page==MaxBoostPage.DETAIL&&actual.trusted){
+                                val ui=Ui(svc)
+                                val close=ui.foregroundNodes().singleOrNull{it.windowId==actual.windowId&&
+                                    it.viewIdResourceName==MaxBoostDialogPolicy.PACKAGE+":id/close"&&
+                                    it.isVisibleToUser&&it.isEnabled&&it.isClickable}
+                                if(close!=null&&ui.clickSemanticSent(close){allowed()&&screen.capture(binding).frame==actual})delay(1300)
+                            }
+                        }
+                        if(!allowed()||visible(svc))return false
+                        return engine.keepTodayCategory(c)||engine.prepareFilteredCategory(c,allowLoginSubmission=false)
+                    }
                     catch(t:MaxBoostCompletionFailure){throw t}
                     catch(t:Exception){
                         Logger.w("MAXBOOST","category restore failed: "+t.message+" attempt=$attempt")
