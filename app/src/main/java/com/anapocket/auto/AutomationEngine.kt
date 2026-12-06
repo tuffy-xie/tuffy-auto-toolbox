@@ -111,10 +111,15 @@ class AutomationEngine(
     }
     suspend fun openChallenge(card: ChallengeCard): Boolean {
         val m = card.meters ?: return false
-        return openCardFromTop(card.cat, m, card.title, applyFilter = false)
+        val fromCurrentScreen=continueInCategory==card.cat&&todayList(card.cat)!=null
+        continueInCategory=null
+        return openCardFromTop(card.cat, m, card.title, applyFilter = false, resetToTop = !fromCurrentScreen)
     }
 
     private var activeFilteredCategory: Cat? = null
+    private var continueInCategory:Cat?=null
+    private data class PreparedTop(val category:Cat,val window:Int,val position:String)
+    private var preparedTomorrowTop:PreparedTop?=null
     private val skippedLogged = mutableSetOf<String>()
     private fun categoryRow(): AccessibilityNodeInfo? {
         ui.refreshCache()
@@ -311,8 +316,35 @@ class AutomationEngine(
         check(TomorrowCategoryStart.listAgrees(cat,parsed)){"tomorrow_category_list_mismatch_"+cat+"_"+parsed}
         seenDailyTitles.clear(); observedDailyTitles=0
         activeFilteredCategory=cat
+        preparedTomorrowTop=tomorrowTop(cat)
         dumpUi("category_"+cat.name+"_verified")
         Logger.i("CHQUEUE","category="+cat+" iconSelected=true tomorrow="+how+" listCats="+parsed)
+        return true
+    }
+    private fun tomorrowTop(cat:Cat):PreparedTop? {
+        val window=ui.root()?.takeIf{it.packageName?.toString()==pkg}?.windowId?:return null
+        if(dateControls().singleOrNull()?.let{ui.label(it)}!="明日"||nativeListAtTop()!=true||categoryRow()==null)return null
+        val position=dailyPositionSignature().takeIf{it.isNotEmpty()}?:return null
+        return PreparedTop(cat,window,position)
+    }
+
+    private fun todayList(cat:Cat):String?{
+        if(stop||TokyoDate.of()!=scanDate||activeFilteredCategory!=cat||ui.currentPackage()!=pkg||
+            dateControls().singleOrNull()?.let{ui.label(it)}!="今日"||!listShown()||categoryRow()==null)return null
+        if(MaxBoostCoordinator.visible(svc)||ui.activeNodes(pkg=pkg,foregroundOnly=true).any{
+            it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/design_bottom_sheet"})return null
+        return dailyPositionSignature().takeIf{it.isNotEmpty()}
+    }
+
+    /** Keep a proven native joinable list in place after closing the task's final Boost dialog. */
+    suspend fun keepTodayCategory(cat:Cat):Boolean {
+        val position=todayList(cat)?:return false
+        val selected=try{tomorrowTiles().second.filter{it.kind==TomorrowCategoryStart.Kind.SELECTED}}
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){return false}
+        if(selected.singleOrNull()?.cat!=cat||todayList(cat)!=position)return false
+        continueInCategory=cat
+        Logger.i("CHQUEUE","category=$cat reused_after_max=true")
         return true
     }
     /** R40: actual icon selection inside the native strip; never fall back to all-category scanning. */
@@ -320,6 +352,8 @@ class AutomationEngine(
         /** 12/06 Codex review C: the column re-check only navigates; it never writes the login record. */
         recordLogin:Boolean=dayOffset==0): Boolean {
         check(dayOffset==0||dayOffset==1){"bad_day_offset"}
+        continueInCategory=null
+        preparedTomorrowTop=null
         // H14 R5: the evening pass (dayOffset 1) only navigates; it never writes today's login record.
         wakeScreen(); ensureForeground()
         if(MaxBoostCoordinator.visible(svc))MaxBoostCoordinator.refuseGenericNavigation(svc)
@@ -599,7 +633,10 @@ class AutomationEngine(
         // node, a stuck position that could still scroll, or the screen budget used up is a failed scan, not "these cards".
         fun partial(why:String):List<LimitedListCard> {check(!strict){"tomorrow_list_scan_incomplete_"+why};return emptyList()}
         check(activeFilteredCategory==cat&&ensureListPage()){"limited_category_context_lost"}
-        check(scrollToTop()){"limited_top_not_verified"}
+        val prepared=preparedTomorrowTop
+        preparedTomorrowTop=null
+        if(strict&&prepared!=null&&prepared==tomorrowTop(cat))Logger.i("TOPSHADOW","category=$cat reused_prepared_top=true")
+        else check(scrollToTop()){"limited_top_not_verified"}
         val found=linkedMapOf<String,LimitedListCard>();var previous="";var stable=0
         repeat(40){
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"limited_scan_cancelled"}
@@ -613,6 +650,11 @@ class AutomationEngine(
             val canForward=list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}
             if(stable>=3&&!canForward)return found.values.toList()
             if(stable>=5)return partial("stuck_with_scroll_left").ifEmpty{found.values.toList()}
+            if(strict&&!canForward&&found.isNotEmpty()&&signature.isNotEmpty()&&
+                ui.activeNodes(pkg=pkg,foregroundOnly=true).none{it.isVisibleToUser&&it.className?.toString()=="android.widget.ProgressBar"}){
+                delay(650)
+                return@repeat
+            }
             val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(650)
             if(!moved||dailyPositionSignature()==signature){val(w,hh)=screen();swipeListWithFallback(w,hh,false)}
         }
@@ -2327,7 +2369,8 @@ class AutomationEngine(
         if (resetToTop) scrollToTop()
         // 回顶后列表仍有 overscroll 回弹；立即读到的 bounds 会随后移动
         // （R30 实测 1km 标题从 y=1077 回弹到 y=989，旧坐标点击未打开）。
-        delay(1200)
+        if(resetToTop)delay(1200)
+        var tryCurrent=!resetToTop
         var tapAttempts = 0
 
         repeat(45) {
@@ -2342,6 +2385,15 @@ class AutomationEngine(
                 val t = topOf(n)
                 if (t < 300 || t > (h * 0.90).toInt()) return@firstOrNull false
                 sameCardTitle(n, l, title, meters, cat, applyFilter)
+            }
+            if(tryCurrent){
+                tryCurrent=false
+                if(hit==null){
+                    if(!scrollToTop())return false
+                    delay(1200)
+                    return@repeat
+                }
+                Logger.i("CHAL","open from current screen category=$cat title=$title")
             }
             if (hit != null) {
                 delay(320)
