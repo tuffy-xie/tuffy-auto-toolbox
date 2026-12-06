@@ -6,12 +6,16 @@ import android.content.SharedPreferences
 /**
  * H14 R4e「接限定任务」(default OFF), R4h rule (user 12/03): after the regular travel step, and only when the user ticked it, the
  * user's own enabled category pages are scanned for limited-time cards that are not joined yet. Every such card whose distance is
- * at most that page's km setting, or whose distance cannot be read, is joined with ANA's ordinary free join (never the video
- * boost). Conditions are not judged. Nothing is bought, no coupon is used, no reward is claimed, no category is turned on.
+ * at most that page's km setting, or whose distance cannot be read, is joined with ANA's ordinary free join; 12/06 (user):
+ * a card that has only ANA's video join is joined by watching that video. Conditions are not judged. Nothing is bought, no coupon is used, no reward is claimed, no category is turned on.
  */data class LimitedListCard(val page: Cat, val title: String, val deadline: String?)
 data class LimitedDetail(val title: String?, val period: String?, val attended: Boolean, val joinButtons: Int, val joinClickable: Boolean,
-                         val joinLabel: String, val boostPresent: Boolean, val conditionText: List<String>)
-enum class LimitedKind { NOT_LIMITED, CANDIDATE, MANUAL, CATEGORY_NOT_ENABLED, OVER_LIMIT, JOIN, ALREADY_JOINED }
+                         val joinLabel: String, val boostPresent: Boolean, val conditionText: List<String>,
+                         /** 12/06 user: the sheet's single video join key (no plain join, no 予約 suffix) is usable. */
+                         val videoJoinOk: Boolean = false)
+enum class LimitedKind { NOT_LIMITED, CANDIDATE, MANUAL, CATEGORY_NOT_ENABLED, OVER_LIMIT, JOIN, JOIN_VIDEO, ALREADY_JOINED }
+/** How a video join went: nothing sent (may be tried again), the video ran and ANA is back in front, or it never came back. */
+enum class VideoJoinTap { NOT_SENT, RETURNED, STUCK }
 data class LimitedVerdict(val kind: LimitedKind, val reason: String, val modes: Set<Cat> = emptySet(), val meters: Int? = null)
 
 /**
@@ -62,6 +66,8 @@ object LimitedTaskPolicy {
         val m = modes((listOf(c.title) + d.conditionText).joinToString(" "))
         val meters = Dist.parse(c.title)?.meters ?: d.conditionText.firstNotNullOfOrNull { Dist.parse(it)?.meters }
         if (over(meters, c.page, limitKm)) return LimitedVerdict(LimitedKind.OVER_LIMIT, "over_page_km:" + limitKm(c.page), m, meters)
+        // 12/06 user: a card ANA offers only through its video join is joined by watching that video (no purchase, no coupon).
+        if (d.joinButtons == 0 && d.boostPresent && d.videoJoinOk) return LimitedVerdict(LimitedKind.JOIN_VIDEO, "video_join", m, meters)
         if (d.joinButtons != 1 || !d.joinClickable || Regex("動画|広告|ＣＭ").containsMatchIn(d.joinLabel))
             return LimitedVerdict(LimitedKind.MANUAL, if (d.joinButtons == 0 && d.boostPresent) "ad_join_only" else "join_control_unclear")
         return LimitedVerdict(LimitedKind.JOIN, "plain_join", m, meters)
@@ -99,6 +105,8 @@ interface LimitedPort {
     suspend fun detail(): LimitedDetail
     /** ANA's ordinary join control only (never the video-boost join). True when the gesture completed. */
     suspend fun tapPlainJoin(): Boolean
+    /** 12/06 user: ANA's video join key on the open sheet, the video watched and closed, ANA back in front. */
+    suspend fun tapVideoJoin(): VideoJoinTap = VideoJoinTap.NOT_SENT
     suspend fun joinedObserved(card: LimitedListCard): Boolean
     suspend fun close()
     fun log(line: String)
@@ -175,7 +183,7 @@ object LimitedStepReport {
 }
 
 class LimitedTaskRunner(private val port: LimitedPort, private val store: LimitedTaskStore, private val settings: AppSettings,
-                        private val today: String, private val run: String, private val maxJoins: Int = 20) {
+                        private val today: String, private val run: String, private val maxJoins: Int = 20, private val maxVideoJoins: Int = 5) {
     suspend fun run(): LimitedSummary {
         if (!settings.limitedEnabled) { port.log("LIMITED switch=off nothing_scanned"); return LimitedSummary(false, emptyList()) }
         val enabled: (Cat) -> Boolean = { settings.catOn(it) }
@@ -198,7 +206,7 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                 if (had == null || (had.second.kind == LimitedKind.OVER_LIMIT && v.kind == LimitedKind.CANDIDATE)) seen[id] = c to v
             }
         }
-        val out = mutableListOf<LimitedOutcome>(); var joins = 0
+        val out = mutableListOf<LimitedOutcome>(); var joins = 0; var videoJoins = 0
         for ((id, pair) in seen) {
             val (card, listed) = pair
             fun record(result: String, reason: String, modes: Set<Cat> = listed.modes) {
@@ -222,6 +230,25 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                         val joined = tapped && port.joinedObserved(card)
                         store.finish(id, run, if (joined) "JOINED" else "UNCONFIRMED", if (!tapped) "join_gesture_not_completed" else if (joined) "join_observed" else "join_not_observed")
                         record(if (joined) "JOINED" else "UNCONFIRMED", if (joined) "join_observed" else if (!tapped) "join_gesture_not_completed" else "join_not_observed", d.modes)
+                    }
+                }
+                LimitedKind.JOIN_VIDEO -> {
+                    if (videoJoins >= maxVideoJoins) record("DEFERRED", "video_join_budget", d.modes)
+                    else if (!store.reserve(id, run)) record("ALREADY_HANDLED", "reservation_refused")
+                    else {
+                        joins++; videoJoins++
+                        val tap = port.tapVideoJoin()
+                        var joined = tap == VideoJoinTap.RETURNED && port.joinedObserved(card)
+                        // The sheet may be gone after the video: the card itself is opened again and read.
+                        if (tap == VideoJoinTap.RETURNED && !joined && !port.stopped()) {
+                            port.close()
+                            joined = port.prepare(card.page) && port.open(card) && port.detail().attended
+                        }
+                        val why = when { tap == VideoJoinTap.NOT_SENT -> "video_join_not_sent"; tap == VideoJoinTap.STUCK -> "video_not_returned"
+                            joined -> "video_join_observed"; else -> "video_join_not_observed" }
+                        // Nothing sent: free to try again next run. Anything sent and unproven is never tapped again.
+                        store.finish(id, run, if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why)
+                        record(if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why, d.modes)
                     }
                 }
                 else -> { store.note(id, run, d.kind.name, d.reason); record(d.kind.name, d.reason, d.modes) }

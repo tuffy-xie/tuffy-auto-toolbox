@@ -13,6 +13,8 @@ class EngineLimitedPort(private val e: AutomationEngine) : LimitedPort {
     override suspend fun open(card: LimitedListCard) = e.openLimitedCard(card)
     override suspend fun detail() = e.limitedDetail()
     override suspend fun tapPlainJoin() = e.tapLimitedPlainJoin()
+    override suspend fun tapVideoJoin() = runCatching { e.tapLimitedVideoJoin() }
+        .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; Logger.w("LIMITED", "video join failed: " + it.message); VideoJoinTap.STUCK }
     override suspend fun joinedObserved(card: LimitedListCard) = e.limitedJoinObserved(card)
     override suspend fun close() = e.closeLimitedDetail()
     override fun log(line: String) = Logger.i("LIMITED", line)

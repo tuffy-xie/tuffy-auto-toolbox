@@ -660,7 +660,54 @@ class AutomationEngine(
         val period=(ids("text_period")+ids("text_date")).firstOrNull()?.let{ui.label(it)}
         val condition=sheet.filter{n->val r=Rect();n.getBoundsInScreen(r);controls.none{it.contains(r)}}.map{ui.label(it).trim()}.filter{it.isNotEmpty()&&it!=title}.distinct()
         return LimitedDetail(title,period,ids("text_attended").isNotEmpty(),joins.size,joins.singleOrNull()?.isClickable==true,
-            joins.singleOrNull()?.let{ui.label(it)}.orEmpty(),boosts.isNotEmpty(),condition)
+            joins.singleOrNull()?.let{ui.label(it)}.orEmpty(),boosts.isNotEmpty(),condition,limitedVideoJoinKey(sheet)!=null)
+    }
+    /** 12/06 user: no plain join, exactly one visible, enabled, clickable video join key, and no 「予約」 suffix (never a reserve). */
+    private fun limitedVideoJoinKey(sheet:List<AccessibilityNodeInfo>):AccessibilityNodeInfo? {
+        if(sheet.any{it.viewIdResourceName=="$pkg:id/button_join"})return null
+        val key=sheet.filter{it.viewIdResourceName=="$pkg:id/button_join_boost"}.singleOrNull()?.takeIf{it.isVisibleToUser&&it.isEnabled&&it.isClickable}?:return null
+        val suffix=sheet.filter{it.viewIdResourceName=="$pkg:id/button_join_boost_suffix_text"}.map{Dist.normalize(ui.label(it)).trim()}
+        if(suffix.any{it.contains("予約")}||Dist.normalize(ui.label(key)).contains("予約"))return null
+        return key
+    }
+    /**
+     * 12/06 user: taps the sheet's video join key once and watches the video until ANA is back in front (same close handling as
+     * the tomorrow unlock video). Nothing is retried and nothing is replayed.
+     */
+    suspend fun tapLimitedVideoJoin():VideoJoinTap {
+        val key=limitedVideoJoinKey(limitedSheetNodes())?:return VideoJoinTap.NOT_SENT
+        val r=Rect();key.getBoundsInScreen(r);if(r.width()<=0||r.height()<=0)return VideoJoinTap.NOT_SENT
+        dumpUi("limited_video_join_before")
+        if(!ui.tap(r.centerX(),r.centerY())){Logger.w("LIMITED","video_join_tap_not_sent");return VideoJoinTap.NOT_SENT}
+        Logger.i("LIMITED","video_join_tap sent bounds=$r")
+        delay(3000)
+        val close=AdUiClose(svc);close.beginFlow()
+        val until=SystemClock.elapsedRealtime()+180_000L;var left=false
+        while(SystemClock.elapsedRealtime()<until){
+            if(stop||!AutoAccessibilityService.isConnected())return if(left)VideoJoinTap.STUCK else VideoJoinTap.NOT_SENT
+            close.restoreAdAfterStore();ui.refreshCache()
+            val inAd=ui.currentPackage()!=pkg||close.isRecoverableSurface()||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
+            if(inAd)left=true
+            if(!inAd){
+                if(left){delay(1500);dumpUi("limited_video_join_after");Logger.i("LIMITED","video_join_returned");return VideoJoinTap.RETURNED}
+                // ANA still in front 60 s after the tap and no video ever started: nothing went out.
+                if(SystemClock.elapsedRealtime()>until-120_000L){Logger.w("LIMITED","video_join_never_started");dumpUi("limited_video_join_never_started");return VideoJoinTap.NOT_SENT}
+                delay(1000);continue
+            }
+            val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
+            val resume=if(ui.currentPackage()==pkg)ui.foregroundNodes().filter{it.isVisibleToUser&&MedalVideoPolicy.resumeLabel(ui.label(it))}.singleOrNull() else null
+            if(resume!=null){ui.click(resume);delay(1500);continue}
+            if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
+            val x=close.identifyClose()
+            if(x!=null){
+                val cr=close.controlBounds(x)
+                if(close.observedTapOnly&&cr!=null&&cr.width()>0&&cr.height()>0)ui.tap(cr.centerX(),cr.centerY()) else ui.click(x)
+                delay(2000)
+            }else delay(1500)
+        }
+        Logger.w("LIMITED","video_join_not_closed_in_180s")
+        limitedAbort=true
+        return if(left)VideoJoinTap.STUCK else VideoJoinTap.NOT_SENT
     }
     /** ANA's ordinary join only; the video-boost join is never touched here. */
     suspend fun tapLimitedPlainJoin():Boolean {
