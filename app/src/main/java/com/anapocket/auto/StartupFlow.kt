@@ -59,7 +59,11 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
     private fun normal():Boolean=ui.currentPackage()==pkg && labels().let{ls->!StartupPolicy.loginContext(pkg,ls)&&
         (ls.any{it in setOf("ホーム","ためる","参加可能","広告視聴")} && !AdSignals.receipt(ls) || HomeNavigationPolicy.nativeDetail(ui.currentPackage(),ls,ids()))}
     /** [recordLogin]=false (H14 R5 evening pass): navigation only, today's login record is never written. */
-    suspend fun prepare(run:String, launch:Boolean=true,allowLoginSubmission:Boolean=true,recordLogin:Boolean=true):StartupResult {
+    suspend fun prepare(run:String, launch:Boolean=true,allowLoginSubmission:Boolean=true,recordLogin:Boolean=true):StartupResult =
+        // H14 X3 (Codex X1 review a1): while an evening reservation pass is active, every caller — including the home and
+        // relaunch recovery paths that do not pass the flags — navigates only: no login submission, no login record.
+        ReserveDay.active.let{p->prepareGated(run,launch,allowLoginSubmission&&p==null,recordLogin&&p==null)}
+    private suspend fun prepareGated(run:String, launch:Boolean,allowLoginSubmission:Boolean,recordLogin:Boolean):StartupResult {
         val date=TokyoDate.of()
         if(!AccountSafety.authorize(svc,"startup"))return StartupResult(false,"BLOCKED",0,AccountSafety.message(svc))
         if(blocked())return StartupResult(false,"BLOCKED",0,"请亮屏解锁并开启无障碍")

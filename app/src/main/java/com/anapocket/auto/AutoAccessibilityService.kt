@@ -312,6 +312,9 @@ class AutoAccessibilityService : AccessibilityService() {
         val mode=RoutineRunModes.choose(reason,originalMode)
         val run="RT"+java.util.UUID.randomUUID().toString()
         currentRunId=run;stopRequested=false;stopReason="";isRunning=true
+        // H14 X3 (Codex X1 review a4): the run's own JST day, carried to its finish so a run that ends after midnight never
+        // writes the next day's retry state or cancels the next day's recovery.
+        val runDay=TokyoDate.of()
         val main=scope.launch{
             var endState="BLOCKED";var endDetail="";var cancelled=false
             try{
@@ -326,7 +329,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 scope.launch{while(isRunning&&currentRunId==run){MemoryTrace.record(this@AutoAccessibilityService,"routine_active");kotlinx.coroutines.delay(60_000)}}
                 val (outcome,summary)=DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly)
                 endState=outcome.state;endDetail=outcome.detail
-                AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,outcome.state)
+                AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,outcome.state,runDay)
                 lastSummary=summary
                 RunStore.appendHistory(this@AutoAccessibilityService,run,summary)
                 Notifier.routineSummary(this@AutoAccessibilityService,run,summary)
@@ -336,10 +339,10 @@ class AutoAccessibilityService : AccessibilityService() {
             }catch(e:kotlinx.coroutines.CancellationException){
                 // Cancellation is not a business failure: record it, let finally release the run, then propagate.
                 cancelled=true;endDetail="cancelled:"+stopReason.ifBlank{"lifecycle"}
-                runCatching{AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,"STOPPED")}
+                runCatching{AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,"STOPPED",runDay)}
                 Logger.w("ROUTINE","run=$run cancelled reason="+stopReason.ifBlank{"lifecycle"})
                 throw e
-            }catch(e:Exception){endDetail=e.message.orEmpty();runCatching{AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,"BLOCKED")};Logger.e("ROUTINE","execution failed",e);Notifier.routineSummary(this@AutoAccessibilityService,run,"每日流程中止，请查看手机记录");runCatching{FaultStore.capture(this@AutoAccessibilityService,run,"routine",e.message.orEmpty())}
+            }catch(e:Exception){endDetail=e.message.orEmpty();runCatching{AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,"BLOCKED",runDay)};Logger.e("ROUTINE","execution failed",e);Notifier.routineSummary(this@AutoAccessibilityService,run,"每日流程中止，请查看手机记录");runCatching{FaultStore.capture(this@AutoAccessibilityService,run,"routine",e.message.orEmpty())}
                 // A failed run also ends with the screen locked (scene kept); the retry wakes and unlocks first.
                 try{TaskExit.finish(this@AutoAccessibilityService,run,false)}catch(c:kotlinx.coroutines.CancellationException){throw c}catch(x:Exception){Logger.e("EXIT","run=$run lock after failure: "+x.message,x)}}
             finally{
@@ -347,7 +350,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 val finalState=RoutineRetryPolicy.terminalState(endState,if(currentRunId==run)stopReason else "",cancelled)
                 if(currentRunId==run){isRunning=false;stopRequested=false;RunStore.setLastRunAt(this@AutoAccessibilityService,System.currentTimeMillis());RunForegroundService.stop(this@AutoAccessibilityService)}
                 Logger.i("ROUTINE","run=$run terminal=$finalState reported=$endState cancelled=$cancelled")
-                RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail)
+                RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)
                 DailyDigest.evaluate(this@AutoAccessibilityService)
             }
         }

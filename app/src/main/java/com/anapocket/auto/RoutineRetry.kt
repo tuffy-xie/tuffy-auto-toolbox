@@ -13,6 +13,8 @@ object RoutineRetryPolicy {
     val delaysMinutes=listOf(10,20,30,45,60,90,120,120)
     const val LAST_START_MINUTE=23*60
     const val STALL_LIMIT=2
+    /** H14 X3: the run began on [runDay] and is finishing on [today] (JST): it may not queue a retry for the new day. */
+    fun crossedMidnight(runDay:String,today:String)=runDay!=today
     /** Faults only a person can clear; retrying cannot change them. */
     fun humanRequired(detail:String,safetyPending:Boolean)=safetyPending||
         Regex("account_safety|secure_lock|账号保护|安全锁屏|本人解锁").containsMatchIn(detail)
@@ -106,9 +108,11 @@ object RoutineRetry {
     }
 
     /** Called when a routine run ends; schedules the next retry or records why there is none. */
-    @Synchronized fun afterRun(c:Context,run:String,state:String,detail:String) {
+    @Synchronized fun afterRun(c:Context,run:String,state:String,detail:String,runDay:String=TokyoDate.of()) {
         try {
-            val date=TokyoDate.of();val p=sp(c)
+            // H14 X3 (Codex X1 review a4): the run's own day; a run that ended after midnight closes its own day's keys and
+            // never queues a retry, which would fire as the next day's run (RoutineRetryPolicy.crossedMidnight).
+            val date=runDay;val p=sp(c);val crossed=RoutineRetryPolicy.crossedMidnight(runDay,TokyoDate.of())
             val fp=progress(c,date);val last=p.getString("fp_$date",null)
             val maintenance=RoutineRetryPolicy.maintenance(detail)
             val attempts=p.getInt("count_$date",0)
@@ -120,7 +124,8 @@ object RoutineRetry {
             val reward=RewardClaimStore.read(c,date)
             val noFill=if(normal!=null)null else RoutineRetryPolicy.rewardNoFillDelay(state,reward?.optString("state"),
                 reward?.optString("detail"),p.getInt("nofill_count_$date",0),nowMinute(),safety,on,userStopped)
-            val delay=normal?:noFill
+            val delay=if(crossed)null else normal?:noFill
+            if(crossed)Logger.i("RETRY","run=$run run_day=$runDay crossed_midnight no_retry")
             // Review I7 + R2: maintenance mark, fingerprint, stall count, no-fill mark and pending retry are ONE commit.
             // The retry that follows a maintenance stop does not take one of the day's attempts (see fire).
             val commit=RoutineRetryPolicy.afterRunCommit(run,maintenance,fp,stalls,delay,noFill!=null)

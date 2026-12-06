@@ -122,8 +122,9 @@ object AnaProcessRecovery {
             if(optString("sourceRun")==row.optString("runId"))put("routineSnapshot",JSONObject(row.toString())).put("unstartedIntent",false)
         }}
     }
-    fun controllerFinished(c:Context,state:String){
-        val date=TokyoDate.of();ReliableLedger.mutate(c,AREA,date,"ANA"){old->
+    /** [date]: the finishing run's own JST day (H14 X3), so a run ending after midnight only closes its own day's recovery. */
+    fun controllerFinished(c:Context,state:String,date:String=TokyoDate.of()){
+        ReliableLedger.mutate(c,AREA,date,"ANA"){old->
             old?.apply{put("phase",if(state=="DONE")"DONE" else "BLOCKED");put("reason","controller_"+state);put("updatedAt",System.currentTimeMillis())}
         }
         WorkManager.getInstance(c.applicationContext).cancelUniqueWork(name(date))

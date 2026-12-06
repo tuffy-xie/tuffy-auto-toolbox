@@ -206,6 +206,8 @@ class MainActivity:AppCompatActivity(){
   val next=if(!fromForm)base else base.copy(enabled=sw(R.id.swRoutineSchedule).isChecked,adEnabled=sw(R.id.swAd).isChecked,rewardEnabled=sw(R.id.swReward).isChecked,adTarget=DAILY_AD_LIMIT,dayToday=true,dayTomorrow=false,
    limitedEnabled=findViewById<android.widget.CheckBox>(R.id.cbLimited).isChecked,
    catEnabled=rows.associate{it.cat.name to it.toggle.isChecked},catKm=rows.associate{it.cat.name to (CategoryDistancePolicy.parse(it.cat,it.input.text.toString())?:if(it.cat.longDistance)0 else it.cat.defaultKm)})
+  // H14 X3 (Codex X1 review a4 「切页只读」): nothing changed (e.g. leaving Settings without an edit) → no write, no alarm.
+  if(next==current){if(!quiet)toast("设置已保存");return true}
   // A failed durable write is a refused save (callers restore their switches), never a crash or a half-applied `current`.
   try{Prefs.saveBlocking(this,next)}catch(e:Exception){Logger.w("SETTINGS","save failed "+e.javaClass.simpleName);toast("设置保存失败，未生效");return false}
   // Codex UI review 4: the evening alarm is re-armed only when its own inputs change, so re-confirming the same mode or saving
