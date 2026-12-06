@@ -15,14 +15,18 @@ class H14TomorrowHomeTest {
         assertEquals("自动预约已关闭", TomorrowHome.value(AnaMode.BOTH, false, target, none))
         assertEquals("今晚已完成", TomorrowHome.value(AnaMode.BOTH, true, target, done()))
         assertEquals("今晚未全部完成", TomorrowHome.value(AnaMode.BOTH, true, target, done(complete = false)))
-        // Tonight's result stays visible after the mode or the master switch is turned off.
-        assertEquals("今晚已完成", TomorrowHome.value(AnaMode.TODAY, false, target, done()))
+        // H14 X2: the mode is named first; tonight's result stays visible behind it after the mode is turned off.
+        assertEquals("未开启 · 今晚已完成", TomorrowHome.value(AnaMode.TODAY, false, target, done()))
+        assertEquals("未开启 · 今晚未全部完成", TomorrowHome.value(AnaMode.TODAY, true, target, done(complete = false)))
+        assertEquals("未开启", TomorrowHome.value(AnaMode.TODAY, true, target, done("2026-12-05")))
+        assertEquals("今晚已完成", TomorrowHome.value(AnaMode.BOTH, false, target, done()))
         // A pass for another target day, or an unknown target, is not this target's result.
         assertEquals("今晚尚未运行", TomorrowHome.value(AnaMode.BOTH, true, target, done("2026-12-05")))
         assertEquals("今晚尚未运行", TomorrowHome.value(AnaMode.BOTH, true, null, done()))
         // An unreadable log is shown as unknown, never as 「not run」.
         assertEquals("—", TomorrowHome.value(AnaMode.BOTH, true, target, TomorrowHome.Pass.FAILED))
-        assertEquals("—", TomorrowHome.value(AnaMode.TODAY, false, target, TomorrowHome.Pass.FAILED))
+        assertEquals("—", TomorrowHome.value(AnaMode.TOMORROW, false, target, TomorrowHome.Pass.FAILED))
+        assertEquals("未开启", TomorrowHome.value(AnaMode.TODAY, false, target, TomorrowHome.Pass.FAILED))
     }
     @Test fun passReadsTheCompleteFlagStrictly() {
         assertTrue(TomorrowHome.pass("""{"line":"L","target":"2026-12-06","complete":true}""").complete)

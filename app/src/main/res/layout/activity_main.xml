@@ -41,22 +41,36 @@
 </LinearLayout>
 </LinearLayout>
 
-<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginTop="22dp" android:layout_marginBottom="6dp">
-<TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:paddingLeft="4dp" android:text="出行任务" android:textColor="@color/text" android:textSize="21sp" android:textStyle="bold"/>
+<!-- H14 X2 (user 12/06): one page; the ANA task range on top (a saved setting, never a start), then two dated cards. -->
+<TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="18dp" android:layout_marginBottom="6dp" android:paddingLeft="4dp" android:text="ANA 任务范围" android:textColor="@color/text" android:textSize="17sp" android:textStyle="bold"/>
+<LinearLayout android:id="@+id/homeModeGroup" android:layout_width="match_parent" android:layout_height="40dp" android:orientation="horizontal" android:background="@drawable/bg_row">
+<Button android:id="@+id/btnModeToday" style="@style/FlowButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="40dp" android:minHeight="40dp" android:text="仅今日" android:textSize="14sp" android:textColor="@color/brand" android:background="@drawable/bg_row"/>
+<Button android:id="@+id/btnModeTomorrow" style="@style/FlowButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="40dp" android:minHeight="40dp" android:text="仅明日" android:textSize="14sp" android:textColor="@color/brand" android:background="@drawable/bg_row"/>
+<Button android:id="@+id/btnModeBoth" style="@style/FlowButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="40dp" android:minHeight="40dp" android:text="今日＋明日" android:textSize="14sp" android:textColor="@color/brand" android:background="@drawable/bg_row"/>
+</LinearLayout>
+<TextView style="@style/SectionFooter" android:text="只是保存设置：之后按定时自动运行，切换不会立即启动任务；正在运行的任务不受影响。"/>
+
+<!-- 今日卡：签到 → 出行 → 25 次计数，标明日期，三项各自有证据才算今日完成。 -->
+<TextView android:id="@+id/tvTodayHeader" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:layout_marginBottom="4dp" android:paddingLeft="4dp" android:text="今日" android:textColor="@color/text" android:textSize="21sp" android:textStyle="bold"/>
+<TextView android:id="@+id/tvTodayStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="8dp" android:paddingLeft="4dp" android:text="—" android:textColor="@color/muted" android:textSize="13sp" android:lineSpacingExtra="2dp"/>
+<LinearLayout style="@style/Card">
+<LinearLayout android:id="@+id/homeLoginRow" style="@style/Row" android:layout_height="56dp" android:background="@drawable/bg_row" android:clickable="true" android:focusable="true">
+<ImageView android:id="@+id/ivLoginIcon" android:layout_width="30dp" android:layout_height="30dp" android:padding="6dp" android:src="@drawable/ic_glyph_star" android:importantForAccessibility="no"/>
+<TextView style="@style/RowTitle" android:layout_marginStart="12dp" android:text="① 每日签到"/>
+<TextView android:id="@+id/tvHomeLogin" style="@style/RowValue" android:maxWidth="170dp" android:gravity="end"/>
+<ImageView android:layout_width="8dp" android:layout_height="14dp" android:layout_marginStart="10dp" android:src="@drawable/ic_chevron" android:importantForAccessibility="no"/>
+</LinearLayout>
+</LinearLayout>
+
+<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginTop="16dp" android:layout_marginBottom="6dp">
+<TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:paddingLeft="4dp" android:text="② 出行任务" android:textColor="@color/text" android:textSize="18sp" android:textStyle="bold"/>
 <Button android:id="@+id/btnAdjustRange" style="@style/FlowButton" android:layout_width="wrap_content" android:layout_height="36dp" android:minHeight="36dp" android:paddingRight="4dp" android:text="调整范围" android:fontFamily="sans-serif" android:textSize="15sp" android:textColor="@color/brand" android:background="@drawable/bg_row"/>
 </LinearLayout>
 <LinearLayout android:id="@+id/homeCategories" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginHorizontal="-5dp"/>
 <TextView style="@style/SectionFooter" android:text="范围内全部每日任务，每项完成 5 次 Boost"/>
 
-<TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:layout_marginBottom="8dp" android:paddingLeft="4dp" android:text="每日" android:textColor="@color/text" android:textSize="21sp" android:textStyle="bold"/>
+<TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:layout_marginBottom="8dp" android:paddingLeft="4dp" android:text="③ 25 次计数与报酬" android:textColor="@color/text" android:textSize="18sp" android:textStyle="bold"/>
 <LinearLayout style="@style/Card">
-<LinearLayout android:id="@+id/homeLoginRow" style="@style/Row" android:layout_height="56dp" android:background="@drawable/bg_row" android:clickable="true" android:focusable="true">
-<ImageView android:id="@+id/ivLoginIcon" android:layout_width="30dp" android:layout_height="30dp" android:padding="6dp" android:src="@drawable/ic_glyph_star" android:importantForAccessibility="no"/>
-<TextView style="@style/RowTitle" android:layout_marginStart="12dp" android:text="每日签到"/>
-<TextView android:id="@+id/tvHomeLogin" style="@style/RowValue" android:maxWidth="170dp" android:gravity="end"/>
-<ImageView android:layout_width="8dp" android:layout_height="14dp" android:layout_marginStart="10dp" android:src="@drawable/ic_chevron" android:importantForAccessibility="no"/>
-</LinearLayout>
-<View style="@style/Divider" android:layout_marginLeft="58dp"/>
 <LinearLayout android:id="@+id/homeAdsRow" style="@style/Row" android:layout_height="56dp" android:background="@drawable/bg_row" android:clickable="true" android:focusable="true">
 <ImageView android:id="@+id/ivAdsIcon" android:layout_width="30dp" android:layout_height="30dp" android:padding="6dp" android:src="@drawable/ic_glyph_play" android:importantForAccessibility="no"/>
 <TextView style="@style/RowTitle" android:layout_marginStart="12dp" android:text="每日广告"/>
@@ -75,8 +89,7 @@
 
 <!-- H14 R5b UI: tomorrow's reservations sit right under today's ANA work, above the other apps. Display only. -->
 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginTop="22dp" android:layout_marginBottom="6dp">
-<TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:paddingLeft="4dp" android:text="明日预约" android:textColor="@color/text" android:textSize="21sp" android:textStyle="bold"/>
-<Button android:id="@+id/btnHomeAnaMode" style="@style/FlowButton" android:layout_width="wrap_content" android:layout_height="36dp" android:minHeight="36dp" android:paddingRight="4dp" android:text="只做今日" android:fontFamily="sans-serif" android:textSize="15sp" android:textColor="@color/brand" android:background="@drawable/bg_row"/>
+<TextView android:id="@+id/tvTomorrowHeader" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:paddingLeft="4dp" android:text="明日预约" android:textColor="@color/text" android:textSize="21sp" android:textStyle="bold"/>
 </LinearLayout>
 <LinearLayout style="@style/Card">
 <LinearLayout android:id="@+id/homeTomorrowRow" style="@style/Row" android:layout_height="56dp" android:background="@drawable/bg_row" android:clickable="true" android:focusable="true">

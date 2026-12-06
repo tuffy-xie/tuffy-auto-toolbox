@@ -82,7 +82,9 @@ class MainActivity:AppCompatActivity(){
   // Candidate values reach `current` only through a successful saveSettings (a rejected save leaves the shown plan unchanged).
   btn(R.id.btnTime).setOnClickListener{if(settingsReady)TimePickerDialog(this,{_,h,m->saveSettings(true,current.copy(hour=h,minute=m));refresh()},current.hour,current.minute,true).show()}
   btn(R.id.btnAnaMode).setOnClickListener{chooseAnaMode()}
-  btn(R.id.btnHomeAnaMode).setOnClickListener{chooseAnaMode()}
+  // H14 X2: the home 「ANA 任务范围」 three-way selector. Saving a setting only; it never starts or stops a run.
+  for((id,m) in listOf(R.id.btnModeToday to AnaMode.TODAY,R.id.btnModeTomorrow to AnaMode.TOMORROW,R.id.btnModeBoth to AnaMode.BOTH))
+   btn(id).setOnClickListener{if(settingsReady&&current.mode!=m&&saveSettings(true,current.copy(anaMode=m.name),fromForm=false))toast("ANA 任务范围："+m.label+"（按定时生效，未启动任务）")}
   findViewById<View>(R.id.homeTomorrowRow).setOnClickListener{showPage(1)}
   btn(R.id.btnTomorrowTime).setOnClickListener{if(settingsReady)TimePickerDialog(this,{_,h,m->
    val start=TomorrowWindowPolicy.start(h,m)
@@ -106,7 +108,7 @@ class MainActivity:AppCompatActivity(){
  }
  /** The entries that open a settings dialog are enabled exactly when the saved settings are loaded (not tied to a refresh). */
  private fun setSettingsEntries(on:Boolean){
-  for(id in listOf(R.id.btnHomeAnaMode,R.id.btnAnaMode,R.id.btnTomorrowTime,R.id.btnTime,R.id.btnSave,R.id.btnResetLimits,R.id.btnRun))btn(id).isEnabled=on
+  for(id in listOf(R.id.btnModeToday,R.id.btnModeTomorrow,R.id.btnModeBoth,R.id.btnAnaMode,R.id.btnTomorrowTime,R.id.btnTime,R.id.btnSave,R.id.btnResetLimits,R.id.btnRun))btn(id).isEnabled=on
   for(id in listOf(R.id.swRoutineSchedule,R.id.swAd,R.id.swReward,R.id.cbLimited,R.id.homeRewardRow))findViewById<View>(id).isEnabled=on
   for(r in rows){r.input.isEnabled=on;r.toggle.isEnabled=on};for(t in tiles)t.card.isEnabled=on
   // First frame (Codex UI review 4): start and the two scans wait for the settings; a running routine keeps its stop.
@@ -195,12 +197,13 @@ class MainActivity:AppCompatActivity(){
  }
  private fun applySettings(){applying=true;sw(R.id.swRoutineSchedule).isChecked=current.enabled;sw(R.id.swAd).isChecked=current.adEnabled;sw(R.id.swReward).isChecked=current.rewardEnabled;findViewById<android.widget.CheckBox>(R.id.cbLimited).isChecked=current.limitedEnabled;for(r in rows){r.input.setText(current.kmOf(r.cat).takeIf{it>0}?.toString().orEmpty());r.toggle.isChecked=current.catOn(r.cat)};applying=false}
  /** [base]: the candidate settings (e.g. a new mode or time); it becomes `current` only after validation and the durable save. */
- private fun saveSettings(quiet:Boolean=false,base:AppSettings=current):Boolean{
+ private fun saveSettings(quiet:Boolean=false,base:AppSettings=current,fromForm:Boolean=true):Boolean{
   if(!settingsReady){toast("设置加载中，请稍候");return false}
   if(categoryWrites>0){toast("正在保存分类，请稍候");return false}
-  val bad=rows.firstOrNull{it.toggle.isChecked&&CategoryDistancePolicy.parse(it.cat,it.input.text.toString())==null}
+  // H14 X2 (Codex UI comparison): the home 范围 selector commits only its own change on the saved settings, never the form.
+  val bad=if(fromForm)rows.firstOrNull{it.toggle.isChecked&&CategoryDistancePolicy.parse(it.cat,it.input.text.toString())==null} else null
   if(bad!=null){bad.input.error="请输入1至"+bad.cat.maxKm+"的整数公里";toast("请先设置"+bad.cat.title+"公里上限");return false}
-  val next=base.copy(enabled=sw(R.id.swRoutineSchedule).isChecked,adEnabled=sw(R.id.swAd).isChecked,rewardEnabled=sw(R.id.swReward).isChecked,adTarget=DAILY_AD_LIMIT,dayToday=true,dayTomorrow=false,
+  val next=if(!fromForm)base else base.copy(enabled=sw(R.id.swRoutineSchedule).isChecked,adEnabled=sw(R.id.swAd).isChecked,rewardEnabled=sw(R.id.swReward).isChecked,adTarget=DAILY_AD_LIMIT,dayToday=true,dayTomorrow=false,
    limitedEnabled=findViewById<android.widget.CheckBox>(R.id.cbLimited).isChecked,
    catEnabled=rows.associate{it.cat.name to it.toggle.isChecked},catKm=rows.associate{it.cat.name to (CategoryDistancePolicy.parse(it.cat,it.input.text.toString())?:if(it.cat.longDistance)0 else it.cat.defaultKm)})
   // A failed durable write is a refused save (callers restore their switches), never a crash or a half-applied `current`.
@@ -300,7 +303,9 @@ class MainActivity:AppCompatActivity(){
   val routine:JSONObject?,val safety:JSONObject?,val recovery:String?,val incomplete:Boolean,val hasTodayWork:Boolean,
   val chalSummary:String?,val history:String?,val nextPlan:String?,val telegram:String?,val reward:String,
   /** H14 R5b UI: tomorrow's reservations (display only). */
-  val tomorrowTarget:String?,val tomorrowToday:TomorrowHome.Pass,val tomorrowYesterday:TomorrowHome.Pass,val tomorrowRecord:String?)
+  val tomorrowTarget:String?,val tomorrowToday:TomorrowHome.Pass,val tomorrowYesterday:TomorrowHome.Pass,val tomorrowRecord:String?,
+  /** H14 X2: today's card (travel columns still open, and every open item by name). */
+  val travelIncomplete:Boolean,val travelOpen:List<String>)
  private fun snapshot(s:AppSettings,records:Boolean,settings:Boolean,diagnostics:Boolean):Snap{
   val date=TokyoDate.of();val running=AutoAccessibilityService.isRunning
   val c=DailyAdStore.counters(this,date);val official=OfficialAdStore.counter(this,date)
@@ -316,8 +321,11 @@ class MainActivity:AppCompatActivity(){
   // 12/04 review: an open limited step (not started, partial, unconfirmed) also leaves the day incomplete.
   val limitedHold=LimitedStepReport.dayHold(s.limitedEnabled,LimitedStepReport.rowsNewestFirst(routine,RoutineStore.history(this)),date)
   // H14 cross-day (user 12/06): each required item needs its own evidence; last evening's unsettled reservations keep it open.
-  val incomplete=HomeStatusPolicy.incomplete(hasTodayWork,modes.filter{s.catOn(it)}.any{!ChallengeScanStore.complete(this,date,it,s.kmOf(it))},
-   HomeStatusPolicy.handoverOpen(items,date).size,s.adEnabled,official,login,rewardPending,limitedHold!=null)
+  val openCats=modes.filter{s.catOn(it)&&!ChallengeScanStore.complete(this,date,it,s.kmOf(it))}
+  val handover=HomeStatusPolicy.handoverOpen(items,date)
+  val incomplete=HomeStatusPolicy.incomplete(hasTodayWork,openCats.isNotEmpty(),handover.size,s.adEnabled,official,login,rewardPending,limitedHold!=null)
+  // H14 X2: today's card lists every open travel item by name (never hidden behind a column or a count). Display only.
+  val travelOpen=HomeStatusPolicy.todayOpen(items.filter{Cat.ofName(it.optString("cat"))?.let{c->s.catOn(c)}==true},date,openCats.map{it.title})
   val history=if(records)RoutineStore.history(this).let{h->(0 until h.length()).map{h.getJSONObject(it)}.takeLast(5).reversed().joinToString("\n\n"){it.optString("date")+" · "+RoutinePolicy.stageLabel(it.optString("state"))+"\n"+it.optString("summary",it.optString("detail"))}.ifBlank{"尚无执行结果"}} else null
   // H14 R5b UI (Codex UI reviews 1–4): tomorrow's block never touches the business ledger. It reads one file-level snapshot of
   // the evening pass's own summary log; any failure only marks this block as unreadable, never the page as 「任务账本暂不可用」.
@@ -329,7 +337,7 @@ class MainActivity:AppCompatActivity(){
   val tomorrowRecord=if(records)runCatching{TomorrowHome.record(listOf(date to passToday,yesterday to passYesterday))}.getOrDefault("记录读取失败") else null
   return Snap(date,running,c,official,tiles,login,routine,AccountSafetyStore.pending(this),AnaProcessRecovery.describe(this),incomplete,hasTodayWork,
    if(records)ChallengeStore.summary(this,date) else null,history,if(diagnostics)"下次计划："+Scheduler.describeNext(s.hour,s.minute) else null,if(settings)TelegramSettingsStore(this).status() else null,
-   RewardClaimStore.label(this,date,s),tomorrowTarget,passToday,passYesterday,tomorrowRecord)
+   RewardClaimStore.label(this,date,s),tomorrowTarget,passToday,passYesterday,tomorrowRecord,openCats.isNotEmpty(),travelOpen)
  }
  private fun refresh(){
   if(isFinishing)return
@@ -367,7 +375,10 @@ class MainActivity:AppCompatActivity(){
   val loginDone=login in setOf("REWARD_CONFIRMED","NOT_PRESENT")
   findViewById<RingsView>(R.id.rings).setProgress(travel,if(adsOn)adsCount/DAILY_AD_LIMIT.toFloat() else 0f,if(loginDone)1f else 0f)
   tv(R.id.tvRingTravel).text=if(travelTotal>0)"$travelDone/$travelTotal" else if(travelCats>0&&travelCovered==travelCats)"完成" else "—"
-  tv(R.id.tvRingAds).text=if(!adsOn)"关闭" else "$adsCount/$DAILY_AD_LIMIT"
+  tv(R.id.tvRingAds).text=HomeStatusPolicy.adsRing(adsOn,official,c.completed)
+  // H14 X2: the dated today card, in the run's order (check-in → travel → 25 counter); reads only today's stores.
+  tv(R.id.tvTodayHeader).text="今日 · "+TomorrowHome.shortDay(s.date)
+  tv(R.id.tvTodayStatus).text=HomeStatusPolicy.todayLine(login,s.travelIncomplete,s.travelOpen,adsOn,official)
   val loginText=when(login){"REWARD_CONFIRMED"->"已领取";"UNCONFIRMED","FAILED"->"需核对";"NOT_PRESENT"->"无弹窗";else->"待检查"}
   tv(R.id.tvRingLogin).text=loginText
   findViewById<View>(R.id.ringLegend).contentDescription="出行 "+tv(R.id.tvRingTravel).text+"，广告 "+tv(R.id.tvRingAds).text+"，签到 "+loginText
@@ -399,10 +410,14 @@ class MainActivity:AppCompatActivity(){
   btn(R.id.btnTomorrowTime).visibility=if(current.mode.tomorrow)View.VISIBLE else View.GONE
   btn(R.id.btnTomorrowTime).text="明日预约时段 "+TomorrowHome.slots(current.tomorrowHour,current.tomorrowMinute)
   // H14 R5b UI: the home 「明日预约」 card and the records section (display only; the mode button opens the same chooser as Settings).
-  btn(R.id.btnHomeAnaMode).text=current.mode.label
+  for((id,m) in listOf(R.id.btnModeToday to AnaMode.TODAY,R.id.btnModeTomorrow to AnaMode.TOMORROW,R.id.btnModeBoth to AnaMode.BOTH)){
+   val b=btn(id);val on=current.mode==m;b.isSelected=on;b.alpha=if(on)1f else .55f;b.setTypeface(null,if(on)android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+   b.contentDescription="ANA 任务范围 "+m.label+if(on)"，当前选中" else "，点击改为此范围（只保存设置，不启动任务）"}
+  tv(R.id.tvTomorrowHeader).text="明日预约 · "+TomorrowHome.shortDay(s.tomorrowTarget)
   tv(R.id.tvHomeTomorrowTarget).text="明日出行 "+TomorrowHome.shortDay(s.tomorrowTarget)
   tv(R.id.tvHomeTomorrow).text=TomorrowHome.value(current.mode,current.enabled,s.tomorrowTarget,s.tomorrowToday)
-  tv(R.id.tvHomeTomorrowDetail).text=TomorrowHome.detail(current.mode,current.enabled,TomorrowClock.nowMinute(),current.tomorrowHour,current.tomorrowMinute,s.tomorrowToday,s.tomorrowYesterday)
+  // H14 X2 (Codex UI comparison): only tonight's pass for this target; last evening's pass stays on the records page.
+  tv(R.id.tvHomeTomorrowDetail).text=TomorrowHome.homeDetail(current.mode,current.enabled,TomorrowClock.nowMinute(),current.tomorrowHour,current.tomorrowMinute,s.tomorrowTarget,s.tomorrowToday)
   s.tomorrowRecord?.let{tv(R.id.tvTomorrowRecord).text=it}
   if(page==2){
    fun status(view:Int,ok:Boolean,okText:String,badText:String){tv(view).text=if(ok)okText else badText;tv(view).setTextColor(color(if(ok)R.color.muted else R.color.warn))}

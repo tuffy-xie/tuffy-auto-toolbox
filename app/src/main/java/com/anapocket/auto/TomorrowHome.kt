@@ -72,9 +72,12 @@ object TomorrowHome {
      * an unreadable log is 「—」, never 「none」.
      */
     fun value(mode: AnaMode, enabled: Boolean, target: String?, today: Pass): String = when {
+        // H14 X2 (Codex UI comparison): the mode is named first, so 「仅今日」 never reads as an active reservation; a pass that
+        // already ran tonight for this target stays visible behind it (its result is real and may be unfinished).
+        !mode.tomorrow -> "未开启" + (if (!today.failed && today.line != null && target != null && today.target == target)
+            " · " + (if (today.complete) "今晚已完成" else "今晚未全部完成") else "")
         today.failed -> "—"
         today.line != null && target != null && today.target == target -> if (today.complete) "今晚已完成" else "今晚未全部完成"
-        !mode.tomorrow -> "未开启"
         !enabled -> "自动预约已关闭"
         else -> "今晚尚未运行"
     }
@@ -93,6 +96,20 @@ object TomorrowHome {
             yesterday.failed -> "昨晚记录读取失败"
             yesterday.line != null -> "昨晚：" + yesterday.line
             else -> "暂无预约记录"
+        }
+        return plan + "\n" + last
+    }
+
+    /**
+     * H14 X2 (Codex UI comparison 12/06): the home card shows only tonight's pass for [target] (run day = today, its target =
+     * tomorrow); last evening's pass is another target day and stays on the records page, never under tomorrow's date.
+     */
+    fun homeDetail(mode: AnaMode, enabled: Boolean, now: Int, hour: Int, minute: Int, target: String?, today: Pass): String {
+        val plan = detail(mode, enabled, now, hour, minute, Pass.NONE, Pass.NONE).substringBefore("\n")
+        val last = when {
+            today.failed -> "今晚记录读取失败"
+            today.line != null && target != null && today.target == target -> "今晚：" + today.line
+            else -> "今晚尚无目标 " + shortDay(target) + " 的预约记录（往日记录见「记录」页）"
         }
         return plan + "\n" + last
     }
