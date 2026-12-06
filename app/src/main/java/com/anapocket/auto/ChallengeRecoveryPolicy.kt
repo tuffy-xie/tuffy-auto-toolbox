@@ -68,6 +68,8 @@ object ResumeTapLoop {
             }
             if(p.tapResume()&&p.resolved())return ResumeEnd.RESOLVED
             if(used+1>=limit)return aside(true,"tap_limit_reached")
+            // Codex B18k (P1-2): a tap refused because another interruption may own the prompt sets aside at once (no restart).
+            if(p.otherOpen())return aside(false,"prompt_may_belong_to_another_open_interruption")
             if(!p.restart())return aside(false,"restart_failed")
         }
     }

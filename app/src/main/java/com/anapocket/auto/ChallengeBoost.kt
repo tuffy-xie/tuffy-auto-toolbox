@@ -817,7 +817,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             ChallengeRecoveryPolicy.openInterruption(r,today){MaxBoostCompletionStore.phase(svc,today,it.optString("key"))}}
     }
     /** Codex B18j round 2 (1)+(2): a reservation's tap is refused when today may own the prompt or the 23:23 cutoff passed. */
-    private fun reserveTapRefused(date:String)=ReserveDay.reserving(date)&&(reserveResumeClosed(date)||todayMayOwnResumePrompt())
+    // Codex B18k (P1-1): ownership first, the clock last, right before the count / the gesture.
+    private fun reserveTapRefused(date:String)=ReserveDay.reserving(date)&&(todayMayOwnResumePrompt()||reserveResumeClosed(date))
     /** Codex B18j (1): from 23:23 a reservation's resume loop sends no new tap (an ad already started may still settle). */
     private fun reserveResumeClosed(date:String)=ReserveDay.reserving(date)&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute())
     private suspend fun relaxedResume(runId:String,date:String,row:JSONObject,ad:JSONObject,steps:List<Int>):Boolean {
