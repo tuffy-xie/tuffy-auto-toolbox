@@ -419,12 +419,17 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     nativePangleRender = closeDriver.isNativePangleRender(),
                     unitySkipStoreVideo = ui.currentPackage() == pkg && UnityClosePolicy.skipStoreVideo(AutoAccessibilityService.foregroundActivity, ls),
                     advanceControl=closeDriver.observedAdvanceControl,
-                    animatedPlayable=ad&&closeDriver.isAnimatedVideoPlayable())
+                    animatedPlayable=ad&&closeDriver.isAnimatedVideoPlayable(),
+                    closeControl=closeNode?.let{n->Rect().let{r->n.getBoundsInScreen(r);AdCloseControl(n.windowId,r.left,r.top,r.right,r.bottom)}},
+                    verifiedFyberCorner=closeDriver.verifiedFyberCorner!=null)
             }
             override suspend fun close(): Boolean {
                 val n = closeNode ?: return false
                 if (ChallengeSignals.dialog(labels())) return false
                 val r = closeDriver.controlBounds(n) ?: return false
+                val fyberCorner=closeDriver.verifiedFyberCorner
+                if(fyberCorner!=null&&(ui.currentPackage()!=pkg||ui.root()?.windowId!=fyberCorner.window||
+                    fyberCorner!=AdCloseControl(n.windowId,r.left,r.top,r.right,r.bottom)))return false
                 Logger.i("CHCLOSE", "run=$runId store=${closeDriver.observedStoreOverlay} bounds=$r")
                 return if (closeDriver.observedTapOnly) ui.tap(r.centerX(), r.centerY()) else ui.click(n)
             }

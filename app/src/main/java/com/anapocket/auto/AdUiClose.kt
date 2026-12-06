@@ -9,6 +9,8 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
     var observedStoreOverlay = false
     var observedTapOnly = false
+    var verifiedFyberCorner:AdCloseControl?=null
+        private set
     private var seenStoreSheet = false
     private var storeBacks = 0
     private var playbackContinueRequests=0
@@ -278,6 +280,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     var observedAdvanceControl=false
         private set
     suspend fun identifyClose(): android.view.accessibility.AccessibilityNodeInfo? {
+        verifiedFyberCorner=null
         observedAdvanceControl=false
         canvasControlBounds = null
         if(isNativeChallengeReceipt())return null
@@ -478,6 +481,8 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             observedTapOnly = pangle || fyber || applovin
             if (matched != null) {
                 val r = android.graphics.Rect(); matched.getBoundsInScreen(r)
+                if(fyber&&r.top<m.heightPixels*.18&&r.right>m.widthPixels*.8&&ui.root()?.windowId==matched.windowId)
+                    verifiedFyberCorner=AdCloseControl(matched.windowId,r.left,r.top,r.right,r.bottom)
                 Logger.i("ADCLOSE", "run=" + AutoAccessibilityService.currentRunId + " sdk=" + (if (fyber) "fyber_native" else if (pangle) "pangle" else if (applovin) "applovin" else "five") + " observedVisualEndControl=true bounds=" + r)
                 Evidence.capture(svc,ui,"ad_"+AutoAccessibilityService.currentRunId+"_five_close_observed.png")
             }

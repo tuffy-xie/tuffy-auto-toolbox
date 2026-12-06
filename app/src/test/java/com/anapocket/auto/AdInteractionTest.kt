@@ -34,6 +34,12 @@ class AdInteractionTest {
             "blocked" -> AdFrame(false, false, blocked = true)
             "limit" -> AdFrame(true, true, 25, limit = true)
             "close_only" -> AdFrame(true, false, closeAvailable = true, adSurface = true)
+            "fyber_corner", "fyber_same_control", "unverified_corner" -> {
+                val late=closes>=3&&scenario!="fyber_same_control"
+                val control=if(late)AdCloseControl(1,663,65,704,106) else AdCloseControl(1,658,612,710,652)
+                AdFrame(true,false,closeAvailable=true,adSurface=true,closeControl=control,
+                    verifiedFyberCorner=closes>=3&&scenario!="unverified_corner")
+            }
             else -> AdFrame(true, false, adSurface = true)
         }
     }
@@ -79,6 +85,14 @@ class AdInteractionTest {
         assertEquals(3, p.closes); assertFalse(r.completed); assertFalse(r.reward)
         assertEquals(AdState.UNCONFIRMED, r.state)
         assertEquals("ad_timeout_95s", r.reason)
+    }
+    @Test fun aDistinctVerifiedFyberCornerGetsOneCloseAfterTheRegularBudget() {
+        val (p,result)=run("fyber_corner")
+        assertEquals(4,p.closes)
+        assertEquals(AdState.UNCONFIRMED,result.state)
+        assertFalse(result.reward)
+        assertEquals(3,run("fyber_same_control").first.closes)
+        assertEquals(3,run("unverified_corner").first.closes)
     }
     @Test fun officialErrorStopsImmediately() {
         val (p, r) = run("error")

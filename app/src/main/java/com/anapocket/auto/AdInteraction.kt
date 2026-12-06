@@ -70,6 +70,11 @@ object AdSignals {
 
 data class AdPart(val current: Int, val total: Int)
 
+data class AdCloseControl(val window:Int,val left:Int,val top:Int,val right:Int,val bottom:Int) {
+    fun overlaps(other:AdCloseControl):Boolean =
+        left<other.right&&right>other.left&&top<other.bottom&&bottom>other.top
+}
+
 data class AdFrame(
     val anaForeground: Boolean,
     val entry: Boolean,
@@ -87,7 +92,9 @@ data class AdFrame(
     val manualRequired:Boolean=false,
     val advanceControl:Boolean=false,
     /** AppLovin playable with its corner video (ids playable/application-canvas/ad_video, a 「Close video」 button). */
-    val animatedPlayable:Boolean=false
+    val animatedPlayable:Boolean=false,
+    val closeControl:AdCloseControl?=null,
+    val verifiedFyberCorner:Boolean=false
 )
 
 data class AdReceipt(
@@ -131,6 +138,8 @@ class AdInteraction(private val port: AdInteractionPort) {
         var after = -1
         var lastState = AdState.AD_OPENING
         var closeTries = 0
+        val attemptedCloseControls=mutableSetOf<AdCloseControl>()
+        var fyberCornerTried=false
         var advanceTries = 0
         var storeCloseTries = 0
         var partStartedAt = start
@@ -170,7 +179,10 @@ class AdInteraction(private val port: AdInteractionPort) {
             if (f.anaForeground && f.adSurface && progress != null && progress != observedPart) {
                 val previous = observedPart
                 if (previous == null || progress.total == previous.total && progress.current > previous.current) {
-                    if (previous != null) { partStartedAt = port.now(); closeTries = 0; advanceTries = 0; storeCloseTries = 0 }
+                    if (previous != null) {
+                        partStartedAt = port.now(); closeTries = 0; advanceTries = 0; storeCloseTries = 0
+                        attemptedCloseControls.clear()
+                    }
                     observedPart = progress
                     port.progress(progress)
                 }
@@ -250,11 +262,20 @@ class AdInteraction(private val port: AdInteractionPort) {
             }
             if (f.anaForeground && f.limit && !leftEntry) return AdReceipt(AdState.LIMIT_REACHED, reason = "official_limit")
             // A timer never creates a close button. Only a visible enabled labelled node can be tapped.
-            val closeBudget = if (f.storeOverlay) storeCloseTries < 2 else if(f.advanceControl) advanceTries < 3 else closeTries < 3
+            // 12/07: a Fyber ad exposed its painted corner close after three attempts at an earlier mid-screen control.
+            // Allow the distinct corner control once. An unchanged or slightly shifted control spends the original budget.
+            val fyberCorner=f.closeControl
+            val extraCorner=!f.storeOverlay&&!f.advanceControl&&f.adSurface&&f.verifiedFyberCorner&&!fyberCornerTried&&
+                closeTries>=3&&fyberCorner!=null&&attemptedCloseControls.isNotEmpty()&&attemptedCloseControls.none{it.overlaps(fyberCorner)}
+            val closeBudget = if (f.storeOverlay) storeCloseTries < 2 else if(f.advanceControl) advanceTries < 3 else closeTries < 3||extraCorner
             if ((leftEntry || f.storeOverlay) && !f.entry && !f.receipt && f.closeAvailable && closeBudget && port.now() - lastClose >= 2000L) {
                 emit(AdState.AD_CLOSE_AVAILABLE)
                 lastClose = port.now()
-                if (f.storeOverlay) storeCloseTries++ else if(f.advanceControl) advanceTries++ else closeTries++
+                if (f.storeOverlay) storeCloseTries++ else if(f.advanceControl) advanceTries++ else {
+                    closeTries++
+                    f.closeControl?.let{attemptedCloseControls.add(it)}
+                    if(extraCorner)fyberCornerTried=true
+                }
                 port.close()
             }
             port.pause(800L)
