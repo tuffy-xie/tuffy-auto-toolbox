@@ -173,6 +173,15 @@ class H14X5DayEvidenceTest {
         assertFalse(DayCompletion.judge(facts(journal = DayCompletion.journalInScope(bad, true))).complete)
     }
 
+    @Test fun openingTheAppStillReArmsTheAlarmsAndTheHomeSaysSo() {
+        // User 12/06 decision A: the open-path schedule stays as it is; the home page states it.
+        val main = File("src/main/java/com/anapocket/auto/MainActivity.kt").readText()
+        assertTrue(main.contains("Scheduler.schedule(this@MainActivity)"))
+        val layout = File("src/main/res/layout/activity_main.xml").readText()
+        assertTrue(layout.contains("android:id=\"@+id/tvHomeAlarmNote\""))
+        assertTrue(layout.contains("打开 Tuffy 时会补齐每日与晚间定时"))
+    }
+
     @Test fun theThreeReadersTakeCompletionOnlyFromTheSharedVerdict() {
         fun src(n: String) = File("src/main/java/com/anapocket/auto/$n").readText()
         for (n in listOf("MainActivity.kt", "RoutineSummary.kt", "DailyDigest.kt"))
