@@ -319,16 +319,11 @@ class MainActivity:AppCompatActivity(){
    TileSnap(enabled,km,complete&&!unknown,unknown,catRows.size,catRows.count{HomeStatusPolicy.rowDone(it,date)},
     if(enabled&&km>0&&catRows.isEmpty()&&!complete)ChallengeScanPolicy.label(ChallengeScanStore.status(this,date,cat,km)) else "",catRows.count{it.optInt("boost")==5})}
   val hasTodayWork=routine!=null||items.isNotEmpty()||c.started>0||login in setOf("UNCONFIRMED","FAILED","REWARD_CONFIRMED")
-  val rewardPending=s.rewardEnabled&&!RewardClaimStore.done(this,date,RewardRange.of(s.rewardRange))
-  // 12/04 review: an open limited step (not started, partial, unconfirmed) also leaves the day incomplete.
-  val limitedHold=LimitedStepReport.dayHold(s.limitedEnabled,LimitedStepReport.rowsNewestFirst(routine,RoutineStore.history(this)),date)
-  // H14 cross-day (user 12/06): each required item needs its own evidence; last evening's unsettled reservations keep it open.
-  val openCats=modes.filter{s.catOn(it)&&!ChallengeScanStore.complete(this,date,it,s.kmOf(it))}
-  val handover=HomeStatusPolicy.handoverOpen(items,date)
-  val incomplete=HomeStatusPolicy.incomplete(hasTodayWork,openCats.isNotEmpty(),handover.size,s.adEnabled,official,login,rewardPending,limitedHold!=null)
-  // H14 X2: today's card lists every open travel item by name (never hidden behind a column or a count). Display only.
-  // Codex X2 review a2: same set as the home total — every unsettled reservation is listed, even of a category now off.
-  val travelOpen=HomeStatusPolicy.todayOpen(items.filter{ReserveDay.handedOver(it,date)||Cat.ofName(it.optString("cat"))?.let{c->s.catOn(c)}==true},date,openCats.map{it.title})
+  // H14 X5: the one completion verdict shared with the routine summary and the digest (DayCompletion); each item needs its
+  // own evidence, and today's card lists the same open items by name.
+  val verdict=DayCompletion.judge(DayCompletion.facts(this,date,s))
+  val incomplete=hasTodayWork&&!verdict.complete
+  val travelOpen=verdict.travelOpen
   val history=if(records)RoutineStore.history(this).let{h->(0 until h.length()).map{h.getJSONObject(it)}.takeLast(5).reversed().joinToString("\n\n"){it.optString("date")+" · "+RoutinePolicy.stageLabel(it.optString("state"))+"\n"+it.optString("summary",it.optString("detail"))}.ifBlank{"尚无执行结果"}} else null
   // H14 R5b UI (Codex UI reviews 1–4): tomorrow's block never touches the business ledger. It reads one file-level snapshot of
   // the evening pass's own summary log; any failure only marks this block as unreadable, never the page as 「任务账本暂不可用」.
@@ -340,7 +335,7 @@ class MainActivity:AppCompatActivity(){
   val tomorrowRecord=if(records)runCatching{TomorrowHome.record(listOf(date to passToday,yesterday to passYesterday))}.getOrDefault("记录读取失败") else null
   return Snap(date,running,c,official,tiles,login,routine,AccountSafetyStore.pending(this),AnaProcessRecovery.describe(this),incomplete,hasTodayWork,
    if(records)ChallengeStore.summary(this,date) else null,history,if(diagnostics)"下次计划："+Scheduler.describeNext(s.hour,s.minute) else null,if(settings)TelegramSettingsStore(this).status() else null,
-   RewardClaimStore.label(this,date,s),tomorrowTarget,passToday,passYesterday,tomorrowRecord,openCats.isNotEmpty(),travelOpen)
+   RewardClaimStore.label(this,date,s),tomorrowTarget,passToday,passYesterday,tomorrowRecord,!verdict.travel,travelOpen)
  }
  private fun refresh(){
   if(isFinishing)return

@@ -26,6 +26,11 @@ class AutoAccessibilityService : AccessibilityService() {
         var currentRunId: String = ""
             private set
 
+        /** H14 X5: the JST day the current daily routine was started on (blank for other runs); frozen for the run. */
+        @Volatile
+        var currentRunDay: String = ""
+            private set
+
         @Volatile
         var stopRequested: Boolean = false
             private set
@@ -150,7 +155,8 @@ class AutoAccessibilityService : AccessibilityService() {
             if(!stopRequested)stopReason=reason
             stopRequested = true
         }
-        if(reason=="user")AnaProcessRecovery.markUserStop(this,currentRunId)
+        // H14 X5: a user stop closes only the stopped routine's own day (never the wall-clock day after midnight).
+        if(reason=="user")AnaProcessRecovery.markUserStop(this,currentRunId,currentRunDay.ifBlank{TokyoDate.of()})
         Logger.w("RUN", "stop requested: "+reason)
     }
 
@@ -314,20 +320,20 @@ class AutoAccessibilityService : AccessibilityService() {
         currentRunId=run;stopRequested=false;stopReason="";isRunning=true
         // H14 X3 (Codex X1 review a4): the run's own JST day, carried to its finish so a run that ends after midnight never
         // writes the next day's retry state or cancels the next day's recovery.
-        val runDay=TokyoDate.of()
+        val runDay=TokyoDate.of();currentRunDay=runDay
         val main=scope.launch{
             var endState="BLOCKED";var endDetail="";var cancelled=false
             try{
-                AnaProcessRecovery.controllerStarting(this@AutoAccessibilityService,run,mode)
+                AnaProcessRecovery.controllerStarting(this@AutoAccessibilityService,run,mode,runDay)
                 if(!RunForegroundService.ensure(this@AutoAccessibilityService,"每日流程执行中")){
                     endState="DEFERRED" // AnaProcessRecovery owns this restart
-                    if(reason.startsWith("persistent_"))AnaProcessRecovery.defer(this@AutoAccessibilityService,"foreground_start_temporarily_disallowed")
-                    else AnaProcessRecovery.deferUnstarted(this@AutoAccessibilityService,run)
+                    if(reason.startsWith("persistent_"))AnaProcessRecovery.defer(this@AutoAccessibilityService,"foreground_start_temporarily_disallowed",runDay)
+                    else AnaProcessRecovery.deferUnstarted(this@AutoAccessibilityService,run,runDay)
                     return@launch
                 }
                 Logger.i("ROUTINE","START run=$run reason=$reason")
                 scope.launch{while(isRunning&&currentRunId==run){MemoryTrace.record(this@AutoAccessibilityService,"routine_active");kotlinx.coroutines.delay(60_000)}}
-                val (outcome,summary)=DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly)
+                val (outcome,summary)=DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay)
                 endState=outcome.state;endDetail=outcome.detail
                 AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,outcome.state,runDay)
                 lastSummary=summary

@@ -3,9 +3,9 @@ package com.anapocket.auto
 import android.content.Context
 
 object RoutineMessage {
- fun render(date:String,completed:List<String>,pending:List<String>,disabled:List<String>,unknown:List<String>,ads:String,login:String,reason:String,stopped:Boolean):String{
-  val all=completed.isNotEmpty()&&pending.isEmpty()&&unknown.isEmpty()&&login=="已领取"
-  val lines=mutableListOf("Tuffy｜ANA "+(if(unknown.isNotEmpty())"结果待核对" else if(stopped)"任务暂停" else if(all)"今日任务完成" else "本次任务结束")+"｜"+date)
+ /** H14 X5: [complete] is [DayCompletion]'s verdict, the only source of 「今日任务完成」 (same as the home page and the digest). */
+ fun render(date:String,completed:List<String>,pending:List<String>,disabled:List<String>,unknown:List<String>,ads:String,login:String,reason:String,stopped:Boolean,complete:Boolean):String{
+  val lines=mutableListOf("Tuffy｜ANA "+(if(complete)"今日任务完成" else if(unknown.isNotEmpty())"结果待核对" else if(stopped)"任务暂停" else "本次任务结束")+"｜"+date)
   if(completed.isNotEmpty())lines.add("✅ 已完成："+completed.joinToString("、"))
   if(pending.isNotEmpty())lines.add("⏳ 待完成："+pending.joinToString("、"))
   if(unknown.isNotEmpty())lines.add("⚠ 待核对："+unknown.joinToString("、"))
@@ -25,10 +25,11 @@ object RoutineSummary {
    if(rr.any{ChallengeStore.unconfirmedAd(it)})unknown.add(cat.title+"广告回执")
    when{!s.catOn(cat)->disabled.add(cat.title);unresolved->pending.add(cat.title);ChallengeScanStore.complete(c,date,cat,s.kmOf(cat))->done.add(cat.title+if(rr.isEmpty())"（可接取列表范围内无候选）" else "（本机记录均5/5）");else->pending.add(cat.title)}
   }
-  // H14 cross-day (user 12/06): last evening's reservations not settled for today are listed by name, never hidden.
-  HomeStatusPolicy.handoverOpen(rows.filter{r->s.catOn(Cat.ofName(r.optString("cat"))?:return@filter true)},date).forEach{unknown.add(HomeStatusPolicy.handoverLine(it))}
-  // Codex review B5 (1): every open 未完成/待核実 card of today's journal (current scope) is listed by name, not only its column.
-  runCatching{ChallengeScanStore.journalOpenTitles(c,date)}.getOrElse{listOf("接取记录无法读取，状态待核实")}.distinct().forEach{unknown.add(it)}
+  // H14 X5: the shared verdict. Its open items (last evening's unsettled reservations of any category, today's cards
+  // below 5/5, every open journal entry — Codex review B5 (1)) are listed by name; open columns are already in `pending`.
+  val verdict=DayCompletion.judge(DayCompletion.facts(c,date,s))
+  val openCols=verdict.travelOpen.filter{it.endsWith("（栏目未扫完）")}.toSet()
+  verdict.travelOpen.filter{it !in openCols&&it !in unknown}.forEach{unknown.add(it)}
   // 12/03 review: the limited step, read back from this run's persisted steps (absent = this run never reached it).
   LimitedStepReport.line(s.limitedEnabled,LimitedStepReport.persistedState(RoutineStore.read(c,date),runId))?.let{(b,t)->
    when(b){LimitedStepReport.Bucket.DONE->done.add(t);LimitedStepReport.Bucket.PENDING->pending.add(t);LimitedStepReport.Bucket.UNKNOWN->unknown.add(t);LimitedStepReport.Bucket.DISABLED->disabled.add(t)}}
@@ -46,6 +47,6 @@ object RoutineSummary {
    val range=RewardRange.of(s.rewardRange);val n=RewardClaimStore.claimed(RewardClaimStore.read(c,date))
    if(RewardClaimStore.done(c,date,range))done.add("领取报酬（"+range.label+"，"+n+"条）") else pending.add("领取报酬（"+range.label+"，已领"+n+"条）")
   }
-  return RoutineMessage.render(date,done,pending,disabled,unknown,ads,login,if(safety!=null)"请手动处理后回Tuffy复核" else if(outcome.state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"))TaskFailureText.short(outcome.detail) else "",outcome.state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"))
+  return RoutineMessage.render(date,done,pending,disabled,unknown,ads,login,if(safety!=null)"请手动处理后回Tuffy复核" else if(outcome.state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"))TaskFailureText.short(outcome.detail) else "",outcome.state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"),verdict.complete)
  }
 }

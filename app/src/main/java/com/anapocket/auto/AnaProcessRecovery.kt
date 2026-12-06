@@ -28,11 +28,12 @@ object AnaProcessRecovery {
     }
     /** The routine the user last stopped, as recorded by [markUserStop]. */
     fun userStoppedRun(c:Context):String?=sp(c).getString("stoppedRun",null)
-    fun markUserStop(c:Context,run:String){
+    /** H14 X5: [date] is the stopped routine's frozen run day, so a stop after midnight never touches the new day's row or work. */
+    fun markUserStop(c:Context,run:String,date:String=TokyoDate.of()){
         if(!run.startsWith("RT"))return
         check(sp(c).edit().putString("stoppedRun",run).commit())
-        ReliableLedger.mutate(c,AREA,TokyoDate.of(),"ANA"){it?.apply{put("phase","CANCELLED");put("reason","user_stopped")}}
-        WorkManager.getInstance(c.applicationContext).cancelUniqueWork(name(TokyoDate.of()))
+        ReliableLedger.mutate(c,AREA,date,"ANA"){it?.apply{put("phase","CANCELLED");put("reason","user_stopped")}}
+        WorkManager.getInstance(c.applicationContext).cancelUniqueWork(name(date))
     }
     fun schedule(svc:AutoAccessibilityService,scope:CoroutineScope,row:JSONObject?) {
         registerExit(svc,row);resumePending(svc)
@@ -66,8 +67,8 @@ object AnaProcessRecovery {
             }
         }
     }
-    fun deferUnstarted(c:Context,run:String){
-        val date=TokyoDate.of();val now=System.currentTimeMillis()
+    fun deferUnstarted(c:Context,run:String,date:String=TokyoDate.of()){
+        val now=System.currentTimeMillis()
         ReliableLedger.mutate(c,AREA,date,"ANA"){previous->
             val old=previous?.takeIf{it.optString("phase") in setOf("PENDING","CLAIMED")}
             (old?:JSONObject()).put("date",date).put("sourceRun",run).put("firstAt",old?.optLong("firstAt")?:now)
@@ -76,7 +77,7 @@ object AnaProcessRecovery {
                 .put("boot",boot(c)).put("version",version(c)).put("burst",old?.optInt("burst")?:0)
                 .put("total",old?.optInt("total")?:0).put("cooldown",old?.optBoolean("cooldown")?:false).put("lease","")
         }
-        resumePending(c)
+        resumePending(c,date)
         Notifier.routineSummary(c,run,"系统暂不允许前台执行，尚未提交广告；手机已保存原启动意图并安排有界重试。")
     }
     private suspend fun watchdog(c:Context,date:String):ListenableWorker.Result {
@@ -87,8 +88,8 @@ object AnaProcessRecovery {
         }
         return ListenableWorker.Result.success()
     }
-    fun resumePending(c:Context){
-        val date=TokyoDate.of();val row=load(c,date)?:return
+    fun resumePending(c:Context,date:String=TokyoDate.of()){
+        val row=load(c,date)?:return
         if(row.optString("phase") !in setOf("PENDING","CLAIMED"))return
         val delay=(row.optLong("dueAt")-System.currentTimeMillis()).coerceAtLeast(0)
         val work=OneTimeWorkRequestBuilder<AnaRecoveryWorker>().setInputData(workDataOf("date" to date))
@@ -106,8 +107,9 @@ object AnaProcessRecovery {
             }
             text+if(row.optString("phase")=="PENDING")"；最早 "+TokyoDate.time(row.optLong("dueAt")) else ""
         }
-    suspend fun controllerStarting(c:Context,run:String,mode:RoutineRunMode){
-        val date=TokyoDate.of();val now=System.currentTimeMillis();val prior=load(c,date)
+    /** H14 X5: [date] is the routine's frozen run day (registered, deferred, run and closed under one day). */
+    suspend fun controllerStarting(c:Context,run:String,mode:RoutineRunMode,date:String=TokyoDate.of()){
+        val now=System.currentTimeMillis();val prior=load(c,date)
         ReliableLedger.mutate(c,AREA,date,"ANA"){old->
             (old?:JSONObject()).put("date",date).put("sourceRun",run).put("firstAt",old?.optLong("firstAt")?.takeIf{it>0}?:now)
                 .put("invocation",JSONObject().put("manual",mode.manual).put("challengesOnly",mode.challengesOnly))
@@ -123,15 +125,16 @@ object AnaProcessRecovery {
         }}
     }
     /** [date]: the finishing run's own JST day (H14 X3), so a run ending after midnight only closes its own day's recovery. */
+    /** H14 X5: [date] is the finishing routine's frozen run day; same-day behaviour is unchanged. */
     fun controllerFinished(c:Context,state:String,date:String=TokyoDate.of()){
         ReliableLedger.mutate(c,AREA,date,"ANA"){old->
             old?.apply{put("phase",if(state=="DONE")"DONE" else "BLOCKED");put("reason","controller_"+state);put("updatedAt",System.currentTimeMillis())}
         }
         WorkManager.getInstance(c.applicationContext).cancelUniqueWork(name(date))
     }
-    fun defer(c:Context,reason:String){
-        val date=TokyoDate.of();ReliableLedger.mutate(c,AREA,date,"ANA"){old->old?.apply{put("phase","PENDING");put("dueAt",System.currentTimeMillis()+120_000);put("reason",reason);put("lease","")}}
-        resumePending(c)
+    fun defer(c:Context,reason:String,date:String=TokyoDate.of()){
+        ReliableLedger.mutate(c,AREA,date,"ANA"){old->old?.apply{put("phase","PENDING");put("dueAt",System.currentTimeMillis()+120_000);put("reason",reason);put("lease","")}}
+        resumePending(c,date)
     }
     suspend fun execute(c:Context,date:String,worker:String):ListenableWorker.Result {
         var old=load(c,date)?:return ListenableWorker.Result.success()

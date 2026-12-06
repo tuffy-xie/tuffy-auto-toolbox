@@ -75,6 +75,14 @@ object ReserveDay {
     }
     const val SOURCE = "tomorrow_video_reserve"
     /**
+     * H14 X5 (user 12/06 「缺稳定身份就保持待核实，不能把两条不确定记录合并」): the ledger row of a key proves TODAY's card
+     * joined only when it is today's own row. A row handed over from last evening proves last evening's instance; the key
+     * (category|title) cannot tell it from a same-name card today, so it never closes today's open journal entry.
+     */
+    fun provesTodayJoin(row: JSONObject?, today: String): Boolean =
+        row != null && !handedOver(row, today) &&
+            (row.optBoolean("joined") || row.optString("state") in setOf("BOOST_MAX_CONFIRMED", "BOOST_MAX_OBSERVED"))
+    /**
      * R5b review 5: a reservation's key is fully re-verified (ANA ids, page, deadline) BEFORE its attempt is written; at
      * the tap only the cheap checks remain, with one more minute of margin (an ad started by 23:23:59 still has its 300 s
      * cap before 23:30), so a written-but-untapped reservation needs the page to change within milliseconds.

@@ -1998,8 +1998,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             record(card,PreviousPendingPolicy.CLEARED,"placed_or_settled_by_later_scan")
                     }
                     val scopeMeters=settings.kmOf(cat)*1000
-                    fun ledgerJoined(c:ChallengeCard)=ChallengeStore.find(svc,date,c.key).let{r->
-                        r?.optBoolean("joined")==true||r?.optString("state") in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}
+                    // H14 X5: a row handed over from last evening is another instance under the same key; it never closes
+                    // today's open entry (ReserveDay.provesTodayJoin), which stays listed 待核実.
+                    fun ledgerJoined(c:ChallengeCard)=ReserveDay.provesTodayJoin(ChallengeStore.find(svc,date,c.key),date)
                     val exclude=lastPlan.map{it.key}.toSet()+listedPending
                     // Codex review B6 (3): a structural row (an unplaced title: its date, so its instance, unknown) never borrows
                     // the ledger's proof of today's same-key card; only a row of today's placed card is closed by it.

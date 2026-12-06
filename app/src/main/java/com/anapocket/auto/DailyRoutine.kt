@@ -40,8 +40,9 @@ object RoutineStore {
 }
 
 class DailyRoutineController(private val svc:AutoAccessibilityService){
-    suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false):Pair<RoutineOutcome,String>{
-        val date=TokyoDate.of();val settings=Prefs.loadBlocking(svc)
+    /** H14 X5: [date] is the routine's frozen run day (the caller's); `sameDate()` still stops the run at midnight. */
+    suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false,date:String=TokyoDate.of()):Pair<RoutineOutcome,String>{
+        val settings=Prefs.loadBlocking(svc)
         val overlay=OverlayKeeper(svc)
         var limitedTried=false
         // Snapshot before this run's STARTUP progress replaces the previous run's steps.

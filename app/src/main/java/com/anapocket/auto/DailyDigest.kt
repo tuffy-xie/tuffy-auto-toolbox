@@ -21,6 +21,10 @@ object DigestPolicy {
     fun ready(ana:DigestAna?,apps:List<DigestApp>)=(ana!=null||apps.isNotEmpty())&&(ana==null||ana.done)&&apps.all{it.finished}
     /** 10:00, or an hour after the latest enabled check-in when that is later; never after 23:00. */
     fun deadlineMinutes(checkinMinutes:List<Int>)=maxOf(DEADLINE_HOUR*60,(checkinMinutes.maxOrNull()?:0)+60).coerceAtMost(23*60)
+    /** H14 X5: why a finished day is not ✅, from the shared verdict (first missing item, in the run's order). */
+    fun openReason(v:DayCompletion.Verdict,limited:String?)=when{
+        !v.safety->"账号保护待处理";!v.checkin->"签到结果未确认";!v.travel->"出行未完成："+v.travelOpen.take(3).joinToString("、")
+        !v.counter->"每日广告未达官方25/25";!v.reward->"报酬未领完";!v.limited->limited?:"限定任务未完成";else->""}
     fun loginLabel(state:String)=when(state){"REWARD_CONFIRMED"->"签到已领";"NOT_PRESENT"->"签到无弹窗";"UNCONFIRMED","FAILED"->"签到待核对";else->"签到未检查"}
     fun anaLine(a:DigestAna):String {
         val parts=mutableListOf<String>()
@@ -67,19 +71,18 @@ object DailyDigest {
         val official=OfficialAdStore.counter(c,date)
         val login=LoginBonusStore.read(c,date)?.optString("state").orEmpty()
         val safety=AccountSafetyStore.pending(c)
-        // H14 cross-day (user 12/06): last evening's reservations count only when settled for today.
-        val travelDone=cats.all{ChallengeScanStore.complete(c,date,it,s.kmOf(it))}&&rows.all{HomeStatusPolicy.rowDone(it,date)}
-        // An unconfirmed login ad is never replayed and nobody can act on it, so it shows in the line but does not hold the day open.
         val routine=RoutineStore.read(c,date)
-        // 12/04 review: a limited step that is not started, partial or unconfirmed keeps the day open (only when ticked).
-        val limitedHold=LimitedStepReport.dayHold(s.limitedEnabled,LimitedStepReport.rowsNewestFirst(routine,RoutineStore.history(c)),date)
-        // Codex review B8 (2): the day's own saved result must be a finished one; a stopped, blocked or running day is never ✅.
-        // Codex review B9: only a fully written final DONE of this very day (finishedAt is written last) counts.
+        // H14 X5: 「ANA 已完成」 is the shared evidence verdict (DayCompletion: check-in REWARD_CONFIRMED/NOT_PRESENT, travel incl.
+        // last evening's reservations of any category, official 25, rewards, limited step, no safety hold) — the same as the
+        // home page and the routine summary. An unconfirmed check-in is no longer ✅; the digest still goes out at its
+        // deadline (ready() waits only until then), so 「日报可发」 and 「ANA 已完成」 are separate.
+        val verdict=DayCompletion.judge(DayCompletion.facts(c,date,s))
+        // Codex review B8 (2) / B9: the day's own fully written final DONE; a running day is never ✅ (when to send, not evidence).
         val routineFinished=DigestPolicy.routineFinished(routine,date)
-        val restDone=!AutoAccessibilityService.isRunning&&safety==null&&travelDone&&(!s.adEnabled||official==25)&&login.isNotEmpty()&&routineFinished
-        val done=restDone&&limitedHold==null
+        val done=!AutoAccessibilityService.isRunning&&routineFinished&&verdict.complete
+        val limitedHold=LimitedStepReport.dayHold(s.limitedEnabled,LimitedStepReport.rowsNewestFirst(routine,RoutineStore.history(c)),date)
         val reason=when{AutoAccessibilityService.isRunning||routine?.optString("state")=="RUNNING"->"仍在执行";routine==null->"今天还没运行"
-            restDone&&limitedHold!=null->limitedHold;else->TaskFailureText.short(routine.optString("detail"))}
+            routineFinished&&verdict.complete->"";routineFinished->DigestPolicy.openReason(verdict,limitedHold);else->TaskFailureText.short(routine.optString("detail"))}
         return DigestAna(done,rows.count{it.optString("state") in maxed},rows.size,official,s.adEnabled,DigestPolicy.loginLabel(login),
             rows.count{ChallengeStore.unconfirmedAd(it)},DailyAdStore.counters(c,date).unconfirmed,reason,MedalVideoStore.label(c,date))
     }
