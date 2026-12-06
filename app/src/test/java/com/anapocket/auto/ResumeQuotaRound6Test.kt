@@ -82,7 +82,8 @@ class ResumeQuotaRound6Test {
         val r=row()
         repeat(2){ResumeQuota.consume(r,it,false);ResumeQuota.markRestarted(r,false)}
         assertEquals(2,ResumeQuota.counted(r))
-        r.getJSONArray("ads").put(ad(2,2000L))
+        // Codex B15 install gate: the new attempt owns the prompt only once its ad was seen (otherwise ownership is unclear).
+        r.getJSONArray("ads").put(ad(2,2000L).put("adDepartureObserved",true))
         assertEquals(0,ResumeQuota.counted(r));assertFalse(ResumeQuota.stored(r))
         assertEquals(1,ResumeQuota.consume(r,0,false))
         ResumeQuota.settle(r)

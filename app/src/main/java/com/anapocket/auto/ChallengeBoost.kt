@@ -810,7 +810,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val port=object:ResumeTapPort{
             // Codex review A5: one account per interruption for every entry (official loop, joined detail, Max final dialog).
             override fun used()=ResumeQuota.counted(ledgerRow())
-            override fun otherOpen()=resumeOthersOpen(date,row.getString("key"))
+            // Codex B16 install gate (2): an older attempt of this same card may own the prompt (ownership unclear): set aside
+            // before any restart or tap, exactly like another card's open interruption.
+            override fun otherOpen()=resumeOthersOpen(date,row.getString("key"))||ResumeQuota.ownershipUnclear(ledgerRow())
             override fun stopped()=AutoAccessibilityService.stopRequested||blocked()||!ReserveDay.live(date)
             override fun needsRestart()=ResumeQuota.needsRestart(ledgerRow())
             override suspend fun promptShown():Boolean{check(safe()){"official_resume_stopped"};return awaitResumePrompt(15)!=null}
@@ -1660,7 +1662,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             // Codex review A5: the interruption's one account (official loop, Max final dialog and this entry).
                             val ledgerRow=ChallengeStore.find(svc,date,row.getString("key"))?:row
                             val used=ResumeQuota.counted(ledgerRow)
-                            when(ChallengeRecoveryPolicy.joinedPromptAction(resumeOthersOpen(date,row.getString("key")),boundNativeIdentity(row),used)){
+                            // Codex B16 install gate (2): whose prompt this is cannot be told (an older attempt of this card used
+                            // taps, the newest one's ad never seen): no restart, no tap; this card is held aside in this process
+                            // (the same memory the official loop uses), so no later pass restarts ANA for it again.
+                            if(ResumeQuota.ownershipUnclear(ledgerRow)){
+                                evidence(runId,"known_joined_prompt_ownership_unclear_set_aside",row.toString())
+                                holdAside(date,row);setAside=true
+                            } else when(ChallengeRecoveryPolicy.joinedPromptAction(resumeOthersOpen(date,row.getString("key")),boundNativeIdentity(row),used)){
                                 JoinedPromptAction.SET_ASIDE->{evidence(runId,"known_joined_prompt_set_aside_no_tap",row.toString());setAside=true}
                                 JoinedPromptAction.RESUME_BOUND->if(ResumeQuota.needsRestart(ledgerRow)){
                                     // 02:30 rule: ANA is restarted between two taps, proved on the account across entries and

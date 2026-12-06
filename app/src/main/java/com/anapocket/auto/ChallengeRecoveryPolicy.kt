@@ -152,7 +152,10 @@ object ChallengeRecoveryPolicy {
         // dispatched; ARMED is written before the gesture and may have gone out.
         val phase=last.optString("dispatchPhase")
         if(phase=="RESERVED"&&!last.optBoolean("adDepartureObserved"))return false
-        if(date!=null&&(PendingInitialJoinStore.isolated(row,date)||SubmittedUnknownIsolation.isolated(row,date)))return false
+        // Codex B16 install gate (3): the read-only isolation of a submitted-unknown Boost only lifts the navigation gate; its
+        // receipt is still UNKNOWN, so the anonymous prompt may be its own and it stays a possible owner (another card never
+        // spends a tap on it). An isolated pending initial join is not a Boost interruption and owns no such prompt.
+        if(date!=null&&PendingInitialJoinStore.isolated(row,date))return false
         return true
     }
     fun otherOpen(rows:List<org.json.JSONObject>,key:String,date:String?=null,maxPhase:(org.json.JSONObject)->String? ={null})=
@@ -258,12 +261,15 @@ object ResumeQuota {
         val ads=row.optJSONArray("ads")?:return false
         val a=last(row)?:return false
         // Codex B15 install gate (1): DISPATCHED only says the gesture completed, not that ANA opened B's ad; without the ad
-        // seen leave, ARMED and DISPATCHED are alike.
-        if(a.optBoolean("adDepartureObserved"))return false
+        // seen leave, ARMED and DISPATCHED are alike (a phase missing from an older row is treated the same: only RESERVED,
+        // skipped by [last], proves nothing went out).
+        if(a.optBoolean("adDepartureObserved")||a.optBoolean("confirmed"))return false
+        // Only one attempt on the row: nothing older could own the prompt.
+        val idx=a.optInt("index")
+        if((0 until ads.length()).mapNotNull{ads.optJSONObject(it)}.none{it.optInt("index")<idx})return false
         val acc=row.optJSONObject(FIELD)
         if(acc!=null&&acc.optString("attempt")!=attemptOf(a)&&acc.optInt("counted")>=1&&!acc.optBoolean("closeConfirmed"))return true
         // Accounts written by earlier builds: any older attempt with a counted official tap, or unsettled joined taps.
-        val idx=a.optInt("index")
         val olderTapped=(0 until ads.length()).mapNotNull{ads.optJSONObject(it)}.any{it.optInt("index")<idx&&it.optInt("officialPromptResumeRequests")>=1}
         return olderTapped||row.optInt("joinedPromptResumeRequests")>row.optInt("joinedPromptResumeSettled")
     }

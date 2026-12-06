@@ -295,8 +295,12 @@ object PreviousPendingPolicy {
             if(o=="SKIPPED"&&prev in BUSINESS)continue
             // Codex B15 install gate (2): a business-open failure that never bound its card instance (nothing submitted) is
             // not closed by a later JOINED of the same key: only same title and date, so it stays 待核実 and holds the column.
-            if(o=="JOINED"&&prev in BUSINESS&&last[r.optString("key")]?.optBoolean(INSTANCE_UNBOUND)==true)continue
-            last[r.optString("key")]=r
+            val prevUnbound=prev in BUSINESS&&last[r.optString("key")]?.optBoolean(INSTANCE_UNBOUND)==true
+            if(o=="JOINED"&&prevUnbound)continue
+            // Codex B16 install gate (1): a later open re-record of the same key (the final column recheck's still_joinable,
+            // a cross-run carried row) keeps the unbound mark, so a JOINED after it still cannot close the failure.
+            last[r.optString("key")]=if(o in BUSINESS&&prevUnbound&&!r.optBoolean(INSTANCE_UNBOUND))
+                org.json.JSONObject(r.toString()).put(INSTANCE_UNBOUND,true) else r
         }
         return last.values
     }
