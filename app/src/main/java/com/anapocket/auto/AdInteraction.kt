@@ -139,7 +139,8 @@ class AdInteraction(private val port: AdInteractionPort) {
         var lastState = AdState.AD_OPENING
         var closeTries = 0
         val attemptedCloseControls=mutableSetOf<AdCloseControl>()
-        var fyberCornerTried=false
+        var triedFyberCorner:AdCloseControl?=null
+        var fyberCornerTries=0
         var advanceTries = 0
         var storeCloseTries = 0
         var partStartedAt = start
@@ -262,19 +263,23 @@ class AdInteraction(private val port: AdInteractionPort) {
             }
             if (f.anaForeground && f.limit && !leftEntry) return AdReceipt(AdState.LIMIT_REACHED, reason = "official_limit")
             // A timer never creates a close button. Only a visible enabled labelled node can be tapped.
-            // 12/07: a Fyber ad exposed its painted corner close after three attempts at an earlier mid-screen control.
-            // Allow the distinct corner control once. An unchanged or slightly shifted control spends the original budget.
+            // 12/07: a Fyber end card exposed its distinct corner close after the mid-screen control exhausted its tries.
+            // Give that verified control the usual three attempts, each bound to the same window and bounds.
             val fyberCorner=f.closeControl
-            val extraCorner=!f.storeOverlay&&!f.advanceControl&&f.adSurface&&f.verifiedFyberCorner&&!fyberCornerTried&&
-                closeTries>=3&&fyberCorner!=null&&attemptedCloseControls.isNotEmpty()&&attemptedCloseControls.none{it.overlaps(fyberCorner)}
+            val extraCorner=!f.storeOverlay&&!f.advanceControl&&f.adSurface&&f.verifiedFyberCorner&&fyberCornerTries<3&&
+                closeTries>=3&&fyberCorner!=null&&
+                (triedFyberCorner==fyberCorner||triedFyberCorner==null&&attemptedCloseControls.isNotEmpty()&&
+                    attemptedCloseControls.none{it.overlaps(fyberCorner)})
             val closeBudget = if (f.storeOverlay) storeCloseTries < 2 else if(f.advanceControl) advanceTries < 3 else closeTries < 3||extraCorner
             if ((leftEntry || f.storeOverlay) && !f.entry && !f.receipt && f.closeAvailable && closeBudget && port.now() - lastClose >= 2000L) {
                 emit(AdState.AD_CLOSE_AVAILABLE)
                 lastClose = port.now()
-                if (f.storeOverlay) storeCloseTries++ else if(f.advanceControl) advanceTries++ else {
+                if (f.storeOverlay) storeCloseTries++ else if(f.advanceControl) advanceTries++ else if(extraCorner){
+                    triedFyberCorner=fyberCorner
+                    fyberCornerTries++
+                }else{
                     closeTries++
                     f.closeControl?.let{attemptedCloseControls.add(it)}
-                    if(extraCorner)fyberCornerTried=true
                 }
                 port.close()
             }
