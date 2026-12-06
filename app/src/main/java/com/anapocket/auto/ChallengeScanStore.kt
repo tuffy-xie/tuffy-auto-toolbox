@@ -39,7 +39,19 @@ object ChallengeScanStore {
         return PreviousPendingPolicy.openTitles(journal.optJSONArray("outcomes"),Cat.values().map{Triple(it,st.catOn(it),st.kmOf(it)*1000)})
     }
     /** Codex review B5 (4): only a finished all-cards sweep (this build's [record] with sweep FULL) may be reused or complete. */
-    fun fullSweep(row:JSONObject?)=row?.optString("sweep")=="FULL"
+    // Codex review B7 (4): and only once the same run's coverage decision was committed after it ([commit]); a process killed
+    // between the status and the coverage, or a stop in between, leaves an uncommitted row that is never reused.
+    fun fullSweep(row:JSONObject?)=row?.optString("sweep")=="FULL"&&row.optString("committedRun").let{it.isNotBlank()&&it==row.optString("runId")}
+    /**
+     * Codex review B7 (4): the last step of one column's completion: the status row of [run] is marked committed after its
+     * coverage was written, unless a stop or a date change came in meanwhile. False leaves it uncommitted (never reused).
+     */
+    @Synchronized fun commit(c:Context,date:String,cat:Cat,run:String,live:()->Boolean):Boolean {
+        val row=read(c,date,cat)?:return false
+        if(row.optString("runId")!=run||row.optString("date")!=date||!live())return false
+        row.put("committedRun",run)
+        return sp(c).edit().putString(date+":"+cat.name,row.toString()).commit()
+    }
     /** Codex review B6 (4): the run that wrote this column's current scan state (a debug exit checks it is its own). */
     fun runOf(c:Context,date:String,cat:Cat):String?=runCatching{read(c,date,cat)}.getOrNull()?.takeIf{it.optString("date")==date}?.optString("runId")
     /** Every column the user has on, at its current limit. */

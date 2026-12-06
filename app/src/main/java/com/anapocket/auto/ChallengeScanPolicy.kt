@@ -211,22 +211,36 @@ class ScanInstanceTrace {
      * Frame [no] (increasing): its filtered [r], the normalized titles of every card node read in the band ([bandTitles],
      * other days' included) and of every title node visible inside the list ([listTitles]).
      */
+    /** Codex review B7 (2): per title, frames where one node was in the band and another of it outside at once (count needed). */
+    private val splitOpen=HashMap<String,Int>()
     fun frame(no:Int,r:TodayColumnRead,bandTitles:List<String>,listTitles:List<String> = bandTitles){
         for(t in r.unclear)unclearFrames.getOrPut(t){ArrayList()}.add(no)
         for(c in r.cards)placedFrames.getOrPut(c.title){ArrayList()}.add(no)
         fixed.addAll(r.fixed)
-        bandTitles.groupingBy{it}.eachCount().filter{it.value>1}.keys.let{multi.addAll(it)}
-        listTitles.groupingBy{it}.eachCount().filter{it.value>1}.keys.let{multi.addAll(it)}
+        val band=bandTitles.groupingBy{it}.eachCount();val list=listTitles.groupingBy{it}.eachCount()
+        band.filter{it.value>1}.keys.let{multi.addAll(it)}
+        list.filter{it.value>1}.keys.let{multi.addAll(it)}
+        // Codex review B7 (2): the band reading one node of a title never accounts for another node of the same title outside
+        // the band in that frame (a tomorrow twin read, today's card below the band). That frame opens a need: a later frame
+        // must read as many nodes of the title in the band at once, or the title stays 待核実.
+        for((t,n) in list){val b=band[t]?:0
+            if(b>=1&&n>b)splitOpen[t]=maxOf(splitOpen[t]?:0,n) else if(splitOpen[t]?.let{b>=it}==true)splitOpen.remove(t)}
+        for((t,b) in band)if(splitOpen[t]?.let{b>=it}==true&&(list[t]?:0)<=b)splitOpen.remove(t)
         read.addAll(bandTitles);seen.addAll(listTitles)
     }
     private fun cleared(t:String):Boolean {
         if(t in multi)return false
         val u=unclearFrames[t]?:return true
         val p=placedFrames[t]?:return false
-        return p.minOrNull()!!>u.minOrNull()!!&&p.maxOrNull()!!>u.maxOrNull()!!
+        // Codex review B7 (2): the placement must come in the frame right after its last unclear frame (scroll steps overlap,
+        // so the same card cut at the edge is read again there); a placement several frames later may be another card.
+        return p.minOrNull()!!>u.minOrNull()!!&&p.maxOrNull()!!>u.maxOrNull()!!&&(u.maxOrNull()!!+1) in p
     }
-    /** Seen inside the list, never read in the band; [relevant] keeps only titles that could be this column's daily card. */
-    fun neverRead(relevant:(String)->Boolean)=seen.filter{it !in read&&relevant(it)}
+    /**
+     * Seen inside the list, never read in the band, or (Codex review B7 (2)) seen outside the band beside a band read of the
+     * same title and never read again with all its nodes in the band; [relevant] keeps titles that could be this column's card.
+     */
+    fun neverRead(relevant:(String)->Boolean)=(seen.filter{it !in read}+splitOpen.keys).distinct().filter(relevant)
     fun stillUnclear(relevant:(String)->Boolean={true}):List<String> =
         (fixed+unclearFrames.keys.filter{!cleared(it)}+neverRead(relevant)).distinct()
 }

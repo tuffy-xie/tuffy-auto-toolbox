@@ -96,7 +96,10 @@ class StateIntegrityRound5Test {
 
     /** B5 (4): an old projection without the FULL sweep marker (B3/B4 single-card) is never reused or complete. */
     @Test fun onlyAFullSweepIsReusable(){
-        assertTrue(ChallengeScanStore.fullSweep(JSONObject().put("sweep","FULL")))
+        assertTrue(ChallengeScanStore.fullSweep(JSONObject().put("sweep","FULL").put("runId","r1").put("committedRun","r1")))
+        // Codex review B7 (4): a FULL row whose run never committed (killed or stopped before the coverage) is not reusable.
+        assertFalse(ChallengeScanStore.fullSweep(JSONObject().put("sweep","FULL").put("runId","r1")))
+        assertFalse(ChallengeScanStore.fullSweep(JSONObject().put("sweep","FULL").put("runId","r2").put("committedRun","r1")))
         assertFalse(ChallengeScanStore.fullSweep(JSONObject().put("scanBasis","JOINABLE").put("state","NO_ELIGIBLE_TASK")))
         assertFalse(ChallengeScanStore.fullSweep(JSONObject().put("sweep","")))
         assertFalse(ChallengeScanStore.fullSweep(null))

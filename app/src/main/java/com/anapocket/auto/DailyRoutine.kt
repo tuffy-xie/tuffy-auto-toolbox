@@ -185,7 +185,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 }
                 // A day resumed by retries defers the startup step, so the badge video gets its one chance here, after everything else.
                 if(outcome.state!="BLOCKED"&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date)MedalVideoTask(svc).runOnce(run)
-                result=outcome
+                // Codex review B7: a stop or a date change during the badge video never leaves a saved DONE.
+                result=RoutineFinalPolicy.settle(outcome,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
             }
         }catch(e:kotlinx.coroutines.CancellationException){
             // Persist the stop (original attempts were already finished by their own finally blocks), then propagate.

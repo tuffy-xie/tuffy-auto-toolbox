@@ -48,6 +48,19 @@ class RoutineSequence(private val port:RoutinePort) {
     }
 }
 
+/**
+ * Codex review B7: the day's result is decided again right before it is saved. Work that ran after the sequence (the badge
+ * video) may have been stopped, or the date may have changed meanwhile: a finished-looking result is then never saved as one.
+ */
+object RoutineFinalPolicy {
+    fun settle(o:RoutineOutcome,stopped:Boolean,sameDay:Boolean):RoutineOutcome = when{
+        o.state !in setOf("DONE","PARTIALLY_COMPLETED")->o
+        stopped->o.copy(state="STOPPED",detail="收尾前已按请求停止；"+o.detail)
+        !sameDay->o.copy(state="BLOCKED",detail="收尾前手机任务日期已变化；"+o.detail)
+        else->o
+    }
+}
+
 /** Old unknown rows do not block a capped day; unknowns created by this run do. */
 object RoutineAdCompletion {
     fun allowed(limitReached:Boolean, blockedReason:String, own:List<Pair<Boolean,Boolean>>):Boolean =

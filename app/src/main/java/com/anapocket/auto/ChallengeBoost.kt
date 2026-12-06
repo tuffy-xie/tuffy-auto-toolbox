@@ -1033,6 +1033,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             check(watched) { "boost_not_confirmed_${row.getString("cat")}_$next" }
         }
         row.put("state", if (row.getInt("boost") == 5) "BOOST_MAX_CONFIRMED" else "AD_BUDGET_REACHED")
+        // Codex review A7 (6): written with the 5/5 state, before the Max journal exists: until that journal routes the final
+        // dialog, this card may own ANA's anonymous prompt (a crash in between never leaves it unowned).
+        if (row.getInt("boost") == 5) row.put("maxFinalPending", true)
         ChallengeStore.save(svc, date, row)
         evidence(runId, "${row.getString("cat")}_final", row.toString())
         if(row.getString("state")=="AD_BUDGET_REACHED")leaveBudgetBoostPrompt(runId,date,row)
@@ -1213,7 +1216,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val latest=current.getJSONArray("ads").getJSONObject(expected.index-1)
             if(current.optInt("offeredReward")!=row.optInt("offeredReward")||latest.optInt("offeredBefore")!=ad.optInt("offeredBefore")||
                 latest.optInt("expectedOfferedAfter")!=ad.optInt("expectedOfferedAfter")||latest.optJSONArray("boostSteps")?.toString()!=ad.optJSONArray("boostSteps")?.toString())return@updateChallenge null
-            change(current,latest);current
+            change(current,latest)
+            // Codex review A7 (P0): a trusted result of this same bound attempt (late receipt, read-only panel) ends its
+            // interruption in the same transaction; its resume account is settled with it, never left open.
+            if(ResumeQuota.attempt(current)==ad.optString("runId")+"|"+ad.optInt("index")+"|"+ad.optLong("startedAt"))ResumeQuota.settle(current)
+            current
         }?:return false
         val committed=saved.getJSONArray("ads").getJSONObject(expected.index-1)
         committed.keys().forEach{key->ad.put(key,committed.get(key))}
@@ -1902,7 +1909,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         // Codex review B4: out-of-scope history stays in the journal without holding the column.
                         c.cat==cat&&(c.meters==null||c.meters<=scopeMeters)&&(!ledgerJoined(c)||c.key in structuralKeys)} else emptyList()
                     for(card in carriedHere){
-                        record(card,"UNCERTAIN","absent_from_fresh_joinable_list_state_unverified")
+                        // Codex review B7 (3): an unplaced title (its date, so its instance, unknown) stays structural when it is
+                        // carried, so a later run never closes it with the ledger proof of a same-key card.
+                        record(card,"UNCERTAIN",if(card.key in structuralKeys)"column_recheck_not_placed_absent_unverified"
+                            else "absent_from_fresh_joinable_list_state_unverified")
                         listedPending.add(card.key)
                         pendingLines.add(cat.name+" · "+card.title+"（未完成，复查列表已不见，待核实）")
                     }
@@ -1931,10 +1941,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         sweep=if(complete&&allCards)"FULL" else "")
                     // Codex review 12/06 B / B3: the column's km coverage (read by TaskExit) is written only for a verified
                     // complete column (never by the single-card pilot, which does not read unclear cards).
-                    if(columnPass)ChallengeStore.setCoverage(svc,date,cat,settings.kmOf(cat))
-                    Logger.i("CHSWEEP","run=$runId category=$cat column_result=${if(columnPass)"PASS" else "NOT_PASS("+(result.verdict?.name?:"NOT_FINISHED")+(if(carriedHere.isEmpty())"" else "+CARRIED_PENDING")+(if(openFinal.isEmpty())"" else "+JOURNAL_OPEN")+(if(snap.live)"" else "+STOPPED")+")"} carried=${carriedHere.size} open=${openFinal.size}")
+                    // Codex review B7 (4): a column that does not pass never keeps an earlier run's coverage; the completion is
+                    // committed last, with the stop and the date checked once more, and only a committed PASS is logged as PASS.
+                    ChallengeStore.setCoverage(svc,date,cat,if(columnPass)settings.kmOf(cat) else 0)
+                    val committed=ChallengeScanStore.commit(svc,date,cat,runId){!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date}
+                    if(columnPass&&!committed){ChallengeStore.setCoverage(svc,date,cat,0);pendingLines.add(cat.name+" · 栏目完成未能落定（停止或跨日），待核实")}
+                    val columnPassed=columnPass&&committed
+                    Logger.i("CHSWEEP","run=$runId category=$cat column_result=${if(columnPassed)"PASS" else "NOT_PASS("+(result.verdict?.name?:"NOT_FINISHED")+(if(carriedHere.isEmpty())"" else "+CARRIED_PENDING")+(if(openFinal.isEmpty())"" else "+JOURNAL_OPEN")+(if(snap.live)"" else "+STOPPED")+(if(columnPass&&!committed)"+UNCOMMITTED" else "")+")"} carried=${carriedHere.size} open=${openFinal.size}")
                     if(allCards&&result.verdict==null)pendingLines.add(cat.name+" · 栏目复查未完成（中途停止）")
-                    partial=partial||joinIssues||boostPending
+                    partial=partial||joinIssues||boostPending||!committed
                 }catch(t:Exception){
                     if(t is kotlinx.coroutines.CancellationException)throw t
                     if(t is MaxBoostCompletionFailure||t.message.orEmpty().contains("durable_ledger")||t.message.orEmpty().contains("identity")||!independentPage())throw t

@@ -139,7 +139,7 @@ object ChallengeRecoveryPolicy {
             // Codex review A6 (6): a today 5/5 whose final max dialog was never verified closed, its journal possibly not
             // created yet (a crash before it): open until ROUTED, unless the row itself already records the max as settled.
             if(!ReserveDay.handedOver(row,date)&&row.optBoolean("joined")&&row.optInt("boost")>=5&&phase!="ROUTED"&&
-                (phase!=null||row.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")))return true
+                (phase!=null||row.optBoolean("maxFinalPending")||row.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")))return true
         }
         val ads=row.optJSONArray("ads")?:return false
         val last=ads.optJSONObject(ads.length()-1)?:return false
@@ -230,7 +230,18 @@ object ChallengeRecoveryPolicy {
  */
 object ResumeQuota {
     const val FIELD="resumeQuota"
-    private fun last(row:org.json.JSONObject)=row.optJSONArray("ads")?.let{it.optJSONObject(it.length()-1)}
+    /**
+     * Codex review A7 (1): the interruption's attempt is the last one that may have gone out. A newer attempt only reserved
+     * (RESERVED, no departure: proved never dispatched) owns no prompt and never opens a fresh account, so an old prompt
+     * still on screen after it keeps counting on the old account (never a sixth tap, never a tap without the restart).
+     */
+    private fun last(row:org.json.JSONObject):org.json.JSONObject?{
+        val ads=row.optJSONArray("ads")?:return null
+        for(i in ads.length()-1 downTo 0){val a=ads.optJSONObject(i)?:continue
+            if(a.optString("dispatchPhase")=="RESERVED"&&!a.optBoolean("adDepartureObserved"))continue
+            return a}
+        return null
+    }
     fun attempt(row:org.json.JSONObject):String=last(row)?.let{it.optString("runId")+"|"+it.optInt("index")+"|"+it.optLong("startedAt")}?:"row"
     private fun fresh(row:org.json.JSONObject,gen:Int,seed:Boolean):org.json.JSONObject {
         val a=last(row)

@@ -78,7 +78,7 @@ data class TomorrowDetail(val title: String?, val period: String?, val attended:
                           /** R5b: the sheet's single 「動画を見てNpt〜に参加予約」 key (button_join_boost), visible and clickable. */
                           val videoReserve: Boolean = false)
 enum class TomorrowKind { RESERVE, NOT_REGULAR, WRONG_DAY, CATEGORY_OFF, OTHER_CATEGORY, OVER_LIMIT, DISTANCE_UNREAD,
-    ALREADY_RESERVED, MISMATCH, JOIN_UNCLEAR }
+    ALREADY_RESERVED, MISMATCH, JOIN_UNCLEAR, PERIOD_UNREAD }
 data class TomorrowVerdict(val kind: TomorrowKind, val reason: String, val card: ChallengeCard? = null)
 
 object TomorrowReservePolicy {
@@ -106,11 +106,14 @@ object TomorrowReservePolicy {
      */
     fun list(c: TomorrowCard, target: String, settings: AppSettings): TomorrowVerdict {
         val card = Cards.fromTitle(c.title) ?: return TomorrowVerdict(TomorrowKind.NOT_REGULAR, "not_regular_daily_title")
-        if (day(c.period) != target) return TomorrowVerdict(TomorrowKind.WRONG_DAY, "period=" + (day(c.period) ?: "unread"), card)
+        val seen = day(c.period)
+        if (seen != null && seen != target) return TomorrowVerdict(TomorrowKind.WRONG_DAY, "period=$seen", card)
         if (card.cat != c.page) return TomorrowVerdict(TomorrowKind.OTHER_CATEGORY, "listed_under_" + c.page + "_is_" + card.cat, card)
         if (!settings.catOn(card.cat)) return TomorrowVerdict(TomorrowKind.CATEGORY_OFF, "category_off", card)
         val m = card.meters ?: return TomorrowVerdict(TomorrowKind.DISTANCE_UNREAD, "distance_unread", card)
         if (m > settings.kmOf(card.cat).toLong() * 1000) return TomorrowVerdict(TomorrowKind.OVER_LIMIT, "over_km:" + settings.kmOf(card.cat), card)
+        // Codex review B7: an otherwise eligible card whose period could not be read is 待核実, never "another day".
+        if (seen == null) return TomorrowVerdict(TomorrowKind.PERIOD_UNREAD, "period_unread", card)
         return TomorrowVerdict(TomorrowKind.RESERVE, "within_km", card)
     }
 
@@ -215,7 +218,7 @@ data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List
     val unconfirmed get() = outcomes.count { it.result == "UNCONFIRMED" }
     val videos get() = pages.sumOf { it.videos }
     val complete get() = ran && !stoppedEarly && held == 0 && pages.all { it.result in setOf("DONE", "NOTHING_TO_RESERVE") } &&
-        outcomes.none { it.result in setOf("UNCONFIRMED", "PARTIAL", "UNROUTED", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR") }
+        outcomes.none { it.result in setOf("UNCONFIRMED", "PARTIAL", "UNROUTED", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR", "PERIOD_UNREAD") }
     val partial get() = outcomes.count { it.result == "PARTIAL" }
     fun line() = "明日($target)预约+Boost5：新约 $reserved · 已有 $already" + (if (partial > 0) " · 未满5次 $partial" else "") +
         (if (unconfirmed > 0) " · 未确认 $unconfirmed" else "") + (if (held > 0) " · 账本未结 $held" else "") +
@@ -244,7 +247,14 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
             if (lock) {
                 // An empty list under the lock may be a read problem as well as an empty day: never a video for it (review P1-4).
                 if (cards.isEmpty()) { pages.add(TomorrowPage(cat, "LOCKED_EMPTY")); port.log("TOMORROW page=$cat locked empty_list no_video"); continue }
-                if (wanted(cards).isEmpty()) { pages.add(TomorrowPage(cat, "NOTHING_TO_RESERVE")); port.log("TOMORROW page=$cat locked nothing_to_reserve no_video"); continue }
+                if (wanted(cards).isEmpty()) {
+                    // Codex review B7: a card whose period was unread is not "nothing to reserve": no video, the page stays open.
+                    val unread = cards.filter { TomorrowReservePolicy.list(it, target, settings).kind == TomorrowKind.PERIOD_UNREAD }
+                    for (c in unread) { out.add(TomorrowOutcome(c, TomorrowReservePolicy.identity(c), "PERIOD_UNREAD", "period_unread_locked"))
+                        port.log("TOMORROW result=PERIOD_UNREAD reason=period_unread_locked page=${c.page} title=${c.title}") }
+                    pages.add(TomorrowPage(cat, if (unread.isEmpty()) "NOTHING_TO_RESERVE" else "PERIOD_UNREAD"))
+                    port.log("TOMORROW page=$cat locked nothing_to_reserve no_video period_unread=${unread.size}"); continue
+                }
                 if (!store.mayUnlock(target, cat)) { pages.add(TomorrowPage(cat, "LOCKED_VIDEO_USED")); port.log("TOMORROW page=$cat locked state=" + store.tabState(target, cat) + " no_second_video"); continue }
                 if (port.stopped()) { stoppedEarly = true; break }
                 var dispatched = false
@@ -287,6 +297,7 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                     port.log("TOMORROW result=$result reason=$reason page=${c.page} period=${c.period.orEmpty()} title=${c.title}")
                 }
                 val listed = TomorrowReservePolicy.list(c, target, settings)
+                if (listed.kind == TomorrowKind.PERIOD_UNREAD) { record("PERIOD_UNREAD", listed.reason); pageResult = "PARTIAL"; continue }
                 if (listed.kind != TomorrowKind.RESERVE) continue
                 if (port.stopped()) { stoppedEarly = true; pageResult = "STOPPED"; break }
                 if (store.cardSettled(target, id)) { record("ALREADY_HANDLED", "state=" + store.cardState(target, id)); continue }
