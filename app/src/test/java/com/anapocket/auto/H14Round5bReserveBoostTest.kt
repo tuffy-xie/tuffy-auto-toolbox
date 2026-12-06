@@ -191,6 +191,21 @@ class H14Round5bReserveBoostTest {
         val svc = File("src/main/java/com/anapocket/auto/AutoAccessibilityService.kt").readText()
         assertTrue(svc.contains("foregroundStamp = Triple(component, event.packageName?.toString().orEmpty(), event.windowId)"))
     }
+    @Test fun aLeftoverBoostPromptIsClearedByOneRestartWithoutTappingIt() {
+        // 12/06 22:25: a user stop mid-Boost left 「2回目のブーストをしますか？」; every page of the next pass was blocked.
+        val p = File("src/main/java/com/anapocket/auto/TomorrowReserveStep.kt").readText()
+            .substringAfter("override suspend fun prepare(cat: Cat): Boolean").substringBefore("override suspend fun locked()")
+        assertTrue(p.contains("promptRestarts >= 1")); assertTrue(p.contains("ChallengeSignals.nextBoost(l) != null"))
+        assertTrue(p.contains("!MaxBoostCoordinator.visible(ctx)")); assertTrue(p.contains("promptWindow() != w1"))
+        assertTrue(p.contains("ManagedAppCleanup.run(ctx, StartupPolicy.ANA"))
+        // Nothing on the Boost prompt is ever tapped (no ブーストをやめる, no button_no click, no Back).
+        val restart = p.substringAfter("val w1 = promptWindow()")
+        assertFalse(restart.contains("ACTION_CLICK")); assertFalse(p.contains("tap(")); assertFalse(p.contains("GLOBAL_ACTION_BACK"))
+        // 22:40: the resume question is only ever answered やめる (button2), never 再開する; at most twice per pass.
+        val resume = p.substringBefore("val w1 = promptWindow()")
+        assertTrue(resume.contains("\"android:id/button2\" && ui.label(it).trim() == \"やめる\"")); assertTrue(resume.contains("resumeDeclines < 2"))
+        assertEquals(1, Regex("ACTION_CLICK").findAll(resume).count())
+    }
     @Test fun theReservationPassNoLongerRefusesTheApprovedSingleBack() {
         val src = File("src/main/java/com/anapocket/auto/ChallengeBoost.kt").readText()
         assertFalse(src.contains("stall_back_refused reason=reservation_pass"))

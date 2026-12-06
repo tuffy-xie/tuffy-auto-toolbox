@@ -26,7 +26,9 @@ object ManagedCleanupPolicy {
 }
 /** HyperOS observed recents UI only. Never calls force-stop, root, shell, or removes Tuffy. */
 object ManagedAppCleanup {
-    suspend fun run(svc:AutoAccessibilityService,pkg:String,safe:()->Boolean,dispatch:((()->Unit)->Boolean)?=null):JSONObject {
+    suspend fun run(svc:AutoAccessibilityService,pkg:String,safe:()->Boolean,dispatch:((()->Unit)->Boolean)?=null,
+        /** 12/06 Codex B18i-4: the tomorrow pass reads Recents only from the foreground launcher window (default off: unchanged). */
+        foregroundOnly:Boolean=false):JSONObject {
         val out=JSONObject().put("appId",pkg).put("returnedHome",false).put("recentTaskRemoved",false)
             .put("processState","PROCESS_NOT_VERIFIED").put("closeState","CLOSE_LIMITED").put("forceStopped",false)
         if(pkg==svc.packageName||pkg !in setOf(StartupPolicy.ANA,CheckinApp.RAKUTEN.pkg,CheckinApp.STEAK.pkg,CheckinApp.TIKTOK.pkg)||!safe())return out
@@ -49,7 +51,7 @@ object ManagedAppCleanup {
         suspend fun recents():List<android.view.accessibility.AccessibilityNodeInfo>? {
             repeat(ManagedCleanupPolicy.RECENTS_POLLS){
                 if(!safe())return null
-                ui.refreshCache();val nodes=ui.activeNodes(pkg="com.miui.home").filter{it.isVisibleToUser}
+                ui.refreshCache();val nodes=ui.activeNodes(pkg="com.miui.home",foregroundOnly=foregroundOnly).filter{it.isVisibleToUser}
                 if(nodes.any{it.viewIdResourceName=="com.miui.home:id/recents_view"})return nodes
                 delay(300)
             }
@@ -75,7 +77,7 @@ object ManagedAppCleanup {
                     swipe(b.centerX(),b.centerY(),b.centerX(),(b.top-b.height()/4).coerceAtLeast(80),500)
                     repeat(ManagedCleanupPolicy.REMOVAL_CHECKS){
                         delay(450);if(!safe())return@withTimeoutOrNull;ui.refreshCache()
-                        val after=ui.activeNodes(pkg="com.miui.home").filter{it.isVisibleToUser}
+                        val after=ui.activeNodes(pkg="com.miui.home",foregroundOnly=foregroundOnly).filter{it.isVisibleToUser}
                         if(after.any{it.viewIdResourceName=="com.miui.home:id/recents_view"}&&after.none{ManagedCleanupPolicy.card(it.contentDescription?.toString().orEmpty(),aliases)}){
                             stage="REMOVED";out.put("recentTaskRemoved",true).put("closeState","RECENT_TASK_REMOVED");return@withTimeoutOrNull}
                     }

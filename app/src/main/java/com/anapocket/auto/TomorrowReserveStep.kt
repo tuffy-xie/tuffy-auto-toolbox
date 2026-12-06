@@ -21,7 +21,91 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         TokyoDate.of() != day || TomorrowClock.nowMinute() >= TomorrowWindowPolicy.STOP_MINUTE || !ReserveDay.mayDispatch(TomorrowClock.nowMinute())
     private suspend fun <T> guarded(tag: String, fallback: T, block: suspend () -> T): T = runCatching { block() }
         .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; failed = true; Logger.w("TOMORROW", "$tag failed: " + it.message); fallback }
-    override suspend fun prepare(cat: Cat) = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
+    /** Codex B18i-4: the foreground window is HyperOS's launcher (Recents), read from the live active root. */
+    private fun launcherInFront(): Boolean { val r = ctx.rootInActiveWindow ?: return false; return r.packageName?.toString() == "com.miui.home" }
+    private var promptRestarts = 0
+    private var resumeDeclines = 0
+    private val RESUME_MESSAGE = "ブーストが中断されているチャレンジが存在します。ブーストを再開しますか？"
+    /**
+     * 12/06 22:25 real run: a pass stopped by the user mid-Boost left ANA's own 「2回目のブーストをしますか？」 prompt open, and every
+     * page of the next pass failed with startup_popup_blocks_category_navigation. Nothing on that prompt is tapped: once per pass,
+     * when ANA's Boost prompt (not the 5/5 final dialog) is the live window twice 0.8 s apart, ANA is closed from Recents (the
+     * approved restart) and the page is prepared once more. The card keeps its own state; nothing is replayed or recorded.
+     */
+    override suspend fun prepare(cat: Cat): Boolean {
+        // Codex B18i-2: a blocked page that this restart recovers is not a failure; any earlier failure is kept.
+        val failedBefore = failed
+        val ok = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
+        if (ok || promptRestarts >= 1 || stopped()) return ok
+        val ui = Ui(ctx)
+        // Codex B18i: package, window id, text and the button all come from one and the same active root.
+        fun promptWindow(): Int? { val r = ctx.rootInActiveWindow ?: return null
+            if (r.packageName?.toString() != StartupPolicy.ANA) return null
+            val ns = ArrayList<android.view.accessibility.AccessibilityNodeInfo>(); val q = ArrayDeque(listOf(r))
+            while (q.isNotEmpty() && ns.size < 600) { val n = q.removeFirst(); ns += n; for (i in 0 until n.childCount) n.getChild(i)?.let { q.addLast(it) } }
+            val vis = ns.filter { it.isVisibleToUser }; val ids = vis.mapNotNull { it.viewIdResourceName }.toSet()
+            val l = vis.map { ui.label(it) }.filter { it.isNotBlank() }
+            // Codex B18i-4: positively an ordinary Boost prompt in this very frame: ANA's title 「N回目のブーストをしますか？」 with N in
+            // 1..4, its own 「ブーストをやめる」 button text, the button id, and no 5/5 text; plus the MAX check as before.
+            val next = ChallengeSignals.nextBoost(l)
+            val title = l.any { Regex("^[1-4]回目のブーストをしますか？?$").matches(it.trim()) }
+            val ordinary = next != null && next in 1..4 && title && l.any { it.trim() == "ブーストをやめる" } &&
+                "${StartupPolicy.ANA}:id/button_no" in ids && "${StartupPolicy.ANA}:id/title_count" in ids && l.none { it.contains("5/5") || it.contains("ブーストMAX") }
+            return if (ordinary && !MaxBoostCoordinator.visible(ctx)) r.windowId else null }
+        // 12/06 22:40 real run: after ANA was restarted, its own 「ブーストが中断されているチャレンジが存在します。ブーストを再開しますか？」
+        // blocked every page. The pass never resumes a Boost it is not tracking: it answers やめる once (at most twice per pass),
+        // the card keeps its state (the 00:03 run continues it), and the page is prepared once more.
+        if (resumeDeclines < 2) {
+            fun resumeNo(): android.view.accessibility.AccessibilityNodeInfo? { val r = ctx.rootInActiveWindow ?: return null
+                if (r.packageName?.toString() != StartupPolicy.ANA) return null
+                val ns = ArrayList<android.view.accessibility.AccessibilityNodeInfo>(); val q = ArrayDeque(listOf(r))
+                while (q.isNotEmpty() && ns.size < 300) { val n = q.removeFirst(); ns += n; for (i in 0 until n.childCount) n.getChild(i)?.let { q.addLast(it) } }
+                if (ns.none { it.viewIdResourceName == "android:id/message" && ui.label(it).trim() == RESUME_MESSAGE }) return null
+                if (ns.none { it.viewIdResourceName == "android:id/button1" && ui.label(it).trim() == "再開する" }) return null
+                return ns.singleOrNull { it.viewIdResourceName == "android:id/button2" && ui.label(it).trim() == "やめる" && it.isEnabled && it.isClickable } }
+            if (resumeNo() != null) {
+                kotlinx.coroutines.delay(800)
+                val no = resumeNo()
+                if (no == null || stopped() || !AccountSafety.authorize(ctx, "tomorrow_resume_decline")) return false
+                resumeDeclines++; failed = true
+                val clicked = no.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                Logger.w("TOMORROW", "run=$run resume_prompt_declined page=$cat clicked=$clicked n=$resumeDeclines")
+                if (!clicked) return false
+                kotlinx.coroutines.delay(1500)
+                if (stopped() || resumeNo() != null) return false
+                val again = guarded("prepare $cat after_resume_decline", false) { e.prepareTomorrowCategory(cat) }
+                if (again) failed = failedBefore
+                return again
+            }
+        }
+        val w1 = promptWindow() ?: return false
+        kotlinx.coroutines.delay(800)
+        if (promptWindow() != w1 || stopped() || !AccountSafety.authorize(ctx, "tomorrow_leftover_prompt_restart")) return false
+        promptRestarts++
+        // Codex B18i-3: from here a failed recovery always leaves the pass failed.
+        failed = true
+        // Codex B18i-2/3: the first action is Recents, sent here and only if the system accepts it. Any earlier safe() refusal,
+        // a changed prompt, stopped() (includes account safety) or a rejected Recents refuses it and every later action.
+        var sent = false; var refused = false
+        val out = ManagedAppCleanup.run(ctx, StartupPolicy.ANA, { val ok = !refused && !stopped(); if (!ok) refused = true; ok }, dispatch = { block ->
+            if (refused) return@run false
+            if (!sent) {
+                if (promptWindow() != w1 || stopped() ||
+                    !ctx.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)) { refused = true; return@run false }
+                sent = true; return@run true }
+            // Codex B18i-4: every later gesture and the Home only over the foreground launcher (Recents).
+            if (!launcherInFront()) { refused = true; return@run false }
+            block(); true }, foregroundOnly = true)
+        // A removal followed by any refusal (or no Home) is not a recovery.
+        val removed = sent && !refused && out.optBoolean("recentTaskRemoved") && out.optBoolean("returnedHome")
+        Logger.w("TOMORROW", "run=$run leftover_prompt_restart page=$cat removed=$removed refused=$refused close=" + out.optString("closeState"))
+        if (!removed || stopped()) return false
+        kotlinx.coroutines.delay(1500)
+        if (stopped()) return false
+        val again = guarded("prepare $cat after_prompt_restart", false) { e.prepareTomorrowCategory(cat) }
+        if (again) failed = failedBefore
+        return again
+    }
     override suspend fun locked() = guarded("locked", null) { e.tomorrowLocked() }
     override suspend fun unlock(beforeTap: () -> Boolean) = guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
     override suspend fun scan(cat: Cat): List<TomorrowCard>? = guarded<List<TomorrowCard>?>("scan $cat", null) { e.scanTomorrowCards(cat) }
@@ -61,12 +145,18 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         if (!AccountSafety.authorize(ctx, "tomorrow_stuck_ad_restart")) return@guarded false
         restarts++
         // The first dispatched action is Recents: the bound ad window is checked once more just before it is sent.
-        var recentsSent = false
-        val out = ManagedAppCleanup.run(ctx, StartupPolicy.ANA, { live() }) { block ->
-            if (!recentsSent) { if (probe() != w1) { Logger.w("TOMORROW", "untrusted_restart_aborted ad_window_changed"); return@run false }; recentsSent = true }
-            block(); true }
+        var recentsSent = false; var refused = false
+        val out = ManagedAppCleanup.run(ctx, StartupPolicy.ANA, { val ok = !refused && live(); if (!ok) refused = true; ok }, dispatch = { block ->
+            if (refused) return@run false
+            if (!recentsSent) {
+                if (probe() != w1 || !live() ||
+                    !ctx.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)) {
+                    refused = true; Logger.w("TOMORROW", "untrusted_restart_aborted ad_window_changed_or_recents_rejected"); return@run false }
+                recentsSent = true; return@run true }
+            if (!launcherInFront()) { refused = true; return@run false }
+            block(); true }, foregroundOnly = true)
         if (!recentsSent) { Logger.i("TOMORROW", "untrusted_restart_not_sent n=$restarts"); return@guarded false }
-        val removed = out.optBoolean("recentTaskRemoved")
+        val removed = recentsSent && !refused && out.optBoolean("recentTaskRemoved") && out.optBoolean("returnedHome")
         Logger.w("TOMORROW", "run=$run untrusted_restart n=$restarts removed=$removed close=" + out.optString("closeState"))
         if (removed) kotlinx.coroutines.delay(1500)
         removed
