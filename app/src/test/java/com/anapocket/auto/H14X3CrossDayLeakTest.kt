@@ -21,6 +21,9 @@ class H14X3CrossDayLeakTest {
         assertTrue(body.contains("val date=runDay"))
         assertTrue(body.contains("val delay=if(crossed)null else normal?:noFill"))
         assertFalse("afterRun must not re-read the wall-clock day for its keys", body.contains("val date=TokyoDate.of()"))
+        // X4: re-checked right before the alarm is set, and a late turn withdraws the pending mark.
+        val late = body.indexOf("crossed_midnight_before_alarm")
+        assertTrue(late > 0 && late < body.indexOf("Scheduler.scheduleRoutineRetry"))
     }
 
     @Test fun theRunsOwnDayIsCarriedToEveryFinishPath() {

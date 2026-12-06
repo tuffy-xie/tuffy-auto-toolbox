@@ -48,7 +48,7 @@
 <Button android:id="@+id/btnModeTomorrow" style="@style/FlowButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="40dp" android:minHeight="40dp" android:text="仅明日" android:textSize="14sp" android:textColor="@color/brand" android:background="@drawable/bg_row"/>
 <Button android:id="@+id/btnModeBoth" style="@style/FlowButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="40dp" android:minHeight="40dp" android:text="今日＋明日" android:textSize="14sp" android:textColor="@color/brand" android:background="@drawable/bg_row"/>
 </LinearLayout>
-<TextView style="@style/SectionFooter" android:text="只是保存设置：之后按定时自动运行，切换不会立即启动任务；正在运行的任务不受影响。"/>
+<TextView style="@style/SectionFooter" android:text="只是保存设置：之后按定时自动运行，切换不会立即启动 ANA 任务，正在运行的 ANA 任务不受影响；会按新范围重排晚间预约时间。"/>
 
 <!-- 今日卡：签到 → 出行 → 25 次计数，标明日期，三项各自有证据才算今日完成。 -->
 <TextView android:id="@+id/tvTodayHeader" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:layout_marginBottom="4dp" android:paddingLeft="4dp" android:text="今日" android:textColor="@color/text" android:textSize="21sp" android:textStyle="bold"/>

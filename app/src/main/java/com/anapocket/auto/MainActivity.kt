@@ -327,7 +327,8 @@ class MainActivity:AppCompatActivity(){
   val handover=HomeStatusPolicy.handoverOpen(items,date)
   val incomplete=HomeStatusPolicy.incomplete(hasTodayWork,openCats.isNotEmpty(),handover.size,s.adEnabled,official,login,rewardPending,limitedHold!=null)
   // H14 X2: today's card lists every open travel item by name (never hidden behind a column or a count). Display only.
-  val travelOpen=HomeStatusPolicy.todayOpen(items.filter{Cat.ofName(it.optString("cat"))?.let{c->s.catOn(c)}==true},date,openCats.map{it.title})
+  // Codex X2 review a2: same set as the home total — every unsettled reservation is listed, even of a category now off.
+  val travelOpen=HomeStatusPolicy.todayOpen(items.filter{ReserveDay.handedOver(it,date)||Cat.ofName(it.optString("cat"))?.let{c->s.catOn(c)}==true},date,openCats.map{it.title})
   val history=if(records)RoutineStore.history(this).let{h->(0 until h.length()).map{h.getJSONObject(it)}.takeLast(5).reversed().joinToString("\n\n"){it.optString("date")+" · "+RoutinePolicy.stageLabel(it.optString("state"))+"\n"+it.optString("summary",it.optString("detail"))}.ifBlank{"尚无执行结果"}} else null
   // H14 R5b UI (Codex UI reviews 1–4): tomorrow's block never touches the business ledger. It reads one file-level snapshot of
   // the evening pass's own summary log; any failure only marks this block as unreadable, never the page as 「任务账本暂不可用」.
@@ -373,7 +374,8 @@ class MainActivity:AppCompatActivity(){
    if(ts.enabled&&ts.km>0){travelCats++;if(ts.covered)travelCovered++;travelTotal+=ts.total;travelDone+=ts.done}
   }
   val travel=HomeStatusPolicy.travelProgress(travelCats,travelCovered,travelTotal,travelDone)
-  val adsOn=current.adEnabled;val adsCount=official?:c.completed
+  // Codex X2 review a2: the arc follows ANA's official count only; a local count never fills the ring.
+  val adsOn=current.adEnabled;val adsCount=official?:0
   val loginDone=login in setOf("REWARD_CONFIRMED","NOT_PRESENT")
   findViewById<RingsView>(R.id.rings).setProgress(travel,if(adsOn)adsCount/DAILY_AD_LIMIT.toFloat() else 0f,if(loginDone)1f else 0f)
   tv(R.id.tvRingTravel).text=if(travelTotal>0)"$travelDone/$travelTotal" else if(travelCats>0&&travelCovered==travelCats)"完成" else "—"

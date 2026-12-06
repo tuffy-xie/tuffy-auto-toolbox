@@ -132,7 +132,11 @@ object RoutineRetry {
             write(p,date,commit)
             if(delay==null){Logger.i("RETRY","run=$run state=$state no_retry attempts=$attempts stalls=$stalls");return}
             if(noFill!=null)Logger.i("RETRY","run=$run reward_no_fill retry="+(p.getInt("nofill_count_$date",0)+1))
-            val at=System.currentTimeMillis()+delay*60_000L
+            // Codex X3 review b2: the day may have turned during the ledger I/O above; re-check on the same clock as `at`.
+            val now=System.currentTimeMillis()
+            if(RoutineRetryPolicy.crossedMidnight(runDay,TokyoDate.of())){write(p,date,RoutineRetryPolicy.withdrawn(commit))
+                Logger.i("RETRY","run=$run run_day=$runDay crossed_midnight_before_alarm pending_withdrawn");return}
+            val at=now+delay*60_000L
             if(!Scheduler.scheduleRoutineRetry(c,at)){
                 write(p,date,RoutineRetryPolicy.withdrawn(commit))
                 Logger.w("RETRY","run=$run alarm_not_set pending_withdrawn no_retry");return
