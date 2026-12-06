@@ -391,6 +391,7 @@ class AutomationEngine(
             check(ui.clickSemantic(all)){"category_all_semantic_dispatch_failed"}; delay(800)
         }
         var overlapTried=false
+        var lateOverlayDismissed=false
         repeat(8) { scan ->
             check(!stop) { "user_stopped" }
             awaitClearCategoryFrame()
@@ -462,6 +463,12 @@ class AutomationEngine(
                 error("category_selection_not_verified_" + cat)
             }
             if(!scrollCategoryStrip(true)){
+                // A promo can cover the target and leave other chips visible. Re-read after a verified close.
+                if(scan<7&&!lateOverlayDismissed&&!stop&&TokyoDate.of()==scanDate&&dismissCategoryOverlay()){
+                    lateOverlayDismissed=true
+                    Logger.i("CHSTRIP","category=$cat retry_after_late_overlay=true")
+                    return@repeat
+                }
                 check(!overlapTried){"category_strip_no_movement_"+cat};overlapTried=true
                 val r=Rect();(categoryRow()?:error("category_strip_missing")).getBoundsInScreen(r)
                 val before=categoryStripSignature();val plan=CategoryDragPlan.points(r.left,r.right,false)?:error("category_overlap_bounds")
