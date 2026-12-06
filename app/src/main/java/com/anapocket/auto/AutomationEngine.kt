@@ -759,8 +759,13 @@ class AutomationEngine(
      * before the video button is touched (it persists the dispatch); nothing is retried here and nothing is replayed.
      */
     suspend fun tomorrowUnlock(beforeTap:()->Boolean):UnlockTap {
-        if(tomorrowLocked()!=true)return UnlockTap.NOT_OFFERED
-        if(!tapLabel{it=="解除する"})return UnlockTap.NOT_OFFERED
+        // 12/06 20:25 real run (B18e): the card scan leaves the list at its bottom, the lock bar sits at the top, so every
+        // locked page read "not locked" here and no unlock was tried. Back to the top before reading the lock again.
+        if(!scrollToTop())Logger.w("TOMORROW","unlock_list_top_not_verified")
+        delay(700)
+        val lockedNow=tomorrowLocked()
+        if(lockedNow!=true){Logger.w("TOMORROW","unlock_lock_not_seen locked=$lockedNow");return UnlockTap.NOT_OFFERED}
+        if(!tapLabel{it=="解除する"}){Logger.w("TOMORROW","unlock_button_not_tapped");return UnlockTap.NOT_OFFERED}
         var dialog=false
         repeat(16){if(!dialog){delay(500);ui.refreshCache();dialog=TomorrowReservePolicy.unlockDialog(anaLabels())}}
         if(!dialog){Logger.w("TOMORROW","unlock_dialog_not_seen");return UnlockTap.NOT_OFFERED}
