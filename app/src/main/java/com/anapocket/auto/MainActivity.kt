@@ -307,7 +307,9 @@ class MainActivity:AppCompatActivity(){
   /** H14 R5b UI: tomorrow's reservations (display only). */
   val tomorrowTarget:String?,val tomorrowToday:TomorrowHome.Pass,val tomorrowYesterday:TomorrowHome.Pass,val tomorrowRecord:String?,
   /** H14 X2: today's card (travel columns still open, and every open item by name). */
-  val travelIncomplete:Boolean,val travelOpen:List<String>)
+  val travelIncomplete:Boolean,val travelOpen:List<String>,
+  /** H14 X6: DayCompletion's evidence verdict (account safety included). */
+  val evidenceComplete:Boolean)
  private fun snapshot(s:AppSettings,records:Boolean,settings:Boolean,diagnostics:Boolean):Snap{
   val date=TokyoDate.of();val running=AutoAccessibilityService.isRunning
   val c=DailyAdStore.counters(this,date);val official=OfficialAdStore.counter(this,date)
@@ -335,7 +337,7 @@ class MainActivity:AppCompatActivity(){
   val tomorrowRecord=if(records)runCatching{TomorrowHome.record(listOf(date to passToday,yesterday to passYesterday))}.getOrDefault("记录读取失败") else null
   return Snap(date,running,c,official,tiles,login,routine,AccountSafetyStore.pending(this),AnaProcessRecovery.describe(this),incomplete,hasTodayWork,
    if(records)ChallengeStore.summary(this,date) else null,history,if(diagnostics)"下次计划："+Scheduler.describeNext(s.hour,s.minute) else null,if(settings)TelegramSettingsStore(this).status() else null,
-   RewardClaimStore.label(this,date,s),tomorrowTarget,passToday,passYesterday,tomorrowRecord,!verdict.travel,travelOpen)
+   RewardClaimStore.label(this,date,s),tomorrowTarget,passToday,passYesterday,tomorrowRecord,!verdict.travel,travelOpen,verdict.complete)
  }
  private fun refresh(){
   if(isFinishing)return
@@ -389,7 +391,9 @@ class MainActivity:AppCompatActivity(){
   findViewById<View>(R.id.homeNotice).visibility=if(!running&&(safety!=null||failed||s.incomplete))View.VISIBLE else View.GONE
   tv(R.id.tvHomeResult).text=if(safety!=null)"账号保护已暂停任务" else if(failed&&routine?.optString("state")=="BLOCKED")"任务受阻（BLOCKED）" else if(failed)"本次执行已停止" else "部分任务未完成"
   tv(R.id.tvHomeReason).text=if(safety!=null)safety.optString("title") else if(failed)TaskFailureText.short(routine?.optString("detail").orEmpty()) else s.recovery?:if(official!=25&&adsOn)"每日广告尚未完成官方核对" else "未完成项目保留，可继续处理"
-  showResultsOnly=HomeStatusPolicy.resultsOnly(finished,failed,s.incomplete,running,safety!=null)
+  // H14 X6 (Codex X5 review a3): 「全部完成」 is the shared threshold — evidence, this day's own final DONE, nothing running —
+  // the same one the routine summary title and the digest use. A PARTIALLY_COMPLETED day is never shown complete.
+  showResultsOnly=DayCompletion.shownComplete(s.evidenceComplete,routine?.optString("state"),finished&&routine?.optString("date")==s.date,running)
   val hero=tv(R.id.tvHeroStatus);val heroText=when{running->"运行中";safety!=null->"已暂停";showResultsOnly->"全部完成";failed->"已停止";else->""}
   hero.text=heroText;hero.visibility=if(heroText.isEmpty())View.GONE else View.VISIBLE
   hero.setTextColor(color(when{running->R.color.brand;showResultsOnly->R.color.accent;else->R.color.warn}))

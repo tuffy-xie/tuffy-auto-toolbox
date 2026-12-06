@@ -79,7 +79,8 @@ object DailyDigest {
         val verdict=DayCompletion.judge(DayCompletion.facts(c,date,s))
         // Codex review B8 (2) / B9: the day's own fully written final DONE; a running day is never ✅ (when to send, not evidence).
         val routineFinished=DigestPolicy.routineFinished(routine,date)
-        val done=!AutoAccessibilityService.isRunning&&routineFinished&&verdict.complete
+        // H14 X6: the shared threshold (DayCompletion.shownComplete), same as the home page and the routine summary.
+        val done=DayCompletion.shownComplete(verdict.complete,routine?.optString("state"),routineFinished,AutoAccessibilityService.isRunning)
         val limitedHold=LimitedStepReport.dayHold(s.limitedEnabled,LimitedStepReport.rowsNewestFirst(routine,RoutineStore.history(c)),date)
         val reason=when{AutoAccessibilityService.isRunning||routine?.optString("state")=="RUNNING"->"仍在执行";routine==null->"今天还没运行"
             routineFinished&&verdict.complete->"";routineFinished->DigestPolicy.openReason(verdict,limitedHold);else->TaskFailureText.short(routine.optString("detail"))}

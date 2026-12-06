@@ -117,14 +117,14 @@ class H14X5DayEvidenceTest {
         fun src(n: String) = File("src/main/java/com/anapocket/auto/$n").readText()
         val svc = src("AutoAccessibilityService.kt")
         val routine = svc.substringAfter("fun startDailyRoutine(").substringBefore("kotlinx.coroutines.delay(ROUTINE_WATCHDOG_MS)")
-        assertTrue(routine.contains("val runDay=TokyoDate.of();currentRunDay=runDay"))
+        assertTrue(svc.substringAfter("fun startDailyRoutine(").contains("val runDay=TokyoDate.of();currentRunDay=runDay"))
         for (call in listOf("controllerStarting(this@AutoAccessibilityService,run,mode,runDay)",
                 "defer(this@AutoAccessibilityService,\"foreground_start_temporarily_disallowed\",runDay)",
                 "deferUnstarted(this@AutoAccessibilityService,run,runDay)",
                 "DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay)",
                 "RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)"))
             assertTrue(call, routine.contains(call))
-        assertTrue(svc.contains("AnaProcessRecovery.markUserStop(this,currentRunId,currentRunDay.ifBlank{TokyoDate.of()})"))
+        assertTrue(svc.contains("val id=currentRunId;val day=currentRunDay;AnaProcessRecovery.markUserStop(this,id,day.ifBlank{TokyoDate.of()})"))
         // Inside the recovery store and the main run, these entries take the frozen day instead of re-reading the clock.
         val rec = src("AnaProcessRecovery.kt")
         for (fn in listOf("fun markUserStop(c:Context,run:String,date:String=TokyoDate.of())", "fun deferUnstarted(c:Context,run:String,date:String=TokyoDate.of())",
@@ -139,12 +139,33 @@ class H14X5DayEvidenceTest {
         assertFalse(main.substringBefore("val port=").contains("val date=TokyoDate.of()"))
     }
 
+    @Test fun oneShownThresholdForAllThreeIncludingTheFinalState() {
+        val full = DayCompletion.judge(facts()).complete
+        assertTrue(full)
+        assertTrue(DayCompletion.shownComplete(full, "DONE", true, false))
+        // Full evidence but a PARTIALLY_COMPLETED / STOPPED / BLOCKED / running / unfinished day: not complete anywhere.
+        for (st in listOf("PARTIALLY_COMPLETED", "STOPPED", "BLOCKED", "RUNNING", null)) assertFalse("$st", DayCompletion.shownComplete(full, st, true, false))
+        assertFalse(DayCompletion.shownComplete(full, "DONE", false, false))
+        assertFalse(DayCompletion.shownComplete(full, "DONE", true, true))
+        assertFalse(DayCompletion.shownComplete(false, "DONE", true, false))
+        // The summary title follows exactly that threshold.
+        fun title(st: String) = RoutineMessage.render(d1, emptyList(), emptyList(), emptyList(), emptyList(), "", "", "", st != "DONE",
+            DayCompletion.shownComplete(full, st, true, false)).contains("今日任务完成")
+        assertTrue(title("DONE")); assertFalse(title("PARTIALLY_COMPLETED")); assertFalse(title("STOPPED"))
+        fun src(n: String) = File("src/main/java/com/anapocket/auto/$n").readText()
+        assertTrue(src("MainActivity.kt").contains("showResultsOnly=DayCompletion.shownComplete("))
+        assertTrue(src("RoutineSummary.kt").contains("DayCompletion.shownComplete(verdict.complete,outcome.state,true,false)"))
+        assertTrue(src("DailyDigest.kt").contains("val done=DayCompletion.shownComplete(verdict.complete,routine?.optString(\"state\"),routineFinished,AutoAccessibilityService.isRunning)"))
+        // The run id and its day are published as a pair: the day first, then the id.
+        val svc = src("AutoAccessibilityService.kt").substringAfter("fun startDailyRoutine(")
+        assertTrue(svc.indexOf("currentRunDay=runDay") in 0 until svc.indexOf("currentRunId=run"))
+    }
+
     @Test fun theThreeReadersTakeCompletionOnlyFromTheSharedVerdict() {
         fun src(n: String) = File("src/main/java/com/anapocket/auto/$n").readText()
         for (n in listOf("MainActivity.kt", "RoutineSummary.kt", "DailyDigest.kt"))
             assertTrue(n, src(n).contains("DayCompletion.judge(DayCompletion.facts("))
         assertTrue(src("MainActivity.kt").contains("val incomplete=hasTodayWork&&!verdict.complete"))
-        assertTrue(src("DailyDigest.kt").contains("val done=!AutoAccessibilityService.isRunning&&routineFinished&&verdict.complete"))
         assertFalse("the old login rule is gone", src("DailyDigest.kt").contains("login.isNotEmpty()"))
         assertFalse(src("RoutineSummary.kt").contains("login==\"已领取\""))
     }

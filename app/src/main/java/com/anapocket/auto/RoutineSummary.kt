@@ -22,7 +22,8 @@ object RoutineSummary {
   val done=mutableListOf<String>();val pending=mutableListOf<String>();val disabled=mutableListOf<String>();val unknown=mutableListOf<String>()
   for(cat in listOf(Cat.WALK,Cat.BIKE,Cat.CAR,Cat.MOV_ANY,Cat.SHINKANSEN,Cat.FLIGHT)){
    val rr=rows.filter{it.optString("cat")==cat.name};val unresolved=rr.any{!HomeStatusPolicy.rowDone(it,date)}
-   if(rr.any{ChallengeStore.unconfirmedAd(it)})unknown.add(cat.title+"广告回执")
+   // H14 X6 (Codex X5 review b2): the same scope as DayCompletion.inScope — an enabled column, or a reservation handed over.
+   if(rr.any{(s.catOn(cat)||ReserveDay.handedOver(it,date))&&ChallengeStore.unconfirmedAd(it)})unknown.add(cat.title+"广告回执")
    when{!s.catOn(cat)->disabled.add(cat.title);unresolved->pending.add(cat.title);ChallengeScanStore.complete(c,date,cat,s.kmOf(cat))->done.add(cat.title+if(rr.isEmpty())"（可接取列表范围内无候选）" else "（本机记录均5/5）");else->pending.add(cat.title)}
   }
   // H14 X5: the shared verdict. Its open items (last evening's unsettled reservations of any category, today's cards
@@ -47,6 +48,8 @@ object RoutineSummary {
    val range=RewardRange.of(s.rewardRange);val n=RewardClaimStore.claimed(RewardClaimStore.read(c,date))
    if(RewardClaimStore.done(c,date,range))done.add("领取报酬（"+range.label+"，"+n+"条）") else pending.add("领取报酬（"+range.label+"，已领"+n+"条）")
   }
-  return RoutineMessage.render(date,done,pending,disabled,unknown,ads,login,if(safety!=null)"请手动处理后回Tuffy复核" else if(outcome.state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"))TaskFailureText.short(outcome.detail) else "",outcome.state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"),verdict.complete)
+  return RoutineMessage.render(date,done,pending,disabled,unknown,ads,login,if(safety!=null)"请手动处理后回Tuffy复核" else if(outcome.state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"))TaskFailureText.short(outcome.detail) else "",outcome.state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"),
+   // H14 X6: the shared threshold (evidence + this run's final DONE), same as the home page and the digest.
+   DayCompletion.shownComplete(verdict.complete,outcome.state,true,false))
  }
 }

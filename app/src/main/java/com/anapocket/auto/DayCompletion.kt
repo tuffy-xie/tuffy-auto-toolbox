@@ -43,7 +43,11 @@ object DayCompletion {
             today = date,
             columns = Cat.values().filter { s.catOn(it) }.associate { it.name to ChallengeScanStore.complete(c, date, it, s.kmOf(it)) },
             rows = (0 until a.length()).map { a.getJSONObject(it) },
-            journalOpen = runCatching { ChallengeScanStore.journalOpenTitles(c, date) }.getOrElse { listOf("接取记录无法读取，状态待核实") },
+            // Codex X5 review b1: an unreadable journal holds the day only when travel is in scope (a column on, or a
+            // reservation handed over to today); with no travel at all it is not evidence any item needs.
+            journalOpen = runCatching { ChallengeScanStore.journalOpenTitles(c, date) }.getOrElse {
+                val handover = (0 until a.length()).any { i -> ReserveDay.handedOver(a.getJSONObject(i), date) }
+                if (Cat.values().any { s.catOn(it) } || handover) listOf("接取记录无法读取，状态待核实") else emptyList() },
             adsOn = s.adEnabled, official = OfficialAdStore.counter(c, date),
             login = LoginBonusStore.read(c, date)?.optString("state").orEmpty(),
             rewardOn = s.rewardEnabled, rewardDone = s.rewardEnabled && RewardClaimStore.done(c, date, RewardRange.of(s.rewardRange)),
@@ -51,6 +55,14 @@ object DayCompletion {
             safetyHold = AccountSafetyStore.pending(c) != null,
         )
     }
+
+    /**
+     * H14 X6 (Codex X5 review a3): the one threshold all three user-visible places show as 「今日完成」: the evidence verdict,
+     * plus this day's own final DONE fully written and no run going. A PARTIALLY_COMPLETED / STOPPED / BLOCKED day is
+     * never shown complete anywhere, whatever its evidence.
+     */
+    fun shownComplete(evidenceComplete: Boolean, routineState: String?, finished: Boolean, running: Boolean): Boolean =
+        evidenceComplete && !running && finished && routineState == "DONE"
 
     fun judge(f: Facts): Verdict {
         val openCats = f.columns.filterValues { !it }.keys.mapNotNull { Cat.ofName(it)?.title ?: it }

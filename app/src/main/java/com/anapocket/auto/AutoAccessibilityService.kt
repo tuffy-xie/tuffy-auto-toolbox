@@ -156,7 +156,7 @@ class AutoAccessibilityService : AccessibilityService() {
             stopRequested = true
         }
         // H14 X5: a user stop closes only the stopped routine's own day (never the wall-clock day after midnight).
-        if(reason=="user")AnaProcessRecovery.markUserStop(this,currentRunId,currentRunDay.ifBlank{TokyoDate.of()})
+        if(reason=="user"){val id=currentRunId;val day=currentRunDay;AnaProcessRecovery.markUserStop(this,id,day.ifBlank{TokyoDate.of()})}
         Logger.w("RUN", "stop requested: "+reason)
     }
 
@@ -317,10 +317,12 @@ class AutoAccessibilityService : AccessibilityService() {
         if(isRunning)return
         val mode=RoutineRunModes.choose(reason,originalMode)
         val run="RT"+java.util.UUID.randomUUID().toString()
-        currentRunId=run;stopRequested=false;stopReason="";isRunning=true
         // H14 X3 (Codex X1 review a4): the run's own JST day, carried to its finish so a run that ends after midnight never
         // writes the next day's retry state or cancels the next day's recovery.
+        // H14 X6 (Codex X5 review a1): the day is published BEFORE the id (both @Volatile), so a stop that reads the new id
+        // (requestStop reads the id first) always sees this run's day, never the previous run's.
         val runDay=TokyoDate.of();currentRunDay=runDay
+        currentRunId=run;stopRequested=false;stopReason="";isRunning=true
         val main=scope.launch{
             var endState="BLOCKED";var endDetail="";var cancelled=false
             try{
