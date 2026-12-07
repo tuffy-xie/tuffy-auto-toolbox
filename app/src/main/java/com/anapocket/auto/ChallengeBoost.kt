@@ -827,7 +827,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private fun reserveTapRefused(date:String)=ReserveDay.reserving(date)&&(todayMayOwnResumePrompt()||reserveResumeClosed(date))
     /** Codex B18j (1): from 23:23 a reservation's resume loop sends no new tap (an ad already started may still settle). */
     private fun reserveResumeClosed(date:String)=ReserveDay.reserving(date)&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute())
-    private suspend fun relaxedResume(runId:String,date:String,row:JSONObject,ad:JSONObject,steps:List<Int>):Boolean {
+    private suspend fun relaxedResume(runId:String,date:String,row:JSONObject,ad:JSONObject,steps:List<Int>,confirmedOffer:JSONObject?=null):Boolean {
         fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&!reserveResumeClosed(date)&&AccountSafety.authorize(svc,"official_boost_resume")
         var resolved=false
         fun ledgerRow()=ChallengeStore.find(svc,date,row.getString("key"))?:row
@@ -843,7 +843,20 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             override suspend fun promptShown():Boolean{check(safe()){"official_resume_stopped"};return awaitResumePrompt(15)!=null}
             // Codex review A6 (2): the ordinal this entry counted is the one its tap records (never a later re-read count).
             var ordinal=0
-            override fun consume(used:Int)=consumeResumeRequest(date,row,ad,runId,"OFFICIAL_RESUME_OBSERVED",used).also{if(it)ordinal=used+1}
+            override fun consume(used:Int):Boolean {
+                if(confirmedOffer==null)return consumeResumeRequest(date,row,ad,runId,"OFFICIAL_RESUME_OBSERVED",used).also{if(it)ordinal=used+1}
+                return markJoinedResume(date,row,used){cur->
+                    val ads=cur.getJSONArray("ads")
+                    val last=ads.optJSONObject(ads.length()-1)?:return@markJoinedResume false
+                    val receipt=JoinedChallengeResumePolicy.confirmedOffer(cur,last)?:return@markJoinedResume false
+                    if(ResumeQuota.attemptOf(last)!=ResumeQuota.attemptOf(ad)||
+                        receipt.optLong("missionId")!=confirmedOffer.optLong("missionId")||
+                        receipt.optLong("participationId")!=confirmedOffer.optLong("participationId")||
+                        resumeOthersOpen(date,row.getString("key"))||reserveTapRefused(date))return@markJoinedResume false
+                    ordinal=ResumeQuota.consume(cur,used,AutoAccessibilityService.stopRequested)?:return@markJoinedResume false
+                    true
+                }
+            }
             override suspend fun tapResume():ResumeTapResult{
                 ui.refreshCache()
                 val counted=ordinal
@@ -869,6 +882,34 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 return ResumeTapResult.SENT
             }
             override suspend fun resolved():Boolean{
+                if(confirmedOffer!=null){
+                    fun matchesPanel()=JoinedChallengeResumePolicy.matches(true,ad.getInt("index"),row.getJSONArray("ads").length(),
+                        row.getInt("boost"),row.getInt("offeredReward"),steps,labels())
+                    repeat(12){
+                        delay(600);check(safe()){"official_resume_stopped"}
+                        ui.refreshCache()
+                        if(matchesPanel()){
+                            val official=ui.officialChallengeIdentity()
+                            if(official==null) return@repeat
+                            if(official.missionId!=confirmedOffer.optLong("missionId")||
+                                official.participationId!=confirmedOffer.optLong("participationId")||official.boostCount!=row.getInt("boost")){
+                                // The anonymous prompt led somewhere else. Leave it intact and do not repeat the tap.
+                                return true
+                            }
+                            delay(1000);check(safe()){"official_resume_stopped"};ui.refreshCache()
+                            if(matchesPanel()&&ui.officialChallengeIdentity()==official){
+                                resolved=markJoinedResume(date,row,ResumeQuota.counted(ledgerRow())){cur->
+                                    if(ResumeQuota.attempt(cur)!=ResumeQuota.attemptOf(ad))return@markJoinedResume false
+                                    ResumeQuota.settle(cur);true
+                                }
+                                return true
+                            }
+                        }
+                        // The offer might be opening an ad or another native page; never claim it as a new watch.
+                        if(closeDriver.isRecoverableSurface())return true
+                    }
+                    return officialResumePrompt()==null
+                }
                 if(awaitResumedBoost(runId,date,row,ad,steps)){
                     if(ad.optString("recoveryTrigger")=="official_ad_display_failed_restart_requested")loadFailureCooldown(runId)
                     settleResumeQuota(date,row,ad);resolved=true;return true
@@ -880,7 +921,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 val covers=ResumeQuota.counted(ledgerRow())
                 return restartAnaForResume(runId,date)&&markResumeRestarted(date,row,covers)}
             // Codex B18j round 2 (2): a reservation at its limit is only set aside; ANA's prompt stays, nothing is closed.
-            override suspend fun setAside(restart:Boolean,why:String):Boolean=abandonResume(runId,date,row,ad,restart&&!ReserveDay.reserving(date),why)
+            override suspend fun setAside(restart:Boolean,why:String):Boolean {
+                if(confirmedOffer==null)return abandonResume(runId,date,row,ad,restart&&!ReserveDay.reserving(date),why)
+                holdAside(date,row)
+                evidence(runId,"joined_offer_set_aside",why)
+                return true
+            }
             override fun note(tag:String,detail:String){Logger.i("CHBOOST","run=$runId relaxed_resume_$tag $detail")}
         }
         return when(ResumeTapLoop.run(port)){
@@ -1335,7 +1381,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             evidence(runId,"official_resume_target_not_anchor","anchor="+ResumeQuota.attempt(row)+" target="+ResumeQuota.attemptOf(ad))
             holdAside(date,row);return false
         }
-        val stepsJson=ad.optJSONArray("boostSteps")
+        val confirmedOffer=if(ReserveDay.reserving(date))JoinedChallengeResumePolicy.confirmedOffer(row,ad) else null
+        val stepsJson=ad.optJSONArray("boostSteps")?:confirmedOffer?.let{ads.optJSONObject(0)?.optJSONArray("initialBoostSteps")}
         // A2: an attempt whose outcome cannot be read is set aside (only this card), never a stop for the whole run.
         if(stepsJson==null||stepsJson.length()!=5){if(!abandonResume(runId,date,row,ad,false,"steps_missing"))holdAside(date,row);return false}
         val steps=(0 until stepsJson.length()).map{stepsJson.getInt(it)}
@@ -1346,12 +1393,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             else r.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")&&!PendingInitialJoinStore.isolated(r,date)}
         fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&AccountSafety.authorize(svc,"official_boost_resume")
         check(safe()&&row.getString("date")==date){"official_resume_binding_changed"}
-        if(row.optInt("offeredReward")!=ad.optInt("offeredBefore")){if(!abandonResume(runId,date,row,ad,false,"offered_baseline_changed"))holdAside(date,row);return false}
+        if(confirmedOffer==null&&row.optInt("offeredReward")!=ad.optInt("offeredBefore")){if(!abandonResume(runId,date,row,ad,false,"offered_baseline_changed"))holdAside(date,row);return false}
         // 12/06 user rule: the identity gates are dropped; the tap limit remains. Other candidates are logged, not a stop.
         if(count!=1)evidence(runId,"relaxed_resume_candidates","count=$count")
-        check(!ad.optBoolean("confirmed")&&ad.getInt("index")==ads.length()){"official_resume_attempt_changed"}
+        check((!ad.optBoolean("confirmed")||confirmedOffer!=null)&&ad.getInt("index")==ads.length()){"official_resume_attempt_changed"}
         evidence(runId,"bound_official_resume_before",row.toString())
-        return relaxedResume(runId,date,row,ad,steps)
+        return relaxedResume(runId,date,row,ad,steps,confirmedOffer)
     }
     private suspend fun loadFailureCooldown(runId:String){
         evidence(runId, "official_load_failure_cooldown", "30000ms; no ad dispatch during cooldown")
@@ -1613,10 +1660,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         ui.refreshCache()
         if(officialResumePrompt()==null)return null
         val rows=ChallengeStore.rows(svc,date)
-        // Only this pass's own joined reservation with an open (unconfirmed) last Boost ad; exactly one, else nothing is tapped.
+        // Only this pass's own joined reservation. A unique candidate can have an outstanding ad or a confirmed prior receipt.
         val open=(0 until rows.length()).map{rows.getJSONObject(it)}.filter{r->
             r.optString("reserveSource")==ReserveDay.SOURCE&&r.optString("reserveRunDay")==pass.runDay&&r.optBoolean("joined")&&
-                r.optInt("boost") in 0..4&&r.optJSONArray("ads")?.let{a->a.length()>0&&!a.getJSONObject(a.length()-1).optBoolean("confirmed")}==true}
+                r.optInt("boost") in 0..4&&r.optJSONArray("ads")?.let{a->
+                    val last=a.optJSONObject(a.length()-1)?:return@let false
+                    !last.optBoolean("confirmed")||JoinedChallengeResumePolicy.confirmedOffer(r,last)!=null
+                }==true}
         val row=open.singleOrNull()?:run{evidence(runId,"tomorrow_resume_owner_not_single","count="+open.size);return null}
         // Codex B18j (2): the prompt could belong to an interruption in today's (JST) ledger: then nothing is tapped or counted.
         if(todayMayOwnResumePrompt()){evidence(runId,"tomorrow_resume_today_may_own_prompt",row.toString());return null}
