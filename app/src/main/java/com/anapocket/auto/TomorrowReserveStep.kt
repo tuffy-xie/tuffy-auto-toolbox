@@ -25,6 +25,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     private fun launcherInFront(): Boolean { val r = ctx.rootInActiveWindow ?: return false; return r.packageName?.toString() == "com.miui.home" }
     private var promptRestarts = 0
     private var resumeTries = 0
+    private var restartedAfterAd = false
     private val RESUME_MESSAGE = "ブーストが中断されているチャレンジが存在します。ブーストを再開しますか？"
     /**
      * 12/06 22:25 real run: a pass stopped by the user mid-Boost left ANA's own 「2回目のブーストをしますか？」 prompt open, and every
@@ -36,6 +37,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         // Codex B18i-2: a blocked page that this restart recovers is not a failure; any earlier failure is kept.
         val failedBefore = failed
         val ok = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
+        if (ok) restartedAfterAd = false
         if (ok || stopped()) return ok
         val ui = Ui(ctx)
         // Codex B18i: package, window id, text and the button all come from one and the same active root.
@@ -61,7 +63,11 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             ui.refreshCache()
             if (ui.foregroundNodes().none { it.viewIdResourceName == "android:id/message" && ui.label(it).trim() == RESUME_MESSAGE }) return null
             resumeTries++; failed = true
-            val row = guarded<JSONObject?>("resume_reserved", null) { controller.resumeReservedInterrupted(e, "CH" + java.util.UUID.randomUUID(), pass) }
+            val justRestarted = restartedAfterAd
+            restartedAfterAd = false
+            val row = guarded<JSONObject?>("resume_reserved", null) {
+                controller.resumeReservedInterrupted(e, "CH" + java.util.UUID.randomUUID(), pass, restartedAfterAd = justRestarted)
+            }
             Logger.w("TOMORROW", "run=$run resume_prompt page=$cat n=$resumeTries boost=" + row?.optInt("boost") + " state=" + row?.optString("state"))
             if (row != null && row.optString("date") == pass.target) {
                 val phase = MaxBoostCompletionStore.phase(ctx, pass.target, row.getString("key"))
@@ -69,6 +75,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
                 if (outcome.result == "RESERVED" && outcome.pageTrusted) {
                     val title = Dist.normalize(row.getString("title")).trim()
                     TomorrowReserveStore.of(ctx).card(pass.target, "$title|${pass.target}", run, "RESERVED", "resumed:boost=5")
+                    resumeTries = 0
                 }
             }
             if (row == null || stopped()) return false
@@ -161,6 +168,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         if (!recentsSent) { Logger.i("TOMORROW", "untrusted_restart_not_sent n=$restarts"); return@guarded false }
         val removed = recentsSent && !refused && out.optBoolean("recentTaskRemoved") && out.optBoolean("returnedHome")
         Logger.w("TOMORROW", "run=$run untrusted_restart n=$restarts removed=$removed close=" + out.optString("closeState"))
+        restartedAfterAd = removed
         if (removed) kotlinx.coroutines.delay(1500)
         removed
     }

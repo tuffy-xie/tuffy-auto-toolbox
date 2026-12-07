@@ -830,7 +830,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
 
     /** ANA decides which session to reopen. Only the stable native panel can select the row to continue. */
     private suspend fun openUnassignedResume(
-        runId: String, date: String, candidates: List<JSONObject>, possibleOwners: () -> List<JSONObject>
+        runId: String, date: String, candidates: List<JSONObject>, restartedAfterAd: Boolean = false,
+        possibleOwners: () -> List<JSONObject>
     ): JSONObject? {
         val day = TokyoDate.of()
         val owner = CheckinRuntime.ownership.owner() ?: return null
@@ -852,14 +853,17 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         if (candidates.isEmpty() || !safe() || !AccountSafety.authorize(svc, "official_boost_resume")) return null
         val before = possibleOwners()
-        if (before.any { ResumeQuota.counted(it) > 0 || UnassignedResumeBudget.used(svc, day, it) > 0 }) {
+        if (!restartedAfterAd && before.any { ResumeQuota.counted(it) > 0 || UnassignedResumeBudget.used(svc, day, it) > 0 }) {
             if (!restartAnaForResume(runId, date)) return null
         }
-        ui.refreshCache()
-        val button = officialResumePrompt() ?: return null
+        // An ANA window appears before its server-backed resume question, including after a verified Recents restart.
+        val button = awaitResumePrompt(15) ?: run {
+            Logger.i("CHBOOST", "run=$runId unassigned_resume_prompt_wait_expired")
+            return null
+        }
         val sent = tapSent(button) {
             safe() && officialResumePrompt()?.windowId == button.windowId &&
-                UnassignedResumeBudget.charge(svc, day, possibleOwners()) { safe() }
+                UnassignedResumeBudget.charge(svc, day, possibleOwners()) { safe() } && safe()
         }
         if (!sent) return null
         Logger.i("CHBOOST", "run=$runId relaxed_resume_tap unassigned=true")
@@ -1720,7 +1724,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
      * them, set aside after five), and the card is then boosted on to 5/5 in the same pass. Never やめる: a reservation not
      * resumed tonight counts as joined tomorrow and can no longer be boosted. Null: nothing of this pass to resume.
      */
-    suspend fun resumeReservedInterrupted(engine:AutomationEngine,runId:String,pass:ReserveDay.Pass,adBudget:Int=6):JSONObject? {
+    suspend fun resumeReservedInterrupted(engine:AutomationEngine,runId:String,pass:ReserveDay.Pass,adBudget:Int=6,
+        restartedAfterAd:Boolean=false):JSONObject? {
         val date=pass.target
         check(ReserveDay.active==pass&&ReserveDay.live(date)&&!AutoAccessibilityService.stopRequested&&!blocked()){"tomorrow_reserve_stopped"}
         check(ReserveDay.mayDispatch(TomorrowClock.nowMinute())){"tomorrow_reserve_dispatch_window_closed"}
@@ -1739,7 +1744,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         // Today's ownership still blocks any reservation-bound tap. An unassigned tap only asks ANA to show its own panel.
         if (only == null || todayMayOwnResumePrompt() || UnassignedResumeBudget.used(svc,pass.runDay,only)>0) {
             Logger.i("CHBOOST", "run=$runId tomorrow_resume_resolving_anonymous candidates="+open.size)
-            val row = openUnassignedResume(runId, date, open) {
+            val row = openUnassignedResume(runId, date, open, restartedAfterAd) {
                 openResumeRows(pass.runDay) + openResumeRows(date) + open
             } ?: return null
             Logger.i("TOMORROW", "run=$runId resume_reserved key="+row.getString("key")+" resumed=true")
