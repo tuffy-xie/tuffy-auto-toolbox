@@ -63,6 +63,14 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             resumeTries++; failed = true
             val row = guarded<JSONObject?>("resume_reserved", null) { controller.resumeReservedInterrupted(e, "CH" + java.util.UUID.randomUUID(), pass) }
             Logger.w("TOMORROW", "run=$run resume_prompt page=$cat n=$resumeTries boost=" + row?.optInt("boost") + " state=" + row?.optString("state"))
+            if (row != null && row.optString("date") == pass.target) {
+                val phase = MaxBoostCompletionStore.phase(ctx, pass.target, row.getString("key"))
+                val outcome = TomorrowReserveOutcomePolicy.of(row, "resumed", phase)
+                if (outcome.result == "RESERVED" && outcome.pageTrusted) {
+                    val title = Dist.normalize(row.getString("title")).trim()
+                    TomorrowReserveStore.of(ctx).card(pass.target, "$title|${pass.target}", run, "RESERVED", "resumed:boost=5")
+                }
+            }
             if (row == null || stopped()) return false
             kotlinx.coroutines.delay(1500)
             val again = guarded("prepare $cat after_resume", false) { e.prepareTomorrowCategory(cat) }

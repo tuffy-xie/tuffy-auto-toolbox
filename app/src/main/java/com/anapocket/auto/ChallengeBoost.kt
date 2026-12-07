@@ -817,10 +817,76 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
      */
     private fun todayMayOwnResumePrompt():Boolean {
         val today=TokyoDate.of()
-        if(LimitedVideoHold.active(svc,today))return true
-        val a=ReliableLedger.challenges(svc,today)
-        return (0 until a.length()).map{a.getJSONObject(it)}.any{r->
-            ChallengeRecoveryPolicy.openInterruption(r,today){MaxBoostCompletionStore.phase(svc,today,it.optString("key"))}}
+        return LimitedVideoHold.active(svc,today)||openResumeRows(today).isNotEmpty()
+    }
+    private fun openResumeRows(day: String): List<JSONObject> {
+        val rows = ReliableLedger.challenges(svc, day)
+        return (0 until rows.length()).map { rows.getJSONObject(it) }.filter { row ->
+            ChallengeRecoveryPolicy.openInterruption(row, day) {
+                MaxBoostCompletionStore.phase(svc, day, it.getString("key"))
+            }
+        }
+    }
+
+    /** ANA decides which session to reopen. Only the stable native panel can select the row to continue. */
+    private suspend fun openUnassignedResume(
+        runId: String, date: String, candidates: List<JSONObject>, possibleOwners: () -> List<JSONObject>
+    ): JSONObject? {
+        val day = TokyoDate.of()
+        val owner = CheckinRuntime.ownership.owner() ?: return null
+        fun safe() = ReserveDay.live(date) && TokyoDate.of() == day && !reserveResumeClosed(date) &&
+            !AutoAccessibilityService.stopRequested && !blocked() && AccountSafetyStore.pending(svc) == null &&
+            owner.app == "ANA" && owner.run == AutoAccessibilityService.currentRunId &&
+            CheckinRuntime.ownership.valid(owner, android.os.SystemClock.elapsedRealtime()) &&
+            !LimitedVideoHold.active(svc, day) && (date == day || !LimitedVideoHold.active(svc, date))
+        fun last(row: JSONObject): JSONObject? = row.optJSONArray("ads")?.let { it.optJSONObject(it.length() - 1) }
+        fun matches(row: JSONObject, shown: OfficialChallengeIdentity): Boolean {
+            val ad = last(row) ?: return false
+            return OfficialChallengeBinding.participation(row, ad)?.sameParticipation(shown) == true
+        }
+        fun readRow(shown: OfficialChallengeIdentity): JSONObject? {
+            if (shown.boostCount == null || (date != day && todayRows(day).any { matches(it, shown) })) return null
+            val row = candidates.singleOrNull { matches(it, shown) } ?: return null
+            val current = ChallengeStore.find(svc, date, row.getString("key")) ?: return null
+            return current.takeIf { ResumeQuota.attempt(it) == ResumeQuota.attempt(row) && matches(it, shown) }
+        }
+        if (candidates.isEmpty() || !safe() || !AccountSafety.authorize(svc, "official_boost_resume")) return null
+        val before = possibleOwners()
+        if (before.any { ResumeQuota.counted(it) > 0 || UnassignedResumeBudget.used(svc, day, it) > 0 }) {
+            if (!restartAnaForResume(runId, date)) return null
+        }
+        ui.refreshCache()
+        val button = officialResumePrompt() ?: return null
+        val sent = tapSent(button) {
+            safe() && officialResumePrompt()?.windowId == button.windowId &&
+                UnassignedResumeBudget.charge(svc, day, possibleOwners()) { safe() }
+        }
+        if (!sent) return null
+        Logger.i("CHBOOST", "run=$runId relaxed_resume_tap unassigned=true")
+        repeat(12) {
+            delay(600)
+            if (!safe()) return null
+            val shown = ui.officialChallengeIdentity() ?: return@repeat
+            val row = readRow(shown) ?: return@repeat
+            val ad = last(row) ?: return null
+            if (ResumeQuota.attempt(row) != ResumeQuota.attemptOf(ad)) return null
+            val ads = row.getJSONArray("ads")
+            val confirmed = JoinedChallengeResumePolicy.confirmedOffer(row, ad)
+            val table = ad.optJSONArray("boostSteps") ?: confirmed?.let { ads.optJSONObject(0)?.optJSONArray("initialBoostSteps") }
+            if (table == null || table.length() != 5) return null
+            val steps = (0 until table.length()).map { table.getInt(it) }
+            if (confirmed == null) {
+                if (ad.optBoolean("confirmed") || ad.optBoolean("initialJoin") || ad.optBoolean("officialNoGain")) return null
+                return row.takeIf { awaitResumedBoost(runId, date, row, ad, steps, readOnly = true) }
+            }
+            fun stableOffer() = JoinedChallengeResumePolicy.matches(true, ad.getInt("index"), ads.length(),
+                row.getInt("boost"), row.getInt("offeredReward"), steps, labels())
+            if (shown.boostCount != row.optInt("boost") || !stableOffer()) return@repeat
+            delay(1000)
+            if (safe() && ui.officialChallengeIdentity() == shown && stableOffer()) return row
+        }
+        Logger.i("CHBOOST", "run=$runId unassigned_resume_panel_not_proven")
+        return null
     }
     /** Codex B18j round 2 (1)+(2): a reservation's tap is refused when today may own the prompt or the 23:23 cutoff passed. */
     // Codex B18k (P1-1): ownership first, the clock last, right before the count / the gesture.
@@ -852,7 +918,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     if(ResumeQuota.attemptOf(last)!=ResumeQuota.attemptOf(ad)||
                         receipt.optLong("missionId")!=confirmedOffer.optLong("missionId")||
                         receipt.optLong("participationId")!=confirmedOffer.optLong("participationId")||
-                        resumeOthersOpen(date,row.getString("key"))||reserveTapRefused(date))return@markJoinedResume false
+                        resumeOthersOpen(date,row.getString("key"))||UnassignedResumeBudget.used(svc,TokyoDate.of(),cur)>0||
+                        reserveTapRefused(date))return@markJoinedResume false
                     ordinal=ResumeQuota.consume(cur,used,AutoAccessibilityService.stopRequested)?:return@markJoinedResume false
                     true
                 }
@@ -1440,7 +1507,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(ResumeQuota.attempt(current)!=ResumeQuota.attemptOf(ad))return@updateChallenge null
             // Codex review A5: one account for the interruption (whichever entry counted before), the stop, the restart after
             // the previous tap and ownership all checked inside this transaction (the lock requestStop takes).
-            if(resumeOthersOpen(date,row.getString("key")))return@updateChallenge null
+            if(resumeOthersOpen(date,row.getString("key"))||UnassignedResumeBudget.used(svc,TokyoDate.of(),current)>0)return@updateChallenge null
             // Codex B18j round 2 (1)(2): a reservation's count also checks today's ownership and the 23:23 cutoff in here.
             if(reserveTapRefused(date))return@updateChallenge null
             val n=ResumeQuota.consume(current,used,AutoAccessibilityService.stopRequested)?:return@updateChallenge null
@@ -1667,9 +1734,20 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     val last=a.optJSONObject(a.length()-1)?:return@let false
                     !last.optBoolean("confirmed")||JoinedChallengeResumePolicy.confirmedOffer(r,last)!=null
                 }==true}
-        val row=open.singleOrNull()?:run{evidence(runId,"tomorrow_resume_owner_not_single","count="+open.size);return null}
-        // Codex B18j (2): the prompt could belong to an interruption in today's (JST) ledger: then nothing is tapped or counted.
-        if(todayMayOwnResumePrompt()){evidence(runId,"tomorrow_resume_today_may_own_prompt",row.toString());return null}
+        if(open.isEmpty())return null
+        val only = open.singleOrNull()
+        // Today's ownership still blocks any reservation-bound tap. An unassigned tap only asks ANA to show its own panel.
+        if (only == null || todayMayOwnResumePrompt() || UnassignedResumeBudget.used(svc,pass.runDay,only)>0) {
+            Logger.i("CHBOOST", "run=$runId tomorrow_resume_resolving_anonymous candidates="+open.size)
+            val row = openUnassignedResume(runId, date, open) {
+                openResumeRows(pass.runDay) + openResumeRows(date) + open
+            } ?: return null
+            Logger.i("TOMORROW", "run=$runId resume_reserved key="+row.getString("key")+" resumed=true")
+            try { boost(runId,date,row,adBudget,engine) }
+            finally { active=null;activeRow=null }
+            return ChallengeStore.find(svc,date,row.getString("key"))?:row
+        }
+        val row=only
         val ads=row.getJSONArray("ads");val last=ads.getJSONObject(ads.length()-1)
         evidence(runId,"tomorrow_resume_reserved_before",row.toString())
         try {
@@ -1775,7 +1853,16 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // Codex review A5: a card held aside in this process holds only itself; it is never re-entered here today.
             val recoverablePending=pending.filter{ChallengeStore.navigationBlockingAd(it)||!cleanIsolationPage()}
                 .filterNot{ResumeSetAsideMemory.has(date,it.optString("key"))}
-            if (recoverablePending.isNotEmpty()) {
+            ui.refreshCache()
+            val openToday = if (officialResumePrompt() == null) emptyList() else openResumeRows(date)
+            val shouldResolveOwner = openToday.size > 1 ||
+                (openToday.size == 1 && UnassignedResumeBudget.used(svc,date,openToday.single()) > 0)
+            if (shouldResolveOwner) {
+                val candidates = recoverablePending.filter { it.optBoolean("joined") && it.optInt("boost") in 0..4 }
+                val row = openUnassignedResume(runId,date,candidates) { openResumeRows(date) + candidates }
+                    ?: error("shared_resume_prompt_owner_unproven")
+                boost(runId,date,row,adBudget,engine)
+            } else if (recoverablePending.isNotEmpty()) {
                 // Codex review A6: several recoverable rows under ANA's anonymous prompt: the prompt's sole open owner (if
                 // exactly one interruption may own it) is recovered first; otherwise the shared modal is reported by name.
                 val row = recoverablePending.singleOrNull() ?: run{
@@ -1826,7 +1913,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     // between the two only uses the count.
                                     var ordinal=0
                                     if(!markJoinedResume(date,row,used){cur->
-                                            if(resumeOthersOpen(date,row.getString("key")))return@markJoinedResume false
+                                            if(resumeOthersOpen(date,row.getString("key"))||UnassignedResumeBudget.used(svc,TokyoDate.of(),cur)>0)return@markJoinedResume false
                                             ordinal=ResumeQuota.consume(cur,used,AutoAccessibilityService.stopRequested)?:return@markJoinedResume false
                                             cur.put("joinedPromptResumeRequests",cur.optInt("joinedPromptResumeRequests")+1)
                                                 .put("joinedPromptResumeAt",System.currentTimeMillis()).put("joinedPromptResumeRunId",runId);true}){
