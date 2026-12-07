@@ -725,9 +725,19 @@ class AutomationEngine(
      * 12/06 user: taps the sheet's video join key once and watches the video until ANA is back in front (same close handling as
      * the tomorrow unlock video). Nothing is retried and nothing is replayed.
      */
+    private var limitedVideoMission:Long?=null
     suspend fun tapLimitedVideoJoin():VideoJoinTap {
-        val key=limitedVideoJoinKey(limitedSheetNodes())?:return VideoJoinTap.NOT_SENT
+        limitedVideoMission=null
+        val before=limitedSheetNodes()
+        val title=before.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"}?.let{ui.label(it)}?:return VideoJoinTap.NOT_SENT
+        val window=ui.root()?.windowId?:return VideoJoinTap.NOT_SENT
+        val identity=ui.officialChallengeIdentity()
+        val after=limitedSheetNodes()
+        if(ui.root()?.windowId!=window||after.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"}?.let{ui.label(it)}!=title)
+            return VideoJoinTap.NOT_SENT
+        val key=limitedVideoJoinKey(after)?:return VideoJoinTap.NOT_SENT
         val r=Rect();key.getBoundsInScreen(r);if(r.width()<=0||r.height()<=0)return VideoJoinTap.NOT_SENT
+        limitedVideoMission=identity?.takeIf{it.participationId==null&&it.boostCount==null}?.missionId
         dumpUi("limited_video_join_before")
         // Codex B18b gate (2): a false return may still have reached ANA (completion callback timed out): once the tap is
         // attempted it counts as sent; only the join check below decides, and an unproven one is never replayed.
@@ -779,6 +789,30 @@ class AutomationEngine(
         }
         return false
     }
+    /** A confirmed limited join can leave its optional first-Boost panel open. Only close the bound native panel. */
+    suspend fun closeLimitedVideoBoostOffer(){
+        val mission=limitedVideoMission?:return
+        limitedVideoMission=null
+        if(stop||limitedAbort||TokyoDate.of()!=scanDate)return
+        val identity=ui.officialChallengeIdentity()?:return
+        if(identity.missionId!=mission||identity.participationId==null||identity.boostCount!=0)return
+        val window=ui.root()?.windowId?:return
+        val nodes=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser}
+        fun matches(id:String,copy:String)=nodes.count{it.viewIdResourceName=="$pkg:id/$id"&&ui.label(it)==copy}==1
+        if(nodes.any{it.viewIdResourceName?.startsWith("android:id/button")==true}||
+            !matches("title_count","1回目のブーストをしますか？")||
+            !matches("button_no_text","ブーストしない"))return
+        val close=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/button_no"&&it.isEnabled&&it.isClickable}?:return
+        val sent=ui.clickSemanticSent(close){
+            !stop&&!limitedAbort&&TokyoDate.of()==scanDate&&ui.root()?.windowId==window&&ui.currentPackage()==pkg
+        }
+        if(sent){
+            delay(1300)
+            val closed=ui.foregroundNodes().none{it.windowId==window&&it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/title_count"}
+            Logger.i("LIMITED","optional_first_boost_close verified=$closed")
+        }
+    }
+
     suspend fun closeLimitedDetail(){
         if(limitedAbort||ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return
         val close=limitedSheetNodes().firstOrNull{it.viewIdResourceName=="$pkg:id/close"&&it.isClickable}

@@ -18,6 +18,7 @@ class EngineLimitedPort(private val e: AutomationEngine, private val ctx: androi
     override suspend fun tapVideoJoin() = runCatching { e.tapLimitedVideoJoin() }
         .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; Logger.w("LIMITED", "video join failed: " + it.message); VideoJoinTap.STUCK }
     override suspend fun joinedObserved(card: LimitedListCard) = e.limitedJoinObserved(card)
+    override suspend fun closeConfirmedVideoBoostOffer() = e.closeLimitedVideoBoostOffer()
     override suspend fun close() = e.closeLimitedDetail()
     override fun log(line: String) = Logger.i("LIMITED", line)
 }

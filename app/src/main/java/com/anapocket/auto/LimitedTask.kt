@@ -130,6 +130,7 @@ interface LimitedPort {
     suspend fun tapPlainJoin(): Boolean
     /** 12/06 user: ANA's video join key on the open sheet, the video watched and closed, ANA back in front. */
     suspend fun tapVideoJoin(): VideoJoinTap = VideoJoinTap.NOT_SENT
+    suspend fun closeConfirmedVideoBoostOffer() = Unit
     /** Codex B18 gate (1): the day's hold, written before the video tap ([arm] false = nothing is tapped), cleared once joined. */
     fun armVideoHold(id: String): Boolean = true
     fun clearVideoHold(id: String) {}
@@ -278,6 +279,7 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                         // Nothing sent: free to try again next run. Anything sent and unproven is never tapped again.
                         store.finish(id, run, if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why)
                         record(if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why, d.modes)
+                        if (joined) port.closeConfirmedVideoBoostOffer()
                         if (joined || tap == VideoJoinTap.NOT_SENT) port.clearVideoHold(id)
                         // An unproven video ends the whole limited step here: nothing more is opened or tapped over it.
                         else break

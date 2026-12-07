@@ -299,7 +299,7 @@ class CrossDayIsolationTest {
         val t = TomorrowSummary(true, d1, listOf(TomorrowPage(Cat.WALK, "DONE")), emptyList())
         assertTrue(t.complete); assertFalse(t.copy(held = 1).complete)
         val other = TomorrowHome.Pass(false, "明日($d2)…", d2, true)
-        assertEquals("今晚尚未运行", TomorrowHome.value(AnaMode.BOTH, true, d1, other))   // another target day's pass is not d1's
+        assertEquals("今天尚未运行", TomorrowHome.value(AnaMode.BOTH, true, d1, other))   // another target day's pass is not d1's
     }
 
     /** Acceptance 2: switching pages only reads; every result is saved by the run itself (commit), never by a page switch. */
@@ -323,8 +323,8 @@ class CrossDayIsolationTest {
         // The tomorrow card and the records section are pure functions of the pass log snapshot.
         val snapshot = mapOf(d to JSONObject().put("run", "TM_2230").put("target", d1).put("line", "明日($d1)预约+Boost5：新约 1").put("complete", false).toString())
         val tonight = TomorrowHome.passOf(snapshot, d)
-        assertEquals("今晚未全部完成", TomorrowHome.value(AnaMode.BOTH, true, d1, tonight))
-        assertEquals("今晚尚未运行", TomorrowHome.value(AnaMode.BOTH, true, d2, TomorrowHome.passOf(snapshot, d1)))
+        assertEquals("今天未全部完成", TomorrowHome.value(AnaMode.BOTH, true, d1, tonight))
+        assertEquals("今天尚未运行", TomorrowHome.value(AnaMode.BOTH, true, d2, TomorrowHome.passOf(snapshot, d1)))
         assertTrue(TomorrowHome.record(listOf(d to tonight)).startsWith("12/06 晚 → 目标 12/07"))
     }
 }

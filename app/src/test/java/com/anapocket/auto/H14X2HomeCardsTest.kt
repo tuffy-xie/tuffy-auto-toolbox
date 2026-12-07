@@ -70,12 +70,12 @@ class H14X2HomeCardsTest {
     @Test fun homeDetailShowsOnlyTonightsPassForTheDatedTarget() {
         val tonight = TomorrowHome.Pass(false, "新约 2", d2, false)
         val lastEvening = TomorrowHome.Pass(false, "新约 1", d1, true)
-        assertTrue(TomorrowHome.homeDetail(AnaMode.BOTH, true, 20 * 60, 19, 0, d2, tonight).endsWith("今晚：新约 2"))
+        assertTrue(TomorrowHome.homeDetail(AnaMode.BOTH, true, 20 * 60, 19, 0, d2, tonight).endsWith("今天：新约 2"))
         // Last evening's pass (target = today) is never shown under tomorrow's date; there is no yesterday fallback.
         val other = TomorrowHome.homeDetail(AnaMode.BOTH, true, 60, 19, 0, d2, lastEvening)
-        assertTrue(other, other.endsWith("今晚尚无目标 12/07 的预约记录（往日记录见「记录」页）"))
+        assertTrue(other, other.endsWith("今天尚无目标 12/07 的预约记录（往日记录见「记录」页）"))
         assertFalse(other.contains("新约 1"))
-        assertTrue(TomorrowHome.homeDetail(AnaMode.BOTH, true, 60, 19, 0, d2, TomorrowHome.Pass.FAILED).endsWith("今晚记录读取失败"))
+        assertTrue(TomorrowHome.homeDetail(AnaMode.BOTH, true, 60, 19, 0, d2, TomorrowHome.Pass.FAILED).endsWith("今天记录读取失败"))
         assertTrue(TomorrowHome.homeDetail(AnaMode.TODAY, true, 60, 19, 0, d2, TomorrowHome.Pass.NONE).startsWith("未开启"))
     }
 

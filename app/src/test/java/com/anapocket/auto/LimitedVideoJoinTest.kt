@@ -16,6 +16,7 @@ class LimitedVideoJoinTest {
     private class Port(val tap: VideoJoinTap, val shows: Boolean, val attendedOnReopen: Boolean = false, val videoOk: Boolean = true,
                        val armOk: Boolean = true, val cards: Int = 1) : LimitedPort {
         var videoTaps = 0; var plainTaps = 0; var opens = 0; var reopenedDetail = false; var hold = false
+        var videoBoostCloses = 0
         override fun armVideoHold(id: String): Boolean { if (armOk) hold = true; return armOk }
         override fun clearVideoHold(id: String) { hold = false }
         override fun stopped() = false
@@ -31,6 +32,7 @@ class LimitedVideoJoinTest {
         override suspend fun tapPlainJoin(): Boolean { plainTaps++; return true }
         override suspend fun tapVideoJoin(): VideoJoinTap { videoTaps++; return tap }
         override suspend fun joinedObserved(card: LimitedListCard) = shows
+        override suspend fun closeConfirmedVideoBoostOffer() { assertTrue(hold); videoBoostCloses++ }
         override suspend fun close() {}
         override fun log(line: String) {}
     }
@@ -45,6 +47,7 @@ class LimitedVideoJoinTest {
         val r = run(p, st)
         assertEquals(listOf("JOINED:video_join_observed"), r.outcomes.map { it.result + ":" + it.reason })
         assertEquals(1, p.videoTaps); assertEquals(0, p.plainTaps)
+        assertEquals(1, p.videoBoostCloses)
         assertEquals("JOINED", st.state(id()))
         // Never again: the next run only records it.
         val p2 = Port(VideoJoinTap.RETURNED, shows = true)
@@ -58,6 +61,7 @@ class LimitedVideoJoinTest {
         val q = Port(VideoJoinTap.RETURNED, shows = false, attendedOnReopen = false); val st = store()
         assertEquals("UNCONFIRMED:video_join_not_observed", run(q, st).outcomes.single().let { it.result + ":" + it.reason })
         assertTrue(st.blocks(id()))   // a video that went out is never played again for the same card
+        assertEquals(0, q.videoBoostCloses)
     }
 
     @Test fun nothingSentMayBeTriedAgainButAStuckVideoNever() {
