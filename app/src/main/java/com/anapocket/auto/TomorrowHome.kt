@@ -16,10 +16,10 @@ object TomorrowHome {
     fun slots(hour: Int, minute: Int) =
         TomorrowWindowPolicy.slots(TomorrowWindowPolicy.start(hour, minute)).joinToString(" / ") { hm(it) } + "（" + hm(TomorrowWindowPolicy.STOP_MINUTE) + " 截止）"
 
-    /** Pure: the next planned slot from [now] (JST minutes): 「今晚 22:30」 or 「明晚 19:00」. A plan, not a promise (today's work wins). */
+    /** Pure: the next planned slot from [now] (JST minutes): 「今天 22:30」 or 「明天 19:00」. A plan, not a promise (today's work wins). */
     fun next(now: Int, hour: Int, minute: Int): String {
         val start = TomorrowWindowPolicy.start(hour, minute)
-        return TomorrowWindowPolicy.nextSlot(now, start)?.let { "今晚 " + hm(it) } ?: ("明晚 " + hm(start))
+        return TomorrowWindowPolicy.nextSlot(now, start)?.let { "今天 " + hm(it) } ?: ("明天 " + hm(start))
     }
 
     private val ISO = Regex("^\\d{4}-\\d{2}-\\d{2}$")
@@ -75,26 +75,26 @@ object TomorrowHome {
         // H14 X2 (Codex UI comparison): the mode is named first, so 「仅今日」 never reads as an active reservation; a pass that
         // already ran tonight for this target stays visible behind it (its result is real and may be unfinished).
         !mode.tomorrow -> "未开启" + (if (!today.failed && today.line != null && target != null && today.target == target)
-            " · " + (if (today.complete) "今晚已完成" else "今晚未全部完成") else "")
+            " · " + (if (today.complete) "今天已完成" else "今天未全部完成") else "")
         today.failed -> "—"
-        today.line != null && target != null && today.target == target -> if (today.complete) "今晚已完成" else "今晚未全部完成"
+        today.line != null && target != null && today.target == target -> if (today.complete) "今天已完成" else "今天未全部完成"
         !enabled -> "自动预约已关闭"
-        else -> "今晚尚未运行"
+        else -> "今天尚未运行"
     }
 
     /** Pure: the card's detail lines: the plan (both switches named when both are off), then the latest pass. */
     fun detail(mode: AnaMode, enabled: Boolean, now: Int, hour: Int, minute: Int, today: Pass, yesterday: Pass): String {
         val plan = when {
             !mode.tomorrow && !enabled -> "未开启：需打开「每日自动运行」，并在「ANA 任务」选「今日+明日」或「只做明日」"
-            !mode.tomorrow -> "未开启：在「ANA 任务」选「今日+明日」或「只做明日」后，晚间自动预约"
+            !mode.tomorrow -> "未开启：在「ANA 任务」选「今日+明日」或「只做明日」后，按设定时段自动预约"
             !enabled -> "自动预约已关闭（「每日自动运行」未开）　时段 " + slots(hour, minute)
             else -> "下次计划：" + next(now, hour, minute) + "　时段 " + slots(hour, minute)
         }
         val last = when {
-            today.failed -> "今晚记录读取失败"
-            today.line != null -> "今晚：" + today.line
-            yesterday.failed -> "昨晚记录读取失败"
-            yesterday.line != null -> "昨晚：" + yesterday.line
+            today.failed -> "今天记录读取失败"
+            today.line != null -> "今天：" + today.line
+            yesterday.failed -> "昨天记录读取失败"
+            yesterday.line != null -> "昨天：" + yesterday.line
             else -> "暂无预约记录"
         }
         return plan + "\n" + last
@@ -107,9 +107,9 @@ object TomorrowHome {
     fun homeDetail(mode: AnaMode, enabled: Boolean, now: Int, hour: Int, minute: Int, target: String?, today: Pass): String {
         val plan = detail(mode, enabled, now, hour, minute, Pass.NONE, Pass.NONE).substringBefore("\n")
         val last = when {
-            today.failed -> "今晚记录读取失败"
-            today.line != null && target != null && today.target == target -> "今晚：" + today.line
-            else -> "今晚尚无目标 " + shortDay(target) + " 的预约记录（往日记录见「记录」页）"
+            today.failed -> "今天记录读取失败"
+            today.line != null && target != null && today.target == target -> "今天：" + today.line
+            else -> "今天尚无目标 " + shortDay(target) + " 的预约记录（往日记录见「记录」页）"
         }
         return plan + "\n" + last
     }

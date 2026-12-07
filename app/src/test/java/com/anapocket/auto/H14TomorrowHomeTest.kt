@@ -11,18 +11,18 @@ class H14TomorrowHomeTest {
     @Test fun valueComesFromTonightsPassForTheTargetOnly() {
         val none = TomorrowHome.Pass.NONE
         assertEquals("未开启", TomorrowHome.value(AnaMode.TODAY, true, target, none))
-        assertEquals("今晚尚未运行", TomorrowHome.value(AnaMode.BOTH, true, target, none))
+        assertEquals("今天尚未运行", TomorrowHome.value(AnaMode.BOTH, true, target, none))
         assertEquals("自动预约已关闭", TomorrowHome.value(AnaMode.BOTH, false, target, none))
-        assertEquals("今晚已完成", TomorrowHome.value(AnaMode.BOTH, true, target, done()))
-        assertEquals("今晚未全部完成", TomorrowHome.value(AnaMode.BOTH, true, target, done(complete = false)))
+        assertEquals("今天已完成", TomorrowHome.value(AnaMode.BOTH, true, target, done()))
+        assertEquals("今天未全部完成", TomorrowHome.value(AnaMode.BOTH, true, target, done(complete = false)))
         // H14 X2: the mode is named first; tonight's result stays visible behind it after the mode is turned off.
-        assertEquals("未开启 · 今晚已完成", TomorrowHome.value(AnaMode.TODAY, false, target, done()))
-        assertEquals("未开启 · 今晚未全部完成", TomorrowHome.value(AnaMode.TODAY, true, target, done(complete = false)))
+        assertEquals("未开启 · 今天已完成", TomorrowHome.value(AnaMode.TODAY, false, target, done()))
+        assertEquals("未开启 · 今天未全部完成", TomorrowHome.value(AnaMode.TODAY, true, target, done(complete = false)))
         assertEquals("未开启", TomorrowHome.value(AnaMode.TODAY, true, target, done("2026-12-05")))
-        assertEquals("今晚已完成", TomorrowHome.value(AnaMode.BOTH, false, target, done()))
+        assertEquals("今天已完成", TomorrowHome.value(AnaMode.BOTH, false, target, done()))
         // A pass for another target day, or an unknown target, is not this target's result.
-        assertEquals("今晚尚未运行", TomorrowHome.value(AnaMode.BOTH, true, target, done("2026-12-05")))
-        assertEquals("今晚尚未运行", TomorrowHome.value(AnaMode.BOTH, true, null, done()))
+        assertEquals("今天尚未运行", TomorrowHome.value(AnaMode.BOTH, true, target, done("2026-12-05")))
+        assertEquals("今天尚未运行", TomorrowHome.value(AnaMode.BOTH, true, null, done()))
         // An unreadable log is shown as unknown, never as 「not run」.
         assertEquals("—", TomorrowHome.value(AnaMode.BOTH, true, target, TomorrowHome.Pass.FAILED))
         assertEquals("—", TomorrowHome.value(AnaMode.TOMORROW, false, target, TomorrowHome.Pass.FAILED))
@@ -79,16 +79,16 @@ class H14TomorrowHomeTest {
     @Test fun slotsAndNextFollowTheWindowPolicy() {
         assertEquals("19:00 / 22:30（23:30 截止）", TomorrowHome.slots(19, 0))
         assertEquals("22:30（23:30 截止）", TomorrowHome.slots(22, 30))
-        assertEquals("今晚 19:00", TomorrowHome.next(17 * 60, 19, 0))
-        assertEquals("今晚 22:30", TomorrowHome.next(20 * 60, 19, 0))
-        assertEquals("明晚 19:00", TomorrowHome.next(23 * 60, 19, 0))
+        assertEquals("今天 19:00", TomorrowHome.next(17 * 60, 19, 0))
+        assertEquals("今天 22:30", TomorrowHome.next(20 * 60, 19, 0))
+        assertEquals("明天 19:00", TomorrowHome.next(23 * 60, 19, 0))
     }
     @Test fun detailShowsThePlanAndTheLastPass() {
         val none = TomorrowHome.Pass.NONE; val failed = TomorrowHome.Pass.FAILED
         fun p(l: String) = TomorrowHome.Pass(false, l, null)
         val on = TomorrowHome.detail(AnaMode.BOTH, true, 20 * 60, 19, 0, p("明日(2026-12-06)预约+Boost5：新约 2"), none)
-        assertTrue(on, on.startsWith("下次计划：今晚 22:30") && on.endsWith("今晚：明日(2026-12-06)预约+Boost5：新约 2"))
-        assertTrue(TomorrowHome.detail(AnaMode.BOTH, true, 60, 19, 0, none, p("X")).endsWith("昨晚：X"))
+        assertTrue(on, on.startsWith("下次计划：今天 22:30") && on.endsWith("今天：明日(2026-12-06)预约+Boost5：新约 2"))
+        assertTrue(TomorrowHome.detail(AnaMode.BOTH, true, 60, 19, 0, none, p("X")).endsWith("昨天：X"))
         assertTrue(TomorrowHome.detail(AnaMode.TODAY, true, 60, 19, 0, none, none).startsWith("未开启：在「ANA 任务」"))
         assertTrue(TomorrowHome.detail(AnaMode.TODAY, true, 60, 19, 0, none, none).endsWith("暂无预约记录"))
         // Master switch off: never claim a next plan.
@@ -98,8 +98,8 @@ class H14TomorrowHomeTest {
         val both = TomorrowHome.detail(AnaMode.TODAY, false, 60, 19, 0, none, none)
         assertTrue(both, both.contains("每日自动运行") && both.contains("今日+明日") && !both.contains("下次计划"))
         // A read failure is never shown as 「none」 and never falls back past today's failure.
-        assertTrue(TomorrowHome.detail(AnaMode.BOTH, true, 60, 19, 0, failed, p("X")).endsWith("今晚记录读取失败"))
-        assertTrue(TomorrowHome.detail(AnaMode.BOTH, true, 60, 19, 0, none, failed).endsWith("昨晚记录读取失败"))
+        assertTrue(TomorrowHome.detail(AnaMode.BOTH, true, 60, 19, 0, failed, p("X")).endsWith("今天记录读取失败"))
+        assertTrue(TomorrowHome.detail(AnaMode.BOTH, true, 60, 19, 0, none, failed).endsWith("昨天记录读取失败"))
     }
     @Test fun recordNamesRunDayAndTargetDay() {
         val none = TomorrowHome.Pass.NONE

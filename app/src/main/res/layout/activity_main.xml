@@ -96,7 +96,7 @@
 <View style="@style/Divider" android:layout_marginLeft="58dp"/>
 <TextView android:id="@+id/tvHomeTomorrowDetail" style="@style/CardBody" android:text="—" android:textSize="13sp" android:textColor="@color/muted" android:lineSpacingExtra="2dp"/>
 </LinearLayout>
-<TextView style="@style/SectionFooter" android:text="晚间用视频预约明日常规出行卡，并当场升满 5 次 Boost。与今日共用出行范围，明日不做新干线和飞机。"/>
+<TextView style="@style/SectionFooter" android:text="按设定时段观看视频预约明日常规出行卡，并当场升满 5 次 Boost。与今日共用出行范围，明日不做新干线和飞机。"/>
 
 <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:layout_marginBottom="8dp" android:paddingLeft="4dp" android:text="其他 App" android:textColor="@color/text" android:textSize="21sp" android:textStyle="bold"/>
 <LinearLayout android:id="@+id/homeCheckins" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
