@@ -455,7 +455,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     else ChallengeSignals.offeredReward(freshLabels)==expectedReward&&
                         (ChallengeSignals.nextBoost(freshLabels)==previous+1||previous==5&&ChallengeSignals.nextBoost(freshLabels)==null&&
                             // R5b review B3: for a reservation the 5th needs ANA's own max copy, not just a missing next ordinal.
-                            (!ReserveDay.reserving(date)||MaxBoostDialogPolicy.hasCopy(freshLabels))))){"official_receipt_progress_changed_during_identity_read"}
+                            (!(ReserveDay.reserving(date)||ReserveDay.handedOver(row,date))||MaxBoostDialogPolicy.hasCopy(freshLabels))))){"official_receipt_progress_changed_during_identity_read"}
                 // R5b review 3: the identity read may cross 23:30; nothing is written for a reservation outside its window.
                 check(ReserveDay.live(date)){"receipt_after_reserve_window"}
                 a.put("officialReceiptIdentity",JSONObject().put("missionId",official!!.missionId).put("participationId",official.participationId)
@@ -993,7 +993,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 return restartAnaForResume(runId,date)&&markResumeRestarted(date,row,covers)}
             // Codex B18j round 2 (2): a reservation at its limit is only set aside; ANA's prompt stays, nothing is closed.
             override suspend fun setAside(restart:Boolean,why:String):Boolean {
-                if(confirmedOffer==null)return abandonResume(runId,date,row,ad,restart&&!ReserveDay.reserving(date),why)
+                if(confirmedOffer==null)return abandonResume(runId,date,row,ad,restart&&!ReserveDay.reserving(date)&&!ReserveDay.handedOver(row,date),why)
                 holdAside(date,row)
                 evidence(runId,"joined_offer_set_aside",why)
                 return true
@@ -1178,7 +1178,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private fun resumeAbandoned(row:JSONObject):Boolean{val a=row.optJSONArray("ads")?:return false
         return a.length()>0&&a.optJSONObject(a.length()-1)?.optBoolean("resumeAbandoned")==true}
 
-    private suspend fun boost(runId: String, date: String, row: JSONObject, adBudget: Int, engine:AutomationEngine) {
+    private suspend fun boost(runId: String, date: String, row: JSONObject, adBudget: Int, engine:AutomationEngine, startupHandover:Boolean=false) {
         val selectedCat=Cat.ofName(row.optString("cat"))?:error("category_missing")
         while (row.getInt("boost") < 5 && row.getJSONArray("ads").length() < minOf(adBudget + (startLimit(row)-6).coerceAtLeast(0), startLimit(row))) {
             check(!AutoAccessibilityService.stopRequested && !blocked() && ReserveDay.live(date)) { "stopped_or_date_changed" }
@@ -1206,9 +1206,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if (row.getInt("boost") == 5) row.put("maxFinalPending", true)
         ChallengeStore.save(svc, date, row)
         evidence(runId, "${row.getString("cat")}_final", row.toString())
-        if(row.getString("state")=="AD_BUDGET_REACHED")leaveBudgetBoostPrompt(runId,date,row)
+        if(!startupHandover&&row.getString("state")=="AD_BUDGET_REACHED")leaveBudgetBoostPrompt(runId,date,row)
         // No navigation is allowed until the bound final dialog is actually gone and category/date verified.
-        if(row.getInt("boost")==5)MaxBoostCoordinator.finish(svc,engine,runId,row)
+        if(row.getInt("boost")==5){
+            if(startupHandover){
+                check(ReserveDay.handedOver(row,date)&&ReserveHandover.closeLeftover(svc,runId)==ReserveHandover.Close.CLOSED){
+                    "startup_handover_max_close_not_verified"
+                }
+            }else MaxBoostCoordinator.finish(svc,engine,runId,row)
+        }
     }
 
     /** Budget used: leave ANA's own Boost prompt with its "ブーストをやめる" button, once, only for this exact task. */
@@ -1562,7 +1568,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 OpaqueRecoveryPolicy.outcome(row.getInt("boost"),ad.getInt("offeredBefore"),ad.getInt("expectedOfferedAfter"),steps,finalLabels)!=outcome)continue
             // Codex B18j round 2 (3): a reservation's resumed 5th is recorded only on ANA's own max copy in the stable frame,
             // the same evidence the normal reservation receipt needs.
-            if(outcome=="ADVANCED"&&ReserveDay.reserving(date)&&row.getInt("boost")==4&&!MaxBoostDialogPolicy.hasCopy(finalLabels))continue
+            if(outcome=="ADVANCED"&&(ReserveDay.reserving(date)||ReserveDay.handedOver(row,date))&&row.getInt("boost")==4&&!MaxBoostDialogPolicy.hasCopy(finalLabels))continue
             val finalOffered=ChallengeSignals.offeredReward(finalLabels)
             if(!commitReviewedBoost(date,row,ad){current,latest->
                 latest.put("previousFailure",latest.optString("reason")).put("finishedAt",System.currentTimeMillis()).put("officialPromptOutcome",outcome)
@@ -1716,6 +1722,43 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             active=null;activeRow=null
         }
         return ChallengeStore.find(svc,date,card.key)?:row
+    }
+
+    /** Routes a captured native interrupted-Boost prompt before the main routine can advance past STARTUP. */
+    suspend fun resumeAtRoutineStartup(runId:String,date:String):Boolean {
+        if(ReserveDay.active!=null || AutoAccessibilityService.activeRoutineDay()!=date ||
+            TokyoDate.of()!=date || blocked() || LimitedVideoHold.active(svc,date))return false
+        ui.refreshCache()
+        if(officialResumePrompt()==null)return false
+        val owners=openResumeRows(date)
+        if(owners.any { !ChallengeRecoveryPolicy.mayTapResume(ResumeQuota.counted(it)+UnassignedResumeBudget.used(svc,date,it)) })
+            return false
+        val candidates=owners.filter { row ->
+            val cat=Cat.ofName(row.optString("cat"))
+            val ads=row.optJSONArray("ads")
+            val ad=ads?.optJSONObject(ads.length()-1)
+            cat!=null&&TravelSelection.enabled(svc,cat)&&row.optString("date")==date&&
+                row.optBoolean("joined")&&!heldAside(row)&&row.optInt("boost",-1) in 0..4&&ad!=null&&
+                OfficialChallengeBinding.participation(row,ad)!=null
+        }
+        // Even a single candidate is not proof: ask ANA to reopen its own session, then match the stable official IDs.
+        // All possible owners participate in the existing durable five-tap account; never replay a login ad here.
+        val row=openUnassignedResume(runId,date,candidates) { openResumeRows(date)+candidates } ?: return false
+        if(ReserveDay.active!=null || AutoAccessibilityService.activeRoutineDay()!=date ||
+            TokyoDate.of()!=date || blocked() || LimitedVideoHold.active(svc,date))return false
+        val official=ui.officialChallengeIdentity() ?: return false
+        val ads=row.optJSONArray("ads") ?: return false
+        val ad=ads.optJSONObject(ads.length()-1) ?: return false
+        if(OfficialChallengeBinding.participation(row,ad)?.sameParticipation(official)!=true ||
+            official.boostCount!=row.optInt("boost"))return false
+        Logger.i("CHBOOST","run=$runId startup_resume_identity_verified")
+        try {
+            boost(runId,date,row,6,AutomationEngine(svc,Prefs.loadBlocking(svc)),startupHandover=ReserveDay.handedOver(row,date))
+        } finally { active=null;activeRow=null }
+        val current=ChallengeStore.find(svc,date,row.getString("key")) ?: return false
+        if(current.optInt("boost")!=5)return false
+        Logger.i("CHBOOST","run=$runId startup_resume_boost_max_confirmed")
+        return true
     }
 
     /**

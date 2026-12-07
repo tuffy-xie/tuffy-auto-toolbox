@@ -58,6 +58,21 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 AnaProcessRecovery.routineProgress(svc,RoutineStore.read(svc,date))
                 Logger.i("ROUTINE","run=$run stage=$stage state="+result.state+" "+result.detail)
             }
+            private suspend fun startupWithChallengeResume(allowLogin:Boolean):StartupResult {
+                val flow=StartupFlow(svc)
+                val result=flow.prepare(run,allowLoginSubmission=allowLogin)
+                if(result.reason!=StartupAdSequence.CHALLENGE_RESUME)return result
+                Logger.i("ROUTINE","run=$run startup_challenge_resume_pending")
+                val resumed=try {
+                    ChallengeTaskController(svc).resumeAtRoutineStartup(run,date)
+                } catch(t:kotlinx.coroutines.CancellationException){throw t}
+                catch(t:IllegalStateException){
+                    Logger.w("ROUTINE","run=$run startup_challenge_resume_guard_stopped");false
+                }
+                if(!resumed)return result.copy(reason="startup_challenge_resume_unconfirmed")
+                // Once per routine. The login row (if an ad was already sent) is retained and never replayed.
+                return flow.prepare(run+"_after_challenge_resume",launch=false,allowLoginSubmission=allowLogin)
+            }
             override suspend fun startup():RoutineStepResult{
                 // R5b review 7: closing last evening's reservation dialog can leave ANA's check-in offer in front while today's
                 // max journal waits (its dialog no longer on screen): the check-in goes first, the journal continues after it.
@@ -66,11 +81,11 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(!checkinFirst&&(MaxBoostCoordinator.visible(svc)||MaxBoostCoordinator.hasPending(svc,date)))return RoutineStepResult("DEFERRED","先完成已升满挑战的确认和分类恢复，不重新观看广告")
                 val existingChallenge=TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date)
                 if(RoutineRecoveryNavigation.reviewChallengeFirst(challengesOnly,existingChallenge))return RoutineStepResult("DEFERRED","先核对原出行观看及官方续接入口，未启动新的签到广告")
-                if(challengesOnly){val r=StartupFlow(svc).prepare(run,allowLoginSubmission=false);return RoutineStepResult(if(r.ok)"REVIEW_ONLY" else "BLOCKED",if(r.ok)"仅重新核对出行任务；签到记录保留" else r.reason,r.ok)}
+                if(challengesOnly){val r=startupWithChallengeResume(false);return RoutineStepResult(if(r.ok)"REVIEW_ONLY" else "BLOCKED",if(r.ok)"仅重新核对出行任务；签到记录保留" else r.reason,r.ok)}
                 if(TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date))return RoutineStepResult("DEFERRED","先恢复已记录的出行任务，未启动新的签到广告")
                 if(OfficialAdStore.attempts(svc,date).any{!it.terminal||it.state==AdState.UNCONFIRMED})
                     return RoutineStepResult("DEFERRED","先核对已预留的每日广告，未重新打开观看")
-                val result=StartupFlow(svc).prepare(run)
+                val result=startupWithChallengeResume(true)
                 // Monthly badge video: once a day, bounded, never fails the startup step. R5b review 8: not ahead of a pending
                 // max journal (check-in-first path); the end-of-run chance below takes it.
                 if(result.ok&&!checkinFirst)MedalVideoTask(svc).runOnce(run)

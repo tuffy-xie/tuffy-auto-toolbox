@@ -29,6 +29,14 @@ class StartupAdSequenceTest{
   assertEquals(StartupAdSequence.NEVER_OPENED,StartupAdSequence(p).run(true).reason);assertEquals(0,p.observed)}
  @Test fun startupAdsAreNotAffectedByTheHomeRule()=runBlocking{val p=P(listOf(StartupAdFrame(ad=true,normal=true,close=true),StartupAdFrame(normal=true)))
   assertEquals("DISMISSED",StartupAdSequence(p).run(false).state);assertEquals(1,p.closeCount)}
+ @Test fun aChallengePromptOnAdReturnIsNeverACloseOrLoginReceipt()=runBlocking {
+  for(reward in listOf(true,false)){
+   val p=P(listOf(StartupAdFrame(ad=true),StartupAdFrame(ad=true,receipt=true,normal=true,close=true,challengeResume=true)))
+   val result=StartupAdSequence(p).run(reward)
+   assertEquals("UNCONFIRMED",result.state);assertEquals(StartupAdSequence.CHALLENGE_RESUME,result.reason)
+   assertEquals(0,p.closeCount);assertTrue(p.time<2000)
+  }
+ }
  @Test fun onlyAnAttemptThatShowedNoAdMayBePressedOnceMore(){
   val d="2026-11-14";val never=StartupAdSequence.NEVER_OPENED
   assertTrue(StartupPolicy.mayReopenNeverOpenedLogin(d,d,"UNCONFIRMED",never,false,0))

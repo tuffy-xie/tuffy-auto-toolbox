@@ -37,6 +37,10 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
     private val pkg=StartupPolicy.ANA
     private fun nodes()=ui.foregroundNodes().filter{it.isVisibleToUser}
     private fun labels()=nodes().map{ui.label(it)}
+    private fun challengeResumeVisible(ns:List<AccessibilityNodeInfo> = nodes()):Boolean =
+        ui.currentPackage()==pkg && ns.any {
+            it.viewIdResourceName=="android:id/message" && ui.label(it)==ReserveHandover.RESUME_MESSAGE
+        }
     private fun ids()=nodes().mapNotNull{it.viewIdResourceName?.takeIf{v->v.startsWith(pkg+":id/")}?.substringAfterLast('/')}.toSet()
     private fun blocked()=AutoAccessibilityService.stopRequested || !AutoAccessibilityService.isConnected() ||
         (svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
@@ -105,6 +109,8 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             ui.refreshCache()
             if(!AccountSafety.authorize(svc,"startup"))return StartupResult(false,"BLOCKED",closed,AccountSafety.message(svc))
             val observed=nodes();val ls=observed.map{ui.label(it)}
+            if(challengeResumeVisible(observed))
+                return StartupResult(false,"UNCONFIRMED",closed,StartupAdSequence.CHALLENGE_RESUME)
             val ii=observed.mapNotNull{it.viewIdResourceName?.takeIf{v->v.startsWith(pkg+":id/")}?.substringAfterLast('/')}.toSet()
             // R5b review 4/7: before the check-in, ad and receipt branches, a reservation's Boost dialog that shows up late is
             // closed the same bound way; a proven one that is not yet closed is retried here (bounded) and nothing else acts
@@ -239,7 +245,10 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                 }
                 if(!allowLoginSubmission)return StartupResult(false,"UNCONFIRMED",closed,"pending_daily_ad_surface_changed_during_counter_review")
                 proof(run,"startup_ad_observed","unrequested_startup_ad;not_a_daily_viewing;no_reward_inferred")
-                if(!dismissAd(run,date))return StartupResult(false,"BLOCKED",closed,"启动广告无法安全关闭")
+                val lastDismissedAd=dismissAd(run,date)
+                if(!lastDismissedAd&&challengeResumeVisible())
+                    return StartupResult(false,"UNCONFIRMED",closed,StartupAdSequence.CHALLENGE_RESUME)
+                if(!lastDismissedAd)return StartupResult(false,"BLOCKED",closed,"启动广告无法安全关闭")
                 closed++;stable=0;until=SystemClock.elapsedRealtime()+15_000L;if(closed>=6)return StartupResult(false,"BLOCKED",closed,"启动广告超过有界关闭次数");continue
             }
             if(StartupPolicy.rewardReceipt(ui.currentPackage(),ls,ii,sdkSurface())){
@@ -274,7 +283,10 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             override fun sameDate()=TokyoDate.of()==date
             override suspend fun frame():StartupAdFrame{
                 if(!AccountSafety.authorize(svc,"startup_ad"))return StartupAdFrame(manualRequired=true)
+                ui.refreshCache()
+                if(challengeResumeVisible())return StartupAdFrame(challengeResume=true)
                 close.restoreAdAfterStore();ui.refreshCache()
+                if(challengeResumeVisible())return StartupAdFrame(challengeResume=true)
                 val ls=labels();val ii=ids();val ad=sdkSurface()
                 val login=StartupPolicy.loginOffer(ui.currentPackage(),ls,ii)
                 val receipt=StartupPolicy.rewardReceipt(ui.currentPackage(),ls,ii,ad)

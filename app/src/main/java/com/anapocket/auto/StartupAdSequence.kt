@@ -2,7 +2,7 @@ package com.anapocket.auto
 import kotlinx.coroutines.delay
 
 data class StartupAdFrame(val ad:Boolean=false,val receipt:Boolean=false,val normal:Boolean=false,val login:Boolean=false,
-    val close:Boolean=false,val store:Boolean=false,val part:AdPart?=null,val error:Boolean=false,val popup:Boolean=false,val manualRequired:Boolean=false,val advanceControl:Boolean=false)
+    val close:Boolean=false,val store:Boolean=false,val part:AdPart?=null,val error:Boolean=false,val popup:Boolean=false,val manualRequired:Boolean=false,val advanceControl:Boolean=false,val challengeResume:Boolean=false)
 data class StartupAdOutcome(val state:String,val reason:String="")
 interface StartupAdPort {
     fun now():Long
@@ -28,6 +28,7 @@ class StartupAdSequence(private val p:StartupAdPort){
          */
         const val NEVER_OPENED_MS=45_000L
         const val NEVER_OPENED="login_ad_never_opened"
+        const val CHALLENGE_RESUME="startup_challenge_resume_pending"
     }
     suspend fun run(requireReward:Boolean):StartupAdOutcome{
         val diagnostic=DiagnosticCapturePolicy()
@@ -38,6 +39,7 @@ class StartupAdSequence(private val p:StartupAdPort){
             if(!p.sameDate())return StartupAdOutcome("UNCONFIRMED","phone_date_changed")
             val f=p.frame()
             if(f.manualRequired)return StartupAdOutcome("BLOCKED","account_safety_human_required")
+            if(f.challengeResume)return StartupAdOutcome("UNCONFIRMED",CHALLENGE_RESUME)
             if(!f.receipt&&diagnostic.shouldCapture(p.now()-start,f.ad,!f.normal&&!f.receipt&&!f.close&&!f.popup))p.diagnostic("slow_or_unrecognized_startup_ad")
             if(f.error)return StartupAdOutcome("FAILED","official_login_or_startup_ad_error")
             if(f.popup){
