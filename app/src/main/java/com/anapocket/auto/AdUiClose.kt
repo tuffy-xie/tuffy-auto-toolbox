@@ -463,21 +463,26 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         fun advanceToEndCard() = applovinSkip?.also { observedTapOnly = true; observedAdvanceControl = true; Logger.i("ADCLOSE", "sdk=applovin observedSkipToEndCard=true") }
         if (candidates.isEmpty()) return advanceToEndCard() ?: unityStoreSkip()
         lastVisualRequestAt=android.os.SystemClock.elapsedRealtime()
-        val matched=ui.inspectBitmap { bmp ->
+        val visualControls=ui.inspectBitmap { bmp ->
+            val advance=mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
             val matches = candidates.filter { n ->
                 if(!unitySafe(n))return@filter false
                 val r = android.graphics.Rect(); n.getBoundsInScreen(r)
                 if (r.left < 0 || r.top < 0 || r.right > bmp.width || r.bottom > bmp.height) false else {
                     val pixels = IntArray(r.width() * r.height())
                     bmp.getPixels(pixels, 0, r.width(), r.left, r.top, r.width(), r.height())
+                    // This right-corner advance was observed on a native AppLovin control, separate from the ad canvas.
+                    if(applovin&&n.childCount==1&&r.left>=m.widthPixels*.8&&r.top<m.heightPixels*.1&&
+                        CanvasAdControl.find(r.width(),r.height(),pixels)?.kind=="SKIP")advance.add(n)
                     AdCloseIcon.isWhiteCross(r.width(), r.height(), pixels) || AdCloseIcon.isWhiteCircleCross(r.width(), r.height(), pixels) ||
                         pangle && AdCloseIcon.isWhiteForward(r.width(), r.height(), pixels) ||
                         // Only the top-right single-child AppLovin wrapper (see AppLovinClosePolicy.wrapper) may use the inner half.
                         applovin && n.childCount == 1 && AdCloseIcon.isCentredSmallCross(r.width(), r.height(), pixels)
                 }
             }
-            matches.singleOrNull()
+            matches.singleOrNull() to advance.singleOrNull()
         }
+            val matched=visualControls?.first
             observedTapOnly = pangle || fyber || applovin
             if (matched != null) {
                 val r = android.graphics.Rect(); matched.getBoundsInScreen(r)
@@ -486,7 +491,10 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
                 Logger.i("ADCLOSE", "run=" + AutoAccessibilityService.currentRunId + " sdk=" + (if (fyber) "fyber_native" else if (pangle) "pangle" else if (applovin) "applovin" else "five") + " observedVisualEndControl=true bounds=" + r)
                 Evidence.capture(svc,ui,"ad_"+AutoAccessibilityService.currentRunId+"_five_close_observed.png")
             }
-            return matched ?: advanceToEndCard() ?: unityStoreSkip()
+            return matched ?: visualControls?.second?.also {
+                observedAdvanceControl=true
+                Logger.i("ADCLOSE","sdk=applovin observedRightSkipToEndCard=true")
+            } ?: advanceToEndCard() ?: unityStoreSkip()
     }
 
 }
