@@ -192,6 +192,7 @@ interface TomorrowPort {
     suspend fun prepare(cat: Cat): Boolean
     /** null when the page cannot be read. */
     suspend fun locked(): Boolean?
+    suspend fun lockedAfterScan(cat: Cat): Boolean? = locked()
     /** 解除する → 「動画を見てロックを解除」 → watch → back on ANA. [beforeTap] persists the dispatch and may refuse it. */
     suspend fun unlock(beforeTap: () -> Boolean): UnlockTap
     /** null when the list could not be read completely; never confused with an empty page. */
@@ -299,7 +300,7 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 // H14 R5c (Codex review R5c-2): "no lock text" read before the list loaded is not proof. The lock is read
                 // again after the scan; a lock that is not clearly absent then, or an empty list, records nothing about the
                 // tab (a later slot may still unlock it) and the page is not done.
-                val after = port.locked()
+                val after = port.lockedAfterScan(cat)
                 if (after != false) { pages.add(TomorrowPage(cat, "UNREADABLE")); port.log("TOMORROW page=$cat lock_after_scan=$after no_tab_record"); continue }
                 if (cards.isEmpty()) { pages.add(TomorrowPage(cat, "EMPTY_UNCONFIRMED")); port.log("TOMORROW page=$cat unlocked_empty_list no_tab_record"); continue }
                 if (store.tabState(target, cat) == null) store.tab(target, cat, run, "OBSERVED_UNLOCKED")

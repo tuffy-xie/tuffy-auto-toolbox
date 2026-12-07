@@ -101,6 +101,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         return resumed() == true
     }
     override suspend fun locked() = guarded("locked", null) { e.tomorrowLocked() }
+    override suspend fun lockedAfterScan(cat: Cat) = guarded("locked after scan $cat", null) { e.tomorrowLockedAfterScan(cat) }
     override suspend fun unlock(beforeTap: () -> Boolean) = guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
     override suspend fun scan(cat: Cat): List<TomorrowCard>? = guarded<List<TomorrowCard>?>("scan $cat", null) { e.scanTomorrowCards(cat) }
     override suspend fun open(card: TomorrowCard) = guarded("open", false) { e.openTomorrowCard(card) }

@@ -830,6 +830,21 @@ class AutomationEngine(
         val l=anaLabels();if(dateLabel()!="明日")return null
         return TomorrowReservePolicy.locked(l)
     }
+    /** Only return to the top when the scan has scrolled the date control off a still-visible ANA list. */
+    suspend fun tomorrowLockedAfterScan(cat:Cat):Boolean? {
+        tomorrowLocked()?.let{return it}
+        if(stop||TokyoDate.of()!=scanDate||activeFilteredCategory!=cat||ui.currentPackage()!=pkg||
+            AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||!listShown()||dateLabel()!=null)return null
+        val visible=anaLabels()
+        if(MaxBoostDialogPolicy.hasCopy(visible)||ChallengeSignals.dialog(visible)||
+            ui.activeNodes(pkg=pkg,foregroundOnly=true).any{it.isVisibleToUser&&
+                it.viewIdResourceName in setOf("android:id/message","$pkg:id/design_bottom_sheet")})return null
+        if(!scrollToTop())return null
+        if(dateControls().singleOrNull()?.let{ui.label(it)}!="明日")return null
+        if(tomorrowTiles().second.filter{it.kind==TomorrowCategoryStart.Kind.SELECTED}.singleOrNull()?.cat!=cat)return null
+        Logger.i("TOPSHADOW","category=$cat rechecked_tomorrow_lock_after_scroll=true")
+        return tomorrowLocked()
+    }
     private suspend fun tapLabel(match:(String)->Boolean):Boolean {
         ui.refreshCache()
         val n=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&match(Dist.normalize(ui.label(it)).trim())}.singleOrNull()?:return false

@@ -136,7 +136,12 @@ class H14TomorrowCategoryStartTest {
         var scanned=false; val lines=mutableListOf<String>()
         override fun stopped()=false
         override suspend fun prepare(cat:Cat)=true
-        override suspend fun locked():Boolean? = if(scanned) lockAfterScan else false
+        override suspend fun locked():Boolean? = if(scanned) null else false
+        override suspend fun lockedAfterScan(cat:Cat):Boolean? {
+            assertTrue(scanned)
+            assertEquals(Cat.WALK,cat)
+            return lockAfterScan
+        }
         override suspend fun unlock(beforeTap:()->Boolean)=UnlockTap.NOT_OFFERED
         override suspend fun scan(cat:Cat):List<TomorrowCard>? { scanned=true; return cards }
         override suspend fun open(card:TomorrowCard)=false
