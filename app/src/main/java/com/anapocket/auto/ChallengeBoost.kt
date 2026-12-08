@@ -1841,7 +1841,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val next=ChallengeSignals.nextBoost(labels()) ?: return null
         if(!live()||ui.currentPackage()!=pkg||closeDriver.isAdSurface()||officialResumePrompt()!=null||
             next !in 1..5||nodes().none{ui.label(it).contains("動画を見て報酬をブースト")})return null
-        val shown=ui.officialChallengeIdentity() ?: return null
+        val shown=ui.officialChallengeIdentity() ?: run {
+            Logger.i("TOMORROW","run=$runId visible_reservation_official_identity_unavailable")
+            return null
+        }
         val boostCount=shown.boostCount?.takeIf{it in 0..4} ?: return null
         val tomorrow=ReliableLedger.challengesForDisplay(svc,date)
         val row=(0 until tomorrow.length()).map{tomorrow.getJSONObject(it)}.singleOrNull{r->
@@ -1850,7 +1853,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             r.optString("reserveSource")==ReserveDay.SOURCE&&r.optString("reserveRunDay")==pass.runDay&&
                 r.optBoolean("joined")&&!heldAside(r)&&Cat.ofName(r.optString("cat"))?.let{TravelSelection.enabled(svc,it)}==true&&
                 last!=null&&OfficialChallengeBinding.participation(r,last)?.sameParticipation(shown)==true
-        } ?: return null
+        } ?: run {
+            Logger.i("TOMORROW","run=$runId visible_reservation_matching_row_unavailable")
+            return null
+        }
         val today=ReliableLedger.challengesForDisplay(svc,pass.runDay)
         if((0 until today.length()).any{i->val r=today.getJSONObject(i);val ads=r.optJSONArray("ads");val last=ads?.optJSONObject(ads.length()-1)
                 last!=null&&OfficialChallengeBinding.participation(r,last)?.sameParticipation(shown)==true})return null

@@ -360,21 +360,33 @@ object TomorrowReserveStep {
         }
     }
     /** Clear the exact outstanding reservation panel before it blocks all of today's stages. */
-    suspend fun resumeBeforeDaily(svc:AutoAccessibilityService,settings:AppSettings,day:String,run:String) {
+    suspend fun resumeBeforeDaily(svc:AutoAccessibilityService,settings:AppSettings,day:String,run:String):Boolean {
         val minute=TomorrowClock.nowMinute()
-        val owner=CheckinRuntime.ownership.owner() ?: return
+        val owner=CheckinRuntime.ownership.owner() ?: return false
         if(!settings.mode.tomorrow||!settings.enabled||minute<TomorrowWindowPolicy.start(settings.tomorrowHour,settings.tomorrowMinute)||
             !ReserveDay.mayDispatch(minute)||ReserveDay.active!=null||TokyoDate.of()!=day||AutoAccessibilityService.currentRunId!=run||
             AutoAccessibilityService.stopRequested||owner.app!="ANA"||owner.run!=run||
             !CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())||
-            !AccountSafety.authorize(svc,"visible_reservation_preflight")||!hasInterruptedReservation(svc,day))return
+            !AccountSafety.authorize(svc,"visible_reservation_preflight")||!hasInterruptedReservation(svc,day))return false
         val ui=Ui(svc)
         if(ui.currentPackage()!=StartupPolicy.ANA){
-            if(!ui.launchApp(StartupPolicy.ANA))return
-            kotlinx.coroutines.delay(1500)
+            if(!ui.launchApp(StartupPolicy.ANA))return false
         }
+        // The activity can resume before its original dialog is published to accessibility.
+        val visible=kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+            while(!AutoAccessibilityService.stopRequested&&TokyoDate.of()==day&&AutoAccessibilityService.currentRunId==run&&
+                ReserveDay.mayDispatch(TomorrowClock.nowMinute())){
+                ui.refreshCache()
+                if(ui.currentPackage()==StartupPolicy.ANA&&ui.foregroundNodes().any{
+                        it.isVisibleToUser&&it.isEnabled&&it.viewIdResourceName=="${StartupPolicy.ANA}:id/button_see_ad"
+                    })return@withTimeoutOrNull true
+                kotlinx.coroutines.delay(400)
+            }
+            false
+        }==true
+        if(!visible)return false
         val pass=ReserveDay.begin(day,run)
-        try { resumeVisible(svc,AutomationEngine(svc,settings),pass) }
+        return try { resumeVisible(svc,AutomationEngine(svc,settings),pass) }
         finally { ReserveDay.end(pass) }
     }
     suspend fun resumeVisible(svc:AutoAccessibilityService,engine:AutomationEngine,pass:ReserveDay.Pass):Boolean {

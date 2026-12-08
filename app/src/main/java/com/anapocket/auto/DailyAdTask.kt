@@ -408,10 +408,18 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         if (blocked() || AutoAccessibilityService.stopRequested) return false
         if (ui.currentPackage() != pkg) { ui.launchApp(pkg); delay(2500L) }
         var staleDismissals = 0
+        var checkedReservation = false
         repeat(16) {
             if (blocked() || AutoAccessibilityService.stopRequested) return false
             val gate = StartupFlow(svc).prepare(runId + "_navigation", launch=false,allowLoginSubmission=!reviewOnly)
-            if (!gate.ok) return false
+            if (!gate.ok) {
+                if (!reviewOnly || checkedReservation) return false
+                val controller = AutoAccessibilityService.currentRunId ?: return false
+                val today = AutoAccessibilityService.activeRoutineDay() ?: return false
+                checkedReservation = true
+                if (!TomorrowReserveStep.resumeBeforeDaily(svc,Prefs.loadBlocking(svc),today,controller)) return false
+                return@repeat
+            }
             val l = labels()
             if(MaxBoostCoordinator.visible(svc)||ChallengeSignals.dialog(l)||
                 ui.foregroundNodes().any{it.isVisibleToUser&&it.viewIdResourceName?.substringAfterLast('/') in setOf("title_join","title_count","button_see_ad")})return false
