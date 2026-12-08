@@ -63,6 +63,13 @@ class StartupAdSequenceTest{
   assertTrue(FaultScreenshotPolicy.always("login_ad","before_close"));assertFalse(FaultScreenshotPolicy.always("login_ad","ad_observed"))
   assertFalse(FaultScreenshotPolicy.always("challenge","slow_or_unrecognized_ad"));assertFalse(FaultScreenshotPolicy.always("routine","join_not_confirmed_CAR"))
  }
+ @Test fun faultPicturesDistinguishCaptureFailureFromTheDiagnosticBudget(){
+  assertEquals("diagnostic_capture_not_reserved",FaultScreenshotPolicy.omission(false,null,false,false))
+  assertEquals("accessibility_capture_unavailable",FaultScreenshotPolicy.omission(true,null,true,true))
+  assertEquals("screenshot_over_size_limit",FaultScreenshotPolicy.omission(true,FaultScreenshotPolicy.MAX_BYTES+1,true,true))
+  assertEquals("diagnostic_capture_budget_exhausted",FaultScreenshotPolicy.omission(true,32,false,false))
+  assertNull(FaultScreenshotPolicy.omission(true,32,true,true))
+ }
  @Test fun finishedUnconfirmedLoginMayRelaunchAnaButOpenOneMayNot(){
   assertTrue(StartupPolicy.mayFreshLaunchAfterFinishedLogin("2026-11-12","2026-11-12","UNCONFIRMED",1794409454076))
   assertFalse(StartupPolicy.mayFreshLaunchAfterFinishedLogin("2026-11-12","2026-11-12","UNCONFIRMED",0))

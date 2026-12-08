@@ -194,6 +194,10 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         val adInFront = w1 != null && run { kotlinx.coroutines.delay(800); probe() == w1 }
         if (!live() || !adInFront || !sameScene()) { Logger.i("TOMORROW", "untrusted_restart_skipped live=${live()} adInFront=$adInFront"); return@guarded false }
         if (!AccountSafety.authorize(ctx, "tomorrow_stuck_ad_restart")) return@guarded false
+        val evidenceAttempt=row.getString("cat")+"_"+ad.getInt("index")
+        val incident=FaultStore.recoveryId(ad.getString("runId"),"challenge",evidenceAttempt)
+        FaultStore.beforeRecovery(ctx,run,"challenge",evidenceAttempt,incident,"restart")
+        if (!live() || probe() != w1 || !sameScene()) return@guarded false
         if (!restartedAttempts.add(attempt)) return@guarded false
         // The first dispatched action is Recents: the bound ad window is checked once more just before it is sent.
         var recentsSent = false; var refused = false
@@ -206,8 +210,13 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
                 recentsSent = true; return@run true }
             if (!launcherInFront()) { refused = true; return@run false }
             block(); true }, foregroundOnly = true)
-        if (!recentsSent) { Logger.i("TOMORROW", "untrusted_restart_not_sent key="+row.getString("key")); return@guarded false }
+        if (!recentsSent) {
+            FaultStore.recoveryEvent(run,incident,"restart","not_sent")
+            Logger.i("TOMORROW", "untrusted_restart_not_sent key="+row.getString("key"))
+            return@guarded false
+        }
         val removed = recentsSent && !refused && out.optBoolean("recentTaskRemoved") && out.optBoolean("returnedHome")
+        FaultStore.recoveryEvent(run,incident,"restart",if(removed)"task_removed" else "recents_sent_removal_unverified")
         Logger.w("TOMORROW", "run=$run untrusted_restart n=${restartedAttempts.size} removed=$removed key="+row.getString("key")+" close=" + out.optString("closeState"))
         restartedAfterAd = removed
         if (removed) kotlinx.coroutines.delay(1500)

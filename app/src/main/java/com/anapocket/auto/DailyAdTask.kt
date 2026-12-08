@@ -490,6 +490,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         return r
     }
     private fun interactionPort(runId:String,date:String,attempt:AdAttempt):AdInteractionPort {
+        val index=attempt.index.toString()
+        val incident=FaultStore.recoveryId(attempt.runId,"daily_ads",index)
+        var savedCloseScene=false
         return object : AdInteractionPort {
             override fun now() = android.os.SystemClock.elapsedRealtime()
             override fun stopped() = AutoAccessibilityService.stopRequested || !AutoAccessibilityService.isConnected() || TokyoDate.of()!=date
@@ -518,6 +521,12 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             }
             override suspend fun close(): Boolean {
                 val n = observedClose ?: return false
+                if (!savedCloseScene && System.currentTimeMillis()-attempt.startedAt>=95_000L) {
+                    savedCloseScene=true
+                    FaultStore.beforeRecovery(svc,runId,"daily_ads",index,incident,"ad_close")
+                    ui.refreshCache()
+                    if (stopped()||ui.root()?.windowId!=n.windowId) return false
+                }
                 if (!n.refresh() || !n.isVisibleToUser || !n.isEnabled || entry() || AdSignals.receipt(labels())) return false
                 val r = closeDriver.controlBounds(n) ?: return false
                 Logger.i("ADCLOSE", "run=" + runId + " #" + attempt.index + " store=" + observedStoreOverlay + " label=" + ui.label(n) + " bounds=" + r)
@@ -651,6 +660,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         fun gained(fresh:Int):Boolean{
             if(fresh!=a.officialBefore+1||!OfficialAdStore.reconcileRecordedReceipt(svc,date,a,fresh))return false
             OfficialAdStore.observe(svc,date,fresh,runId,"uncounted_receipt_counted_after_ana_restart_no_new_start")
+            FaultStore.recoveryEvent(runId,FaultStore.recoveryId(a.runId,"daily_ads",a.index.toString()),"official_counter","watched=$fresh")
             Logger.i("ADUNCOUNTED","run=$runId index="+a.index+" counted_after_restart after="+fresh);return true
         }
         if(!live()||!navigate(runId,reviewOnly=true))return false
@@ -664,6 +674,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         if(!live()||!OfficialAdStore.reviewUncountedReceipt(svc,date,runId,first,second,adClosed)){
             Logger.w("ADUNCOUNTED","run=$runId review_rejected index="+a.index+" first=$first second=$second");return false}
         OfficialAdStore.observe(svc,date,second,runId,"uncounted_receipt_review_two_fresh_unchanged_counters_original_unconfirmed_kept")
+        FaultStore.recoveryEvent(runId,FaultStore.recoveryId(a.runId,"daily_ads",a.index.toString()),"official_counter","unchanged=$second")
         evidence(runId,"uncounted_"+a.index+"_reviewed_not_counted",a.toJson().toString()+";first=$first;second=$second;ana_restarted;original_unconfirmed_preserved")
         Logger.i("ADUNCOUNTED","run=$runId index="+a.index+" not_counted unchanged=$second originalUnconfirmedKept=true")
         return true

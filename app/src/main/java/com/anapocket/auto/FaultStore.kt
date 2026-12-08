@@ -49,15 +49,18 @@ object FaultStore {
         val after=dirs()
         return FaultBudgetPolicy.hasRoom(after.map{TokyoDate.of(it.lastModified())},today,base.walkTopDown().filter{it.isFile}.sumOf{it.length()})
     }
-    suspend fun capture(svc:AutoAccessibilityService,run:String,module:String,reason:String,attempt:String=""):String? {
+    suspend fun capture(svc:AutoAccessibilityService,run:String,module:String,reason:String,attempt:String="", recoveryId:String?=null):String? {
         val date=ReserveDay.active?.target?:AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
         return try {
             if(!hasCapacity(svc)){Logger.w("FAULT","H14 evidence room could not be made; capture skipped");return null}
-            val ui=Ui(svc);ui.refreshCache();val pkg=ui.currentPackage()
+            val ui=Ui(svc);ui.refreshCache();val pkg=ui.currentPackage();val window=ui.root()?.windowId
             val locked=(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
             val dir=File(root(svc),DiagnosticPrivacy.safeName(run+"_"+module+"_"+attempt+"_"+System.currentTimeMillis())).apply{mkdirs()}
-            val metadata=state(svc,date).put("runId",run).put("module",module).put("attempt",attempt).put("reason",reason)
-                .put("foregroundPackage",pkg).put("foregroundActivity",AutoAccessibilityService.foregroundActivity)
+            val metadata=(if(recoveryId==null)state(svc,date) else JSONObject().put("date",date).put("deviceTime",TokyoDate.time())
+                .put("version",BuildConfig.VERSION_NAME).put("incidentId",recoveryId))
+                .put("runId",run).put("module",module).put("attempt",attempt).put("reason",reason)
+                .put("foregroundPackage",pkg).put("foregroundActivity",AutoAccessibilityService.foregroundActivity).put("windowId",window)
+                .put("installedAt",svc.packageManager.getPackageInfo(svc.packageName,0).lastUpdateTime)
                 .put("captureSource","real_accessibility_screen_no_fixture").put("screenshotSaved",false)
             if(DiagnosticPrivacy.canCapture(pkg,locked)) {
                 val nodes=ui.foregroundNodes().filter{it.isVisibleToUser}.joinToString("\n") { n->
@@ -67,20 +70,37 @@ object FaultStore {
                 }
                 // An ad that could not be closed is only understood from its picture (AppLovin playables paint their close
                 // inside a canvas); those few scenes keep one screenshot without the timed screenshot diagnostics.
-                val png=if(FaultScreenshotPolicy.always(module,reason))ui.captureVisual(includePng=true).png?.takeIf{it.size<=FaultScreenshotPolicy.MAX_BYTES}
-                    else if(ScreenshotDiagnostics.reserve(svc))ui.captureVisual(includePng=true).png?.takeIf{ScreenshotDiagnostics.charge(svc,it.size)} else null
+                val required=FaultScreenshotPolicy.always(module,reason)||recoveryId!=null
+                val reserved=required||ScreenshotDiagnostics.reserve(svc)
+                val image=if(reserved)ui.captureVisual(includePng=true).png else null
+                val charged=required||image==null||ScreenshotDiagnostics.charge(svc,image.size)
+                val omitted=FaultScreenshotPolicy.omission(reserved,image?.size,required,charged)
                 ui.refreshCache()
-                if(ui.currentPackage()==pkg){
+                if(ui.currentPackage()==pkg&&ui.root()?.windowId==window){
                     File(dir,"nodes.txt").writeText(nodes)
-                    if(png!=null){File(dir,"screen.png").writeBytes(png);metadata.put("screenshotSaved",true)}
-                    else metadata.put("screenshotOmitted","accessibility_capture_unavailable")
+                    if(image!=null&&omitted==null){File(dir,"screen.png").writeBytes(image);metadata.put("screenshotSaved",true)}
+                    else metadata.put("screenshotOmitted",omitted)
                 }else metadata.put("screenshotOmitted","foreground_changed_during_capture")
             } else metadata.put("screenshotOmitted","unrelated_app_or_locked_screen")
             File(dir,"manifest.json").writeText(DiagnosticPrivacy.redact(metadata.toString(2)))
             File(dir,"recent.log").writeText(recentLog(FaultBudgetPolicy.CAPTURE_LOG_BYTES))
             Logger.i("FAULT","saved run=$run module=$module reason=$reason folder=${dir.name}")
             dir.absolutePath
-        } catch(e:Exception){Logger.w("FAULT","capture unavailable: "+e.javaClass.simpleName);null}
+        } catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){Logger.w("FAULT","capture unavailable: "+e.javaClass.simpleName);null}
+    }
+    fun recoveryId(originRun:String,module:String,attempt:String)="$originRun/$module/$attempt"
+
+    /** Store the original foreground before recovery, bounded so unavailable evidence cannot hold the task. */
+    suspend fun beforeRecovery(svc:AutoAccessibilityService,run:String,module:String,attempt:String,incidentId:String,action:String) {
+        val folder=kotlinx.coroutines.withTimeoutOrNull(1800L){capture(svc,run,module,"before_"+action,attempt,incidentId)}
+        recoveryEvent(run,incidentId,"before_"+action,folder?.let{"faults_h14/"+File(it).name+"/manifest.json"}?:"evidence_unavailable")
+    }
+    fun recoveryEvent(run:String,incidentId:String,event:String,detail:String) {
+        Logger.i("RECOVERY",JSONObject().put("timeJst",TokyoDate.time()).put("runId",run).put("incidentId",incidentId)
+            .put("taskDate",ReserveDay.active?.target?:AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of())
+            .put("version",BuildConfig.VERSION_NAME).put("sdk",AutoAccessibilityService.foregroundActivity.take(100))
+            .put("event",event).put("detail",detail.take(180)).toString())
     }
     /** Reserved, bounded text-only fallback; no old evidence is removed when the normal fault budget is full. */
     @Synchronized fun maxBoostFailure(c:Context,run:String,reason:String,trace:String):String? {

@@ -385,6 +385,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         RunForegroundService.start(svc,(Cat.ofName(row.optString("cat"))?.title?:"出行任务")+" · "+(if(initial)"观看接取广告" else "Boost第"+previous+"次"))
         evidence(runId, "${row.getString("cat")}_${a.getInt("index")}_${if (recovering == null) "start" else "recover_existing"}", row.toString())
         var closeNode: AccessibilityNodeInfo? = null
+        val evidenceAttempt = row.getString("cat")+"_"+a.getInt("index")
+        val incident = FaultStore.recoveryId(a.getString("runId"),"challenge",evidenceAttempt)
+        var savedCloseScene = false
         val port = object : AdInteractionPort {
             override fun now() = android.os.SystemClock.elapsedRealtime()
             override fun stopped() = AutoAccessibilityService.stopRequested || !ReserveDay.live(date)
@@ -426,6 +429,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             override suspend fun close(): Boolean {
                 val n = closeNode ?: return false
                 if (ChallengeSignals.dialog(labels())) return false
+                if (!savedCloseScene && System.currentTimeMillis() - a.getLong("startedAt") >= 95_000L) {
+                    savedCloseScene = true
+                    val window = n.windowId
+                    FaultStore.beforeRecovery(svc,runId,"challenge",evidenceAttempt,incident,"ad_close")
+                    ui.refreshCache()
+                    if (stopped() || ui.root()?.windowId != window || ChallengeSignals.dialog(labels()) || !n.refresh()) return false
+                }
                 val r = closeDriver.controlBounds(n) ?: return false
                 val fyberCorner=closeDriver.verifiedFyberCorner
                 if(fyberCorner!=null&&(ui.currentPackage()!=pkg||ui.root()?.windowId!=fyberCorner.window||
@@ -488,6 +498,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 // 12/06 (user): the reservation pass uses today's approved single Back too (R5b review 2's refusal removed after
                 // a playable stuck the whole evening); every guard below is unchanged and the result is never a receipt.
                 ui.refreshCache()
+                val window=ui.root()?.windowId ?: return false
+                if (!stopped() && ui.currentPackage()==pkg && AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity) && !a.has("stallBackRequestedAt")) {
+                    FaultStore.beforeRecovery(svc,runId,"challenge",evidenceAttempt,incident,"single_back")
+                    ui.refreshCache()
+                    if (ui.root()?.windowId!=window) return false
+                }
                 // Review H14-N2/I2 + R2: every refusal is named once; the animated shape is read again on this fresh tree and
                 // the persisted request is checked before anything is written or sent.
                 val refused=OpaqueRecoveryPolicy.stallBackRefusal(stopped(),blocked(),a.optBoolean("confirmed"),ui.currentPackage()==pkg,
@@ -500,7 +516,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 ChallengeStore.save(svc,date,row)
                 evidence(runId,"${row.getString("cat")}_${a.getInt("index")}_stall_single_back",
                     (if(animated)"animated AppLovin playable, 65s played, no ad close/store/receipt in the deciding frame" else "verified no progress 30s")+"; one system Back; returning is never a receipt")
-                return ui.back()
+                val sent=ui.back()
+                FaultStore.recoveryEvent(runId,incident,"single_back",if(sent)"sent" else "not_sent")
+                return sent
             }
             override suspend fun stallReviewed(quietMs:Long,key:String){
                 check(!stopped()&&!blocked()&&!a.optBoolean("confirmed")){"stall_review_binding_changed"}

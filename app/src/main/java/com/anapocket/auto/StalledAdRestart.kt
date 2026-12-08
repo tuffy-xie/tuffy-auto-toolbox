@@ -213,6 +213,8 @@ object StalledAdRestart {
         if(!AnaRestartSupervision.gate(svc,date,TaskSupervisor.ANA_RESTART,run,AnaRestartSupervision.routineProgress(svc,date)))return false
         ui.refreshCache()
         Evidence.write(svc,"uncounted_restart_"+run+"_before_"+System.currentTimeMillis()+".txt","identity="+dailyKey(date,a)+";before="+a.officialBefore+";JST="+TokyoDate.time()+";receipt_seen_counter_unchanged;no_new_viewing\n"+ui.dump())
+        val incident=FaultStore.recoveryId(a.runId,"daily_ads",a.index.toString())
+        FaultStore.beforeRecovery(svc,run,"daily_ads",a.index.toString(),incident,"restart")
         if(!live()||!mayRemove())return false
         check(p.edit().putString(key,JSONObject().put("date",date).put("identity",dailyKey(date,a)).put("controllerRun",run).put("state","REQUESTED").put("requestedAt",System.currentTimeMillis()).toString()).commit())
         Logger.w("ADUNCOUNTED","run=$run removing_ana_task for uncounted receipt index="+a.index+" before="+a.officialBefore)
@@ -226,7 +228,9 @@ object StalledAdRestart {
                 }
             }
         }, foregroundOnly=true)
-        if(!cleanup.optBoolean("recentTaskRemoved")){Logger.w("ADUNCOUNTED","run=$run task_removal_not_confirmed");return false}
+        val removed=cleanup.optBoolean("recentTaskRemoved")
+        FaultStore.recoveryEvent(run,incident,"restart",if(removed)"task_removed" else if(openingRecents)"not_sent" else "recents_sent_removal_unverified")
+        if(!removed){Logger.w("ADUNCOUNTED","run=$run task_removal_not_confirmed");return false}
         delay(1500L)
         if(!live()||!ui.launchApp(PKG))return false
         for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
@@ -278,9 +282,14 @@ object StalledAdRestart {
     /** One attempt per bound ad: remove the ANA task and reopen it. No ledger change, no new viewing, no reward inferred. */
     private suspend fun removeTaskAndRelaunch(svc:AutoAccessibilityService,date:String,run:String,b:Bound,ui:Ui,owner:UiOwnership.Token?,live:()->Boolean):Boolean {
         Evidence.write(svc,"open_ad_restart_"+run+"_before.txt","identity="+b.key+";stage="+b.stage+";JST="+TokyoDate.time()+";timed_out_ad_still_open;no_new_viewing;no_reward_inferred\n"+ui.dump())
+        val identity=b.key.split('|')
+        val incident=if(b.stage=="ADS"&&identity.size==5)FaultStore.recoveryId(identity[2],"daily_ads",identity[3])
+            else FaultStore.recoveryId(run,b.stage.lowercase(),"restart")
+        FaultStore.beforeRecovery(svc,run,b.stage.lowercase(),"restart",incident,"restart")
         if(!live()||!reserve(svc,date,b,run))return false
         Logger.w("ADRESTART","run=$run stage="+b.stage+" bound="+b.key+" removing_ana_task; unknown preserved")
         val cleanup=ManagedAppCleanup.run(svc,PKG,live,{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}})
+        FaultStore.recoveryEvent(run,incident,"restart",if(cleanup.optBoolean("recentTaskRemoved"))"task_removed" else "removal_unverified")
         if(!cleanup.optBoolean("recentTaskRemoved")){mark(svc,b,"BLOCKED_NO_REPEAT");Logger.w("ADRESTART","run=$run task_removal_not_confirmed");return false}
         delay(1500L)
         if(live()&&ui.launchApp(PKG))for(i in 0 until 50){
