@@ -274,37 +274,37 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     }
 
     suspend fun reviewHandoverMax(run: String, date: String, pending: List<JSONObject>) {
-        val keys = pending.map { it.getString("key") }.toSet()
+        val keys = pending.map { it.getString("key") }.toMutableSet()
         fun live() = !AutoAccessibilityService.stopRequested && !blocked() && TokyoDate.of() == date &&
             AutoAccessibilityService.currentRunId == run && ReserveDay.active == null &&
             AccountSafetyStore.pending(svc) == null && !LimitedVideoHold.active(svc, date)
-        val visible = nodes().filter { it.isVisibleToUser }
-        if (keys.isEmpty() || !live() || ui.currentPackage() != pkg || !cleanIsolationPage() ||
-            !ReserveHandover.listOrHome(visible.mapNotNull { it.viewIdResourceName }.toSet(), visible.map { ui.label(it) })) return
-        val engine = AutomationEngine(svc, Prefs.loadBlocking(svc))
-        engine.auditParticipating(run + "_handover", keys) { card ->
-            fun frame(): Pair<Int, Int>? {
-                ui.refreshCache()
-                val window = svc.rootInActiveWindow?.takeIf { it.packageName?.toString() == pkg }?.windowId ?: return null
-                val ns = nodes().filter { it.isVisibleToUser && it.windowId == window }
-                fun field(id: String) = ns.singleOrNull { it.viewIdResourceName == "$pkg:id/$id" }?.let { ui.label(it) }
-                val attendance = field("text_attended")?.takeIf { it.endsWith(ReserveHandoverMax.ATTENDANCE_SUFFIX) }
-                    ?.removeSuffix(ReserveHandoverMax.ATTENDANCE_SUFFIX)
-                val reward = field("text_point_value")?.replace(",", "")?.toIntOrNull() ?: return null
-                return (window to reward).takeIf { ChallengeDetailReceipt.maxMatches(card.title,date,field("text_name"),
-                    field("text_date"),attendance,field("boost_count_text"),reward) }
-            }
-            val first = frame() ?: return@auditParticipating
+        fun frame(card: ChallengeCard): Pair<Int, Int>? {
+            ui.refreshCache()
+            val window = svc.rootInActiveWindow?.takeIf { it.packageName?.toString() == pkg }?.windowId ?: return null
+            val ns = nodes().filter { it.isVisibleToUser && it.windowId == window }
+            fun field(id: String) = ns.singleOrNull { it.viewIdResourceName == "$pkg:id/$id" }?.let { ui.label(it) }
+            val title = field("text_name")
+            val deadline = field("text_date")
+            if (!ReserveHandover.detailOf(ns.mapNotNull { it.viewIdResourceName }.toSet(), ns.map { ui.label(it) },
+                    title, deadline, card.title, date)) return null
+            val attendance = field("text_attended")?.takeIf { it.endsWith(ReserveHandoverMax.ATTENDANCE_SUFFIX) }
+                ?.removeSuffix(ReserveHandoverMax.ATTENDANCE_SUFFIX)
+            val reward = field("text_point_value")?.replace(",", "")?.toIntOrNull() ?: return null
+            return (window to reward).takeIf { ChallengeDetailReceipt.maxMatches(card.title,date,title,deadline,
+                attendance,field("boost_count_text"),reward) }
+        }
+        suspend fun review(card: ChallengeCard): Boolean {
+            val first = frame(card) ?: return false
             var observed: OfficialChallengeIdentity? = null
             for (attempt in 1..4) {
                 delay(if (attempt == 1) 850L else 1250L)
-                if (!live() || frame() != first) return@auditParticipating
+                if (!live() || frame(card) != first) return false
                 observed = ui.officialChallengeIdentity()
                 Logger.i("RESERVE","run=$run handover_identity_read key=${card.key} attempt=$attempt available=${observed!=null}")
                 if (observed != null) break
             }
-            val identity = observed ?: return@auditParticipating
-            if (!live() || frame() != first) return@auditParticipating
+            val identity = observed ?: return false
+            if (!live() || frame(card) != first) return false
             val recorded = synchronized(ReliableLedger) {
                 if (!live()) return@synchronized false
                 val row = ReliableLedger.challenge(svc, date, card.key) ?: return@synchronized false
@@ -314,7 +314,25 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 true
             }
             if (recorded) Logger.i("RESERVE","run=$run handover_official_max date=$date key=${card.key} mission=${identity.missionId} reward=${first.second}")
+            return recorded
         }
+        ui.refreshCache()
+        if (keys.isEmpty() || !live() || ui.currentPackage() != pkg) return
+        val shown = nodes().singleOrNull { it.viewIdResourceName == "$pkg:id/text_name" }?.let { ui.label(it) }
+        val opened = pending.singleOrNull { shown != null && Cards.sameListTitle(shown, it.optString("title")) }
+            ?.let { row -> Cat.ofName(row.optString("cat"))?.let { cat ->
+                ChallengeCard(cat, row.getString("title"), row.getInt("meters"), row.getString("title"))
+            } }
+        if (opened != null && frame(opened) != null) {
+            Logger.i("RESERVE","run=$run handover_detail_already_open key=${opened.key}")
+            if (!review(opened)) return
+            keys.remove(opened.key)
+            if (keys.isEmpty() || !live() || !ReserveHandover.leaveReservationDetail(svc, date, null)) return
+        }
+        val visible = nodes().filter { it.isVisibleToUser }
+        if (!live() || !cleanIsolationPage() ||
+            !ReserveHandover.listOrHome(visible.mapNotNull { it.viewIdResourceName }.toSet(), visible.map { ui.label(it) })) return
+        AutomationEngine(svc, Prefs.loadBlocking(svc)).auditParticipating(run + "_handover", keys) { review(it) }
     }
 
     private fun observedJoinedMax(row: JSONObject): Int? {
