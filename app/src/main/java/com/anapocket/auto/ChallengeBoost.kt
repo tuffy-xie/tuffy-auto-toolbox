@@ -295,8 +295,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     field("text_date"),attendance,field("boost_count_text"),reward) }
             }
             val first = frame() ?: return@auditParticipating
-            delay(850)
-            val identity = ui.officialChallengeIdentity() ?: return@auditParticipating
+            var observed: OfficialChallengeIdentity? = null
+            for (attempt in 1..4) {
+                delay(if (attempt == 1) 850L else 1250L)
+                if (!live() || frame() != first) return@auditParticipating
+                observed = ui.officialChallengeIdentity()
+                Logger.i("RESERVE","run=$run handover_identity_read key=${card.key} attempt=$attempt available=${observed!=null}")
+                if (observed != null) break
+            }
+            val identity = observed ?: return@auditParticipating
             if (!live() || frame() != first) return@auditParticipating
             val recorded = synchronized(ReliableLedger) {
                 if (!live()) return@synchronized false

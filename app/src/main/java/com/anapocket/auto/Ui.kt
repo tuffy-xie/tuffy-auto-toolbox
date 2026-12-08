@@ -78,7 +78,13 @@ class Ui(private val svc: AutoAccessibilityService) {
                 }
                 val exit=process.waitFor()
                 if(exit!=0){Logger.w("OFFICIALID","ANA scoped diagnostic exit="+exit);null}
-                else OfficialChallengeBinding.parse(out.toString()).also{if(it==null)Logger.w("OFFICIALID","ANA active Fragment identity unavailable; timeout="+out.contains("DUMP TIMEOUT"))}
+                else OfficialChallengeBinding.parse(out.toString()).also {
+                    if (it == null) Logger.w("OFFICIALID","ANA active Fragment identity unavailable; timeout="+out.contains("DUMP TIMEOUT")+
+                        " activity="+out.contains("ACTIVITY us.ana_pocket.ANAPocket/.views.home.HomeActivity ")+
+                        " resumed="+out.contains("mResumed=true mStopped=false mFinished=false")+
+                        " detail="+out.contains("ChallengeDetailFragment{")+
+                        " parent="+out.contains("ChallengeDetailBottomSheetDialogFragment{")+" chars="+out.length)
+                }
             }catch(e:Exception){Logger.w("OFFICIALID","ANA identity diagnostic failed: "+e.javaClass.simpleName);null}finally{process?.destroy()}
         }
         refreshCache()
