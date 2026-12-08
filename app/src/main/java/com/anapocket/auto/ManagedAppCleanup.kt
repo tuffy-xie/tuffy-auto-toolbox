@@ -7,6 +7,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 object ManagedCleanupPolicy {
+    /** Read the original surface inside the owner's dispatch, immediately before Recents. An unexecuted action is a refusal. */
+    fun openOnOriginalSurface(dispatch:((()->Unit)->Boolean),original:()->Boolean,recents:()->Boolean):Boolean {
+        var opened=false
+        return dispatch { if(original())opened=recents() } && opened
+    }
     /** About 7 s for the recents screen (24 x 300 ms, as the travel recovery), then about 2.7 s to see the card gone. */
     const val RECENTS_POLLS=24
     const val REMOVAL_CHECKS=6
@@ -28,7 +33,7 @@ object ManagedCleanupPolicy {
 object ManagedAppCleanup {
     suspend fun run(svc:AutoAccessibilityService,pkg:String,safe:()->Boolean,dispatch:((()->Unit)->Boolean)?=null,
         /** 12/06 Codex B18i-4: the tomorrow pass reads Recents only from the foreground launcher window (default off: unchanged). */
-        foregroundOnly:Boolean=false):JSONObject {
+        foregroundOnly:Boolean=false,originalBeforeRecents:(()->Boolean)?=null):JSONObject {
         val out=JSONObject().put("appId",pkg).put("returnedHome",false).put("recentTaskRemoved",false)
             .put("processState","PROCESS_NOT_VERIFIED").put("closeState","CLOSE_LIMITED").put("forceStopped",false)
         if(pkg==svc.packageName||pkg !in setOf(StartupPolicy.ANA,CheckinApp.RAKUTEN.pkg,CheckinApp.STEAK.pkg,CheckinApp.TIKTOK.pkg)||!safe())return out
@@ -57,9 +62,14 @@ object ManagedAppCleanup {
             }
             return null
         }
+        // Native daily only: a failed identity/ownership/Recents check exits the whole cleanup, including its HOME tail.
+        if(originalBeforeRecents!=null&&!ManagedCleanupPolicy.openOnOriginalSurface(::act,originalBeforeRecents){
+                svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+            })return out.put("removalStage","ORIGINAL_SURFACE_OR_RECENTS_NOT_CONFIRMED")
         withTimeoutOrNull(15_000){
             if(!safe())return@withTimeoutOrNull
-            act{svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)};delay(600)
+            if(originalBeforeRecents==null)act{svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)}
+            delay(600)
             repeat(3){
                 val nodes=recents()?:return@withTimeoutOrNull
                 val cards=nodes.filter{it.isClickable&&ManagedCleanupPolicy.card(it.contentDescription?.toString().orEmpty(),aliases)}

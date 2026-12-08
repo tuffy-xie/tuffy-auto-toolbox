@@ -247,7 +247,8 @@ object StalledAdRestart {
         Logger.w("ADUNCOUNTED","run=$run relaunch_not_observed");return false
     }
     /** User-directed for a timed-out daily ad: remove the observed ANA task and reopen. No ledger write, no new viewing. */
-    suspend fun recoverBlankDaily(svc:AutoAccessibilityService,date:String,run:String):Boolean {
+    suspend fun recoverBlankDaily(svc:AutoAccessibilityService,date:String,run:String,
+                                 nativeProof:StalledAdRestartPolicy.NativeLoadingProof?=null):Boolean {
         // Codex B18b gate (1): an unproven limited video join may own the window; it is never removed as a daily ad's.
         if(LimitedVideoHold.active(svc,date)){Logger.i("ADBLANK","run=$run limited_video_hold; daily restart held");return false}
         val rows=OfficialAdStore.attempts(svc,date);val a=rows.lastOrNull()?:return false
@@ -267,8 +268,10 @@ object StalledAdRestart {
         if(!live()){Logger.w("ADBLANK","run=$run not_live");return false}
         ui.refreshCache()
         fun sdkWindow()=AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
-        val nativeWindow=if(nativeLoading) (AdNativeLoadingWindow.find(ui,PKG)?.windowId?:return false) else null
-        fun originalSurface()=if(nativeWindow==null)sdkWindow() else AdNativeLoadingWindow.find(ui,PKG)?.windowId==nativeWindow
+        fun originalSurface()=if(!nativeLoading)sdkWindow() else
+            b.key==dailyKey(date,a)&&StalledAdRestartPolicy.nativeLoadingCandidate(a,System.currentTimeMillis())&&
+                nativeProof?.matches(run,b.key,AdNativeLoadingWindow.find(ui,PKG)?.windowId,SystemClock.elapsedRealtime())==true
+        if(nativeLoading&&!originalSurface())return false
         if(!nativeLoading&&!sdkWindow()){
             ui.launchApp(PKG)
             for(i in 0 until 20){delay(400);if(sdkWindow())break}
@@ -282,13 +285,23 @@ object StalledAdRestart {
         FaultStore.beforeRecovery(svc,run,"daily_ads",a.index.toString(),incident,"restart")
         ui.refreshCache()
         if(!live()||!originalSurface())return false
+        val launchStamp=if(nativeLoading)NativeDailyLaunchRecovery.stamp(svc)?:return false else null
         if(!(if(prior==null)reserve(svc,date,b,run,tries+1) else reserveAgain(svc,date,b,run,tries+1)))return false
         Logger.w("ADBLANK","run=$run bound="+b.key+" removing_timed_out_ana_task try="+(tries+1)+"; unknown preserved")
-        val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}})
-        FaultStore.recoveryEvent(run,incident,"restart",if(cleanup.optBoolean("recentTaskRemoved"))"task_removed" else "removal_unverified")
+        val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}},
+            foregroundOnly=nativeLoading,originalBeforeRecents=if(nativeLoading) ({ui.refreshCache();live()&&originalSurface()}) else null)
+        val refusedBeforeCleanup=nativeLoading&&cleanup.optString("removalStage")=="ORIGINAL_SURFACE_OR_RECENTS_NOT_CONFIRMED"
+        FaultStore.recoveryEvent(run,incident,"restart",if(cleanup.optBoolean("recentTaskRemoved"))"task_removed"
+            else if(refusedBeforeCleanup)"original_or_recents_dispatch_not_confirmed_no_swipe" else "removal_unverified")
         if(!cleanup.optBoolean("recentTaskRemoved")){
             mark(svc,b,if(tries+1<StalledAdRestartPolicy.DAILY_REMOVAL_TRIES)StalledAdRestartPolicy.REMOVAL_NOT_CONFIRMED else "BLOCKED_NO_REPEAT")
             Logger.w("ADBLANK","run=$run task_removal_not_confirmed try="+(tries+1)+" cleanup="+cleanup);return false}
+        if(nativeLoading){
+            // Only an affirmative, owned removal creates the launch-only ticket. Never upgrade older markers.
+            if(launchStamp==null||!NativeDailyLaunchRecovery.recordRemoval(svc,date,a,run,incident,launchStamp))return false
+            delay(1500L)
+            return NativeDailyLaunchRecovery.resume(svc,date,run)==NativeDailyLaunch.Result.VERIFIED
+        }
         mark(svc,b,"BLANK_TASK_REMOVED")
         delay(1500L)
         if(!live()||!ui.launchApp(PKG))return false

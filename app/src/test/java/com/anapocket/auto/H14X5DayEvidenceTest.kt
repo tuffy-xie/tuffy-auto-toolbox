@@ -121,11 +121,11 @@ class H14X5DayEvidenceTest {
         val svc = src("AutoAccessibilityService.kt")
         val routine = svc.substringAfter("fun startDailyRoutine(").substringBefore("kotlinx.coroutines.delay(ROUTINE_WATCHDOG_MS)")
         assertTrue(routine.contains("runDay:String=TokyoDate.of()"))
-        assertTrue(routine.contains("currentRun=ActiveRun(run,runDay)"))
+        assertTrue(routine.contains("currentRun=ActiveRun(run,runDay,exitFence)"))
         for (call in listOf("controllerStarting(this@AutoAccessibilityService,run,mode,runDay)",
                 "defer(this@AutoAccessibilityService,\"foreground_start_temporarily_disallowed\",runDay)",
                 "deferUnstarted(this@AutoAccessibilityService,run,runDay)",
-                "DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay)",
+                "DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay,exitFence)",
                 "RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)"))
             assertTrue(call, routine.contains(call))
         assertTrue(svc.contains("stoppedRun.routineDay?.let{AnaProcessRecovery.markUserStop(this,stoppedRun.id,it)}"))

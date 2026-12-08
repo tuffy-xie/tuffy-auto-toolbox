@@ -26,6 +26,8 @@ class AdInteractionTest {
                 else -> AdFrame(true, true, before + 1)
             }
             "native_loading" -> AdFrame(true,false,nativeLoadingWindow=45080)
+            "native_loading_replaced_late" -> AdFrame(true,false,nativeLoadingWindow=if(time<80_000L)45080 else 45081)
+            "native_loading_invalid" -> AdFrame(true,false,nativeLoadingWindow=-1)
             "native_loading_after_departure" -> if(time<1600)AdFrame(true,false,adSurface=true) else AdFrame(true,false,nativeLoadingWindow=45080)
             "returned" -> if (time < 40000) AdFrame(true, false, adSurface = true) else AdFrame(true, true, before)
             "counter_only" -> if (time < 1600) AdFrame(true, false, adSurface = true) else AdFrame(true, true, before + 1)
@@ -72,6 +74,10 @@ class AdInteractionTest {
         assertFalse(r.reward)
         assertFalse(r.completed)
         assertEquals(AdSignals.NATIVE_LOADING_TIMEOUT,r.reason)
+        assertEquals(NativeLoadingObservation(45080,p.now()),r.nativeLoadingObservation)
+        for(otherScenario in listOf("native_loading_replaced_late","native_loading_invalid","native_loading_after_departure","success","stop")){
+            assertNull(otherScenario,run(otherScenario).second.nativeLoadingObservation)
+        }
         val (other,afterDeparture)=run("native_loading_after_departure")
         assertEquals(0,other.closes)
         assertEquals("ad_timeout_95s",afterDeparture.reason)

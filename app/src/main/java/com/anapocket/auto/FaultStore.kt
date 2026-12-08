@@ -49,7 +49,9 @@ object FaultStore {
         val after=dirs()
         return FaultBudgetPolicy.hasRoom(after.map{TokyoDate.of(it.lastModified())},today,base.walkTopDown().filter{it.isFile}.sumOf{it.length()})
     }
-    suspend fun capture(svc:AutoAccessibilityService,run:String,module:String,reason:String,attempt:String="", recoveryId:String?=null):String? {
+    suspend fun capture(svc:AutoAccessibilityService,run:String,module:String,reason:String,attempt:String="", recoveryId:String?=null,
+                        stillCurrent:(()->Boolean)?=null):String? {
+        if(stillCurrent?.invoke()==false)return null
         val date=ReserveDay.active?.target?:AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
         return try {
             if(!hasCapacity(svc)){Logger.w("FAULT","H14 evidence room could not be made; capture skipped");return null}
@@ -62,7 +64,7 @@ object FaultStore {
                 .put("foregroundPackage",pkg).put("foregroundActivity",AutoAccessibilityService.foregroundActivity).put("windowId",window)
                 .put("installedAt",svc.packageManager.getPackageInfo(svc.packageName,0).lastUpdateTime)
                 .put("captureSource","real_accessibility_screen_no_fixture").put("screenshotSaved",false)
-            if(DiagnosticPrivacy.canCapture(pkg,locked)) {
+            if(stillCurrent?.invoke()!=false&&DiagnosticPrivacy.canCapture(pkg,locked)) {
                 val nodes=ui.foregroundNodes().filter{it.isVisibleToUser}.joinToString("\n") { n->
                     val b=Rect();n.getBoundsInScreen(b)
                     "${n.className} id=${n.viewIdResourceName} enabled=${n.isEnabled} clickable=${n.isClickable} bounds=$b actions=${n.actionList.map{it.id}} label="+
@@ -72,11 +74,11 @@ object FaultStore {
                 // inside a canvas); those few scenes keep one screenshot without the timed screenshot diagnostics.
                 val required=FaultScreenshotPolicy.always(module,reason)||recoveryId!=null
                 val reserved=required||ScreenshotDiagnostics.reserve(svc)
-                val image=if(reserved)ui.captureVisual(includePng=true).png else null
+                val image=if(reserved&&stillCurrent?.invoke()!=false)ui.captureVisual(includePng=true).png else null
                 val charged=required||image==null||ScreenshotDiagnostics.charge(svc,image.size)
                 val omitted=FaultScreenshotPolicy.omission(reserved,image?.size,required,charged)
                 ui.refreshCache()
-                if(ui.currentPackage()==pkg&&ui.root()?.windowId==window){
+                if(stillCurrent?.invoke()!=false&&ui.currentPackage()==pkg&&ui.root()?.windowId==window){
                     File(dir,"nodes.txt").writeText(nodes)
                     if(image!=null&&omitted==null){File(dir,"screen.png").writeBytes(image);metadata.put("screenshotSaved",true)}
                     else metadata.put("screenshotOmitted",omitted)

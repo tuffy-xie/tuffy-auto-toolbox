@@ -102,9 +102,14 @@ data class AdFrame(
     val nativeLoadingWindow:Int?=null
 )
 
+/** This observation lives only in the active routine's call chain. Never restore it from evidence or the ledger. */
+data class NativeLoadingObservation(val windowId:Int,val observedAtElapsed:Long) {
+    override fun toString()="[in-run observation]"
+}
+
 data class AdReceipt(
     val state: AdState, val completed: Boolean = false, val reward: Boolean = false,
-    val after: Int = -1, val reason: String = ""
+    val after: Int = -1, val reason: String = "", val nativeLoadingObservation:NativeLoadingObservation?=null
 )
 
 /** Transport is injected for controlled integration tests; production uses Accessibility only. */
@@ -167,9 +172,10 @@ class AdInteraction(private val port: AdInteractionPort) {
         while (port.now() - start < 300_000L) {
             if (port.stopped()) return AdReceipt(AdState.UNCONFIRMED, reward = reward, reason = port.stopReason())
             val f = port.frame()
+            val frameAt = port.now()
             if(loadingWindow!=f.nativeLoadingWindow){
                 loadingWindow=f.nativeLoadingWindow
-                loadingSince=port.now()
+                loadingSince=frameAt
             }
             if(f.manualRequired)return AdReceipt(AdState.BLOCKED,reward=reward,reason="account_safety_human_required")
             // A new foreground receipt must follow a departure from the entry page.
@@ -215,10 +221,11 @@ class AdInteraction(private val port: AdInteractionPort) {
                     port.stallReviewed(quiet,key)
                     return AdReceipt(AdState.UNCONFIRMED,reward=reward,reason="ad_timeout_95s")
                 }
-                if(loadingWindow!=null&&port.now()-loadingSince>=30_000L&&!leftEntry&&!reward&&
+                if(loadingWindow!=null&&loadingWindow>=0&&frameAt-loadingSince>=30_000L&&!leftEntry&&!reward&&
                     f.anaForeground&&!f.entry&&!f.receipt&&!f.adSurface&&!f.error&&!f.blocked&&!f.storeOverlay) {
                     // DailyRoutine's existing coordinator owns all restart actions. Never click here.
-                    return AdReceipt(AdState.UNCONFIRMED,reason=AdSignals.NATIVE_LOADING_TIMEOUT)
+                    return AdReceipt(AdState.UNCONFIRMED,reason=AdSignals.NATIVE_LOADING_TIMEOUT,
+                        nativeLoadingObservation=NativeLoadingObservation(loadingWindow,frameAt))
                 }
                 val key=if(!f.blocked&&!f.error&&!f.manualRequired&&f.adSurface)port.stallProgressKey() else null
                 if(key!=null){

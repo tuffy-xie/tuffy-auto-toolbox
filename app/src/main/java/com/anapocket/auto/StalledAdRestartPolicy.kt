@@ -2,8 +2,16 @@ package com.anapocket.auto
 
 /** User-authorized recovery of one timed-out viewing; never authorizes a new viewing. */
 object StalledAdRestartPolicy {
+    private const val NATIVE_FRESH_MS=60_000L
+
+    /** An ordinary local value, owned by one routine invocation; never reconstructed on a later retry. */
+    class NativeLoadingProof(private val run:String,private val attemptKey:String,private val frame:NativeLoadingObservation) {
+        fun matches(controller:String,key:String,currentWindow:Int?,nowElapsed:Long)=
+            controller==run&&key==attemptKey&&frame.windowId>=0&&currentWindow==frame.windowId&&
+                frame.observedAtElapsed>=0L&&nowElapsed-frame.observedAtElapsed in 0..NATIVE_FRESH_MS
+    }
     // Observation changes restart eligibility only. Do not add this reason to any replay/replacement policy.
-    fun nativeLoadingCandidate(a:AdAttempt,now:Long)=(now-a.finishedAt) in 0..60_000L&&a.terminal&&a.state==AdState.UNCONFIRMED&&!a.completed&&!a.rewardConfirmed&&
+    fun nativeLoadingCandidate(a:AdAttempt,now:Long)=(now-a.finishedAt) in 0..NATIVE_FRESH_MS&&a.terminal&&a.state==AdState.UNCONFIRMED&&!a.completed&&!a.rewardConfirmed&&
         a.failureReason==AdSignals.NATIVE_LOADING_TIMEOUT&&a.dispatchPhase=="DISPATCHED"&&!a.adDepartureObserved&&a.officialBefore in 0..24
 
     /** Persistence acknowledgment is the fence before any system-stop action. */

@@ -42,12 +42,15 @@ object RoutineStore {
 
 class DailyRoutineController(private val svc:AutoAccessibilityService){
     /** H14 X5: [date] is the routine's frozen run day (the caller's); `sameDate()` still stops the run at midnight. */
-    suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false,date:String=TokyoDate.of()):Pair<RoutineOutcome,String>{
+    suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false,date:String=TokyoDate.of(),
+                    exitFence:RoutineExitFence=RoutineExitFence()):Pair<RoutineOutcome,String>{
         val settings=Prefs.loadBlocking(svc)
         val overlay=OverlayKeeper(svc)
         var limitedTried=false
         var limitedPageUnopened=false
         var startupWaitingForAds=false
+        var nativeLoadingProof:StalledAdRestartPolicy.NativeLoadingProof?=null
+        var nativeReviewOnly=false
         // Snapshot before this run's STARTUP progress replaces the previous run's steps.
         var previous=RoutineStore.read(svc,date)
         val port=object:RoutinePort{
@@ -181,6 +184,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 catch(e:Exception){Logger.w("LIMITED","run=$run step_failed "+e.javaClass.simpleName+" "+e.message.orEmpty().take(120));RoutineStepResult("UNCONFIRMED","限定任务未完成："+e.javaClass.simpleName)}
             }
             override suspend fun ads():RoutineStepResult{
+                nativeLoadingProof=null
+                if(nativeReviewOnly)return RoutineStepResult("DEFERRED","native_daily_observed_only_original_unconfirmed_no_new_ad")
                 if(challengesOnly)return RoutineStepResult("UNCHANGED","本次仅处理出行；每日广告记录保持，官方 "+(OfficialAdStore.counter(svc,date)?.toString()?:"未核对")+"/25")
                 if(!settings.adEnabled)return RoutineStepResult("DISABLED","每日广告已在设置中关闭")
                 // Codex B18 gate (1): this run left a limited video join unproven: no daily ad may take over what it left.
@@ -198,7 +203,10 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     if(!gate.ok)return RoutineStepResult("BLOCKED",gate.reason,false)
                 }
                 val child="AD"+java.util.UUID.randomUUID().toString()
-                val r=DailyAdTaskController(svc).run(child,if(manual)"routine-manual" else "routine-schedule",manualNew=manual)
+                val r=DailyAdTaskController(svc).run(child,if(manual)"routine-manual" else "routine-schedule",manualNew=manual,
+                    onNativeLoadingTimeout={attempt,frame->
+                        nativeLoadingProof=StalledAdRestartPolicy.NativeLoadingProof(run,StalledAdRestart.dailyKey(date,attempt),frame)
+                    })
                 DailyAdStore.saveResult(svc,r)
                 val own=DailyAdStore.allAttempts(svc,date).filter{it.runId==child}
                 val ok=OfficialLoadFailurePolicy.routineAllowed(r.limitReached,r.blockedReason,own,OfficialAdStore.reviewedKeys(svc,date))
@@ -246,22 +254,35 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         }
         val result:RoutineOutcome
         try{
-            overlay.show()
+            val passive=!challengesOnly&&NativeDailyLaunchRecovery.passiveReadiness(svc,date)
+            if(passive)exitFence.retainedNativePreflight() else exitFence.ordinaryClassified()
+            if(!passive)overlay.show()
             val safety=AccountSafetyStore.pending(svc)
-            val readiness=if(safety==null)DeviceReady.ensure(svc,run) else DeviceReadyResult(false,"account_safety_human_required")
+            val readiness=if(safety==null)NativeDailyLaunch.readiness(passive,{NativeDailyLaunchRecovery.awakeUnlocked(svc)}){DeviceReady.ensure(svc,run)}
+                else DeviceReadyResult(false,"account_safety_human_required")
             if(!readiness.ready)result=RoutineOutcome("BLOCKED",if(safety!=null)AccountSafety.message(svc) else readiness.reason,emptyMap())
             else {
                 /* No multi-hour wake hold: native readiness and active UI ownership remain bounded. */
-                StalledAdRestart.recoverBlankDaily(svc,date,run)
-                var outcome=RoutineSequence(port).run();var restarts=0
+                val nativeEntry=if(challengesOnly)NativeDailyLaunch.Result.NONE else NativeDailyLaunchRecovery.resume(svc,date,run){exitFence.nativeLaunchSent()}
+                val held=nativeEntry==NativeDailyLaunch.Result.HOLD
+                nativeReviewOnly=nativeEntry==NativeDailyLaunch.Result.REVIEW_ONLY
+                if(passive&&!held){exitFence.deviceActionOrSequenceStarted();overlay.show()}
+                if(!held&&nativeEntry==NativeDailyLaunch.Result.NONE)StalledAdRestart.recoverBlankDaily(svc,date,run)
+                var outcome=if(held)RoutineOutcome("BLOCKED","native_daily_launch_waiting_for_safe_home_or_official_foreground",emptyMap())
+                    else RoutineSequence(port).run()
+                var restarts=0
                 // 11/19 (Gemini review H): each pass needs its own reserved restart of a distinct attempt (daily cap 12),
                 // so the in-run budget follows that cap instead of stopping at 3 and waiting 10-120 min for an alarm.
-                while(outcome.state=="BLOCKED"&&!AutoAccessibilityService.stopRequested&&restarts<StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
+                while(!held&&!nativeReviewOnly&&outcome.state=="BLOCKED"&&!AutoAccessibilityService.stopRequested&&restarts<StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
                     // The stage that stopped, not the last one run: travel can stop while ads still ran after it.
                     // Codex B18 gate (1): no restart loop over a limited video this run left unproven.
                     if(LimitedVideoHold.byRun(svc,date,run))break
                     val stage=if(outcome.detail.contains("MAX_BOOST_"))"MAX_BOOST" else outcome.steps.entries.firstOrNull{it.value.state=="BLOCKED"}?.key?:outcome.steps.keys.lastOrNull()?:break
-                    if(!StalledAdRestart.recoverBlankDaily(svc,date,run)&&!StalledAdRestart.recover(svc,date,run,stage))break
+                    if(!StalledAdRestart.recoverBlankDaily(svc,date,run,nativeLoadingProof)){
+                        val continuation=if(challengesOnly)NativeDailyLaunch.Result.NONE else NativeDailyLaunchRecovery.resume(svc,date,run)
+                        if(continuation==NativeDailyLaunch.Result.HOLD||continuation==NativeDailyLaunch.Result.REVIEW_ONLY||
+                            !NativeDailyLaunch.repeatAfter(continuation)&&!StalledAdRestart.recover(svc,date,run,stage))break
+                    }
                     restarts++
                     // Re-evaluate persisted tasks. Unknown rows and official resume proofs retain their original identity.
                     previous=RoutineStore.read(svc,date)

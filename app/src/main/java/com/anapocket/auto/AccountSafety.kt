@@ -13,6 +13,12 @@ import org.json.JSONObject
 object AccountSafetyStore {
     private fun sp(c:Context)=c.getSharedPreferences("ana_account_safety_v1",Context.MODE_PRIVATE)
     @Synchronized fun pending(c:Context):JSONObject? = try{sp(c).getString("pending",null)?.let{JSONObject(it)}}catch(e:Exception){JSONObject().put("id","storage_error").put("kind",RiskKind.STORAGE_ERROR.name).put("title",RiskKind.STORAGE_ERROR.title)}
+    /** Safety-latch generation only, not an ANA account identifier; a reviewed risk invalidates old launch tickets. */
+    @Synchronized fun safeEpoch(c:Context):String?=runCatching{
+        if(pending(c)!=null)return null
+        val history=JSONArray(sp(c).getString("history","[]"))
+        if(history.length()==0)"initial" else history.getJSONObject(history.length()-1).getString("id").takeIf{it.isNotBlank()}
+    }.getOrNull()
     @Synchronized fun latch(c:Context,kind:RiskKind,run:String,module:String):Pair<JSONObject,Boolean>{
         pending(c)?.let{return it to false}
         val row=JSONObject().put("id",java.util.UUID.randomUUID().toString()).put("kind",kind.name).put("title",kind.title)
@@ -49,20 +55,26 @@ object AccountSafety {
         return RiskFrame(ui.currentPackage(),AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity),nodes.map{ui.label(it)},nodes.mapNotNull{it.viewIdResourceName}.toSet(),nodes.any{it.isEditable})
     }
     /** Called again at gesture/click boundaries, so an event race cannot authorize the next tap. */
-    fun authorize(svc:AutoAccessibilityService,module:String="ui"):Boolean {
-        if(AccountSafetyStore.pending(svc)!=null)return false
+    fun authorize(svc:AutoAccessibilityService,module:String="ui",eventScope:EventRiskScope?=null):Boolean {
+        if(eventScope?.current()==false||AccountSafetyStore.pending(svc)!=null)return false
         // A read that threw is not "no risk". Re-read a bounded number of times; still unreadable refuses only this
         // action (no latch, no stop), so the caller's own bounded retry decides and nothing is blocked for good.
         val read=AccountRiskRead.bounded(READ_ATTEMPTS){AccountRiskPolicy.detect(frame(svc))}
         if(read.isFailure){Logger.w("SAFETY","risk_read_failed module=$module attempts=$READ_ATTEMPTS "+read.exceptionOrNull()?.javaClass?.simpleName+"; action_refused");return false}
-        val kind=read.getOrNull()?:return true
-        val (row,created)=AccountSafetyStore.latch(svc,kind,AutoAccessibilityService.currentRunId,module)
-        svc.requestStop("account_safety_"+kind.name)
-        if(created){
-            Logger.w("SAFETY","incident="+row.optString("id")+" kind="+kind.name+" run="+row.optString("runId"))
-            Notifier.safetyPause(svc,row)
-            evidenceScope.launch{FaultStore.capture(svc,row.optString("runId"),"account_safety",kind.name,row.optString("id"))}
+        val kind=read.getOrNull()?:return eventScope?.current()!=false
+        fun recordRisk(){
+            val (row,created)=AccountSafetyStore.latch(svc,kind,AutoAccessibilityService.currentRunId,module)
+            svc.requestStop("account_safety_"+kind.name)
+            if(created){
+                Logger.w("SAFETY","incident="+row.optString("id")+" kind="+kind.name+" run="+row.optString("runId"))
+                Notifier.safetyPause(svc,row)
+                evidenceScope.launch{
+                    if(eventScope?.current()!=false)FaultStore.capture(svc,row.optString("runId"),"account_safety",kind.name,row.optString("id"),
+                        stillCurrent=eventScope?.let{it::current})
+                }
+            }
         }
+        if(eventScope==null)recordRisk() else eventScope.dispatch(::recordRisk)
         return false
     }
     fun message(c:Context)=AccountSafetyStore.pending(c)?.let{"任务已暂停："+it.optString("title")+"；请手动处理后回Tuffy复核"}.orEmpty()

@@ -22,8 +22,10 @@ class AutoAccessibilityService : AccessibilityService() {
         var instance: AutoAccessibilityService? = null
             private set
 
-        private data class ActiveRun(val id:String,val routineDay:String?=null)
+        private val eventRunLock=Any()
+        private data class ActiveRun(val id:String,val routineDay:String?=null,val nativeFence:RoutineExitFence?=null)
         @Volatile private var currentRun=ActiveRun("")
+            set(value){synchronized(eventRunLock){field=value}}
         val currentRunId: String get()=currentRun.id
         fun activeRoutineDay():String?=currentRun.routineDay.takeIf{isRunning}
 
@@ -39,7 +41,7 @@ class AutoAccessibilityService : AccessibilityService() {
         @Volatile
         var isRunning: Boolean = false
             private set(value) {
-                field=value
+                synchronized(eventRunLock){field=value}
                 instance?.let{if(value)CheckinRuntime.onAnaStarted(it) else CheckinRuntime.onAnaFinished(it)}
             }
 
@@ -64,6 +66,7 @@ class AutoAccessibilityService : AccessibilityService() {
         }
     }
 
+    internal val nativeHomeEvents=NativeHomeEvents()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var lastSafetyScan=0L
     /** One event-driven safety scan at a time; each scan walks every window, so overlapping ones only add garbage. */
@@ -116,14 +119,21 @@ class AutoAccessibilityService : AccessibilityService() {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CheckinRuntime.windowEvent(event.packageName?.toString().orEmpty())
             val component = event.className?.toString().orEmpty()
+            nativeHomeEvents.observe(event.packageName?.toString().orEmpty(),component,event.windowId)
             // Generic FrameLayout/View announcements must not erase the actual SDK Activity.
             if (component.contains("Activity") || component.endsWith("Dialog") ||
                 AdSdkWindows.contains(component)) { foregroundActivity = component
                 foregroundStamp = Triple(component, event.packageName?.toString().orEmpty(), event.windowId) }
         }
-        if(isRunning && android.os.SystemClock.elapsedRealtime()-lastSafetyScan>500 && safetyScanBusy.compareAndSet(false,true)){
+        val source=currentRun
+        fun scanCurrent()=instance===this&&isRunning&&currentRun===source&&source.nativeFence?.eventSafetyOpen()!=false
+        if(scanCurrent() && android.os.SystemClock.elapsedRealtime()-lastSafetyScan>500 && safetyScanBusy.compareAndSet(false,true)){
             lastSafetyScan=android.os.SystemClock.elapsedRealtime()
-            scope.launch{try{runCatching{AccountSafety.authorize(this@AutoAccessibilityService,"accessibility_event")}.onFailure{requestStop("safety_check_failed")}}finally{safetyScanBusy.set(false)}}
+            val scan=EventRiskScope(eventRunLock,::scanCurrent)
+            scope.launch{try{
+                if(scan.current())runCatching{AccountSafety.authorize(this@AutoAccessibilityService,"accessibility_event",scan)}
+                    .onFailure{scan.dispatch{requestStop("safety_check_failed")}}
+            }finally{safetyScanBusy.set(false)}}
         }
         // 保留分阶段轮询，事件仅作窗口/内容更新遥测，避免事件风暴直接驱动状态迁移。
         if (event?.packageName?.toString() != "us.ana_pocket.ANAPocket") return
@@ -322,7 +332,8 @@ class AutoAccessibilityService : AccessibilityService() {
         val run="RT"+java.util.UUID.randomUUID().toString()
         // H14 X3 (Codex X1 review a4): the run's own JST day, carried to its finish so a run that ends after midnight never
         // writes the next day's retry state or cancels the next day's recovery.
-        currentRun=ActiveRun(run,runDay);stopRequested=false;stopReason="";isRunning=true
+        val exitFence=RoutineExitFence(preflightPending=true)
+        currentRun=ActiveRun(run,runDay,exitFence);stopRequested=false;stopReason="";isRunning=true
         val main=scope.launch{
             var endState="BLOCKED";var endDetail="";var cancelled=false
             var completedSummary:String?=null
@@ -336,22 +347,28 @@ class AutoAccessibilityService : AccessibilityService() {
                 }
                 Logger.i("ROUTINE","START run=$run reason=$reason")
                 scope.launch{while(isRunning&&currentRunId==run){MemoryTrace.record(this@AutoAccessibilityService,"routine_active");kotlinx.coroutines.delay(60_000)}}
-                val (outcome,summary)=DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay)
+                val (outcome,summary)=DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay,exitFence)
                 endState=outcome.state;endDetail=outcome.detail
                 AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,outcome.state,runDay)
                 completedSummary=summary
                 Logger.i("ROUTINE","END run=$run state="+outcome.state)
-                if(outcome.state!="DONE")FaultStore.capture(this@AutoAccessibilityService,run,"routine",outcome.detail)
-                TaskExit.finish(this@AutoAccessibilityService,run,TaskExitPolicy.routineFinished(outcome.state))
+                exitFence.deviceExit{
+                    if(outcome.state!="DONE")FaultStore.capture(this@AutoAccessibilityService,run,"routine",outcome.detail)
+                    TaskExit.finish(this@AutoAccessibilityService,run,TaskExitPolicy.routineFinished(outcome.state))
+                }
             }catch(e:kotlinx.coroutines.CancellationException){
                 // Cancellation is not a business failure: record it, let finally release the run, then propagate.
                 cancelled=true;endDetail="cancelled:"+stopReason.ifBlank{"lifecycle"}
                 runCatching{AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,"STOPPED",runDay)}
                 Logger.w("ROUTINE","run=$run cancelled reason="+stopReason.ifBlank{"lifecycle"})
                 throw e
-            }catch(e:Exception){endDetail=e.message.orEmpty();runCatching{AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,"BLOCKED",runDay)};Logger.e("ROUTINE","execution failed",e);Notifier.routineSummary(this@AutoAccessibilityService,run,"每日流程中止，请查看手机记录");runCatching{FaultStore.capture(this@AutoAccessibilityService,run,"routine",e.message.orEmpty())}
+            }catch(e:Exception){endDetail=e.message.orEmpty();runCatching{AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,"BLOCKED",runDay)};Logger.e("ROUTINE","execution failed",e);Notifier.routineSummary(this@AutoAccessibilityService,run,"每日流程中止，请查看手机记录")
+                exitFence.deviceExit{
+                    runCatching{FaultStore.capture(this@AutoAccessibilityService,run,"routine",e.message.orEmpty())}
                 // A failed run also ends with the screen locked (scene kept); the retry wakes and unlocks first.
-                try{TaskExit.finish(this@AutoAccessibilityService,run,false)}catch(c:kotlinx.coroutines.CancellationException){throw c}catch(x:Exception){Logger.e("EXIT","run=$run lock after failure: "+x.message,x)}}
+                    try{TaskExit.finish(this@AutoAccessibilityService,run,false)}catch(c:kotlinx.coroutines.CancellationException){throw c}catch(x:Exception){Logger.e("EXIT","run=$run lock after failure: "+x.message,x)}
+                }
+            }
             finally{
                 // Read before the fields are reset below; the retry decision needs the real ending.
                 val finalState=RoutineRetryPolicy.terminalState(endState,if(currentRunId==run)stopReason else "",cancelled)

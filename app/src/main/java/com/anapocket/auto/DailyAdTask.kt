@@ -689,7 +689,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         Logger.i("ADUNCOUNTED","run=$runId index="+a.index+" not_counted unchanged=$second originalUnconfirmedKept=true")
         return true
     }
-    suspend fun run(runId: String, reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): DailyAdResult {
+    suspend fun run(runId: String, reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false,
+                    onNativeLoadingTimeout:((AdAttempt,NativeLoadingObservation)->Unit)?=null): DailyAdResult {
         val date = AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
         if(TokyoDate.of()!=date)return DailyAdResult(runId,date,0,0,0,0,0,false,false,"date_changed","手机日期已变化")
         // Codex B18b gate (1): every daily-ad entry (routine or manual): a leftover ad window of an unproven limited video
@@ -820,6 +821,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                         OfficialAdStore.finish(svc, date, runId, attempt.index, receipt.state,
                             receipt.completed, receipt.reward, receipt.reason, before, receipt.after,
                             "ad_" + runId + "_" + attempt.index + "_result.txt")
+                        if(receipt.reason==AdSignals.NATIVE_LOADING_TIMEOUT)
+                            receipt.nativeLoadingObservation?.let{onNativeLoadingTimeout?.invoke(attempt,it)}
                         evidence(runId, attempt.index.toString()+"_result",receipt.toString())
                         active = null
                         DailyAdStore.setState(svc, receipt.state, date)
