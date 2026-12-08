@@ -254,6 +254,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         }
         val result:RoutineOutcome
         try{
+            if(!challengesOnly&&settings.adEnabled)VisibleCounterDiagnostic.collect(svc,date,run)
             val passive=!challengesOnly&&NativeDailyLaunchRecovery.passiveReadiness(svc,date)
             if(passive)exitFence.retainedNativePreflight() else exitFence.ordinaryClassified()
             if(!passive)overlay.show()
