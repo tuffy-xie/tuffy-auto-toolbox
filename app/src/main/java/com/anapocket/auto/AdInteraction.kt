@@ -29,6 +29,7 @@ object AppLovinClosePolicy {
 
 /** Only foreground ANA receipt text and its explicitly labelled watched counter are trusted. */
 object AdSignals {
+    const val NATIVE_LOADING_TIMEOUT="ad_timeout_native_loading_95s"
     fun nativeLoadingDialog(activity: String, message: String, progress: Boolean, close: Boolean) =
         activity == "androidx.activity.ComponentDialog" &&
             message.trim() == "\u5e83\u544a\u8aad\u307f\u8fbc\u307f\u4e2d" && progress && close
@@ -113,7 +114,6 @@ interface AdInteractionPort {
     fun stopReason(): String = "user_stopped"
     suspend fun frame(): AdFrame
     suspend fun close(): Boolean
-    suspend fun closeTimedOutNativeLoading(window:Int):Boolean = false
     suspend fun dismissReceipt()
     /** Must finish successfully before diagnostics, receipt dismissal or subsequent irreversible actions. */
     suspend fun receiptObserved(frame:AdFrame,before:Int) {}
@@ -139,6 +139,8 @@ class AdInteraction(private val port: AdInteractionPort) {
         var leftEntry = previousDepartureObserved
         var reward = false
         var returnedAt: Long? = null
+        var loadingWindow:Int?=null
+        var loadingSince=0L
         var completed = false
         var after = -1
         var lastState = AdState.AD_OPENING
@@ -165,6 +167,10 @@ class AdInteraction(private val port: AdInteractionPort) {
         while (port.now() - start < 300_000L) {
             if (port.stopped()) return AdReceipt(AdState.UNCONFIRMED, reward = reward, reason = port.stopReason())
             val f = port.frame()
+            if(loadingWindow!=f.nativeLoadingWindow){
+                loadingWindow=f.nativeLoadingWindow
+                loadingSince=port.now()
+            }
             if(f.manualRequired)return AdReceipt(AdState.BLOCKED,reward=reward,reason="account_safety_human_required")
             // A new foreground receipt must follow a departure from the entry page.
             if (!f.blocked && !f.error && leftEntry && f.anaForeground && f.receipt && !reward) {
@@ -209,13 +215,10 @@ class AdInteraction(private val port: AdInteractionPort) {
                     port.stallReviewed(quiet,key)
                     return AdReceipt(AdState.UNCONFIRMED,reward=reward,reason="ad_timeout_95s")
                 }
-                val loadingWindow=f.nativeLoadingWindow
-                if(loadingWindow!=null&&!leftEntry&&!reward&&f.anaForeground&&!f.entry&&!f.receipt&&!f.adSurface&&
-                    !f.error&&!f.blocked&&!f.storeOverlay) {
-                    port.diagnostic("ad_timeout_95s")
-                    if(!port.stopped())port.closeTimedOutNativeLoading(loadingWindow)
-                    // A cancelled loading dialog is not a watched ad or permission to replay it.
-                    return AdReceipt(AdState.UNCONFIRMED,reason="ad_timeout_95s")
+                if(loadingWindow!=null&&port.now()-loadingSince>=30_000L&&!leftEntry&&!reward&&
+                    f.anaForeground&&!f.entry&&!f.receipt&&!f.adSurface&&!f.error&&!f.blocked&&!f.storeOverlay) {
+                    // DailyRoutine's existing coordinator owns all restart actions. Never click here.
+                    return AdReceipt(AdState.UNCONFIRMED,reason=AdSignals.NATIVE_LOADING_TIMEOUT)
                 }
                 val key=if(!f.blocked&&!f.error&&!f.manualRequired&&f.adSurface)port.stallProgressKey() else null
                 if(key!=null){

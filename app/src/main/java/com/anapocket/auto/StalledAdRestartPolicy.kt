@@ -2,6 +2,10 @@ package com.anapocket.auto
 
 /** User-authorized recovery of one timed-out viewing; never authorizes a new viewing. */
 object StalledAdRestartPolicy {
+    // Observation changes restart eligibility only. Do not add this reason to any replay/replacement policy.
+    fun nativeLoadingCandidate(a:AdAttempt,now:Long)=(now-a.finishedAt) in 0..60_000L&&a.terminal&&a.state==AdState.UNCONFIRMED&&!a.completed&&!a.rewardConfirmed&&
+        a.failureReason==AdSignals.NATIVE_LOADING_TIMEOUT&&a.dispatchPhase=="DISPATCHED"&&!a.adDepartureObserved&&a.officialBefore in 0..24
+
     /** Persistence acknowledgment is the fence before any system-stop action. */
     /** Removing the ANA task only ends one timed-out ad, once per attempt; Nov 9 needed three before the travel list was done. */
     const val OPEN_AD_RESTART_LIMIT=12

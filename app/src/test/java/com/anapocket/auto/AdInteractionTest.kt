@@ -10,13 +10,6 @@ class AdInteractionTest {
         var time = 0L
         var closes = 0
         var dismissed = false
-        val loadingCloses = mutableListOf<Int>()
-        override suspend fun diagnostic(reason:String) { trace += "$time diagnostic:$reason" }
-        override suspend fun closeTimedOutNativeLoading(window:Int):Boolean {
-            loadingCloses += window
-            trace += "$time native_loading_closed"
-            return true
-        }
         val trace = mutableListOf<String>()
         override fun now() = time
         override fun stopped() = scenario == "stop" && time >= 1600
@@ -71,15 +64,17 @@ class AdInteractionTest {
         println("CONTROLLED_FIXTURE_RUN_ID=JVM-AD-001; source=scripted_test_transport; real_points=NOT_TESTED")
         println(p.trace.joinToString("\n")); println(r)
     }
-    @Test fun nativeLoadingTimeoutSavesEvidenceAndClosesOnceWithoutCredit() {
+    @Test fun nativeLoadingTimeoutHandsOffToCoordinatorWithoutAnyClickOrCredit() {
         val (p,r)=run("native_loading")
-        assertEquals(listOf(45080),p.loadingCloses)
-        assertTrue(p.trace.indexOfFirst{it.endsWith("diagnostic:ad_timeout_95s")} in 0 until p.trace.lastIndex)
+        assertEquals(0,p.closes)
+        assertFalse(p.dismissed)
         assertEquals(AdState.UNCONFIRMED,r.state)
         assertFalse(r.reward)
         assertFalse(r.completed)
-        assertEquals("ad_timeout_95s",r.reason)
-        assertTrue(run("native_loading_after_departure").first.loadingCloses.isEmpty())
+        assertEquals(AdSignals.NATIVE_LOADING_TIMEOUT,r.reason)
+        val (other,afterDeparture)=run("native_loading_after_departure")
+        assertEquals(0,other.closes)
+        assertEquals("ad_timeout_95s",afterDeparture.reason)
         assertTrue(AdSignals.nativeLoadingDialog("androidx.activity.ComponentDialog","\u5e83\u544a\u8aad\u307f\u8fbc\u307f\u4e2d",true,true))
         assertFalse(AdSignals.nativeLoadingDialog("androidx.activity.ComponentDialog","anything else",true,true))
         assertFalse(AdSignals.nativeLoadingDialog("androidx.activity.ComponentDialog","\u5e83\u544a\u8aad\u307f\u8fbc\u307f\u4e2d",true,false))

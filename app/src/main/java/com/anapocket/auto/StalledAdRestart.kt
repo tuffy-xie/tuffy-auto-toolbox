@@ -251,7 +251,8 @@ object StalledAdRestart {
         // Codex B18b gate (1): an unproven limited video join may own the window; it is never removed as a daily ad's.
         if(LimitedVideoHold.active(svc,date)){Logger.i("ADBLANK","run=$run limited_video_hold; daily restart held");return false}
         val rows=OfficialAdStore.attempts(svc,date);val a=rows.lastOrNull()?:return false
-        if(!OfficialLoadFailurePolicy.blankStall(a)||OfficialLoadFailurePolicy.key(a) in OfficialAdStore.reviewedKeys(svc,date)||
+        val nativeLoading=StalledAdRestartPolicy.nativeLoadingCandidate(a,System.currentTimeMillis())
+        if((!OfficialLoadFailurePolicy.blankStall(a)&&!nativeLoading)||OfficialLoadFailurePolicy.key(a) in OfficialAdStore.reviewedKeys(svc,date)||
             OfficialAdStore.hasRecordedReceipt(svc,date,a))return false
         if(StalledAdRestartPolicy.travelHoldsDailyRestart(a.startedAt,TravelSelection.unresolvedAdTimes(svc,date))){
             Logger.i("ADBLANK","run=$run travel_ad_may_own_window; daily restart held");return false}
@@ -265,18 +266,22 @@ object StalledAdRestart {
             owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"blank_ad_restart")
         if(!live()){Logger.w("ADBLANK","run=$run not_live");return false}
         ui.refreshCache()
-        if(!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
+        fun sdkWindow()=AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
+        val nativeWindow=if(nativeLoading) (AdNativeLoadingWindow.find(ui,PKG)?.windowId?:return false) else null
+        fun originalSurface()=if(nativeWindow==null)sdkWindow() else AdNativeLoadingWindow.find(ui,PKG)?.windowId==nativeWindow
+        if(!nativeLoading&&!sdkWindow()){
             ui.launchApp(PKG)
-            for(i in 0 until 20){delay(400);if(AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))break}
+            for(i in 0 until 20){delay(400);if(sdkWindow())break}
         }
         delay(2500L)
-        // Already closed by a person or the system: nothing to remove, the daily review reads the fresh counter.
-        if(!live()||!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){Logger.i("ADBLANK","run=$run no_ad_window_to_close activity="+AutoAccessibilityService.foregroundActivity);return false}
-        if(!stallVerified(svc,date,run,b){live()})return false
+        ui.refreshCache()
+        if(!live()||!originalSurface()){Logger.i("ADBLANK","run=$run no_ad_window_to_close activity="+AutoAccessibilityService.foregroundActivity);return false}
+        if(!nativeLoading&&!stallVerified(svc,date,run,b){live()})return false
         Evidence.write(svc,"blank_restart_"+run+"_before.txt","identity="+b.key+";JST="+TokyoDate.time()+";timed_out_ad_still_open;no_new_viewing;no_reward_inferred\n"+ui.dump())
         val incident=FaultStore.recoveryId(a.runId,"daily_ads",a.index.toString())
         FaultStore.beforeRecovery(svc,run,"daily_ads",a.index.toString(),incident,"restart")
-        if(!live()||!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return false
+        ui.refreshCache()
+        if(!live()||!originalSurface())return false
         if(!(if(prior==null)reserve(svc,date,b,run,tries+1) else reserveAgain(svc,date,b,run,tries+1)))return false
         Logger.w("ADBLANK","run=$run bound="+b.key+" removing_timed_out_ana_task try="+(tries+1)+"; unknown preserved")
         val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}})
@@ -287,7 +292,7 @@ object StalledAdRestart {
         mark(svc,b,"BLANK_TASK_REMOVED")
         delay(1500L)
         if(!live()||!ui.launchApp(PKG))return false
-        for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
+        for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!sdkWindow()&&(!nativeLoading||AdNativeLoadingWindow.find(ui,PKG)==null)){
             mark(svc,b,"BLANK_RELAUNCHED")
             FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
             Logger.i("ADBLANK","run=$run relaunched; official review still required");return true
