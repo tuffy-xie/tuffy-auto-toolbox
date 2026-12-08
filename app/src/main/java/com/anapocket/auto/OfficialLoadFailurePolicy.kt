@@ -60,6 +60,14 @@ object OfficialLoadFailurePolicy {
         return date==today&&a.date==date&&receipt&&receiptUncounted(a)&&elapsed>=UNCOUNTED_MIN_AGE_MS&&
             reviewed.size<MAX_REVIEWS&&uncountedReviews<MAX_UNCOUNTED&&key(a) !in reviewed&&rows.dropLast(1).all{it.date==date&&resolved(it,reviewed)}
     }
+    /** A later, bound daily receipt proves that the older finished login no longer owns the live session. */
+    fun loginEndedBeforeReceipt(login:org.json.JSONObject?,date:String,a:AdAttempt,recordedReceipt:Boolean):Boolean {
+        val finished=login?.optLong("finishedAt") ?: return false
+        val started=login.optLong("startedAt")
+        return recordedReceipt&&a.date==date&&login.optString("date")==date&&login.optString("state")=="UNCONFIRMED"&&
+            !login.optBoolean("completed")&&!login.optBoolean("rewardConfirmed")&&
+            started>0L&&finished>=started&&finished<a.startedAt
+    }
     /** After the restart: both fresh counters, read minutes apart, still at the viewing's own baseline. */
     fun mayReviewUncounted(rows:List<AdAttempt>,date:String,today:String,receipt:Boolean,relaunched:Boolean,adClosed:Boolean,
                            first:Int?,second:Int?,elapsed:Long,reviewed:Set<String>,uncountedReviews:Int):Boolean {

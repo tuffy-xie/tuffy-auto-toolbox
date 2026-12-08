@@ -24,7 +24,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     /** Codex B18i-4: the foreground window is HyperOS's launcher (Recents), read from the live active root. */
     private fun launcherInFront(): Boolean { val r = ctx.rootInActiveWindow ?: return false; return r.packageName?.toString() == "com.miui.home" }
     private var promptRestarts = 0
-    private var resumeTries = 0
+    private val inspectedResumeWindows = mutableMapOf<Int, Int>()
     private var restartedAfterAd = false
     private val RESUME_MESSAGE = "ブーストが中断されているチャレンジが存在します。ブーストを再開しますか？"
     /**
@@ -36,7 +36,11 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     override suspend fun prepare(cat: Cat): Boolean {
         // Codex B18i-2: a blocked page that this restart recovers is not a failure; any earlier failure is kept.
         val failedBefore = failed
-        val ok = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
+        var ok = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
+        if (!ok && !stopped() && recoverPriorReservationAd()) {
+            ok = guarded("prepare $cat after prior ad restart", false) { e.prepareTomorrowCategory(cat) }
+            if (ok) failed = failedBefore
+        }
         if (ok) restartedAfterAd = false
         if (ok || stopped()) return ok
         val ui = Ui(ctx)
@@ -59,10 +63,15 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         // can no longer be boosted tomorrow). Today's official loop does the taps (five at most, ANA restarted between them) and
         // the card is boosted on to 5/5; then the page is prepared once more.
         suspend fun resumed(): Boolean? {
-            if (resumeTries >= 2 || stopped()) return null
+            if (stopped()) return null
             ui.refreshCache()
-            if (ui.foregroundNodes().none { it.viewIdResourceName == "android:id/message" && ui.label(it).trim() == RESUME_MESSAGE }) return null
-            resumeTries++; failed = true
+            val prompt = ui.foregroundNodes().singleOrNull {
+                it.isVisibleToUser && it.viewIdResourceName == "android:id/message" && ui.label(it).trim() == RESUME_MESSAGE
+            } ?: return null
+            val resumeTries = (inspectedResumeWindows[prompt.windowId] ?: 0) + 1
+            if (resumeTries > 2) return false
+            inspectedResumeWindows[prompt.windowId] = resumeTries
+            failed = true
             val justRestarted = restartedAfterAd
             restartedAfterAd = false
             val row = guarded<JSONObject?>("resume_reserved", null) {
@@ -75,7 +84,6 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
                 if (outcome.result == "RESERVED" && outcome.pageTrusted) {
                     val title = Dist.normalize(row.getString("title")).trim()
                     TomorrowReserveStore.of(ctx).card(pass.target, "$title|${pass.target}", run, "RESERVED", "resumed:boost=5")
-                    resumeTries = 0
                 }
             }
             if (row == null || stopped()) return false
@@ -134,11 +142,47 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     }
     override suspend fun close() = guarded("close", Unit) { e.closeLimitedDetail() }
     override fun log(line: String) = Logger.i("TOMORROW", line)
-    private var restarts = 0
-    /** 12/06 (user): at most two Recents restarts per pass; the same HyperOS Recents removal today's run uses. */
-    override suspend fun recoverUntrusted(): Boolean = guarded("recover_untrusted", false) {
+    private val restartedAttempts = mutableSetOf<String>()
+    private fun latestReservationAd(): Pair<JSONObject, JSONObject>? {
+        val rows = ReliableLedger.challenges(ctx, pass.target)
+        return (0 until rows.length()).map { rows.getJSONObject(it) }
+            .filter { it.optString("reserveRunDay") == day && it.optString("reserveSource") == ReserveDay.SOURCE }
+            .mapNotNull { row -> row.optJSONArray("ads")?.let { it.optJSONObject(it.length() - 1) }?.let { row to it } }
+            .maxByOrNull { (_, ad) -> ad.optLong("startedAt") }
+    }
+    /**
+     * A previous pass may have exhausted its restart budget. Reopen only the last reservation's original, stalled scene.
+     * A different SDK, a changed screen or a more recent submission leaves it untouched.
+     */
+    private suspend fun recoverPriorReservationAd(): Boolean {
+        if (!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity) || LimitedVideoHold.active(ctx, day)) return false
+        val (row, ad) = latestReservationAd() ?: return false
+        val started = ad.optLong("startedAt")
+        val laterTodayAd = OfficialAdStore.attempts(ctx, day).lastOrNull()?.startedAt ?: 0L
+        val laterTodayLogin = LoginBonusStore.read(ctx, day)?.optLong("startedAt") ?: 0L
+        if (maxOf(laterTodayAd, laterTodayLogin) >= started || TravelSelection.hasUnresolvedAd(ctx, day) ||
+            !OfficialChallengeBinding.valid(row, ad) || ad.optJSONObject("officialBinding")?.optString("controllerRun") == run) return false
+        val driver = AdUiClose(ctx)
+        fun sameScene() = ReservationStallRecovery.matches(ad, AutoAccessibilityService.foregroundActivity, driver.stallTreeKey())
+        if (!sameScene()) return false
+        val removed = recoverReservationAd(row, ad, ::sameScene)
+        Logger.i("TOMORROW", "run=$run prior_reservation_stalled_ad key="+row.getString("key")+" removed=$removed")
+        return removed
+    }
+
+    override suspend fun recoverUntrusted(card: TomorrowCard): Boolean {
+        val (row, ad) = latestReservationAd() ?: return false
+        if (row.optString("key") != Cards.fromTitle(card.title)?.key) return false
+        return recoverReservationAd(row, ad)
+    }
+
+    private suspend fun recoverReservationAd(row: JSONObject, ad: JSONObject, sameScene: () -> Boolean = { true }): Boolean = guarded("recover_untrusted", false) {
+        // A confirmed new dispatch has its own recovery. The same attempt cannot consume another restart in this pass.
+        val attempt = ResumeQuota.attemptOf(ad)
+        val bound = OfficialChallengeBinding.valid(row, ad) && ReservationStallRecovery.timedOut(ad)
+        if (!bound || attempt in restartedAttempts || LimitedVideoHold.active(ctx, day)) return@guarded false
         // Codex B18h: own liveness (not stopped(): after 23:23 a stuck ad is still cleared before 23:30), an ANA ad window
-        // in front right now, unlocked, account safety clear, at most two per pass.
+        // in front right now, unlocked, account safety clear.
         fun live() = !AutoAccessibilityService.stopRequested && AutoAccessibilityService.isConnected() && AutoAccessibilityService.currentRunId == run &&
             TokyoDate.of() == day && TomorrowClock.nowMinute() < TomorrowWindowPolicy.STOP_MINUTE && AccountSafetyStore.pending(ctx) == null &&
             !(ctx.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
@@ -151,26 +195,45 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             finally { runCatching { @Suppress("DEPRECATION") r.recycle() } } }
         val w1 = probe()
         val adInFront = w1 != null && run { kotlinx.coroutines.delay(800); probe() == w1 }
-        if (!live() || !adInFront || restarts >= 2) { Logger.i("TOMORROW", "untrusted_restart_skipped live=${live()} adInFront=$adInFront n=$restarts"); return@guarded false }
+        if (!live() || !adInFront || !sameScene()) { Logger.i("TOMORROW", "untrusted_restart_skipped live=${live()} adInFront=$adInFront"); return@guarded false }
         if (!AccountSafety.authorize(ctx, "tomorrow_stuck_ad_restart")) return@guarded false
-        restarts++
+        if (!restartedAttempts.add(attempt)) return@guarded false
         // The first dispatched action is Recents: the bound ad window is checked once more just before it is sent.
         var recentsSent = false; var refused = false
         val out = ManagedAppCleanup.run(ctx, StartupPolicy.ANA, { val ok = !refused && live(); if (!ok) refused = true; ok }, dispatch = { block ->
             if (refused) return@run false
             if (!recentsSent) {
-                if (probe() != w1 || !live() ||
+                if (probe() != w1 || !live() || !sameScene() ||
                     !ctx.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)) {
                     refused = true; Logger.w("TOMORROW", "untrusted_restart_aborted ad_window_changed_or_recents_rejected"); return@run false }
                 recentsSent = true; return@run true }
             if (!launcherInFront()) { refused = true; return@run false }
             block(); true }, foregroundOnly = true)
-        if (!recentsSent) { Logger.i("TOMORROW", "untrusted_restart_not_sent n=$restarts"); return@guarded false }
+        if (!recentsSent) { Logger.i("TOMORROW", "untrusted_restart_not_sent key="+row.getString("key")); return@guarded false }
         val removed = recentsSent && !refused && out.optBoolean("recentTaskRemoved") && out.optBoolean("returnedHome")
-        Logger.w("TOMORROW", "run=$run untrusted_restart n=$restarts removed=$removed close=" + out.optString("closeState"))
+        Logger.w("TOMORROW", "run=$run untrusted_restart n=${restartedAttempts.size} removed=$removed key="+row.getString("key")+" close=" + out.optString("closeState"))
         restartedAfterAd = removed
         if (removed) kotlinx.coroutines.delay(1500)
         removed
+    }
+}
+
+object ReservationStallRecovery {
+    fun timedOut(ad: JSONObject): Boolean =
+        ad.optString("state") == "UNCONFIRMED" && ad.optString("reason") in setOf("ad_timeout_95s", "ad_timeout_300s") &&
+            ad.optString("dispatchPhase") == "DISPATCHED" && ad.optBoolean("adDepartureObserved") &&
+            !ad.optBoolean("confirmed") && !ad.optBoolean("officialNoGain")
+
+    fun matches(ad: JSONObject, activity: String, currentTree: String?): Boolean {
+        val review = ad.optJSONObject("stallReview") ?: return false
+        val tree = review.optString("frameKey")
+        val finished = ad.optLong("finishedAt")
+        val started = ad.optLong("startedAt")
+        return timedOut(ad) &&
+            ad.optString("stallBackActivity") == activity && AdSdkWindows.contains(activity) &&
+            started > 0L && ad.optLong("stallBackRequestedAt") > started && review.optLong("quietMs") >= 30_000L &&
+            review.optLong("finishedAt") in ad.optLong("stallBackRequestedAt")..finished &&
+            tree.startsWith("tree:") && tree == currentTree
     }
 }
 

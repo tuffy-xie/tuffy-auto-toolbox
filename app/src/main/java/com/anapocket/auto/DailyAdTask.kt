@@ -643,7 +643,11 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         if(!OfficialLoadFailurePolicy.mayStartUncounted(OfficialAdStore.attempts(svc,date),date,TokyoDate.of(),OfficialAdStore.hasRecordedReceipt(svc,date,a),
                 System.currentTimeMillis()-a.finishedAt,OfficialAdStore.reviewedKeys(svc,date),OfficialAdStore.uncountedReviews(svc,date)))return false
         val controller=AutoAccessibilityService.currentRunId?:return false
-        if(!live()||!StalledAdRestart.restartForUncountedDaily(svc,date,controller,a))return false
+        if(!live()||!StalledAdRestart.restartForUncountedDaily(svc,date,controller,a){
+                ui.refreshCache()
+                ui.currentPackage()==pkg && !closeDriver.isAdSurface() && entry() &&
+                    AdSignals.watched(labels())==a.officialBefore
+            })return false
         fun gained(fresh:Int):Boolean{
             if(fresh!=a.officialBefore+1||!OfficialAdStore.reconcileRecordedReceipt(svc,date,a,fresh))return false
             OfficialAdStore.observe(svc,date,fresh,runId,"uncounted_receipt_counted_after_ana_restart_no_new_start")

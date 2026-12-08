@@ -1,4 +1,5 @@
 package com.anapocket.auto
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -6,6 +7,15 @@ class OfficialLoadFailureRegressionTest {
     private val date="2026-10-31"
     private fun good(i:Int)=AdAttempt("r",date,i,i.toLong(),AdState.REWARD_CONFIRMED,true,true,100,officialBefore=i-1,officialAfter=i)
     private fun fail(i:Int,before:Int)=AdAttempt("r",date,i,i.toLong(),AdState.FAILED,false,false,100,"official_error_dialog",before)
+    @Test fun olderFinishedLoginCannotOwnTheSessionOfALaterBoundDailyReceipt(){
+        val daily=AdAttempt("daily",date,10,400L)
+        val login=JSONObject().put("date",date).put("state","UNCONFIRMED").put("startedAt",100L).put("finishedAt",300L)
+        assertTrue(OfficialLoadFailurePolicy.loginEndedBeforeReceipt(login,date,daily,true))
+        assertFalse(OfficialLoadFailurePolicy.loginEndedBeforeReceipt(login,date,daily,false))
+        assertFalse(OfficialLoadFailurePolicy.loginEndedBeforeReceipt(login,"2026-11-01",daily,true))
+        assertFalse(OfficialLoadFailurePolicy.loginEndedBeforeReceipt(login,date,daily.copy(startedAt=250L),true))
+        assertFalse(OfficialLoadFailurePolicy.loginEndedBeforeReceipt(JSONObject(login.toString()).put("state","AD_PLAYING"),date,daily,true))
+    }
     @Test fun explicitNativeFailureAndFreshSameCounterCanBeReviewed(){
         assertTrue(OfficialLoadFailurePolicy.mayReview(listOf(good(1),fail(2,1)),date,date,1,true,30000,emptySet()))
     }

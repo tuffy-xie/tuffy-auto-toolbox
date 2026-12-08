@@ -178,13 +178,19 @@ object StalledAdRestart {
      * 11/25 (user): a daily receipt the official counter never took. ANA is removed from Recents and reopened once for that
      * viewing before its counter is read again. Never over an ad window, an open login or travel ad; no ledger change here.
      */
-    suspend fun restartForUncountedDaily(svc:AutoAccessibilityService,date:String,run:String,a:AdAttempt):Boolean {
+    suspend fun restartForUncountedDaily(svc:AutoAccessibilityService,date:String,run:String,a:AdAttempt,
+                                         sameDailyPage:()->Boolean):Boolean {
         val p=prefs(svc);val key=uncountedKey(date,a)
         if(uncountedRelaunched(svc,date,a))return true
-        val login=LoginBonusStore.read(svc,date)?.optString("state")
-        if(p.contains(key)||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||TravelSelection.hasUnresolvedAd(svc,date)||
-            RewardClaimPolicy.loginHoldsRestart(login,mayRelaunchLogin(svc,date))){
-            Logger.i("ADUNCOUNTED","run=$run restart_not_allowed used="+p.contains(key)+" login="+login);return false}
+        fun loginBlocks():Boolean {
+            val login=LoginBonusStore.read(svc,date)
+            return RewardClaimPolicy.loginHoldsRestart(login?.optString("state"),mayRelaunchLogin(svc,date))&&
+                !OfficialLoadFailurePolicy.loginEndedBeforeReceipt(login,date,a,OfficialAdStore.hasRecordedReceipt(svc,date,a))
+        }
+        fun mayRemove() = !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
+            !LimitedVideoHold.active(svc,date)&&!TravelSelection.hasUnresolvedAd(svc,date)&&!loginBlocks()&&sameDailyPage()
+        if(p.contains(key)||!mayRemove()){
+            Logger.i("ADUNCOUNTED","run=$run restart_not_allowed used="+p.contains(key)+" login="+LoginBonusStore.read(svc,date)?.optString("state"));return false}
         val ui=Ui(svc);val owner=CheckinRuntime.ownership.owner()
         fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
             owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"uncounted_daily_restart")
@@ -192,9 +198,19 @@ object StalledAdRestart {
         if(!AnaRestartSupervision.gate(svc,date,TaskSupervisor.ANA_RESTART,run,AnaRestartSupervision.routineProgress(svc,date)))return false
         ui.refreshCache()
         Evidence.write(svc,"uncounted_restart_"+run+"_before_"+System.currentTimeMillis()+".txt","identity="+dailyKey(date,a)+";before="+a.officialBefore+";JST="+TokyoDate.time()+";receipt_seen_counter_unchanged;no_new_viewing\n"+ui.dump())
+        if(!live()||!mayRemove())return false
         check(p.edit().putString(key,JSONObject().put("date",date).put("identity",dailyKey(date,a)).put("controllerRun",run).put("state","REQUESTED").put("requestedAt",System.currentTimeMillis()).toString()).commit())
         Logger.w("ADUNCOUNTED","run=$run removing_ana_task for uncounted receipt index="+a.index+" before="+a.officialBefore)
-        val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}})
+        var openingRecents=true
+        val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->
+            if(!live()||owner==null||openingRecents&&!mayRemove())false
+            else CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){
+                if(live()){
+                    openingRecents=false
+                    block()
+                }
+            }
+        }, foregroundOnly=true)
         if(!cleanup.optBoolean("recentTaskRemoved")){Logger.w("ADUNCOUNTED","run=$run task_removal_not_confirmed");return false}
         delay(1500L)
         if(!live()||!ui.launchApp(PKG))return false

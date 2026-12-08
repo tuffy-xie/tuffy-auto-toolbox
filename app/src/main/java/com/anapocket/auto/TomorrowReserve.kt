@@ -211,7 +211,7 @@ interface TomorrowPort {
      * 12/06 (user): the page is not trusted after a card (e.g. an ad stuck after its one Back). ANA is closed from Recents,
      * the way today's run restarts it; true lets the pass prepare the page again. Nothing is replayed, the card keeps its state.
      */
-    suspend fun recoverUntrusted(): Boolean = false
+    suspend fun recoverUntrusted(card: TomorrowCard): Boolean = false
 }
 
 /** [pageTrusted]: the final dialog was closed and the same 明日 category re-verified; only then may the pass go on. */
@@ -353,7 +353,7 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                                 // go on; the card keeps its own state and is never tapped again (cardBlocks).
                                 // Codex B18h: only a card without a 5/5 (UNROUTED keeps its native dialog for the handover), and
                                 // the port restarts only over a live ANA ad window. After 23:23 it only clears that ad, then stops.
-                                val recovered = o.result != "RESERVED" && port.recoverUntrusted()
+                                val recovered = o.result != "RESERVED" && port.recoverUntrusted(c)
                                 if (recovered && !port.stopped() && port.prepare(cat)) { port.log("TOMORROW page=$cat recovered_after_untrusted"); continue }
                                 stoppedEarly = true; break
                             }

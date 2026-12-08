@@ -165,7 +165,7 @@ class H14Round5bReserveBoostTest {
         // 12/06 21:05 real run: a playable stuck the 20km card; the pass stopped and every later pass was blocked.
         val st = store(); var recovers = 0
         val port = object : TomorrowPort by Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("UNCONFIRMED", "error:ad_timeout", 0), ReserveOutcome("RESERVED", "done", 5, true)))) {
-            override suspend fun recoverUntrusted(): Boolean { recovers++; return true }
+            override suspend fun recoverUntrusted(card: TomorrowCard): Boolean { recovers++; return true }
         }
         val r = runBlocking { TomorrowReserveRunner(port, st, settings(), runDay, "TM_1").run() }
         assertEquals(1, recovers); assertFalse(r.stoppedEarly); assertEquals(1, r.reserved); assertEquals(1, r.unconfirmed)
@@ -174,22 +174,35 @@ class H14Round5bReserveBoostTest {
         // A failed restart keeps the old stop.
         val st2 = TomorrowReserveStore(FileSharedPreferences(File(tmp.root, "r2.prefs")))
         val p2 = object : TomorrowPort by Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("UNCONFIRMED", "error:ad_timeout", 0)))) {
-            override suspend fun recoverUntrusted() = false
+            override suspend fun recoverUntrusted(card: TomorrowCard) = false
         }
         assertTrue(runBlocking { TomorrowReserveRunner(p2, st2, settings(), runDay, "TM_1").run() }.stoppedEarly)
         // Codex B18h: a 5/5 whose final dialog did not route (UNROUTED) is never restarted; its dialog stays for the handover.
         val st3 = TomorrowReserveStore(FileSharedPreferences(File(tmp.root, "r3.prefs"))); var asked = 0
         val p3 = object : TomorrowPort by Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("RESERVED", "error:MAX_BOOST_DIALOG_DISMISS_FAILED", 5, false)))) {
-            override suspend fun recoverUntrusted(): Boolean { asked++; return true }
+            override suspend fun recoverUntrusted(card: TomorrowCard): Boolean { asked++; return true }
         }
         assertTrue(runBlocking { TomorrowReserveRunner(p3, st3, settings(), runDay, "TM_1").run() }.stoppedEarly); assertEquals(0, asked)
         // The restart helper refuses without a live ad window and keeps its own liveness (it may clear after 23:23).
         val step = File("src/main/java/com/anapocket/auto/TomorrowReserveStep.kt").readText().substringAfter("override suspend fun recoverUntrusted(")
         assertTrue(step.contains("AutoAccessibilityService.foregroundStamp")); assertTrue(step.contains("wid == r.windowId"))
-        assertTrue(step.contains("probe() != w1")); assertTrue(step.contains("restarts >= 2"))
+        assertTrue(step.contains("probe() != w1")); assertTrue(step.contains("restartedAttempts.add(attempt)"))
         assertFalse(step.substringBefore("override suspend fun").contains("AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)"))
         val svc = File("src/main/java/com/anapocket/auto/AutoAccessibilityService.kt").readText()
         assertTrue(svc.contains("foregroundStamp = Triple(component, event.packageName?.toString().orEmpty(), event.windowId)"))
+    }
+    @Test fun onlyTheOriginalStalledReservationSceneMayBeRemovedOnTheNextPass() {
+        val sdk = "com.unity3d.ads.adplayer.FullScreenWebViewDisplay"
+        val ad = JSONObject().put("state", "UNCONFIRMED").put("reason", "ad_timeout_95s")
+            .put("dispatchPhase", "DISPATCHED").put("adDepartureObserved", true)
+            .put("startedAt", 1_000L).put("stallBackRequestedAt", 90_000L).put("finishedAt", 104_000L)
+            .put("stallBackActivity", sdk).put("stallReview", JSONObject().put("quietMs", 30_879L)
+                .put("frameKey", "tree:original").put("finishedAt", 103_000L))
+        assertTrue(ReservationStallRecovery.matches(ad, sdk, "tree:original"))
+        assertFalse(ReservationStallRecovery.matches(ad, sdk, "tree:another"))
+        assertFalse(ReservationStallRecovery.matches(ad, "com.google.android.gms.ads.AdActivity", "tree:original"))
+        assertFalse(ReservationStallRecovery.matches(JSONObject(ad.toString()).put("confirmed", true), sdk, "tree:original"))
+        assertFalse(ReservationStallRecovery.matches(JSONObject(ad.toString()).apply { remove("stallReview") }, sdk, "tree:original"))
     }
     @Test fun aLeftoverBoostPromptIsClearedByOneRestartWithoutTappingIt() {
         // 12/06 22:25: a user stop mid-Boost left 「2回目のブーストをしますか？」; every page of the next pass was blocked.
@@ -203,7 +216,7 @@ class H14Round5bReserveBoostTest {
         assertFalse(restart.contains("ACTION_CLICK")); assertFalse(p.contains("tap(")); assertFalse(p.contains("GLOBAL_ACTION_BACK"))
         // 22:40 + user rule: the resume question goes through today's official 再開 loop for this pass's own reservation, never やめる.
         val resume = p.substringBefore("val w1 = promptWindow()")
-        assertTrue(resume.contains("controller.resumeReservedInterrupted(")); assertTrue(resume.contains("resumeTries >= 2"))
+        assertTrue(resume.contains("controller.resumeReservedInterrupted(")); assertTrue(resume.contains("inspectedResumeWindows[prompt.windowId]"))
         assertFalse(resume.contains("ACTION_CLICK")); assertFalse(resume.contains("\"やめる\""))
         assertTrue(p.contains("return resumed() == true"))
         val ch = File("src/main/java/com/anapocket/auto/ChallengeBoost.kt").readText()
