@@ -55,6 +55,18 @@ object Notifier {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
     }
 
+    fun recoveryNeedsReview(ctx: Context, incident: String, stage: String) {
+        val location = when (stage) {
+            "STARTUP" -> "签到广告"
+            "ADS" -> "每日广告"
+            "CHALLENGES", "MAX_BOOST" -> "出行挑战"
+            "TOMORROW" -> "明日预约"
+            else -> "ANA 导航"
+        }
+        TelegramNotifier.enqueue(ctx, "ANA_INCIDENT_" + incident,
+            "$location 恢复未确认｜原因待查｜${TokyoDate.time()} JST／$incident")
+    }
+
     fun readinessResult(ctx:Context,run:String,ok:Boolean,reason:String){
         val text=if(ok)"手机已解锁并打开ANA；未启动观看，原任务记录未改变。" else "未启动任务："+TaskFailureText.short(reason)
         ensureChannel(ctx)

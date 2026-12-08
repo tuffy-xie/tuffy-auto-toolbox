@@ -92,7 +92,9 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 startupWaitingForAds=!OfficialAdStore.allResolved(svc,date)
                 if(startupWaitingForAds)
                     return RoutineStepResult("DEFERRED","先核对已预留的每日广告，未重新打开观看")
-                val result=startupWithChallengeResume(true)
+                val checked=startupWithChallengeResume(true)
+                val result=if(checked.ok&&checked.loginState=="UNCONFIRMED"&&StartupFlow(svc).reconcileLoginHistory(run,date))
+                    checked.copy(loginState="REWARD_CONFIRMED") else checked
                 // Monthly badge video: once a day, bounded, never fails the startup step. R5b review 8: not ahead of a pending
                 // max journal (check-in-first path); the end-of-run chance below takes it.
                 if(result.ok&&!checkinFirst)MedalVideoTask(svc).runOnce(run)

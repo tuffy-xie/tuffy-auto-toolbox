@@ -303,7 +303,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 val row = ReliableLedger.challenge(svc, date, card.key) ?: return@synchronized false
                 if (HomeStatusPolicy.handoverSettled(row, date)) return@synchronized false
                 val proof = ReserveHandoverMax.observation(row,date,identity,first.second,System.currentTimeMillis()) ?: return@synchronized false
-                ReliableLedger.saveChallenge(svc, date, row.put(ReserveHandoverMax.FIELD, proof))
+                ReliableLedger.saveChallenge(svc, date, row.put(ReserveHandoverMax.FIELD, proof.put("runId", run)))
                 true
             }
             if (recorded) Logger.i("RESERVE","run=$run handover_official_max date=$date key=${card.key} mission=${identity.missionId} reward=${first.second}")

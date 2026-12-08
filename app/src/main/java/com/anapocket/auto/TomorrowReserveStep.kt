@@ -221,6 +221,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         }
         val removed = recentsSent && !refused && out.optBoolean("recentTaskRemoved") && out.optBoolean("returnedHome")
         FaultStore.recoveryEvent(run,incident,"restart",if(removed)"task_removed" else "recents_sent_removal_unverified")
+        if(!removed&&live())Notifier.recoveryNeedsReview(ctx,incident,"TOMORROW")
         Logger.w("TOMORROW", "run=$run untrusted_restart n=${restartedAttempts.size} removed=$removed key="+row.getString("key")+" close=" + out.optString("closeState"))
         restartedAfterAd = removed
         if (removed) kotlinx.coroutines.delay(1500)

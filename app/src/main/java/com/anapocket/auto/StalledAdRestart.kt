@@ -14,7 +14,8 @@ import org.json.JSONObject
 /** Normal, observed HyperOS app-info controls. No shell, clearing data, or ledger rewriting. */
 object StalledAdRestart {
     private const val PKG=StartupPolicy.ANA
-    private data class Bound(val key:String,val date:String,val stage:String,val state:String,val reason:String,val startedAt:Long,val confirmed:Boolean,val reviewed:Boolean=false)
+    private data class Bound(val key:String,val date:String,val stage:String,val state:String,val reason:String,val startedAt:Long,
+        val confirmed:Boolean,val reviewed:Boolean=false,val incident:String?=null)
     private fun prefs(c:Context)=c.getSharedPreferences("ana_stalled_restart_v1",Context.MODE_PRIVATE)
     private const val REVIEW_AREA="adStallReview"
     fun dailyKey(date:String,a:AdAttempt)="DAILY|"+date+"|"+a.runId+"|"+a.index+"|"+a.startedAt
@@ -59,15 +60,18 @@ object StalledAdRestart {
     private fun bound(c:Context,date:String,stage:String):Bound? = when(stage){
         "HOME" -> Bound("HOME|"+date+"|"+AutoAccessibilityService.currentRunId,date,stage,"NAVIGATION_STALLED","home_navigation_stalled",System.currentTimeMillis(),false)
         "STARTUP" -> LoginBonusStore.read(c,date)?.takeIf{it.optBoolean("adDepartureObserved")}?.let{
-            Bound("LOGIN|"+date+"|"+it.optString("runId")+"|"+it.optLong("startedAt"),it.optString("date"),stage,it.optString("state"),it.optString("reason"),it.optLong("startedAt"),it.optBoolean("rewardConfirmed")||it.optBoolean("completed"))
+            val original=FaultStore.recoveryId(it.optString("runId"),"login",it.optString("startedAt"))
+            Bound("LOGIN|"+date+"|"+it.optString("runId")+"|"+it.optLong("startedAt"),it.optString("date"),stage,it.optString("state"),it.optString("reason"),it.optLong("startedAt"),it.optBoolean("rewardConfirmed")||it.optBoolean("completed"),incident=original)
         }
         "ADS" -> OfficialAdStore.attempts(c,date).lastOrNull()?.takeIf{it.terminal}?.let{
             val key=dailyKey(date,it)
-            Bound(key,it.date,stage,it.state.name,it.failureReason,it.startedAt,it.rewardConfirmed||it.completed,reviewed(c,date,key))
+            Bound(key,it.date,stage,it.state.name,it.failureReason,it.startedAt,it.rewardConfirmed||it.completed,reviewed(c,date,key),
+                FaultStore.recoveryId(it.runId,"daily_ads",it.index.toString()))
         }
         "MAX_BOOST" -> MaxBoostCompletionStore.pending(c,date)?.takeIf{MaxBoostCompletionStore.valid(c,it)}?.let{v->
             Bound("MAX_BOOST|"+date+"|"+v.key+"|"+v.adRun+"|"+v.adIndex+"|"+v.adStarted,date,stage,"BOOST_MAX_CONFIRMED",
-                MaxBoostCompletionStore.read(c,v)?.optString("failure").orEmpty(),v.adStarted,true)
+                MaxBoostCompletionStore.read(c,v)?.optString("failure").orEmpty(),v.adStarted,true,
+                incident=FaultStore.recoveryId(v.adRun,"challenge",v.key.substringBefore('|')+"_"+v.adIndex))
         }
         "CHALLENGES" -> {
             val a=ChallengeStore.rows(c,date)
@@ -78,7 +82,8 @@ object StalledAdRestart {
                 ad?.let{val key="CHALLENGE|"+date+"|"+row.optString("key")+"|"+it.optString("runId")+"|"+it.optInt("index")+"|"+it.optLong("startedAt")
                     // The in-flight canvas review (AdInteraction) or an earlier restart review of this same attempt.
                     Bound(key,row.optString("date"),stage,it.optString("state"),it.optString("reason"),it.optLong("startedAt"),it.optBoolean("confirmed"),
-                        it.optJSONObject("stallReview")!=null||reviewed(c,date,key))}
+                        it.optJSONObject("stallReview")!=null||reviewed(c,date,key),
+                        FaultStore.recoveryId(it.optString("runId"),"challenge",row.optString("cat")+"_"+it.optInt("index")))}
             }
         }
         else -> null
@@ -235,7 +240,10 @@ object StalledAdRestart {
         if(!live()||!ui.launchApp(PKG))return false
         for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
             check(p.edit().putString(key,JSONObject(p.getString(key,"{}")!!).put("state","RELAUNCHED").put("relaunchedAt",System.currentTimeMillis()).toString()).commit())
+            FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
             Logger.i("ADUNCOUNTED","run=$run ana_relaunched");return true}}
+        FaultStore.recoveryEvent(run,incident,"relaunch","foreground_not_observed")
+        if(live())Notifier.recoveryNeedsReview(svc,incident,"ADS")
         Logger.w("ADUNCOUNTED","run=$run relaunch_not_observed");return false
     }
     /** User-directed for a timed-out daily ad: remove the observed ANA task and reopen. No ledger write, no new viewing. */
@@ -266,25 +274,32 @@ object StalledAdRestart {
         if(!live()||!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){Logger.i("ADBLANK","run=$run no_ad_window_to_close activity="+AutoAccessibilityService.foregroundActivity);return false}
         if(!stallVerified(svc,date,run,b){live()})return false
         Evidence.write(svc,"blank_restart_"+run+"_before.txt","identity="+b.key+";JST="+TokyoDate.time()+";timed_out_ad_still_open;no_new_viewing;no_reward_inferred\n"+ui.dump())
-        Evidence.capture(svc,ui,"blank_restart_"+run+"_before.png")
+        val incident=FaultStore.recoveryId(a.runId,"daily_ads",a.index.toString())
+        FaultStore.beforeRecovery(svc,run,"daily_ads",a.index.toString(),incident,"restart")
+        if(!live()||!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return false
         if(!(if(prior==null)reserve(svc,date,b,run,tries+1) else reserveAgain(svc,date,b,run,tries+1)))return false
         Logger.w("ADBLANK","run=$run bound="+b.key+" removing_timed_out_ana_task try="+(tries+1)+"; unknown preserved")
         val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}})
+        FaultStore.recoveryEvent(run,incident,"restart",if(cleanup.optBoolean("recentTaskRemoved"))"task_removed" else "removal_unverified")
         if(!cleanup.optBoolean("recentTaskRemoved")){
             mark(svc,b,if(tries+1<StalledAdRestartPolicy.DAILY_REMOVAL_TRIES)StalledAdRestartPolicy.REMOVAL_NOT_CONFIRMED else "BLOCKED_NO_REPEAT")
             Logger.w("ADBLANK","run=$run task_removal_not_confirmed try="+(tries+1)+" cleanup="+cleanup);return false}
         mark(svc,b,"BLANK_TASK_REMOVED")
         delay(1500L)
         if(!live()||!ui.launchApp(PKG))return false
-        for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){mark(svc,b,"BLANK_RELAUNCHED");Logger.i("ADBLANK","run=$run relaunched; official review still required");return true}}
+        for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
+            mark(svc,b,"BLANK_RELAUNCHED")
+            FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
+            Logger.i("ADBLANK","run=$run relaunched; official review still required");return true
+        }}
+        FaultStore.recoveryEvent(run,incident,"relaunch","foreground_not_observed")
+        if(live())Notifier.recoveryNeedsReview(svc,incident,"ADS")
         Logger.w("ADBLANK","run=$run relaunch_not_observed");return false
     }
     /** One attempt per bound ad: remove the ANA task and reopen it. No ledger change, no new viewing, no reward inferred. */
     private suspend fun removeTaskAndRelaunch(svc:AutoAccessibilityService,date:String,run:String,b:Bound,ui:Ui,owner:UiOwnership.Token?,live:()->Boolean):Boolean {
         Evidence.write(svc,"open_ad_restart_"+run+"_before.txt","identity="+b.key+";stage="+b.stage+";JST="+TokyoDate.time()+";timed_out_ad_still_open;no_new_viewing;no_reward_inferred\n"+ui.dump())
-        val identity=b.key.split('|')
-        val incident=if(b.stage=="ADS"&&identity.size==5)FaultStore.recoveryId(identity[2],"daily_ads",identity[3])
-            else FaultStore.recoveryId(run,b.stage.lowercase(),"restart")
+        val incident=b.incident ?: FaultStore.recoveryId(run,b.stage.lowercase(),"restart")
         FaultStore.beforeRecovery(svc,run,b.stage.lowercase(),"restart",incident,"restart")
         if(!live()||!reserve(svc,date,b,run))return false
         Logger.w("ADRESTART","run=$run stage="+b.stage+" bound="+b.key+" removing_ana_task; unknown preserved")
@@ -295,9 +310,13 @@ object StalledAdRestart {
         if(live()&&ui.launchApp(PKG))for(i in 0 until 50){
             delay(400);ui.refreshCache()
             if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
-                mark(svc,b,"RELAUNCHED_REVIEW_REQUIRED");Logger.i("ADRESTART","run=$run relaunched; official review still required");return true
+                mark(svc,b,"RELAUNCHED_REVIEW_REQUIRED")
+                FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
+                Logger.i("ADRESTART","run=$run relaunched; official review still required");return true
             }
         }
+        FaultStore.recoveryEvent(run,incident,"relaunch","foreground_not_observed")
+        if(live())Notifier.recoveryNeedsReview(svc,incident,b.stage)
         mark(svc,b,"BLOCKED_NO_REPEAT");Logger.w("ADRESTART","run=$run relaunch_not_observed");return false
     }
     suspend fun recover(svc:AutoAccessibilityService,date:String,run:String,stage:String):Boolean {

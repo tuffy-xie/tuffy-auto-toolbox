@@ -7,6 +7,21 @@ import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
+object LoginHistoryPolicy {
+    const val SOURCE = "native_login_points_history_exact_jst_day"
+
+    fun eligible(row: JSONObject, date: String) =
+        row.optString("date") == date && row.optString("state") == "UNCONFIRMED" &&
+            row.optString("runId").isNotBlank() && row.optLong("startedAt") > 0 &&
+            row.optString("dispatchPhase") == "DISPATCHED" && row.optBoolean("adDepartureObserved") &&
+            !row.optBoolean("rewardConfirmed") && !row.optBoolean("completed")
+
+    fun credit(date: String, groupDate: String?, label: String, amount: String?): Int? {
+        if (label != "ログインボーナス" || !AnaCalendarDate.same(groupDate, date)) return null
+        return amount?.replace(",", "")?.removeSuffix("pt")?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+    }
+}
+
 object LoginBonusStore {
     private fun sp(c:Context)=c.getSharedPreferences("ana_login_bonus_v1",Context.MODE_PRIVATE)
     @Synchronized fun read(c:Context,date:String):JSONObject?=ReliableLedger.read(c,"login",date,"day"){sp(c).getString("day_"+date,null)}?.let{JSONObject(it)}
@@ -19,12 +34,25 @@ object LoginBonusStore {
         return JSONObject().put("runId",run).put("date",date).put("state","AD_OPENING").put("startedAt",System.currentTimeMillis())
             .put("completed",false).put("rewardConfirmed",false).put("dispatchPhase","RESERVED").also{save(c,date,it)}
     }
-    fun label(c:Context,date:String):String=when(readForDisplay(c,date)?.optString("state")){
-        "REWARD_CONFIRMED"->"领奖广告回执已确认"
-        "AD_OPENING","AD_PLAYING"->"领奖广告处理中"
-        "UNCONFIRMED","FAILED"->"领奖结果待核对"
-        "NOT_PRESENT"->"本次未出现签到弹窗"
-        else->"首次打开时自动检查"
+    @Synchronized fun confirmHistory(c:Context,date:String,original:JSONObject,points:Int):Boolean {
+        val row = read(c,date) ?: return false
+        if (TokyoDate.of()!=date || !LoginHistoryPolicy.eligible(row,date) || points <= 0 ||
+            row.optString("runId") != original.optString("runId") || row.optLong("startedAt") != original.optLong("startedAt"))
+            return false
+        save(c,date,row.put("state","REWARD_CONFIRMED").put("completed",true).put("rewardConfirmed",true)
+            .put("previousFailure",row.optString("reason")).put("originalFinishedAt",row.optLong("finishedAt"))
+            .put("historyCheckedAt",System.currentTimeMillis()).put("historyPoints",points).put("evidence",LoginHistoryPolicy.SOURCE))
+        return true
+    }
+    fun label(c:Context,date:String):String {
+        val row = readForDisplay(c,date)
+        return when(row?.optString("state")){
+            "REWARD_CONFIRMED"->if(row?.optString("evidence")==LoginHistoryPolicy.SOURCE)"ANA积分履历已确认签到到账" else "领奖广告回执已确认"
+            "AD_OPENING","AD_PLAYING"->"领奖广告处理中"
+            "UNCONFIRMED","FAILED"->"领奖结果待核对"
+            "NOT_PRESENT"->"本次未出现签到弹窗"
+            else->"首次打开时自动检查"
+        }
     }
 }
 
@@ -275,6 +303,90 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
         FaultStore.capture(svc,run,"startup","unknown_or_unstable_foreground")
         return StartupResult(false,"BLOCKED",closed,if(knownReward)"每日奖励已识别但领取控件未就绪；保留窗口未关闭" else "启动页面未稳定，已保存证据")
     }
+    suspend fun reconcileLoginHistory(run: String, date: String): Boolean {
+        val original = LoginBonusStore.read(svc,date)?.takeIf { LoginHistoryPolicy.eligible(it,date) } ?: return false
+        fun live() = !blocked() && TokyoDate.of()==date && AutoAccessibilityService.currentRunId==run &&
+            ui.currentPackage()==pkg && !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity) &&
+            !LimitedVideoHold.active(svc,date) && AccountSafetyStore.pending(svc)==null &&
+            !MaxBoostCoordinator.visible(svc) && !challengeResumeVisible()
+        fun navigate(n: AccessibilityNodeInfo): Boolean {
+            val bounds = Rect().also { n.getBoundsInScreen(it) }
+            if(bounds.isEmpty) return false
+            val label = ui.label(n)
+            return ui.tapSent(bounds.centerX(), bounds.centerY()) {
+                live() && ui.root()?.windowId == n.windowId && n.refresh() && n.isVisibleToUser && n.isEnabled &&
+                    ui.label(n) == label && Rect().also { n.getBoundsInScreen(it) } == bounds
+            }
+        }
+        fun historyTitle() = nodes().singleOrNull {
+            it.viewIdResourceName == "$pkg:id/titleTextView" && ui.label(it) == "所有ポイント"
+        }
+        fun children(n: AccessibilityNodeInfo?) = n?.let { parent ->
+            (0 until parent.childCount).mapNotNull { parent.getChild(it) }
+        }.orEmpty()
+        fun historyCredit(): Pair<Int,Int>? {
+            ui.refreshCache()
+            val title = historyTitle() ?: return null
+            val visible = nodes().filter { it.windowId == title.windowId }
+            if (visible.none { it.viewIdResourceName == "$pkg:id/text_name" && ui.label(it) == "ポイント履歴" }) return null
+            val entries = visible.filter { it.viewIdResourceName == "$pkg:id/pointName" && ui.label(it) == "ログインボーナス" }
+            val points = entries.mapNotNull { name ->
+                val entry = name.parent?.parent ?: return@mapNotNull null
+                val transitions = entry.parent?.takeIf { it.viewIdResourceName == "$pkg:id/pointTransitionsLayout" } ?: return@mapNotNull null
+                val group = transitions.parent?.takeIf { it.parent?.viewIdResourceName == "$pkg:id/list" } ?: return@mapNotNull null
+                val header = children(group).singleOrNull { it.viewIdResourceName == "$pkg:id/container" }
+                val dateNode = children(header).singleOrNull { it.viewIdResourceName == "$pkg:id/date" && it.isVisibleToUser }
+                val amount = children(entry).singleOrNull { it.viewIdResourceName == "$pkg:id/point" && it.isVisibleToUser }
+                LoginHistoryPolicy.credit(date,dateNode?.let { ui.label(it) },ui.label(name),amount?.let { ui.label(it) })
+            }.singleOrNull() ?: return null
+            return title.windowId to points
+        }
+        ui.refreshCache()
+        if (!live() || !AccountSafety.authorize(svc,"login_history_review")) return false
+        var opened = false
+        try {
+            if (historyTitle() == null) {
+                val labels = labels()
+                if (StartupPolicy.loginContext(pkg,labels) || "ホーム" !in labels || "ためる" !in labels) return false
+                fun pointLink() = nodes().singleOrNull { ui.label(it) == "現在の所有ポイント" }
+                if (pointLink() == null) {
+                    val frame = Rect().also { ui.root()?.getBoundsInScreen(it) }
+                    val earn = nodes().singleOrNull {
+                        ui.label(it)=="ためる" && Rect().also { bounds->it.getBoundsInScreen(bounds) }.centerY() > frame.top + frame.height()*3/4
+                    } ?: return false
+                    if(!navigate(earn)) return false
+                    delay(800);ui.refreshCache()
+                }
+                val link = pointLink() ?: return false
+                if (!navigate(link)) return false
+                opened = true
+            }
+            repeat(10) {
+                if (!live()) return false
+                val first = historyCredit()
+                if(first!=null){
+                    delay(850)
+                    if(!live() || historyCredit()!=first ||
+                        !LoginBonusStore.confirmHistory(svc,date,original,first.second)) return false
+                    FaultStore.recoveryEvent(run,FaultStore.recoveryId(original.getString("runId"),"login",original.getString("startedAt")),
+                        "official_credit","login_points=${first.second}")
+                    Evidence.write(svc,"login_history_"+run+".txt","dateJst=$date\nsource=${LoginHistoryPolicy.SOURCE}\npoints=${first.second}")
+                    Logger.i("LOGINRECOVER","run=$run official_credited date=$date points=${first.second}")
+                    return true
+                }
+                delay(450)
+            }
+            return false
+        } finally {
+            if (opened && live()) {
+                val back = children(historyTitle()?.parent).singleOrNull {
+                    it.viewIdResourceName == "$pkg:id/leftButton" && it.isEnabled && it.isClickable
+                }
+                if (back != null && navigate(back)) delay(650)
+            }
+        }
+    }
+
     private suspend fun session(run:String,date:String,row:JSONObject?):StartupAdOutcome {
         close.beginFlow();var closeNode:AccessibilityNodeInfo?=null
         val port=object:StartupAdPort{
