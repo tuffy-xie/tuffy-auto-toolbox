@@ -90,6 +90,59 @@ object RoutineRetryPolicy {
     }
 }
 
+
+/** Neutral deferral only: this port cannot start/stop a task, issue UI or charge a real attempt. */
+internal object IndependentRetryCollision {
+    private const val SLOT=5*60_000L
+    private val independent=Regex("(AD|CH)[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+    enum class Wait { EARLY, INDEPENDENT, TOMORROW, CHECKIN }
+    fun wait(owner:String?,mark:Long,now:Long,otherBusy:Boolean):Wait?=when{
+        mark>now->Wait.EARLY // before every owner decision; even a duplicate during TM cannot preempt it
+        owner!=null&&independent.matches(owner)->Wait.INDEPENDENT
+        mark>0&&owner?.startsWith("TM")==true->Wait.TOMORROW // actual stop cannot certify eligibility without blocking
+        mark>0&&owner==""->Wait.INDEPENDENT // published busy with no identifiable owner: never stop/charge
+        mark>0&&owner==null&&otherBusy->Wait.CHECKIN
+        else->null // RT, unknown ordinary owner, or a real idle opportunity keep their original arbitration
+    }
+    data class Ticket(val day:String,val source:String?,val now:Long,val end:Long,val marked:Long,val reject:String?)
+    interface Port {fun ticket():Ticket; fun arm(at:Long):Boolean; fun record(at:Long);fun withdraw(why:String)}
+
+    /** Final read immediately before a tracked due ticket re-enters legacy debit/start; no grant is stored. */
+    fun release(day:String,source:String,p:Port,owner:()->Pair<String?,Boolean>):Boolean{
+        val t=p.ticket()
+        if(t.day!=day||t.source!=source||t.marked<=0L)return false
+        if(t.reject!=null||t.now>=t.end){p.withdraw(t.reject?:"too_late");return false}
+        val (active,otherBusy)=owner()
+        val waiting=wait(active,t.marked,t.now,otherBusy)
+        if(waiting!=null){handle(day,source,waiting,p);return false}
+        return active==null
+    }
+    fun handle(day:String,source:String,wait:Wait,p:Port){
+        fun same(t:Ticket)=t.day==day&&t.source==source
+        val t=p.ticket();if(!same(t))return
+        if(t.reject!=null){p.withdraw(t.reject);return}
+
+        fun slot(v:Ticket)=minOf(v.now-v.now%SLOT+SLOT,v.end)
+        val v=p.ticket();if(!same(v))return
+        if(v.reject!=null||v.now>=v.end){p.withdraw(v.reject?:"too_late");return}
+        val at=when(wait){
+            Wait.EARLY->v.marked.takeIf{it>v.now}?:slot(v) // an early delivery crossed its slot while validating
+            Wait.TOMORROW->minOf(v.now+3*60_000L,v.end)
+            Wait.CHECKIN->minOf(v.now+10*60_000L,v.end)
+            Wait.INDEPENDENT->slot(v)
+        }
+        if(at>v.end){p.withdraw("invalid_due");return}
+        // Arm first. Death before the optional dedup bookkeeping still leaves an alarm plus the original pending source.
+        var due=at;var armed=p.arm(due)
+        val edge=p.ticket();if(!same(edge))return
+        if(edge.reject!=null){p.withdraw(edge.reject);return}
+        if(!armed&&due<=edge.now&&edge.now<edge.end){due=slot(edge);armed=p.arm(due)}
+        val last=p.ticket();if(!same(last))return
+        if(last.reject!=null)p.withdraw(last.reject) else if(armed)p.record(due) else p.withdraw("alarm_not_set")
+
+    }
+}
+
 object RoutineRetry {
     private fun sp(c:Context)=c.getSharedPreferences("ana_routine_retry_v1",Context.MODE_PRIVATE)
     @Volatile var watchdogRun=""
@@ -145,7 +198,7 @@ object RoutineRetry {
         }catch(e:Exception){Logger.w("RETRY","schedule failed: "+e.javaClass.simpleName)}
     }
     private fun write(p:android.content.SharedPreferences,date:String,w:RoutineRetryPolicy.AfterRunCommit){
-        check(p.edit().putBoolean("maint_$date",w.maintenance).putString("fp_$date",w.fingerprint).putInt("stall_$date",w.stalls)
+        check(p.edit().remove("ind_source_$date").remove("ind_at_$date").putBoolean("maint_$date",w.maintenance).putString("fp_$date",w.fingerprint).putInt("stall_$date",w.stalls)
             .putBoolean("nofill_$date",w.noFillMark).apply{if(w.pendingRun==null)remove("pending_$date") else putString("pending_$date",w.pendingRun)}.commit())
     }
 
@@ -166,18 +219,57 @@ object RoutineRetry {
         }
         val p=sp(c);val pending=p.getString("pending_$date",null)
         if(pending!=sourceRun){Logger.i("RETRY","alarm without matching pending retry for $date");return}
+
+        // Snapshot is published once by the service running setter; never combine a stale id with a second busy read.
+        val active=AutoAccessibilityService.activeRunForRetry
+        fun marker()=if(p.getString("ind_source_$date",null)==sourceRun)p.getLong("ind_at_$date",0L) else 0L
+        val wait=IndependentRetryCollision.wait(active,marker(),System.currentTimeMillis(),CheckinRuntime.activeApp!=null||!AutoAccessibilityService.isConnected())
+        var trackedIdle:IndependentRetryCollision.Port?=null
+        if(wait!=null||active==null&&marker()>0L){
+            fun current()=TokyoDate.of()==date&&p.getString("pending_$date",null)==sourceRun
+            val port=object:IndependentRetryCollision.Port{
+                override fun ticket():IndependentRetryCollision.Ticket {
+                    val now=System.currentTimeMillis()
+                    val clock=Calendar.getInstance(TimeZone.getTimeZone("Asia/Tokyo")).apply{timeInMillis=now}
+                    val minute=clock.get(Calendar.HOUR_OF_DAY)*60+clock.get(Calendar.MINUTE)
+                    clock.set(Calendar.HOUR_OF_DAY,RoutineRetryPolicy.LAST_START_MINUTE/60);clock.set(Calendar.MINUTE,RoutineRetryPolicy.LAST_START_MINUTE%60)
+                    clock.set(Calendar.SECOND,0);clock.set(Calendar.MILLISECOND,0)
+                    val pend=p.getString("pending_$date",null)
+                    val settings=Prefs.loadBlocking(c)
+                    val reject=RoutineRetryPolicy.dropReason(pend,settings.enabled&&settings.mode.today,AnaProcessRecovery.userStoppedRun(c),
+                        RoutineRetryPolicy.dayFinished(RoutineStore.read(c,date)?.optString("state"),p.getBoolean("nofill_$date",false)),minute)
+                        ?:if(AccountSafetyStore.pending(c)!=null)"account_safety" else null
+                    val checkedAt=System.currentTimeMillis()
+                    return IndependentRetryCollision.Ticket(TokyoDate.of(checkedAt),pend,checkedAt,clock.timeInMillis,marker(),reject)
+                }
+                override fun arm(at:Long)=current()&&at>System.currentTimeMillis()&&Scheduler.scheduleRoutineRetry(c,at,date,sourceRun)
+                override fun record(at:Long){if(current()){
+                    if(!p.edit().putString("ind_source_$date",sourceRun).putLong("ind_at_$date",at).commit())
+                        Logger.w("RETRY","independent_alarm_armed_marker_write_failed sourceRun=$sourceRun")
+                    else Logger.i("RETRY","independent_defer=$wait due=$at sourceRun=$sourceRun")
+                }}
+                override fun withdraw(why:String){if(current()){
+                    check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).remove("ind_source_$date").remove("ind_at_$date").commit())
+                    Logger.i("RETRY","independent_pending_withdrawn reason=$why sourceRun=$sourceRun")
+                }}
+            }
+            if(wait!=null){IndependentRetryCollision.handle(date,sourceRun,wait,port);return}
+            trackedIdle=port
+        }
+
         // A run is already active; it schedules its own follow-up.
         // H14 R5 (review P1-2): today's retry always wins over the evening tomorrow pass; stop it and fire again shortly.
-        if(AutoAccessibilityService.isRunning&&AutoAccessibilityService.currentRunId.startsWith("TM")){
+        if(active?.startsWith("TM")==true&&AutoAccessibilityService.isRunning&&AutoAccessibilityService.currentRunId==active){
             AutoAccessibilityService.instance?.requestStop("today_retry_wins")
             if(Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+3*60_000L,date,sourceRun)){Logger.i("RETRY","tomorrow_pass_stopped retry_in=3min sourceRun=$pending");return}
             check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit());Logger.w("RETRY","tomorrow_pass_stopped alarm_not_set pending_withdrawn sourceRun=$pending");return
         }
-        if(AutoAccessibilityService.isRunning){Logger.i("RETRY","alarm_during_active_run left_to_active_run sourceRun=$pending");return}
+        if(active!=null){Logger.i("RETRY","alarm_during_active_run left_to_active_run sourceRun=$pending");return}
         val drop=RoutineRetryPolicy.dropReason(pending,Prefs.loadBlocking(c).enabled,AnaProcessRecovery.userStoppedRun(c),
             RoutineRetryPolicy.dayFinished(RoutineStore.read(c,date)?.optString("state"),p.getBoolean("nofill_$date",false)),nowMinute())
         if(drop!=null){p.edit().remove("pending_$date").commit();Logger.i("RETRY","dropped: $drop sourceRun=$pending");return}
         if(CheckinRuntime.activeApp!=null||!AutoAccessibilityService.isConnected()){
+            if(trackedIdle!=null){IndependentRetryCollision.handle(date,sourceRun,IndependentRetryCollision.Wait.CHECKIN,trackedIdle);return}
             if(!Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+10*60_000L,date,sourceRun)){
                 // Review R2: no pending retry is left without an alarm to fire it.
                 check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit())
@@ -185,6 +277,10 @@ object RoutineRetry {
             }
             Logger.i("RETRY","deferred 10min checkin="+CheckinRuntime.activeApp+" connected="+AutoAccessibilityService.isConnected());return
         }
+        // Only a previously collision-deferred ticket needs revalidation here. Do not debit from an unbound observation.
+        if(trackedIdle!=null&&!IndependentRetryCollision.release(date,sourceRun,trackedIdle){
+                AutoAccessibilityService.activeRunForRetry to (CheckinRuntime.activeApp!=null||!AutoAccessibilityService.isConnected())
+            })return
         val waitingForService=p.getBoolean("maint_$date",false)
         // A no-fill retry takes one of its own three, never one of the day's normal attempts.
         val noFill=p.getBoolean("nofill_$date",false)

@@ -38,10 +38,18 @@ class AutoAccessibilityService : AccessibilityService() {
         var stopReason: String = ""
             private set
 
+        /** Coherent published owner for the one-shot retry alarm. Observation only; never grants UI ownership. */
+        @Volatile internal var activeRunForRetry:String?=null
+            private set
+
         @Volatile
         var isRunning: Boolean = false
             private set(value) {
-                synchronized(eventRunLock){field=value}
+                synchronized(eventRunLock){
+                    if(value)activeRunForRetry=currentRun.id
+                    field=value
+                    if(!value)activeRunForRetry=null
+                }
                 instance?.let{if(value)CheckinRuntime.onAnaStarted(it) else CheckinRuntime.onAnaFinished(it)}
             }
 
