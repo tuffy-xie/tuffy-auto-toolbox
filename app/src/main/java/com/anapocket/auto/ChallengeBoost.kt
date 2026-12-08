@@ -1831,6 +1831,52 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return ChallengeStore.find(svc,date,row.getString("key"))?:row
     }
 
+    /** ANA may return the bound Boost offer directly after closing its SDK window, without an anonymous prompt. */
+    suspend fun resumeVisibleReservation(engine:AutomationEngine,runId:String,pass:ReserveDay.Pass):JSONObject? {
+        val date=pass.target
+        fun live()=ReserveDay.active==pass&&ReserveDay.live(date)&&!reserveResumeClosed(date)&&
+            !LimitedVideoHold.active(svc,pass.runDay)&&!AutoAccessibilityService.stopRequested&&!blocked()&&
+            AccountSafety.authorize(svc,"visible_reservation_boost")
+        ui.refreshCache()
+        val next=ChallengeSignals.nextBoost(labels()) ?: return null
+        if(!live()||ui.currentPackage()!=pkg||closeDriver.isAdSurface()||officialResumePrompt()!=null||
+            next !in 1..5||nodes().none{ui.label(it).contains("動画を見て報酬をブースト")})return null
+        val shown=ui.officialChallengeIdentity() ?: return null
+        val boostCount=shown.boostCount?.takeIf{it in 0..4} ?: return null
+        val tomorrow=ReliableLedger.challengesForDisplay(svc,date)
+        val row=(0 until tomorrow.length()).map{tomorrow.getJSONObject(it)}.singleOrNull{r->
+            val ads=r.optJSONArray("ads")
+            val last=ads?.optJSONObject(ads.length()-1)
+            r.optString("reserveSource")==ReserveDay.SOURCE&&r.optString("reserveRunDay")==pass.runDay&&
+                r.optBoolean("joined")&&!heldAside(r)&&Cat.ofName(r.optString("cat"))?.let{TravelSelection.enabled(svc,it)}==true&&
+                last!=null&&OfficialChallengeBinding.participation(r,last)?.sameParticipation(shown)==true
+        } ?: return null
+        val today=ReliableLedger.challengesForDisplay(svc,pass.runDay)
+        if((0 until today.length()).any{i->val r=today.getJSONObject(i);val ads=r.optJSONArray("ads");val last=ads?.optJSONObject(ads.length()-1)
+                last!=null&&OfficialChallengeBinding.participation(r,last)?.sameParticipation(shown)==true})return null
+        val ads=row.getJSONArray("ads")
+        val ad=ads.getJSONObject(ads.length()-1)
+        val confirmed=JoinedChallengeResumePolicy.confirmedOffer(row,ad)
+        val table=ad.optJSONArray("boostSteps")?:confirmed?.let{ads.optJSONObject(0)?.optJSONArray("initialBoostSteps")}
+        if(table==null||table.length()!=5||row.optInt("boost") !in 0..4)return null
+        val steps=(0 until table.length()).map{table.getInt(it)}
+        val settled=if(confirmed!=null){
+            fun offer()=JoinedChallengeResumePolicy.matches(true,ad.getInt("index"),ads.length(),
+                row.getInt("boost"),row.getInt("offeredReward"),steps,labels())
+            if(boostCount!=row.getInt("boost")||!offer())return null
+            delay(1000)
+            live()&&ui.officialChallengeIdentity()==shown&&offer()
+        }else{
+            if(ad.optBoolean("confirmed")||ad.optBoolean("officialNoGain")||ad.optBoolean("initialJoin")||!OfficialChallengeBinding.valid(row,ad))return null
+            awaitResumedBoost(runId,date,row,ad,steps,readOnly=true)
+        }
+        if(!settled||!live())return null
+        Logger.i("TOMORROW","run=$runId resume_visible_reservation key="+row.getString("key")+" boost="+row.optInt("boost"))
+        try { boost(runId,date,row,6,engine) }
+        finally { active=null;activeRow=null }
+        return ChallengeStore.find(svc,date,row.getString("key"))
+    }
+
     suspend fun run(runId: String, categories: List<Cat>, allCards: Boolean = false, adBudget: Int = 6, pilot: Boolean = false, settingsOverride:AppSettings?=null, reuseCompleted:Boolean=false,
             /** R5b review 9: only the full daily routine may submit a check-in found in front of a pending max journal. */
             allowLogin:Boolean=false): RoutineStepResult {

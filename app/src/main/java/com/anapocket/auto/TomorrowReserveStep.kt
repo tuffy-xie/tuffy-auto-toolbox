@@ -41,6 +41,10 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             ok = guarded("prepare $cat after prior ad restart", false) { e.prepareTomorrowCategory(cat) }
             if (ok) failed = failedBefore
         }
+        if (!ok && !stopped() && guarded("visible reservation boost", false) { TomorrowReserveStep.resumeVisible(ctx,e,pass) }) {
+            ok = guarded("prepare $cat after visible reservation", false) { e.prepareTomorrowCategory(cat) }
+            if (ok) failed = failedBefore
+        }
         if (ok) restartedAfterAd = false
         if (ok || stopped()) return ok
         val ui = Ui(ctx)
@@ -346,6 +350,43 @@ object TomorrowLogPolicy {
 }
 
 object TomorrowReserveStep {
+    private fun hasInterruptedReservation(svc:AutoAccessibilityService,day:String):Boolean {
+        val rows=ReliableLedger.challengesForDisplay(svc,TomorrowReservePolicy.target(day))
+        return (0 until rows.length()).any { i ->
+            val row=rows.getJSONObject(i)
+            row.optString("reserveSource")==ReserveDay.SOURCE&&row.optString("reserveRunDay")==day&&
+                row.optBoolean("joined")&&row.optInt("boost") in 0..4&&
+                row.optJSONArray("ads")?.let{it.optJSONObject(it.length()-1)}?.let{ReservationStallRecovery.timedOut(it)}==true
+        }
+    }
+    /** Clear the exact outstanding reservation panel before it blocks all of today's stages. */
+    suspend fun resumeBeforeDaily(svc:AutoAccessibilityService,settings:AppSettings,day:String,run:String) {
+        val minute=TomorrowClock.nowMinute()
+        val owner=CheckinRuntime.ownership.owner() ?: return
+        if(!settings.mode.tomorrow||!settings.enabled||minute<TomorrowWindowPolicy.start(settings.tomorrowHour,settings.tomorrowMinute)||
+            !ReserveDay.mayDispatch(minute)||ReserveDay.active!=null||TokyoDate.of()!=day||AutoAccessibilityService.currentRunId!=run||
+            AutoAccessibilityService.stopRequested||owner.app!="ANA"||owner.run!=run||
+            !CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())||
+            !AccountSafety.authorize(svc,"visible_reservation_preflight")||!hasInterruptedReservation(svc,day))return
+        val ui=Ui(svc)
+        if(ui.currentPackage()!=StartupPolicy.ANA){
+            if(!ui.launchApp(StartupPolicy.ANA))return
+            kotlinx.coroutines.delay(1500)
+        }
+        val pass=ReserveDay.begin(day,run)
+        try { resumeVisible(svc,AutomationEngine(svc,settings),pass) }
+        finally { ReserveDay.end(pass) }
+    }
+    suspend fun resumeVisible(svc:AutoAccessibilityService,engine:AutomationEngine,pass:ReserveDay.Pass):Boolean {
+        val runId="CH"+java.util.UUID.randomUUID()
+        val row=ChallengeTaskController(svc).resumeVisibleReservation(engine,runId,pass) ?: return false
+        val phase=MaxBoostCompletionStore.phase(svc,pass.target,row.getString("key"))
+        if(row.optInt("boost")!=5||phase!="ROUTED")return false
+        val title=Dist.normalize(row.getString("title")).trim()
+        TomorrowReserveStore.of(svc).card(pass.target,"$title|${pass.target}",pass.run,"RESERVED","resumed_visible:boost=5")
+        Logger.i("TOMORROW","run=${pass.run} resume_visible_reserved_max key="+row.getString("key"))
+        return true
+    }
     /** One evening pass. Never changes today's routine rows, ledgers or the daily report's state. */
     suspend fun run(svc: AutoAccessibilityService, run: String): TomorrowSummary {
         val settings = Prefs.loadBlocking(svc); val day = TokyoDate.of()

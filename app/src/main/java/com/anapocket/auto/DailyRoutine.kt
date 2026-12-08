@@ -74,6 +74,10 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 return flow.prepare(run+"_after_challenge_resume",launch=false,allowLoginSubmission=allowLogin)
             }
             override suspend fun startup():RoutineStepResult{
+                if(!challengesOnly)try{
+                    TomorrowReserveStep.resumeBeforeDaily(svc,settings,date,run)
+                }catch(t:kotlinx.coroutines.CancellationException){throw t}
+                catch(t:Exception){Logger.w("ROUTINE","run=$run visible_reservation_resume_stopped "+t.javaClass.simpleName)}
                 // R5b review 7: closing last evening's reservation dialog can leave ANA's check-in offer in front while today's
                 // max journal waits (its dialog no longer on screen): the check-in goes first, the journal continues after it.
                 val checkinFirst=!MaxBoostCoordinator.visible(svc)&&ReserveHandover.hasHandover(svc,date)&&!ReserveHandover.dialogVisible(svc)&&
