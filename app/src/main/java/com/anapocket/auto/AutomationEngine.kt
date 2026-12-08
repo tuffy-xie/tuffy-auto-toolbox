@@ -576,39 +576,72 @@ class AutomationEngine(
     private suspend fun reviewParticipatingMax(card: ChallengeCard, title: AccessibilityNodeInfo,
         read: suspend (ChallengeCard) -> Unit) {
         fun live() = !stop && AutoAccessibilityService.isConnected() && TokyoDate.of() == scanDate
-        val r = android.graphics.Rect().also { title.getBoundsInScreen(it) }
-        if (r.isEmpty || !AccountSafety.authorize(svc, "handover_max_review")) return
-        val sent = ui.tapSent(r.centerX(), r.centerY()) {
-            live() && svc.rootInActiveWindow?.windowId == title.windowId &&
-                title.refresh() && title.isVisibleToUser && Cards.sameListTitle(ui.label(title), card.title) &&
-                android.graphics.Rect().also { title.getBoundsInScreen(it) } == r &&
-                nativeCardFields(title).singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }
+        fun foreground() = ui.activeNodes(pkg=pkg,foregroundOnly=true).filter { it.isVisibleToUser }
+        fun sameList(ns: List<AccessibilityNodeInfo>): Boolean =
+            ns.any { it.viewIdResourceName == "$pkg:id/list" } &&
+                ReserveHandover.listOrHome(ns.mapNotNull { it.viewIdResourceName }.toSet(), ns.map { ui.label(it) })
+        fun exactTitle(n: AccessibilityNodeInfo): Boolean =
+            n.isVisibleToUser && n.viewIdResourceName == "$pkg:id/text_name" && Cards.sameListTitle(ui.label(n), card.title) &&
+                nativeCardFields(n).singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }
                     ?.let { DailyCardDeadline.matches(ui.label(it), scanDate) } == true
-        }
-        if (!sent) return
         fun exactDetailClose(): AccessibilityNodeInfo? {
             ui.refreshCache()
-            return ui.activeNodes(pkg=pkg,foregroundOnly=true).filter { it.isVisibleToUser }.let { ns ->
-                val name = ns.singleOrNull { it.viewIdResourceName == "$pkg:id/text_name" }?.let { ui.label(it) }
-                val date = ns.singleOrNull { it.viewIdResourceName == "$pkg:id/text_date" }?.let { ui.label(it) }
-                if (!ReserveHandover.detailOf(ns.mapNotNull { it.viewIdResourceName }.toSet(), ns.map { ui.label(it) },
-                        name, date, card.title, scanDate)) null
-                else ns.singleOrNull { it.viewIdResourceName == "$pkg:id/close" && it.isEnabled && it.isClickable }
-            }
+            val ns = foreground()
+            val name = ns.singleOrNull { it.viewIdResourceName == "$pkg:id/text_name" }?.let { ui.label(it) }
+            val date = ns.singleOrNull { it.viewIdResourceName == "$pkg:id/text_date" }?.let { ui.label(it) }
+            if (!ReserveHandover.detailOf(ns.mapNotNull { it.viewIdResourceName }.toSet(), ns.map { ui.label(it) },
+                    name, date, card.title, scanDate)) return null
+            return ns.singleOrNull { it.viewIdResourceName == "$pkg:id/close" && it.isEnabled && it.isClickable }
         }
-        repeat(12) {
-            if (!live()) return
-            if (exactDetailClose() != null) {
-                read(card)
+        suspend fun awaitList(): Boolean {
+            var stable = 0
+            repeat(14) {
+                if (!live()) return false
+                ui.refreshCache()
+                stable = if (sameList(foreground())) stable + 1 else 0
+                if (stable >= 3) return true
+                delay(450)
+            }
+            return false
+        }
+
+        repeat(2) { attempt ->
+            if (!live() || !AccountSafety.authorize(svc, "handover_max_review")) return
+            ui.refreshCache()
+            val visible = foreground()
+            if (!sameList(visible)) return
+            val n = visible.singleOrNull(::exactTitle) ?: return@repeat
+            if (attempt == 0 && n.windowId != title.windowId) return
+            val bounds = android.graphics.Rect().also { n.getBoundsInScreen(it) }
+            if (bounds.isEmpty) return@repeat
+            val item = nativeCardFields(n).firstOrNull()?.takeIf { it.isClickable && it.isEnabled && it.isVisibleToUser }
+            fun mayOpen() = live() && svc.rootInActiveWindow?.windowId == n.windowId &&
+                n.refresh() && exactTitle(n) && android.graphics.Rect().also { n.getBoundsInScreen(it) } == bounds
+            dumpUi("handover_detail_before_"+card.cat.name+"_"+attempt)
+            val sent = if (attempt == 0 && item != null) ui.clickSemanticSent(item, ::mayOpen)
+                else ui.tapSent(bounds.centerX(), bounds.centerY(), ::mayOpen)
+            Logger.i("RESERVE","handover_detail_open key=${card.key} sent=$sent attempt=$attempt semantic=${attempt==0&&item!=null}")
+            if (!sent) return@repeat
+            repeat(16) {
                 if (!live()) return
-                val close = exactDetailClose() ?: error("handover_detail_changed")
-                check(ui.clickSemantic(close)) { "handover_detail_close_unverified" }
-                delay(600)
-                return
+                if (exactDetailClose() != null) {
+                    read(card)
+                    if (!live()) return
+                    val close = exactDetailClose() ?: error("handover_detail_changed")
+                    check(ui.clickSemanticSent(close) { live() && close.refresh() && close.isVisibleToUser }) {
+                        "handover_detail_close_unverified"
+                    }
+                    check(awaitList()) { "handover_list_return_unverified" }
+                    return
+                }
+                delay(450)
             }
-            delay(450)
+            if (!awaitList()) {
+                FaultStore.capture(svc, AutoAccessibilityService.currentRunId, "challenge", "handover_detail_unverified", card.cat.name)
+                error("handover_detail_unverified")
+            }
         }
-        error("handover_detail_unverified")
+        FaultStore.capture(svc, AutoAccessibilityService.currentRunId, "challenge", "handover_detail_not_opened", card.cat.name)
     }
 
     private val scanDate=TokyoDate.of()
