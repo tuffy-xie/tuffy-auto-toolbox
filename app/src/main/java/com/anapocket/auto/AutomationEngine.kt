@@ -506,13 +506,15 @@ class AutomationEngine(
         return false
     }
     /** Only 参加中 → 進行中 and this exact business day; yesterday's PROCESSING is excluded. */
-    suspend fun auditParticipating(run:String, requiredKeys:Set<String> = emptySet()):List<ChallengeCard> {
+    suspend fun auditParticipating(run:String, requiredKeys:Set<String> = emptySet(),
+        maxDetail: (suspend (ChallengeCard) -> Unit)? = null):List<ChallengeCard> {
         check(ensureListPage() && ensureChallengeTab()) { "participating_list_unreachable" }
         val filters={ui.activeLabels(pkg=pkg).contains("進行中")}
         // 11/27 00:36–01:18: a second audit in the same run found 参加中 already selected but scrolled down by the
         // first audit, so its すべて/進行中 filter row was off screen and re-selecting the tab does not scroll back.
         check(selectNativeChallengeTab("参加中",filters)||(scrollToTop().also{ui.refreshCache()}&&filters())){"participating_tab_not_verified"}
-        check(selectNativeChallengeTab("進行中"){ui.activeNodes(pkg=pkg,foregroundOnly=true).any{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}}){"in_progress_tab_not_verified"}
+        val subTab = if (maxDetail == null) "進行中" else "すべて"
+        check(selectNativeChallengeTab(subTab){ui.activeNodes(pkg=pkg,foregroundOnly=true).any{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}}){"participating_filter_not_verified"}
         check(scrollToTop()){"participating_top_not_verified"}
         // Codex review B6 (5): the top is proved by ANA's own list (it offers no backward scroll), not by a still signature.
         ui.refreshCache()
@@ -521,12 +523,14 @@ class AutomationEngine(
         var anyCard=false
         val found=linkedMapOf<String,ChallengeCard>();var previous="";var stable=0
         participatingAmbiguous.clear();participatingExhausted=false
+        val reviewed = mutableSetOf<String>()
         repeat(40){page->
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"participating_scan_cancelled"}
             ui.refreshCache()
             val ns=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser}
             val list=ns.firstOrNull{it.viewIdResourceName=="$pkg:id/list"}?:error("participating_native_list_missing")
             if(ns.any{it.viewIdResourceName=="$pkg:id/text_name"})anyCard=true
+            var detailCandidate: Pair<ChallengeCard, AccessibilityNodeInfo>? = null
             for(n in ns.filter{it.viewIdResourceName=="$pkg:id/text_name"}){
                 val fields=nativeCardFields(n)
                 val deadline=fields.singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)}
@@ -536,7 +540,19 @@ class AutomationEngine(
                 // Codex review round 3 (B-C): a tagged card joined from today's list is found by the same reading, under the
                 // column its record was made in (the scan keys a card by the selected column, not by its title's word).
                 val card=Cards.fromTodayTitle(ui.label(n))?.let{c->ParticipatingKeyPolicy.recorded(c,requiredKeys)}
-                if(card!=null&&ParticipatingDayPolicy.inspect(deadline,scanDate,card.key,st.catOn(card.cat),card.meters,st.kmOf(card.cat)*1000,requiredKeys))found[card.key]=card
+                if(card!=null&&ParticipatingDayPolicy.inspect(deadline,scanDate,card.key,st.catOn(card.cat),card.meters,st.kmOf(card.cat)*1000,requiredKeys)){
+                    found[card.key]=card
+                    if(maxDetail!=null&&detailCandidate==null&&card.key in requiredKeys&&card.key !in reviewed&&
+                        fields.singleOrNull{it.viewIdResourceName=="$pkg:id/boost_count_text"}?.let{ui.label(it)}=="5")
+                        detailCandidate=card to n
+                }
+            }
+            if(maxDetail!=null&&detailCandidate!=null){
+                val (card, title) = detailCandidate
+                reviewed.add(card.key)
+                reviewParticipatingMax(card, title, maxDetail)
+                if(reviewed.containsAll(requiredKeys))return found.values.toList()
+                return@repeat
             }
             dumpUi("participating_in_progress_"+run+"_"+page)
             val signature=dailyPositionSignature()
@@ -557,6 +573,44 @@ class AutomationEngine(
         }
         error("participating_in_progress_scan_budget_exhausted")
     }
+    private suspend fun reviewParticipatingMax(card: ChallengeCard, title: AccessibilityNodeInfo,
+        read: suspend (ChallengeCard) -> Unit) {
+        fun live() = !stop && AutoAccessibilityService.isConnected() && TokyoDate.of() == scanDate
+        val r = android.graphics.Rect().also { title.getBoundsInScreen(it) }
+        if (r.isEmpty || !AccountSafety.authorize(svc, "handover_max_review")) return
+        val sent = ui.tapSent(r.centerX(), r.centerY()) {
+            live() && svc.rootInActiveWindow?.windowId == title.windowId &&
+                title.refresh() && title.isVisibleToUser && Cards.sameListTitle(ui.label(title), card.title) &&
+                android.graphics.Rect().also { title.getBoundsInScreen(it) } == r &&
+                nativeCardFields(title).singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }
+                    ?.let { DailyCardDeadline.matches(ui.label(it), scanDate) } == true
+        }
+        if (!sent) return
+        fun exactDetailClose(): AccessibilityNodeInfo? {
+            ui.refreshCache()
+            return ui.activeNodes(pkg=pkg,foregroundOnly=true).filter { it.isVisibleToUser }.let { ns ->
+                val name = ns.singleOrNull { it.viewIdResourceName == "$pkg:id/text_name" }?.let { ui.label(it) }
+                val date = ns.singleOrNull { it.viewIdResourceName == "$pkg:id/text_date" }?.let { ui.label(it) }
+                if (!ReserveHandover.detailOf(ns.mapNotNull { it.viewIdResourceName }.toSet(), ns.map { ui.label(it) },
+                        name, date, card.title, scanDate)) null
+                else ns.singleOrNull { it.viewIdResourceName == "$pkg:id/close" && it.isEnabled && it.isClickable }
+            }
+        }
+        repeat(12) {
+            if (!live()) return
+            if (exactDetailClose() != null) {
+                read(card)
+                if (!live()) return
+                val close = exactDetailClose() ?: error("handover_detail_changed")
+                check(ui.clickSemantic(close)) { "handover_detail_close_unverified" }
+                delay(600)
+                return
+            }
+            delay(450)
+        }
+        error("handover_detail_unverified")
+    }
+
     private val scanDate=TokyoDate.of()
     /** Filled by [auditParticipating]: required keys it could neither find nor rule out. */
     val participatingAmbiguous=linkedSetOf<String>()

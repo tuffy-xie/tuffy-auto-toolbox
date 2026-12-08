@@ -100,6 +100,24 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             }
             override suspend fun challenges():RoutineStepResult{
                 val latest=Prefs.loadBlocking(svc)
+                fun openHandover(): List<JSONObject> {
+                    val rows = ChallengeStore.rows(svc, date)
+                    return HomeStatusPolicy.handoverOpen((0 until rows.length()).map { rows.getJSONObject(it) }, date)
+                }
+                val handover = openHandover()
+                if (handover.isNotEmpty() && !ChallengeStore.blocksIndependentNavigation(svc, date)) {
+                    try {
+                        ChallengeTaskController(svc).reviewHandoverMax(run, date, handover)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Logger.w("ROUTINE","run=$run handover_detail_review_incomplete "+e.message.orEmpty().take(120))
+                    }
+                }
+                val handoverLeft = openHandover()
+                fun includeHandover(result: RoutineStepResult): RoutineStepResult =
+                    if(handoverLeft.isEmpty() || result.state !in setOf("DONE","ALREADY_DONE","PARTIALLY_COMPLETED")) result
+                    else result.copy(state="PARTIALLY_COMPLETED",detail=result.detail+"；预约交接待核对 "+handoverLeft.size+" 张")
                 val completionPending=MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc)
                 val configured=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,latest)
                 val pending=completionPending||ChallengeStore.blocksIndependentNavigation(svc,date)
@@ -117,8 +135,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(selected.isEmpty()&&!pending){
                     if(partialReuse&&!ChallengeTaskController(svc).isolateForIndependentDaily(run+"_reuse_isolated",date))
                         return RoutineStepResult("BLOCKED","已隔离的出行观看仍需安全原生页面；未重播广告",false)
-                    return RoutineStepResult(if(partialReuse)"PARTIALLY_COMPLETED" else "ALREADY_DONE",
-                        if(partialReuse)"完整扫描已保存；隔离项仍UNKNOWN，未重复扫描或观看" else "已开启的交通任务范围已处理，未重复观看")
+                    return includeHandover(RoutineStepResult(if(partialReuse)"PARTIALLY_COMPLETED" else "ALREADY_DONE",
+                        if(partialReuse)"完整扫描已保存；隔离项仍UNKNOWN，未重复扫描或观看" else "已开启的交通任务范围已处理，未重复观看"))
                 }
                 var result=ChallengeTaskController(svc).run("CH"+java.util.UUID.randomUUID().toString(),selected,allCards=true,reuseCompleted=!challengesOnly,allowLogin=!challengesOnly)
                 // 11/24 00:03: ANA stayed open across midnight, STARTUP saw no login offer for 23 s, then the offer appeared and
@@ -134,7 +152,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(!result.continueRun||independent||maxBoost)
                     return RoutineStepResult("BLOCKED",result.detail,
                         RoutinePolicy.adsAfterBlockedTravel(TravelSelection.hasUnresolvedAd(svc,date),independent,maxBoost,latest.adEnabled))
-                return if(partialReuse&&result.state in setOf("DONE","ALREADY_DONE"))result.copy(state="PARTIALLY_COMPLETED") else result
+                return includeHandover(if(partialReuse&&result.state in setOf("DONE","ALREADY_DONE"))
+                    result.copy(state="PARTIALLY_COMPLETED") else result)
 
             }
             // H14 R4e 接限定任务, R4h order (user 12/03): sign-in → regular travel → limited → 25 ads → rewards. Only when ticked,

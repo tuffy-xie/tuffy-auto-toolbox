@@ -92,5 +92,6 @@ object ReserveDay {
     /** R5b review 6: also a 5/5 one whose final dialog close was never verified ([maxRouted] false): a restarted ANA has
      *  shown an anonymous 「再開する」 after 5/5 on the real device. */
     fun mayOwnAnonymousResume(row: JSONObject, today: String = TokyoDate.of(), maxRouted: Boolean = false) =
-        handedOver(row, today) && row.optBoolean("joined") && (row.optInt("boost") < 5 || !maxRouted)
+        handedOver(row, today) && ReserveHandoverMax.verified(row, today) == null &&
+            row.optBoolean("joined") && (row.optInt("boost") < 5 || !maxRouted)
 }

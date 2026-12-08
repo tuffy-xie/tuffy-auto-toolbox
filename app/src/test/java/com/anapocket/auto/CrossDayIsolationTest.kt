@@ -264,6 +264,42 @@ class CrossDayIsolationTest {
         assertFalse(HomeStatusPolicy.handoverSettled(reserveRow(Cat.WALK, walk2, "BOOST_MAX_CONFIRMED", true, 4), d1))
     }
 
+    @Test fun preparticipationMaxSettlesOnlyTheOriginalDatedTaskAndPreservesItsUnknownAd() {
+        val row = reserveRow(Cat.MOV_ANY, any5, "UNCONFIRMED", false, 0)
+        val started = jst(6, 22, 40)
+        val ad = JSONObject().put("runId", "CH_r").put("index", 1).put("startedAt", started).put("initialJoin", true)
+            .put("dispatchPhase", "DISPATCHED").put("adDepartureObserved", true).put("state", "UNCONFIRMED")
+            .put("officialBinding", OfficialChallengeBinding.reserve(OfficialChallengeIdentity(3911, null, null),
+                d1, key(any5), "CH_r", 1, started, "TM_2230", 0, null, true, started))
+        row.getJSONArray("ads").put(ad)
+        val original = row.getJSONArray("ads").toString()
+        assertNull(ReserveHandoverMax.observation(row, d1, OfficialChallengeIdentity(4000, 33, null), 100, started))
+        assertNull(ReserveHandoverMax.observation(row, d2, OfficialChallengeIdentity(3911, 33, null), 100, started))
+        val proof = ReserveHandoverMax.observation(row, d1, OfficialChallengeIdentity(3911, 33, null), 100, jst(7, 12, 0))
+        assertNotNull(proof)
+        row.put(ReserveHandoverMax.FIELD, proof)
+        assertTrue(HomeStatusPolicy.handoverSettled(row, d1))
+        assertEquals(original, row.getJSONArray("ads").toString())
+        assertEquals("UNCONFIRMED", row.getString("state"))
+        assertFalse(HomeStatusPolicy.handoverSettled(row, d2))
+    }
+
+    @Test fun preparticipationMaxCannotSwitchAnAlreadyBoundParticipation() {
+        val row = reserveRow(Cat.WALK, walk2, "JOINED", true, 2)
+        val started = jst(6, 22, 40)
+        val original = OfficialChallengeIdentity(3961, 77, 1)
+        val ad = JSONObject().put("runId", "CH_r").put("index", 3).put("startedAt", started).put("initialJoin", false)
+            .put("offeredBefore", 40)
+            .put("officialBinding", OfficialChallengeBinding.reserve(original, d1, key(walk2), "CH_r", 3,
+                started, "TM_2230", 1, 40, false, started))
+        row.getJSONArray("ads").put(ad)
+        assertNull(ReserveHandoverMax.observation(row, d1, original.copy(participationId=78), 150, jst(7, 12, 0)))
+        val proof = ReserveHandoverMax.observation(row, d1, original, 150, jst(7, 12, 0))
+        assertNotNull(proof)
+        assertTrue(HomeStatusPolicy.handoverSettled(row.put(ReserveHandoverMax.FIELD, proof), d1))
+        assertFalse(ReserveDay.mayOwnAnonymousResume(row, d1))
+    }
+
     /**
      * User 12/06 「统一验收补充」: today checks the check-in first, then the travel columns (an open item is listed, never a
      * reason to skip the rest), then the 25 counter; today is complete only with evidence for all three. Tomorrow is judged

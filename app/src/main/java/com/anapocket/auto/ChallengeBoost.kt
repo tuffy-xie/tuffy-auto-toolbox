@@ -73,7 +73,8 @@ object ChallengeStore {
     fun summary(ctx: Context, date: String = TokyoDate.of(), a:JSONArray=rows(ctx,date)): String {
         return "任务日 $date（手机 JST）\n" + if (a.length() == 0) "尚未执行挑战接取" else (0 until a.length()).joinToString("\n") {
             val r = a.getJSONObject(it)
-            val state = when (r.optString("state")) {
+            val observed = ReserveHandoverMax.verified(r, date)
+            val state = if (observed != null) "官方详情确认升满（原广告记录保留）" else when (r.optString("state")) {
                 "BOOST_MAX_CONFIRMED" -> "已接取并升满"
                 "BOOST_MAX_OBSERVED" -> "官方详情确认升满（逐次广告回执不完整）"
                 "AD_OPENING" -> if(PendingInitialJoinStore.isolated(r,date))"已隔离，原观看待核对，禁止重播" else "观看广告中"
@@ -82,8 +83,9 @@ object ChallengeStore {
                 "PILOT_JOIN_CONFIRMED" -> "接取已确认，待叠加"
                 else -> r.optString("state")
             }
-            "${r.getString("title")}：$state · Boost ${r.optInt("boost")}/5 · 广告 ${r.optJSONArray("ads")?.length() ?: 0}" +
-                (if (r.optInt("offeredReward", -1) >= 0) " · 达成后奖励 ${r.getInt("offeredReward")}pt" else "") +
+            val reward = observed?.optInt("reward") ?: r.optInt("offeredReward", -1)
+            "${r.getString("title")}：$state · Boost ${observed?.optInt("boost") ?: r.optInt("boost")}/5 · 广告 ${r.optJSONArray("ads")?.length() ?: 0}" +
+                (if (reward >= 0) " · 达成后奖励 ${reward}pt" else "") +
                 (r.optJSONArray("ads")?.let { ads -> (0 until ads.length()).count { ads.getJSONObject(it).optString("state") == AdState.FAILED.name } } ?: 0).let {
                     if (it > 0) " · 失败 $it" else ""
                 }
@@ -269,6 +271,43 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if (steps.size == 5) return reward to steps
         }
         return null
+    }
+
+    suspend fun reviewHandoverMax(run: String, date: String, pending: List<JSONObject>) {
+        val keys = pending.map { it.getString("key") }.toSet()
+        fun live() = !AutoAccessibilityService.stopRequested && !blocked() && TokyoDate.of() == date &&
+            AutoAccessibilityService.currentRunId == run && ReserveDay.active == null &&
+            AccountSafetyStore.pending(svc) == null && !LimitedVideoHold.active(svc, date)
+        val visible = nodes().filter { it.isVisibleToUser }
+        if (keys.isEmpty() || !live() || ui.currentPackage() != pkg || !cleanIsolationPage() ||
+            !ReserveHandover.listOrHome(visible.mapNotNull { it.viewIdResourceName }.toSet(), visible.map { ui.label(it) })) return
+        val engine = AutomationEngine(svc, Prefs.loadBlocking(svc))
+        engine.auditParticipating(run + "_handover", keys) { card ->
+            fun frame(): Pair<Int, Int>? {
+                ui.refreshCache()
+                val window = svc.rootInActiveWindow?.takeIf { it.packageName?.toString() == pkg }?.windowId ?: return null
+                val ns = nodes().filter { it.isVisibleToUser && it.windowId == window }
+                fun field(id: String) = ns.singleOrNull { it.viewIdResourceName == "$pkg:id/$id" }?.let { ui.label(it) }
+                val attendance = field("text_attended")?.takeIf { it.endsWith(ReserveHandoverMax.ATTENDANCE_SUFFIX) }
+                    ?.removeSuffix(ReserveHandoverMax.ATTENDANCE_SUFFIX)
+                val reward = field("text_point_value")?.replace(",", "")?.toIntOrNull() ?: return null
+                return (window to reward).takeIf { ChallengeDetailReceipt.maxMatches(card.title,date,field("text_name"),
+                    field("text_date"),attendance,field("boost_count_text"),reward) }
+            }
+            val first = frame() ?: return@auditParticipating
+            delay(850)
+            val identity = ui.officialChallengeIdentity() ?: return@auditParticipating
+            if (!live() || frame() != first) return@auditParticipating
+            val recorded = synchronized(ReliableLedger) {
+                if (!live()) return@synchronized false
+                val row = ReliableLedger.challenge(svc, date, card.key) ?: return@synchronized false
+                if (HomeStatusPolicy.handoverSettled(row, date)) return@synchronized false
+                val proof = ReserveHandoverMax.observation(row,date,identity,first.second,System.currentTimeMillis()) ?: return@synchronized false
+                ReliableLedger.saveChallenge(svc, date, row.put(ReserveHandoverMax.FIELD, proof))
+                true
+            }
+            if (recorded) Logger.i("RESERVE","run=$run handover_official_max date=$date key=${card.key} mission=${identity.missionId} reward=${first.second}")
+        }
     }
 
     private fun observedJoinedMax(row: JSONObject): Int? {

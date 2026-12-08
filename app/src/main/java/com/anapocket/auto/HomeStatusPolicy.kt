@@ -25,10 +25,11 @@ object HomeStatusPolicy {
         val finalBoost=ads?.optJSONObject(ads.length()-1)
         return row.optString("date") == today && row.optString("key").isNotBlank() && row.optString("title").isNotBlank() &&
             runCatching { TomorrowReservePolicy.target(row.optString("reserveRunDay")) == today }.getOrDefault(false) &&
-            row.optBoolean("joined") && row.optInt("boost") == 5 && row.optString("state") == "BOOST_MAX_CONFIRMED" &&
-            finalBoost!=null&&finalBoost.optBoolean("confirmed")&&!finalBoost.optBoolean("initialJoin")&&
-            finalBoost.optJSONObject("officialBinding")?.optInt("boostBefore")==4&&
-            OfficialChallengeBinding.participation(row,finalBoost)!=null
+            (ReserveHandoverMax.verified(row, today) != null ||
+                row.optBoolean("joined") && row.optInt("boost") == 5 && row.optString("state") == "BOOST_MAX_CONFIRMED" &&
+                finalBoost!=null&&finalBoost.optBoolean("confirmed")&&!finalBoost.optBoolean("initialJoin")&&
+                finalBoost.optJSONObject("officialBinding")?.optInt("boostBefore")==4&&
+                OfficialChallengeBinding.participation(row,finalBoost)!=null)
     }
     /** Last evening's reservations of [today]'s ledger that are not [handoverSettled]: listed and keep the day open. */
     fun handoverOpen(rows: List<JSONObject>, today: String): List<JSONObject> =
