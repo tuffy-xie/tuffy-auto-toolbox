@@ -46,6 +46,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         val settings=Prefs.loadBlocking(svc)
         val overlay=OverlayKeeper(svc)
         var limitedTried=false
+        var limitedPageUnopened=false
+        var startupWaitingForAds=false
         // Snapshot before this run's STARTUP progress replaces the previous run's steps.
         var previous=RoutineStore.read(svc,date)
         val port=object:RoutinePort{
@@ -87,7 +89,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(RoutineRecoveryNavigation.reviewChallengeFirst(challengesOnly,existingChallenge))return RoutineStepResult("DEFERRED","先核对原出行观看及官方续接入口，未启动新的签到广告")
                 if(challengesOnly){val r=startupWithChallengeResume(false);return RoutineStepResult(if(r.ok)"REVIEW_ONLY" else "BLOCKED",if(r.ok)"仅重新核对出行任务；签到记录保留" else r.reason,r.ok)}
                 if(TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date))return RoutineStepResult("DEFERRED","先恢复已记录的出行任务，未启动新的签到广告")
-                if(OfficialAdStore.attempts(svc,date).any{!it.terminal||it.state==AdState.UNCONFIRMED})
+                startupWaitingForAds=!OfficialAdStore.allResolved(svc,date)
+                if(startupWaitingForAds)
                     return RoutineStepResult("DEFERRED","先核对已预留的每日广告，未重新打开观看")
                 val result=startupWithChallengeResume(true)
                 // Monthly badge video: once a day, bounded, never fails the startup step. R5b review 8: not ahead of a pending
@@ -149,7 +152,10 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 return try{
                     val s=kotlinx.coroutines.withTimeoutOrNull(8*60_000L){LimitedTaskStep.run(svc,run,date)}
                     if(s==null){Logger.w("LIMITED","run=$run time_budget_reached");RoutineStepResult("LIMIT_REACHED","限定任务 8 分钟上限已到，剩余下次再接")}
-                    else LimitedStepReport.step(s)
+                    else {
+                        limitedPageUnopened=s.noPageOpened
+                        LimitedStepReport.step(s)
+                    }
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){Logger.w("LIMITED","run=$run step_failed "+e.javaClass.simpleName+" "+e.message.orEmpty().take(120));RoutineStepResult("UNCONFIRMED","限定任务未完成："+e.javaClass.simpleName)}
             }
@@ -177,6 +183,30 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 val ok=OfficialLoadFailurePolicy.routineAllowed(r.limitReached,r.blockedReason,own,OfficialAdStore.reviewedKeys(svc,date))
                 return RoutineStepResult(if(!ok)"BLOCKED" else if(r.limitReached)"LIMIT_REACHED" else "DONE" ,
                     "官方 "+(OfficialAdStore.counter(svc,date)?.toString()?:"未核对")+"/25 · 本机确认 "+r.completed+" · 待核对 "+r.unconfirmed+(if(ok)"" else "；"+TelegramText.reason(r.blockedReason.ifBlank{r.detail})),ok)
+            }
+            override suspend fun afterAds(travel:RoutineStepResult?):Map<String,RoutineStepResult>{
+                if(challengesOnly||!settings.adEnabled||(!startupWaitingForAds&&!limitedPageUnopened)||
+                    OfficialAdStore.counter(svc,date)!=25||!OfficialAdStore.allResolved(svc,date))return emptyMap()
+                fun live()=connected()&&!stopped()&&sameDate()&&!LimitedVideoHold.active(svc,date)
+                val settled=linkedMapOf<String,RoutineStepResult>()
+                if(startupWaitingForAds&&live()){
+                    // The original daily receipt is safe to leave. Re-enter startup once so a retained
+                    // review row cannot postpone this day's sign-in until the next scheduled run.
+                    progress("STARTUP",RoutineStepResult("RUNNING",RoutinePolicy.stageLabel("STARTUP")))
+                    val result=startup()
+                    settled["STARTUP"]=result
+                    progress("STARTUP",result)
+                }
+                if(limitedPageUnopened&&live()&&settled["STARTUP"]?.continueRun!=false){
+                    // No category opened on the first pass, so no card was submitted by that pass.
+                    limitedTried=false
+                    limited(travel)?.let{
+                        settled["LIMITED"]=it
+                        progress("LIMITED",it)
+                    }
+                    limitedPageUnopened=false
+                }
+                return settled
             }
             override suspend fun rewards(blockedBefore:Boolean):RoutineStepResult{
                 val latest=Prefs.loadBlocking(svc)

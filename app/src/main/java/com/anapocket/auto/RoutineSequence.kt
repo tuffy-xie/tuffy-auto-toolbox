@@ -13,6 +13,8 @@ interface RoutinePort {
      *  It never stops the day and never makes it BLOCKED. */
     suspend fun limited(travel:RoutineStepResult?):RoutineStepResult? = null
     suspend fun ads():RoutineStepResult
+    /** Revisit stages held by the original ad only after the official daily quota is verified. */
+    suspend fun afterAds(travel:RoutineStepResult?):Map<String,RoutineStepResult> = emptyMap()
     /** Last, after every other task (user, 11/23). Earlier stopped stages defer it; it never blocks the day. */
     suspend fun rewards(blockedBefore:Boolean):RoutineStepResult = RoutineStepResult("DISABLED","")
 }
@@ -36,6 +38,8 @@ class RoutineSequence(private val port:RoutinePort) {
                 else->port.rewards(results.values.any{it.state=="BLOCKED"}).let{if(it.continueRun)it else it.copy(continueRun=true)}}
             results[stage]=result;port.progress(stage,result)
             if(!port.connected())return RoutineOutcome("BLOCKED","accessibility_disconnected",results)
+            if(stage=="ADS"&&result.continueRun&&!port.stopped()&&port.sameDate())
+                results.putAll(port.afterAds(results["CHALLENGES"]))
             if(!result.continueRun){if(port.stopped())return RoutineOutcome("STOPPED",result.detail,results);halted=result}
         }
         halted?.let{return RoutineOutcome(if(port.stopped())"STOPPED" else "BLOCKED",it.detail,results)}
