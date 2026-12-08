@@ -501,6 +501,15 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         val index=attempt.index.toString()
         val incident=FaultStore.recoveryId(attempt.runId,"daily_ads",index)
         var savedCloseScene=false
+        fun nativeLoadingClose():android.view.accessibility.AccessibilityNodeInfo? {
+            if(ui.currentPackage()!=pkg)return null
+            val root=ui.root()?:return null
+            val nodes=ui.foregroundNodes().filter{it.windowId==root.windowId&&it.isVisibleToUser&&it.packageName?.toString()==pkg}
+            val message=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/message"}?:return null
+            val progress=nodes.any{it.viewIdResourceName=="$pkg:id/progressBar"&&it.className?.toString()=="android.widget.ProgressBar"}
+            val close=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/close"&&it.className?.toString()=="android.widget.ImageButton"&&it.isEnabled&&it.isClickable}
+            return close?.takeIf{AdSignals.nativeLoadingDialog(AutoAccessibilityService.foregroundActivity,ui.label(message),progress,true)}
+        }
         return object : AdInteractionPort {
             override fun now() = android.os.SystemClock.elapsedRealtime()
             override fun stopped() = AutoAccessibilityService.stopRequested || !AutoAccessibilityService.isConnected() || TokyoDate.of()!=date
@@ -513,6 +522,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 // Persist a real receipt/counter before any optional visual recognition or diagnostics.
                 if(ui.currentPackage()==pkg&&AdSignals.receipt(ls))return AdFrame(true,entry(),AdSignals.watched(ls),receipt=true,blocked=blocked())
                 if(ui.currentPackage()==pkg&&entry()&&AdSignals.watched(ls)!=null)return AdFrame(true,true,AdSignals.watched(ls),blocked=blocked())
+                val loading=nativeLoadingClose()
+                if(loading!=null)return AdFrame(true,false,blocked=blocked(),nativeLoadingWindow=loading.windowId)
                 observedClose = identifyClose()
                 if (observedClose == null && closeDriver.revealIfNeeded()) observedClose = identifyClose()
                 return AdFrame(ui.currentPackage() == pkg, entry(), AdSignals.watched(ls),
@@ -523,6 +534,15 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     nativePangleRender = closeDriver.isNativePangleRender(),
                     unitySkipStoreVideo = ui.currentPackage() == pkg && UnityClosePolicy.skipStoreVideo(AutoAccessibilityService.foregroundActivity, ls),
                     advanceControl=closeDriver.observedAdvanceControl)
+            }
+            override suspend fun closeTimedOutNativeLoading(window:Int):Boolean {
+                if(stopped()||blocked()||!AccountSafety.authorize(svc,"daily_ad_loading_close"))return false
+                ui.refreshCache()
+                val close=nativeLoadingClose()?.takeIf{it.windowId==window}?:return false
+                if(!close.refresh()||!close.isVisibleToUser||!close.isEnabled||!close.isClickable||stopped())return false
+                val sent=close.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                FaultStore.recoveryEvent(runId,incident,"native_loading_close",if(sent)"sent_unconfirmed_no_replay" else "not_sent")
+                return sent
             }
             override suspend fun extendedObservationSource(source: String) {
                 Logger.i("ADTASK", "run=$runId #" + attempt.index + " extended_observation source=" + source + " cap=300s")

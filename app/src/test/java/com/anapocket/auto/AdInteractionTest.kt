@@ -10,6 +10,13 @@ class AdInteractionTest {
         var time = 0L
         var closes = 0
         var dismissed = false
+        val loadingCloses = mutableListOf<Int>()
+        override suspend fun diagnostic(reason:String) { trace += "$time diagnostic:$reason" }
+        override suspend fun closeTimedOutNativeLoading(window:Int):Boolean {
+            loadingCloses += window
+            trace += "$time native_loading_closed"
+            return true
+        }
         val trace = mutableListOf<String>()
         override fun now() = time
         override fun stopped() = scenario == "stop" && time >= 1600
@@ -25,6 +32,8 @@ class AdInteractionTest {
                 !dismissed -> AdFrame(true, false, receipt = true)
                 else -> AdFrame(true, true, before + 1)
             }
+            "native_loading" -> AdFrame(true,false,nativeLoadingWindow=45080)
+            "native_loading_after_departure" -> if(time<1600)AdFrame(true,false,adSurface=true) else AdFrame(true,false,nativeLoadingWindow=45080)
             "returned" -> if (time < 40000) AdFrame(true, false, adSurface = true) else AdFrame(true, true, before)
             "counter_only" -> if (time < 1600) AdFrame(true, false, adSurface = true) else AdFrame(true, true, before + 1)
             "foreign_receipt" -> if (time < 1600) AdFrame(false, false, receipt = true, adSurface = true) else AdFrame(true, true, before)
@@ -61,6 +70,19 @@ class AdInteractionTest {
         assertTrue(p.trace.any { it.contains("AD_FINISHED") })
         println("CONTROLLED_FIXTURE_RUN_ID=JVM-AD-001; source=scripted_test_transport; real_points=NOT_TESTED")
         println(p.trace.joinToString("\n")); println(r)
+    }
+    @Test fun nativeLoadingTimeoutSavesEvidenceAndClosesOnceWithoutCredit() {
+        val (p,r)=run("native_loading")
+        assertEquals(listOf(45080),p.loadingCloses)
+        assertTrue(p.trace.indexOfFirst{it.endsWith("diagnostic:ad_timeout_95s")} in 0 until p.trace.lastIndex)
+        assertEquals(AdState.UNCONFIRMED,r.state)
+        assertFalse(r.reward)
+        assertFalse(r.completed)
+        assertEquals("ad_timeout_95s",r.reason)
+        assertTrue(run("native_loading_after_departure").first.loadingCloses.isEmpty())
+        assertTrue(AdSignals.nativeLoadingDialog("androidx.activity.ComponentDialog","\u5e83\u544a\u8aad\u307f\u8fbc\u307f\u4e2d",true,true))
+        assertFalse(AdSignals.nativeLoadingDialog("androidx.activity.ComponentDialog","anything else",true,true))
+        assertFalse(AdSignals.nativeLoadingDialog("androidx.activity.ComponentDialog","\u5e83\u544a\u8aad\u307f\u8fbc\u307f\u4e2d",true,false))
     }
     @Test fun longPlaybackAndReturnDoNotConfirmCompletion() {
         val (_, r) = run("returned")

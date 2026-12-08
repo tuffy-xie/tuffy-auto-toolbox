@@ -428,7 +428,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         closeDriver.beginFlow(recovering?.optBoolean("storeSheetObserved") ?: false)
         // R5b review 4/5: a reservation re-verifies its key completely (23:23, ANA's ids, the page, the one control) BEFORE
         // any attempt is written; when that fails nothing is recorded, so the card stays free for its own day.
-        val freshKey=if(recovering==null&&ReserveDay.reserving(date))reserveFreshKey(date,row,a,initial,previous,rewardBefore)?:run{
+        val freshKey=if(recovering==null&&ReserveDay.reserving(date))reserveFreshKey(runId,date,row,a,initial,previous,rewardBefore)?:run{
             Logger.i("CHBOOST","run=$runId reserve_key_not_reverified_nothing_written initial=$initial");return false} else null
         if (recovering == null) {
             val cat=Cat.ofName(row.optString("cat"))?:error("category_missing")
@@ -641,29 +641,36 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
      * R5b review: right before a reservation tap, ANA is in front, the pass window is still open, and the key is read again;
      * returns that fresh, single control (the video reserve key, or the one Boost key), else null (nothing is tapped).
      */
-    private suspend fun reserveFreshKey(date:String,row:JSONObject,a:JSONObject,initial:Boolean,previous:Int,rewardBefore:Int?):AccessibilityNodeInfo? {
-        if(!ReserveDay.reserving(date))return null
+    private suspend fun reserveFreshKey(runId:String,date:String,row:JSONObject,a:JSONObject,initial:Boolean,previous:Int,rewardBefore:Int?):AccessibilityNodeInfo? {
+        fun reject(reason:String):AccessibilityNodeInfo? {
+            Logger.i("RESERVEGUARD","run=$runId taskDate=$date stage="+(if(initial)"join" else "boost")+
+                " ordinal=$previous outcome=not_dispatched reason=$reason")
+            return null
+        }
+        if(!ReserveDay.reserving(date))return reject("not_reservation_day")
         // An ad (300 s observation cap) started now must have its receipt before 23:30, so no dialog outlives the pass.
-        if(!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))return null
+        if(!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))return reject("dispatch_window_closed")
         // R5b review 3: the same card, read again in the same ANA window: ANA's own ids first (dumpsys), then a fresh tree.
-        val bound=a.optJSONObject("officialBinding")?:return null
-        val official=ui.officialChallengeIdentity()?:return null
-        if(official.missionId!=bound.optLong("missionId"))return null
-        if(initial){if(official.participationId!=null)return null}
-        else if(official.participationId==null||official.participationId!=bound.optLong("participationId",-1L))return null
+        val bound=a.optJSONObject("officialBinding")?:return reject("official_binding_missing")
+        val official=ui.officialChallengeIdentity()?:return reject("official_identity_unreadable")
+        if(official.missionId!=bound.optLong("missionId"))return reject("mission_mismatch")
+        if(initial){if(official.participationId!=null)return reject("already_participating")}
+        else if(official.participationId==null||official.participationId!=bound.optLong("participationId",-1L))return reject("participation_unverified")
         ui.refreshCache()
-        if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||!ReserveDay.live(date))return null
+        if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||!ReserveDay.live(date))return reject("surface_or_date_changed")
         // R5b review 4: the id read above may have crossed 23:23.
-        if(!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))return null
-        return if(initial){
+        if(!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))return reject("dispatch_window_closed_after_read")
+        if(initial){
             val same=byId("text_name")?.let{ui.label(it)}==row.optString("title")&&
                 ReserveDay.detailDate(byId("text_date")?.let{ui.label(it)},labels(),date)&&byId("text_attended")==null&&joinKeyMatches(date)
-            if(same)byId("button_join_boost")?.takeIf{it.isEnabled&&it.isClickable} else null
-        }else{
-            val ls=labels()
-            if(ChallengeSignals.nextBoost(ls)!=previous||ChallengeSignals.offeredReward(ls)!=rewardBefore)null
-            else nodes().filter{ui.label(it).contains("動画を見て報酬をブースト")}.singleOrNull()
+            if(!same)return reject("join_detail_unverified")
+            return byId("button_join_boost")?.takeIf{it.isEnabled&&it.isClickable} ?: reject("join_key_unavailable")
         }
+        val ls=labels()
+        if(ChallengeSignals.nextBoost(ls)!=previous)return reject("boost_ordinal_changed")
+        if(ChallengeSignals.offeredReward(ls)!=rewardBefore)return reject("boost_reward_changed")
+        return nodes().filter{ui.label(it).contains("動画を見て報酬をブースト")}.singleOrNull()
+            ?: reject("boost_key_not_unique")
     }
 
     /**
