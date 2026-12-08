@@ -37,7 +37,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         // Codex B18i-2: a blocked page that this restart recovers is not a failure; any earlier failure is kept.
         val failedBefore = failed
         var ok = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
-        if (!ok && !stopped() && recoverPriorReservationAd()) {
+        if (!ok && !stopped() && guarded("prior reservation ad", false) { recoverPriorReservationAd() }) {
             ok = guarded("prepare $cat after prior ad restart", false) { e.prepareTomorrowCategory(cat) }
             if (ok) failed = failedBefore
         }
@@ -144,7 +144,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     override fun log(line: String) = Logger.i("TOMORROW", line)
     private val restartedAttempts = mutableSetOf<String>()
     private fun latestReservationAd(): Pair<JSONObject, JSONObject>? {
-        val rows = ReliableLedger.challenges(ctx, pass.target)
+        val rows = ReliableLedger.challengesForDisplay(ctx, pass.target)
         return (0 until rows.length()).map { rows.getJSONObject(it) }
             .filter { it.optString("reserveRunDay") == day && it.optString("reserveSource") == ReserveDay.SOURCE }
             .mapNotNull { row -> row.optJSONArray("ads")?.let { it.optJSONObject(it.length() - 1) }?.let { row to it } }
@@ -157,10 +157,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     private suspend fun recoverPriorReservationAd(): Boolean {
         if (!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity) || LimitedVideoHold.active(ctx, day)) return false
         val (row, ad) = latestReservationAd() ?: return false
-        val started = ad.optLong("startedAt")
-        val laterTodayAd = OfficialAdStore.attempts(ctx, day).lastOrNull()?.startedAt ?: 0L
-        val laterTodayLogin = LoginBonusStore.read(ctx, day)?.optLong("startedAt") ?: 0L
-        if (maxOf(laterTodayAd, laterTodayLogin) >= started || TravelSelection.hasUnresolvedAd(ctx, day) ||
+        if (!StalledAdRestart.reservationCanOwnForegroundAd(ctx, day, ad.optLong("startedAt")) ||
             !OfficialChallengeBinding.valid(row, ad) || ad.optJSONObject("officialBinding")?.optString("controllerRun") == run) return false
         val driver = AdUiClose(ctx)
         fun sameScene() = ReservationStallRecovery.matches(ad, AutoAccessibilityService.foregroundActivity, driver.stallTreeKey())

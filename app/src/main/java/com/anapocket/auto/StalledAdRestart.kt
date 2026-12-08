@@ -171,6 +171,21 @@ object StalledAdRestart {
         Logger.w("REWARD","run=$run ana_relaunch_not_observed");return false
     }
     private fun uncountedKey(date:String,a:AdAttempt)="UNCOUNTED|"+dailyKey(date,a)
+    /** The reservation path checks for competing dispatches without importing or updating today's journals. */
+    fun reservationCanOwnForegroundAd(c:Context,day:String,started:Long):Boolean {
+        val daily=OfficialAdStore.attempts(c,day,readOnly=true).lastOrNull()?.startedAt ?: 0L
+        val login=LoginBonusStore.readForDisplay(c,day)?.optLong("startedAt") ?: 0L
+        val rows=ReliableLedger.challengesForDisplay(c,day)
+        val travel=(0 until rows.length()).any { i ->
+            val row=rows.getJSONObject(i)
+            if(ReserveDay.handedOver(row,day))false
+            else row.optJSONArray("ads")?.let{ it.optJSONObject(it.length()-1) }?.let{
+                it.optLong("startedAt")>=started||TravelSelection.unresolvedTravelAd(it)
+            }==true
+        }
+        return started>maxOf(daily,login)&&!travel&&!LimitedVideoHold.active(c,day)
+    }
+
     /** ANA was removed from Recents and reopened for this very uncounted receipt. */
     fun uncountedRelaunched(c:Context,date:String,a:AdAttempt)=
         prefs(c).getString(uncountedKey(date,a),null)?.let{JSONObject(it).optString("state")}=="RELAUNCHED"
