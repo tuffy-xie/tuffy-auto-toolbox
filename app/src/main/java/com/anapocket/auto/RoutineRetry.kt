@@ -263,10 +263,10 @@ object RoutineRetry {
                 storeRead{RegularRetrySelection.clearExact(p,date,sourceRun)};return@delivery
             }
             if(at>now){deferSelection();return@delivery}
-            fireSelected(c,p,date,sourceRun)
+            fireSelected(c,p,date,sourceRun,epoch?:RetrySettings.INITIAL,now)
         }
     }
-    private fun fireSelected(c:Context,p:android.content.SharedPreferences,date:String,sourceRun:String){
+    private fun fireSelected(c:Context,p:android.content.SharedPreferences,date:String,sourceRun:String,receivedEpoch:String,enteredWall:Long){
         val pending=sourceRun
         // Snapshot is published once by the service running setter; never combine a stale id with a second busy read.
         val active=AutoAccessibilityService.activeRunForRetry
@@ -355,6 +355,8 @@ object RoutineRetry {
         val waitingForService=p.getBoolean("maint_$date",false)
         // A no-fill retry takes one of its own three, never one of the day's normal attempts.
         val noFill=p.getBoolean("nofill_$date",false)
+        val lost=LegacyRetryServiceLoss.beforeDebit(AutoAccessibilityService.instance==null,p,date,sourceRun,receivedEpoch,enteredWall)
+        if(lost!=null){Logger.w("RETRY","service_missing_at_debit fact="+lost.name+" no_new_start");return}
         check(p.edit().remove("pending_$date").putInt("count_$date",p.getInt("count_$date",0)+if(waitingForService||noFill)0 else 1)
             .putInt("nofill_count_$date",p.getInt("nofill_count_$date",0)+if(noFill)1 else 0).putBoolean("nofill_$date",false).commit())
         Logger.i("RETRY","start attempt="+p.getInt("count_$date",0)+if(noFill)" reward_no_fill="+p.getInt("nofill_count_$date",0) else "")
