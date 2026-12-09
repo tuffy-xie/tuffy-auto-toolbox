@@ -56,6 +56,12 @@ internal class TomorrowSlot(
         return TokyoDate.of(t.created)==t.date&&t.at-t.created==TomorrowWindowPolicy.RECHECK_MINUTES*60_000L&&
             TomorrowClock.nowMinute(t.created)>=start(s)&&TomorrowWindowPolicy.hasRoom(TomorrowClock.nowMinute(t.at))
     }
+    /** No scheduling, mutation, catch-up or replacement. Called under the existing 1006 lane on IO. */
+    internal fun futureManualGuard(s:RetrySettings,time:Long):Long?{
+        if(uncertain||!withinBudget())return null
+        val r=read()?:return null
+        return r.at.takeIf{r.phase==Phase.ARMED&&valid(r,s,time)&&r.at>time&&withinBudget()}
+    }
     private fun put(s:RetrySettings,t:Slot):String{
         if(!latest(s))return "stale_configuration"
         if(!write(t.copy(phase=Phase.PREPARED)))return "prepare_unverified"

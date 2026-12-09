@@ -264,13 +264,15 @@ object MaxBoostCoordinator {
         Evidence.write(svc,"late_max_dialog_"+run+".txt","key="+key+";reward="+frame.reward+";JST="+TokyoDate.time()+"\n"+snapshot.trace+"\n"+saved)
         return MaxBoostCompletionStore.fromRow(saved,date)
     }
-    suspend fun finish(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,row:JSONObject){
+    suspend fun finish(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,row:JSONObject,manualPass:ReserveDay.Pass?=null){
         val binding=MaxBoostCompletionStore.fromRow(row,ReserveDay.ledgerDay())
             ?:throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","saved_boost5_receipt_not_bound")
-        finish(svc,engine,run,binding)
+        finish(svc,engine,run,binding,manualPass)
     }
-    private suspend fun finish(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,binding:MaxBoostBinding){
+    private suspend fun finish(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,binding:MaxBoostBinding,manualPass:ReserveDay.Pass?=null){
         val screen=MaxBoostUi(svc)
+        suspend fun currentManual()=manualPass!=null&&ReserveDay.active===manualPass&&binding.date==manualPass.target&&
+            ReserveDay.beforeNewUnit(binding.date)&&ReserveDay.active===manualPass
         val port=object:MaxBoostCompletionPort {
             override fun now()=SystemClock.elapsedRealtime()
             override fun allowed()=!AutoAccessibilityService.stopRequested&&ReserveDay.live(binding.date)&&AutoAccessibilityService.isConnected()&&
@@ -280,6 +282,7 @@ object MaxBoostCoordinator {
             override fun persistedResumeRequested()=MaxBoostCompletionStore.read(svc,binding)!!.optBoolean("finalResumeRequested")
             override suspend fun frame()=screen.capture(binding).frame
             override suspend fun reserveAttempt(number:Int){
+                if(manualPass!=null&&!currentManual())throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","manual_authority_expired")
                 check(MaxBoostCompletionStore.valid(svc,binding)){"MAX_BOOST_DIALOG_DISMISS_FAILED:binding_changed_before_action"}
                 // R5b review 8: on a day after a reservation pass, a same-amount max dialog may be the reservation's. Today's
                 // journal spends no attempt and taps nothing unless ANA's own ids prove the dialog is its row's.
@@ -292,7 +295,10 @@ object MaxBoostCoordinator {
                     j.put("attempts",number).put("phase","DISMISS_PENDING")
                 }
             }
-            override suspend fun click(frame:MaxBoostFrame,number:Int)=screen.click(binding,frame,number)
+            override suspend fun click(frame:MaxBoostFrame,number:Int):MaxBoostClick {
+                if(manualPass!=null&&!currentManual())throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","manual_authority_expired")
+                return screen.click(binding,frame,number)
+            }
             override suspend fun actionResult(number:Int,result:MaxBoostClick){
                 MaxBoostCompletionStore.update(svc,binding){j->
                     val action=j.getJSONArray("actions").getJSONObject(number-1)
@@ -363,6 +369,7 @@ object MaxBoostCoordinator {
             }
             override suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean {
                 val c=Cat.ofName(cat)?:return false
+                if(manualPass!=null)return ManualTomorrowPolicy.observedMaxReturn(page,::currentManual){engine.manualReturnedCategory(c)}
                 var attempt=0
                 while(true){
                     if(!allowed()||visible(svc))return false

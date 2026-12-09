@@ -16,13 +16,18 @@ import org.json.JSONObject
  * With no pass active every check below is exactly the old "phone JST day == ledger day" rule.
  */
 object ReserveDay {
-    data class Pass(val runDay: String, val target: String, val run: String)
+    data class Pass(val runDay: String, val target: String, val run: String,val manualUnit:(suspend ()->Boolean)?=null)
 
     @Volatile var active: Pass? = null; private set
 
-    fun begin(runDay: String, run: String): Pass = synchronized(this) {
+    fun begin(runDay: String, run: String, manualUnit:(suspend ()->Boolean)?=null): Pass = synchronized(this) {
         check(active == null) { "reserve_pass_already_active" }
-        Pass(runDay, TomorrowReservePolicy.target(runDay), run).also { active = it }
+        Pass(runDay, TomorrowReservePolicy.target(runDay), run,manualUnit).also { active = it }
+    }
+    suspend fun beforeNewUnit(target:String):Boolean{
+        val p=active?:return true
+        val guard=p.manualUnit?:return true
+        return target==p.target&&guard()&&active===p&&live(target)
     }
     fun end(p: Pass) = synchronized(this) { if (active == p) active = null }
 

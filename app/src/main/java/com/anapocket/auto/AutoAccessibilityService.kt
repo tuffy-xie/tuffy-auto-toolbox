@@ -23,7 +23,7 @@ class AutoAccessibilityService : AccessibilityService() {
             private set
 
         private val eventRunLock=Any()
-        private data class ActiveRun(val id:String,val routineDay:String?=null,val nativeFence:RoutineExitFence?=null)
+        private data class ActiveRun(val id:String,val routineDay:String?=null,val nativeFence:RoutineExitFence?=null,val explicitManualLease:Boolean=false)
         @Volatile private var currentRun=ActiveRun("")
             set(value){synchronized(eventRunLock){field=value}}
         val currentRunId: String get()=currentRun.id
@@ -50,7 +50,7 @@ class AutoAccessibilityService : AccessibilityService() {
                     field=value
                     if(!value)activeRunForRetry=null
                 }
-                instance?.let{if(value)CheckinRuntime.onAnaStarted(it) else CheckinRuntime.onAnaFinished(it)}
+                instance?.let{svc->ManualTomorrowPolicy.ordinaryHooks(currentRun.explicitManualLease,value,{CheckinRuntime.onAnaStarted(svc)},{CheckinRuntime.onAnaFinished(svc)})}
             }
 
         @Volatile var foregroundActivity: String = ""
@@ -182,6 +182,80 @@ class AutoAccessibilityService : AccessibilityService() {
         Logger.w("RUN", "stop requested: "+reason)
     }
 
+
+    /** Actual user gesture, not callable from broadcasts. No ordinary run publication, wakeup or slot claim for a visit. */
+    @Synchronized internal fun manualVisitOpen(c:android.app.Activity,front:()->Boolean):Boolean{
+        if(instance!==this||isRunning||!front()||!ManualTomorrow.awake(this)||CheckinRuntime.activeApp!=null||AccountSafetyStore.pending(this)!=null)return false
+        val t=CheckinRuntime.ownership.reserveIdleTomorrow("TM"+java.util.UUID.randomUUID())?:return false
+        return try{var sent=false
+            CheckinRuntime.ownership.action(t,android.os.SystemClock.elapsedRealtime(),false){
+                if(front()&&instance===this&&!isRunning&&ManualTomorrow.awake(this))sent=ManualTomorrow.launchNormally(c)
+            };sent
+        }finally{CheckinRuntime.ownership.release(t)}
+    }
+    /** Second native observation before this point had no business rights. This is the real existing idle-TM lease. */
+    @Synchronized internal fun startManualTomorrow(v:ManualTomorrowPolicy.Visit,window:Int):Boolean{
+        val me=this;val snap=v.snapshot
+        if(window!=v.window||v.service!==me||instance!==me||isRunning||CheckinRuntime.activeApp!=null||!ManualTomorrow.awake(me)||
+            !ManualTomorrowPolicy.timely(v.started,android.os.SystemClock.elapsedRealtime())||AccountSafetyStore.pending(me)!=null)return false
+        val run="TM"+java.util.UUID.randomUUID()
+        val token=CheckinRuntime.ownership.reserveIdleTomorrow(run)?:return false
+        val fence=RoutineExitFence(preflightPending=true)
+        if(instance!==me||isRunning||CheckinRuntime.activeApp!=null||!ManualTomorrow.awake(me)||
+            !ManualTomorrow.quickWindow(me,window)){CheckinRuntime.ownership.release(token);return false}
+        currentRun=ActiveRun(run,nativeFence=fence,explicitManualLease=true);stopRequested=false;stopReason="";isRunning=true
+        val begun=android.os.SystemClock.elapsedRealtime();var business=false;var fgs=false
+        fun owned()=instance===me&&currentRunId==run&&isRunning&&!stopRequested&&CheckinRuntime.activeApp==null&&
+            CheckinRuntime.ownership.valid(token,android.os.SystemClock.elapsedRealtime())&&TokyoDate.of()==snap.src.day
+        scope.launch{
+            val overlay=OverlayKeeper(me)
+            try{
+                val result=kotlinx.coroutines.withTimeoutOrNull(ManualTomorrowPolicy.MAX_JOB){
+                    fun alive()=owned()&&ManualTomorrow.awake(me)&&AccountSafetyStore.safeEpoch(me)==snap.safe&&
+                        android.os.SystemClock.elapsedRealtime()-begun in 0 until ManualTomorrowPolicy.MAX_JOB
+                    if(ManualTomorrow.verify(me,::alive)!=window)return@withTimeoutOrNull "native_unverified"
+                    val snapshot=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){ManualTomorrow.read(me,me,run).context}
+                    if(!alive()||!ManualTomorrowPolicy.confirm(v,snapshot,me,android.os.SystemClock.elapsedRealtime(),true,window)||
+                        ManualTomorrow.landing(me)!=window)return@withTimeoutOrNull "authority_expired"
+                    val saved=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                        ManualTomorrow.claim(me).claim(snap.src,run){alive()&&ManualTomorrowPolicy.timely(v.started,android.os.SystemClock.elapsedRealtime())&&
+                            AccountSafetyStore.safeEpoch(me)==snap.safe&&ManualTomorrow.landing(me)==window}
+                    }
+                    if(!saved)return@withTimeoutOrNull "manual_claim_unverified_no_start"
+                    if(!alive()||ManualTomorrow.landing(me)!=window)return@withTimeoutOrNull "claim_recorded_controller_not_started"
+                    fgs=true
+                    if(!RunForegroundService.ensure(me,"明日出行预约")||!alive()||ManualTomorrow.landing(me)!=window)
+                        return@withTimeoutOrNull "claim_recorded_controller_not_started"
+                    val final=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){ManualTomorrow.read(me,me,run,afterClaim=true).context}
+                    if(!ManualTomorrowPolicy.confirm(v,final,me,android.os.SystemClock.elapsedRealtime(),true,window)||!alive()||ManualTomorrow.landing(me)!=window)
+                        return@withTimeoutOrNull "claim_recorded_guard_changed_no_business"
+                    fence.deviceActionOrSequenceStarted();business=true;overlay.show()
+                    Logger.i("TOMORROW","START run=$run reason=confirmed_manual_tomorrow target="+snap.src.target)
+                    val summary=TomorrowReserveStep.runManual(me,run,snap,::alive)
+                    lastSummary=summary.line();RunStore.appendHistory(me,run,summary.line())
+                    // This is a foreground user visit, not the overnight automation: preserve its scene.
+                    // Never take the user Home or lock the phone, including if they switched apps at the end.
+                    "terminal_"+if(summary.complete)"reported_complete" else "reported_partial"
+                }
+                Logger.i("TM_MANUAL","run=$run result="+(result?:"manual_timebox_elapsed")+" businessEntered="+business)
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){Logger.w("TM_MANUAL","run=$run result=unavailable businessEntered="+business+" type="+e.javaClass.simpleName)}
+            finally{
+                if(business)overlay.hide()
+                // Do not publish an ordinary 1006 or 1007, cancel other Android work, or close a successor's service/lease.
+                synchronized(me){
+                    if(instance===me&&currentRunId==run){
+                        if(fgs)RunForegroundService.stop(me)
+                        isRunning=false;stopRequested=false;currentRun=ActiveRun("")
+                    }
+                    CheckinRuntime.ownership.release(token)
+                }
+                // Return only an existing check-in, never mark the registered daily due handled or reschedule it.
+                if(instance===me&&!isRunning)scope.launch(kotlinx.coroutines.Dispatchers.IO){CheckinRuntime.resumePending(me)}
+            }
+        }
+        return true
+    }
 
     @Synchronized private fun auxiliary(prefix:String,label:String,work:suspend(String)->Unit){
         if(isRunning){Logger.w("AUX","busy, ignored "+prefix);return}

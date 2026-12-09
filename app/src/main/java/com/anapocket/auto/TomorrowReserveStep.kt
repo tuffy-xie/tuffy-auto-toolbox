@@ -8,19 +8,29 @@ import java.util.TimeZone
 
 /** The device side of [TomorrowPort]: AutomationEngine's list, detail and free-join helpers, plus the 23:30 stop. */
 class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoAccessibilityService, private val day: String, private val run: String,
-                         private val pass: ReserveDay.Pass) : TomorrowPort {
+                         private val pass: ReserveDay.Pass,private val manualLive:(()->Boolean)?=null) : TomorrowPort {
     private val controller = ChallengeTaskController(ctx)
+    private var ownOpened:TomorrowCard?=null
+    private var manualCategory:Cat?=null
+    private var manualUnsafe=false
+    private val manualFault=if(manualLive==null)null else ManualTomorrowFaultFence()
+    private suspend fun <T> nav(block:suspend ()->T):T=if(manualLive==null)block() else
+        e.manualNative({!stopped()&&ManualTomorrow.navigationFrame(ctx)!=null},block)
     /** R5b review 3: some navigation step failed with an exception; the pass then never tidies up to 今日 afterwards. */
     @Volatile var failed = false; private set
     /**
      * Also the run identity (review P1-6): a pass that is no longer the service's current run never records or taps.
      * R5b review 3: from 23:23 ([ReserveDay.mayDispatch]) nothing new is started either (no unlock video, no submit).
      */
-    override fun stopped() = AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected() ||
+    override fun stopped() = manualFault?.stopped==true || manualUnsafe || manualLive?.invoke()==false || AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected() ||
         AutoAccessibilityService.currentRunId != run || AccountSafetyStore.pending(ctx) != null ||
         TokyoDate.of() != day || TomorrowClock.nowMinute() >= TomorrowWindowPolicy.STOP_MINUTE || !ReserveDay.mayDispatch(TomorrowClock.nowMinute())
-    private suspend fun <T> guarded(tag: String, fallback: T, block: suspend () -> T): T = runCatching { block() }
+    private suspend fun <T> guarded(tag: String, fallback: T, block: suspend () -> T): T {
+        val m=manualFault
+        if(m!=null)return m.step(fallback,{failed=true;Logger.w("TM_MANUAL","step=$tag safely_stopped type="+it.javaClass.simpleName)},block)
+        return runCatching { block() }
         .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; failed = true; Logger.w("TOMORROW", "$tag failed: " + it.message); fallback }
+    }
     /** Codex B18i-4: the foreground window is HyperOS's launcher (Recents), read from the live active root. */
     private fun launcherInFront(): Boolean { val r = ctx.rootInActiveWindow ?: return false; return r.packageName?.toString() == "com.miui.home" }
     private var promptRestarts = 0
@@ -35,6 +45,11 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
      */
     override suspend fun prepare(cat: Cat): Boolean {
         // Codex B18i-2: a blocked page that this restart recovers is not a failure; any earlier failure is kept.
+        if(manualLive!=null){
+            if(stopped())return false
+            return guarded("manual native prepare",false){nav{e.prepareTomorrowCategory(cat){
+                !stopped()&&ManualTomorrow.navigationFrame(ctx)!=null}}}.also{if(it)manualCategory=cat else manualUnsafe=true}
+        }
         val failedBefore = failed
         var ok = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
         if (!ok && !stopped() && guarded("prior reservation ad", false) { recoverPriorReservationAd() }) {
@@ -128,11 +143,12 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         return resumed() == true
     }
     override suspend fun locked() = guarded("locked", null) { e.tomorrowLocked() }
-    override suspend fun lockedAfterScan(cat: Cat) = guarded("locked after scan $cat", null) { e.tomorrowLockedAfterScan(cat) }
-    override suspend fun unlock(beforeTap: () -> Boolean) = guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
-    override suspend fun scan(cat: Cat): List<TomorrowCard>? = guarded<List<TomorrowCard>?>("scan $cat", null) { e.scanTomorrowCards(cat) }
-    override suspend fun open(card: TomorrowCard) = guarded("open", false) { e.openTomorrowCard(card) }
+    override suspend fun lockedAfterScan(cat: Cat) = guarded("locked after scan $cat", null) { nav{e.tomorrowLockedAfterScan(cat)} }
+    override suspend fun unlock(beforeTap: () -> Boolean) = if(manualLive!=null)UnlockTap.REFUSED_BEFORE_TAP else guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
+    override suspend fun scan(cat: Cat): List<TomorrowCard>? = guarded<List<TomorrowCard>?>("scan $cat", null) { nav{e.scanTomorrowCards(cat)} }
+    override suspend fun open(card: TomorrowCard) = guarded("open", false) { ownOpened=null;nav{e.openTomorrowCard(card)}.also{if(it)ownOpened=card} }
     override suspend fun detail() = guarded("detail", TomorrowDetail(null, null, false, null, 0, false, "")) { e.tomorrowDetail() }
+    override suspend fun manualUnitEligible()=manualLive!=null&&!stopped()&&ReserveDay.beforeNewUnit(pass.target)&&!stopped()
     override suspend fun reserveAndBoost(card: TomorrowCard, regular: ChallengeCard): ReserveOutcome {
         if (stopped()) return ReserveOutcome("UNCONFIRMED", "stopped_before_dispatch")
         val child = "CH" + java.util.UUID.randomUUID()
@@ -144,7 +160,12 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         return TomorrowReserveOutcomePolicy.of(row, why, row?.let { MaxBoostCompletionStore.fromRow(it, pass.target) }
             ?.let { MaxBoostCompletionStore.read(ctx, it)?.optString("phase") })
     }
-    override suspend fun close() = guarded("close", Unit) { e.closeLimitedDetail() }
+    override suspend fun close() = guarded("close", Unit) {
+        if(manualLive==null)e.closeLimitedDetail() else{
+            if(stopped()||!e.manualCloseExpected(ownOpened,manualCategory))manualUnsafe=true
+            ownOpened=null
+        }
+    }
     override fun log(line: String) = Logger.i("TOMORROW", line)
     private val restartedAttempts = mutableSetOf<String>()
     private fun latestReservationAd(): Pair<JSONObject, JSONObject>? {
@@ -172,6 +193,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     }
 
     override suspend fun recoverUntrusted(card: TomorrowCard): Boolean {
+        if(manualLive!=null)return false // no manual restart or replay
         val (row, ad) = latestReservationAd() ?: return false
         if (row.optString("key") != Cards.fromTitle(card.title)?.key) return false
         return recoverReservationAd(row, ad)
@@ -409,22 +431,33 @@ object TomorrowReserveStep {
     }
     /** One evening pass. Never changes today's routine rows, ledgers or the daily report's state. */
     suspend fun run(svc: AutoAccessibilityService, run: String): TomorrowSummary=run(svc,run,null)
-    internal suspend fun run(svc: AutoAccessibilityService, run: String,onPartial:((DayReviewFacts.End)->Unit)?): TomorrowSummary {
+    internal suspend fun run(svc: AutoAccessibilityService, run: String,onPartial:((DayReviewFacts.End)->Unit)?): TomorrowSummary =
+        execute(svc,run,onPartial,null,null)
+    internal suspend fun runManual(svc:AutoAccessibilityService,run:String,source:ManualTomorrowPolicy.Snapshot,live:()->Boolean):TomorrowSummary=
+        execute(svc,run,null,source,live)
+    private suspend fun execute(svc: AutoAccessibilityService, run: String,onPartial:((DayReviewFacts.End)->Unit)?,manual:ManualTomorrowPolicy.Snapshot?,manualLive:(()->Boolean)?): TomorrowSummary {
         val settings = Prefs.loadBlocking(svc); val day = TokyoDate.of()
         val engine = AutomationEngine(svc, settings)
         // R5b: [ReserveDay] lets the challenge flow record under the target day while every action is gated by today and 23:30.
-        val pass = ReserveDay.begin(day, run)
-        val port = EngineTomorrowPort(engine, svc, day, run, pass)
+        if(manual!=null)check(manualLive?.invoke()==true&&day==manual.src.day&&TomorrowReservePolicy.target(day)==manual.src.target&&
+            DayReviewFacts.sha(DayReviewFacts.scope(settings))==manual.scope){"manual_source_or_settings_changed"}
+        val perUnit:(suspend ()->Boolean)?=if(manual==null)null else suspend{
+            manualLive?.invoke()==true&&kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                ManualTomorrow.read(svc,svc,run,afterClaim=true).context==manual
+            }&&manualLive?.invoke()==true
+        }
+        val pass = ReserveDay.begin(day, run,perUnit)
+        val port = EngineTomorrowPort(engine, svc, day, run, pass,manualLive)
         var begun = false
         val ranSummary = try {
             // Codex review B12: the day is marked as this run's (not complete) before any work; a pass that could not mark it
             // never ends as complete. B13: inside the try, so a throw still releases ReserveDay (finally).
             // B13: an older coroutine that reaches this after a reconnect (a newer run current) never marks the day.
             check(AutoAccessibilityService.currentRunId == run) { "tomorrow_run_not_current" }
-            begun = TomorrowReserveLog.begin(svc, day, pass.target, run)
+            begun = if(manual==null)TomorrowReserveLog.begin(svc, day, pass.target, run) else manualLive?.invoke()==true
             check(begun) { "tomorrow_log_begin_failed" }
             check(!MaxBoostCoordinator.visible(svc)) { "max_boost_dialog_open_before_tomorrow_pass" }
-            TomorrowReserveRunner(port, TomorrowReserveStore.of(svc), settings, day, run).run()
+            TomorrowReserveRunner(port, TomorrowReserveStore.of(svc), settings, day, run,onlyOpenCategories=manual!=null).run()
         } finally {
             ReserveDay.end(pass)
         }
@@ -438,7 +471,7 @@ object TomorrowReserveStep {
         // Review P1-6 + R5b review 2/3: only a pass that ended normally (no early stop, no exception, no swallowed navigation
         // failure), is still the current run, on ANA's own page and with no safety hold, tidies up; an unfinished pass keeps
         // its scene for the lock-only exit.
-        if (summary.ran && !summary.stoppedEarly && !port.failed && AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort) {
+        if (manual==null && summary.ran && !summary.stoppedEarly && !port.failed && AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort) {
             // Codex review B10: a way back to 「今日」 that failed, threw or timed out is reported (never swallowed as done).
             val back = runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
                 .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; false } == true
@@ -449,6 +482,21 @@ object TomorrowReserveStep {
         // put back as not complete. The evidence file is written after it, from the very same summary.
         // Codex review B11: one commit under the lock; the rewrite as not complete (the safe direction) runs after it, so a stop
         // waits for at most one small write. A rewrite that also fails is logged and put in the evidence as not saved.
+        // A voluntary extra pass never replaces the source daily/evening summary, modifies its 1007, or signs another ticket.
+        // Card/category work was recorded by the original target-day stores. Keep this pass's own separate terminal evidence.
+        if(manual!=null){
+            summary=ManualTomorrowPolicy.terminal(final(summary)){
+                !port.stopped()&&perUnit?.invoke()==true&&ManualTomorrow.navigationFrame(svc)!=null&&!port.stopped()
+            }
+            val at=System.currentTimeMillis();val cats=JSONArray();val rows=JSONArray()
+            summary.pages.forEach{cats.put(JSONObject().put("cat",it.cat.name).put("result",it.result).put("videos",it.videos))}
+            summary.outcomes.forEach{rows.put(JSONObject().put("cat",it.card.page.name).put("keyHash",DayReviewFacts.sha(it.id)).put("result",it.result))}
+            val evidence=JSONObject().put("day",day).put("target",pass.target).put("run",run).put("sourceDigest",manual.src.digest)
+                .put("at",at).put("complete",summary.complete).put("held",summary.held).put("pages",cats).put("outcomes",rows)
+            Evidence.write(svc,"manual_tomorrow_"+run+"_"+at+".json",evidence.toString(2))
+            Logger.i("TOMORROW","END run=$run source=manual target="+summary.target+" reportedComplete="+summary.complete)
+            return summary
+        }
         val firstSaved = synchronized(ReliableLedger) {
             summary = final(summary)
             TomorrowReserveLog.write(svc, day, summary, run)

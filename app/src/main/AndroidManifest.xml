@@ -46,6 +46,7 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".ManualTomorrowActivity" android:exported="false" />
         <activity android:name=".UnlockActivity" android:exported="false" android:excludeFromRecents="true" android:showWhenLocked="true" android:turnScreenOn="true" />
         <activity android:name=".CheckinUnlockActivity" android:exported="false" android:excludeFromRecents="true" android:showWhenLocked="true" android:turnScreenOn="true" />
         <service android:name=".CheckinOcrService" android:exported="false" android:process=":checkin_ocr" />

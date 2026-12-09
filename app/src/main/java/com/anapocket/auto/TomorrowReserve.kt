@@ -205,6 +205,7 @@ interface TomorrowPort {
      * Boost stopped earlier; UNCONFIRMED = no confirmed reservation receipt. The page is only trusted again after RESERVED.
      */
     suspend fun reserveAndBoost(card: TomorrowCard, regular: ChallengeCard): ReserveOutcome
+    suspend fun manualUnitEligible():Boolean=false
     suspend fun close()
     fun log(line: String)
     /**
@@ -236,7 +237,7 @@ data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List
 }
 
 class TomorrowReserveRunner(private val port: TomorrowPort, private val store: TomorrowReserveStore, private val settings: AppSettings,
-                            private val today: String, private val run: String, private val maxReserves: Int = 40) {
+                            private val today: String, private val run: String, private val maxReserves: Int = 40, private val onlyOpenCategories:Boolean=false) {
     suspend fun run(): TomorrowSummary {
         val target = TomorrowReservePolicy.target(today)
         val mode = AnaMode.of(settings.anaMode)
@@ -248,6 +249,9 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
             if (!port.prepare(cat)) { pages.add(TomorrowPage(cat, "PREPARE_FAILED")); port.log("TOMORROW page=$cat prepare_failed"); continue }
             val lock = port.locked()
             if (lock == null) { pages.add(TomorrowPage(cat, "UNREADABLE")); continue }
+            if(lock&&onlyOpenCategories){
+                pages.add(TomorrowPage(cat,"MANUAL_LOCKED_REVIEW"));port.log("MANUAL_LOCKED_REVIEW page=$cat no_unlock_no_scan");continue
+            }
             // The cards stay readable under the lock layer: no video is spent on a tab with nothing left to reserve.
             fun wanted(list: List<TomorrowCard>) = list.filter { c ->
                 TomorrowReservePolicy.list(c, target, settings).kind == TomorrowKind.RESERVE && !store.cardBlocks(target, TomorrowReservePolicy.identity(c)) }
@@ -303,7 +307,7 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 val after = port.lockedAfterScan(cat)
                 if (after != false) { pages.add(TomorrowPage(cat, "UNREADABLE")); port.log("TOMORROW page=$cat lock_after_scan=$after no_tab_record"); continue }
                 if (cards.isEmpty()) { pages.add(TomorrowPage(cat, "EMPTY_UNCONFIRMED")); port.log("TOMORROW page=$cat unlocked_empty_list no_tab_record"); continue }
-                if (store.tabState(target, cat) == null) store.tab(target, cat, run, "OBSERVED_UNLOCKED")
+                if (!onlyOpenCategories && store.tabState(target, cat) == null) store.tab(target, cat, run, "OBSERVED_UNLOCKED")
             }
             var pageResult = "DONE"
             // Codex review B8 (4): a locked-read candidate with an unread period that the new list does not show again with a
@@ -328,6 +332,11 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 if (port.stopped()) { stoppedEarly = true; pageResult = "STOPPED"; break }
                 if (store.cardSettled(target, id)) { record("ALREADY_HANDLED", "state=" + store.cardState(target, id)); continue }
                 val prior = store.cardBlocks(target, id)  // SUBMITTED / UNCONFIRMED: read-only reconcile, never a second tap
+                if(onlyOpenCategories&&prior){
+                    val state=store.cardState(target,id)
+                    record(if(state=="PARTIAL"||state=="UNROUTED")state else "UNCONFIRMED","manual_did_not_open_prior")
+                    pageResult="PARTIAL";continue
+                }
                 if (!prior && reserves >= maxReserves) { record("DEFERRED", "reserve_budget"); continue }
                 if (!port.open(c)) { record("OPEN_FAILED", "card_not_opened"); port.close(); pageResult = "PARTIAL"; if (!port.prepare(cat)) break; continue }
                 val d = TomorrowReservePolicy.detail(c, port.detail(), target)
@@ -335,8 +344,13 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                     // R5b review 3: a card this pass already tapped keeps its own state; a visible reservation mark never
                     // upgrades a PARTIAL / UNCONFIRMED one to ALREADY (its Boosts may not be 5/5).
                     prior -> { val s = store.cardState(target, id); record(if (s == "PARTIAL" || s == "UNROUTED") s else "UNCONFIRMED", "prior_state=$s:" + d.reason); pageResult = "PARTIAL" }
+                    onlyOpenCategories&&d.kind==TomorrowKind.ALREADY_RESERVED -> {
+                        // Official reserved mark observed here is not a 5/5 receipt. Do not settle the ordinary evening row.
+                        record("OBSERVED_RESERVED","manual_visible_mark_not_boost_receipt");pageResult="PARTIAL"
+                    }
                     d.kind == TomorrowKind.ALREADY_RESERVED -> { store.card(target, id, run, "ALREADY", d.reason); record("ALREADY_RESERVED", d.reason) }
                     d.kind == TomorrowKind.RESERVE -> {
+                        if(onlyOpenCategories&&!port.manualUnitEligible()){record("DEFERRED","manual_authority_changed");stoppedEarly=true;pageResult="STOPPED";break}
                         if (port.stopped()) { record("DEFERRED", "stopped_before_tap"); port.close(); stoppedEarly = true; pageResult = "STOPPED"; break }
                         if (!store.submit(target, id, run)) { record("UNCONFIRMED", "submit_refused"); pageResult = "PARTIAL" }
                         else {

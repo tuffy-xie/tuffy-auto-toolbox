@@ -168,6 +168,7 @@
 <View style="@style/Divider"/>
 <Button android:id="@+id/btnAnaMode" style="@style/RowNav" android:text="ANA 任务：只做今日"/>
 <View style="@style/Divider"/>
+<Button android:id="@+id/btnManualTomorrow" style="@style/RowNav" android:text="手动核对并继续明日预约 ›"/>
 <Button android:id="@+id/btnTomorrowTime" style="@style/RowNav" android:text="明日任务预约 19:00 起"/>
 </LinearLayout>
 <TextView style="@style/SectionFooter" android:text="今日：按每日时间（JST）依次执行签到、出行任务与广告。明日：晚间时段预约明日出行卡并升满 5 次。两者共用「出行任务范围」，明日不做新干线和飞机。"/>

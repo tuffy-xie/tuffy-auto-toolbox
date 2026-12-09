@@ -90,6 +90,11 @@ object Scheduler {
             if(warning)Logger.w("TOMORROW",context+" "+line) else Logger.i("TOMORROW",context+" "+line)
         })
     }
+    internal fun existingTomorrowDueForManual(c:Context,s:RetrySettings):Long?{
+        var due:Long?=null
+        tmLane.run({},{due=tmSlots(c).futureManualGuard(s,System.currentTimeMillis());"read_only"})
+        return due
+    }
     /** A stale callback's configuration is never used to overwrite the authoritative current alarm. */
     fun scheduleTomorrow(ctx:Context,@Suppress("UNUSED_PARAMETER") st:AppSettings?=null,afterBoot:Boolean=false,enteredAt:Long=android.os.SystemClock.elapsedRealtime()){
         tmOperation(ctx,"refresh",enteredAt){tmSlots(ctx).refresh(afterBoot)}

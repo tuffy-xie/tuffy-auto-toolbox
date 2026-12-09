@@ -20,6 +20,9 @@ class H14Round5TomorrowReserveTest {
                            val unlockResult: UnlockTap = UnlockTap.RETURNED, val unlockClears: Boolean = true,
                            val outcome: ReserveOutcome = ReserveOutcome("RESERVED", "done", 5, true), val stopAfterPrepares: Int = Int.MAX_VALUE, val scanFails: Set<Cat> = emptySet(),
                            val stopAtUnlockDialog: Boolean = false, val unlockFlow:(suspend ()->UnlockTap)?=null) : TomorrowPort {
+        var manualUnit:()->Boolean={true}
+        var ordinaryCloseCalls=0
+        override suspend fun manualUnitEligible()=manualUnit()
         val prepared = mutableListOf<Cat>(); val unlocks = mutableListOf<Cat>(); val joins = mutableListOf<String>(); val lines = mutableListOf<String>()
         var page: Cat? = null; var current: TomorrowCard? = null; var inDialog = false; var latched = false
         override fun stopped(): Boolean { if (stopAtUnlockDialog && inDialog) latched = true; return prepared.size >= stopAfterPrepares || latched }
@@ -39,7 +42,7 @@ class H14Round5TomorrowReserveTest {
         val regulars = mutableListOf<ChallengeCard>()
         override suspend fun reserveAndBoost(card: TomorrowCard, regular: ChallengeCard): ReserveOutcome {
             joins.add(TomorrowReservePolicy.identity(current!!)); regulars.add(regular); return outcome }
-        override suspend fun close() { current = null }
+        override suspend fun close() { ordinaryCloseCalls++;current = null }
         override fun log(line: String) { lines.add(line) }
     }
     private fun card(cat: Cat, title: String, period: String = "2026/12/6まで") = TomorrowCard(cat, title, period)
@@ -53,6 +56,54 @@ class H14Round5TomorrowReserveTest {
     private fun run(port: FakePort, s: AppSettings, st: TomorrowReserveStore = store(), run: String = "TM_1") =
         runBlocking { TomorrowReserveRunner(port, st, s, today, run).run() }
     private fun jst(h: Int, m: Int, day: Int = 5) = ZonedDateTime.of(2026, 12, day, h, m, 0, 0, ZoneId.of("Asia/Tokyo")).toInstant().toEpochMilli()
+
+    @Test fun manualReadFailureAfterFirstCardStopsFollowingUnitsWithoutTouchingNightUnlockAuthority()=runBlocking{
+        val a=card(Cat.WALK,walk500);val b=card(Cat.WALK,walk2);val st=store("fenced")
+        val f=FakePort(mapOf(Cat.WALK to listOf(a,b)),mutableSetOf(),details(a,b))
+        val guard=ManualTomorrowFaultFence();var failures=0;val opened=mutableListOf<String>()
+        val p=object:TomorrowPort by f{
+            override fun stopped()=guard.stopped||f.stopped()
+            override suspend fun open(card:TomorrowCard):Boolean{opened+=card.title;return f.open(card)}
+            override suspend fun close(){guard.step(Unit,{failures++}){throw IllegalStateException("classification_unreadable")}}
+        }
+        val result=TomorrowReserveRunner(p,st,settings(AnaMode.BOTH,Cat.WALK,Cat.CAR),today,"TM_manual",onlyOpenCategories=true).run()
+        assertTrue(result.stoppedEarly);assertEquals(1,failures);assertEquals(listOf(a.title),opened)
+        assertEquals(listOf(TomorrowReservePolicy.identity(a)),f.joins);assertEquals(listOf(Cat.WALK),f.prepared)
+        assertTrue(st.mayUnlock(target,Cat.WALK));assertNull(st.tabState(target,Cat.WALK))
+        assertNull(st.cardState(target,TomorrowReservePolicy.identity(b)))
+        var action=0;guard.step(Unit,{failures++}){action++};assertEquals(0,action)
+    }
+
+    @Test fun manualReservedMarkDoesNotSettleTheEveningRowOrOpenAnAmbiguousPriorCard()=runBlocking{
+        val a=card(Cat.WALK,walk500);val b=card(Cat.WALK,walk2);val st=store("inspect_only")
+        assertTrue(st.submit(target,TomorrowReservePolicy.identity(b),"TM_noon"))
+        val f=FakePort(mapOf(Cat.WALK to listOf(a,b)),mutableSetOf(),details(a,b)+
+            (TomorrowReservePolicy.identity(a) to free(a.title,reservedDay=target)))
+        val opened=mutableListOf<String>();val p=object:TomorrowPort by f{
+            override suspend fun open(card:TomorrowCard):Boolean{opened+=card.title;return f.open(card)}
+        }
+        val result=TomorrowReserveRunner(p,st,settings(AnaMode.BOTH,Cat.WALK),today,"TM_manual",onlyOpenCategories=true).run()
+        assertEquals(listOf(a.title),opened);assertTrue(f.joins.isEmpty());assertFalse(result.complete)
+        assertEquals(listOf("OBSERVED_RESERVED","UNCONFIRMED"),result.outcomes.map{it.result})
+        assertNull(st.cardState(target,TomorrowReservePolicy.identity(a)))
+        assertEquals("SUBMITTED",st.cardState(target,TomorrowReservePolicy.identity(b)))
+        assertNull(st.tabState(target,Cat.WALK))
+    }
+
+    @Test fun finalCardFocusLossCannotPublishCompletionEvenIfNoFollowingUnitReadsTheFence()=runBlocking{
+        val a=card(Cat.WALK,walk500);val f=FakePort(mapOf(Cat.WALK to listOf(a)),mutableSetOf(),details(a))
+        var focus=true
+        val p=object:TomorrowPort by f {
+            override fun stopped()=!focus||f.stopped()
+            override suspend fun close(){focus=false}
+        }
+        val raw=TomorrowReserveRunner(p,store("last_lost"),settings(AnaMode.BOTH,Cat.WALK),today,"TM_f",onlyOpenCategories=true).run()
+        assertEquals(1,raw.reserved)
+        val terminal=ManualTomorrowPolicy.terminal(raw){!p.stopped()}
+        assertTrue(terminal.stoppedEarly);assertFalse(terminal.complete);assertEquals(1,terminal.reserved)
+        assertTrue(ManualTomorrowPolicy.terminal(raw.copy(stoppedEarly=false)){true}.complete)
+        assertFalse(ManualTomorrowPolicy.terminal(raw){throw IllegalStateException("unreadable")}.complete)
+    }
 
     @Test fun modeDefaultsToTodayOnlyAndRoundTrips() {
         assertEquals(AnaMode.TODAY, AppSettings().mode)
@@ -174,6 +225,33 @@ class H14Round5TomorrowReserveTest {
         val again = FakePort(mapOf(Cat.WALK to listOf(a, b, far)), mutableSetOf(), details(a, b, far))
         val r2 = run(again, settings(AnaMode.BOTH, Cat.WALK), st, "TM_2")
         assertTrue(again.unlocks.isEmpty() && again.joins.isEmpty()); assertEquals(0, r2.reserved); assertEquals(2, r2.already); assertTrue(r2.complete)
+    }
+
+    @Test fun explicitManualThenOriginalEveningPassCannotReplayOldReservationButNewCardCanEnter()=runBlocking{
+        val day="2026-12-09";val target="2026-12-10";val period="2026/12/10まで"
+        val old=card(Cat.WALK,walk500,period);val held=card(Cat.WALK,walk2,period);val fresh=card(Cat.WALK,walk7,period)
+        val st=store("user_and_slot");st.card(target,TomorrowReservePolicy.identity(old),"noon","RESERVED","5/5")
+        assertTrue(st.submit(target,TomorrowReservePolicy.identity(held),"noon"))
+        val settings=settings(AnaMode.BOTH,Cat.WALK,km=10)
+        val access=ManualTomorrowClaim(FileSharedPreferences(File(tmp.root,"one_manual")));val src=ManualTomorrowPolicy.Source(day,target,"TM827250f8-218f-4ae6-b1e7-9f778f330047","parent")
+        val id="TM00000000-0000-4000-a000-000000000123"
+        fun ui()=FakePort(mapOf(Cat.WALK to listOf(old,held,fresh)),mutableSetOf(),details(old,held,fresh))
+        val m=ui();assertTrue(access.claim(src,id){true});val one=TomorrowReserveRunner(m,st,settings,day,id,onlyOpenCategories=true).run()
+        assertEquals(listOf(TomorrowReservePolicy.identity(fresh)),m.joins);assertEquals(1,one.unconfirmed);assertFalse(one.complete)
+        assertFalse(access.claim(src,id){true});val eve=ui();val two=TomorrowReserveRunner(eve,st,settings,day,"TM_evening").run()
+        assertTrue(eve.prepared.isNotEmpty());assertTrue(eve.joins.isEmpty());assertTrue(eve.unlocks.isEmpty());assertEquals(2,two.already);assertEquals(1,two.unconfirmed)
+    }
+
+    @Test fun manualOnlyOpenCategoriesNeverAttemptAnyLockAndTwoVerifiedFreshCardsMayContinue()=runBlocking{
+        val a=card(Cat.WALK,walk2);val b=card(Cat.WALK,walk7);val locked=card(Cat.MOV_ANY,any5)
+        val st=store("open_only");val cfg=settings(AnaMode.BOTH,Cat.WALK,Cat.MOV_ANY,km=10)
+        fun port()=FakePort(mapOf(Cat.WALK to listOf(a,b),Cat.MOV_ANY to listOf(locked)),mutableSetOf(Cat.MOV_ANY),details(a,b,locked))
+        val v=port();val s=TomorrowReserveRunner(v,st,cfg,today,"TM_manual",onlyOpenCategories=true).run()
+        assertEquals(2,s.reserved);assertFalse(s.complete);assertTrue(v.unlocks.isEmpty());assertNull(st.tabState(target,Cat.MOV_ANY))
+        assertEquals("MANUAL_LOCKED_REVIEW",s.pages.single{it.cat==Cat.MOV_ANY}.result)
+        val other=port();var permits=0;other.manualUnit={++permits==1}
+        val s2=TomorrowReserveRunner(other,store("changed"),cfg,today,"TM_other",onlyOpenCategories=true).run()
+        assertEquals(1,s2.reserved);assertTrue(s2.stoppedEarly);assertEquals(1,other.joins.size);assertTrue(other.unlocks.isEmpty())
     }
 
     @Test fun lockedTabWithNothingWantedSpendsNoVideo() {

@@ -82,6 +82,7 @@ class MainActivity:AppCompatActivity(){
   // Candidate values reach `current` only through a successful saveSettings (a rejected save leaves the shown plan unchanged).
   btn(R.id.btnTime).setOnClickListener{if(settingsReady)TimePickerDialog(this,{_,h,m->saveSettings(true,current.copy(hour=h,minute=m));refresh()},current.hour,current.minute,true).show()}
   btn(R.id.btnAnaMode).setOnClickListener{chooseAnaMode()}
+  btn(R.id.btnManualTomorrow).setOnClickListener{if(settingsReady&&!applying)startActivity(Intent(this,ManualTomorrowActivity::class.java))}
   // H14 X2: the home 「ANA 任务范围」 three-way selector. Saving a setting only; it never starts or stops a run.
   for((id,m) in listOf(R.id.btnModeToday to AnaMode.TODAY,R.id.btnModeTomorrow to AnaMode.TOMORROW,R.id.btnModeBoth to AnaMode.BOTH))
    btn(id).setOnClickListener{if(settingsReady&&current.mode!=m&&saveSettings(true,current.copy(anaMode=m.name),fromForm=false))toast("ANA 任务范围："+m.label+"（按定时生效，未启动任务）")}

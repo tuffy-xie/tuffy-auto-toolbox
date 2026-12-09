@@ -32,8 +32,12 @@ object UiStopGate {
  */
 class Ui(private val svc: AutoAccessibilityService) {
 
+    /** Optional native-only navigation bound to the one manual TM engine instance, never to ad playback. */
+    internal var manualNativeInput:(()->Boolean)?=null
+    internal fun nativeInputOk()=manualNativeInput?.invoke()!=false
     /** Stop first, then account safety (see [UiStopGate]). */
     private fun actionAllowed(): Boolean {
+        if(!nativeInputOk())return false
         if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested)) {
             Logger.w("UI", "action refused: stop_requested reason=" + AutoAccessibilityService.stopReason)
             return false
@@ -762,11 +766,12 @@ class Ui(private val svc: AutoAccessibilityService) {
         return click(n)
     }
 
-    fun back(): Boolean = actionAllowed() && svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+    fun back(): Boolean = manualNativeInput==null && actionAllowed() && svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
 
     fun home(): Boolean = svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
 
     fun launchApp(pkg: String): Boolean {
+        if(manualNativeInput!=null)return false
         return try {
             val i = svc.packageManager.getLaunchIntentForPackage(pkg) ?: return false
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)

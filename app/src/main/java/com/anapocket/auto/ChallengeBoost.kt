@@ -386,6 +386,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     /** Per-card binding is established before the first ad; anonymous dialogs are never adopted after restart. */
     private suspend fun watch(runId: String, date: String, row: JSONObject, button: AccessibilityNodeInfo?, initial: Boolean,
         recovering: JSONObject? = null, reservedContinuation:Boolean=false): Boolean {
+        if(ReserveDay.active?.manualUnit!=null&&(recovering!=null||!ReserveDay.beforeNewUnit(date)))return false
         val ads = row.getJSONArray("ads")
         val previous = if (initial) 0 else row.getInt("boost") + 1
         val rewardBefore = if (initial) null else recovering?.getInt("offeredBefore") ?: ChallengeSignals.offeredReward(labels())
@@ -1267,7 +1268,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private fun resumeAbandoned(row:JSONObject):Boolean{val a=row.optJSONArray("ads")?:return false
         return a.length()>0&&a.optJSONObject(a.length()-1)?.optBoolean("resumeAbandoned")==true}
 
-    private suspend fun boost(runId: String, date: String, row: JSONObject, adBudget: Int, engine:AutomationEngine, startupHandover:Boolean=false) {
+    private suspend fun boost(runId: String, date: String, row: JSONObject, adBudget: Int, engine:AutomationEngine, startupHandover:Boolean=false,manualPass:ReserveDay.Pass?=null) {
         val selectedCat=Cat.ofName(row.optString("cat"))?:error("category_missing")
         while (row.getInt("boost") < 5 && row.getJSONArray("ads").length() < minOf(adBudget + (startLimit(row)-6).coerceAtLeast(0), startLimit(row))) {
             check(!AutoAccessibilityService.stopRequested && !blocked() && ReserveDay.live(date)) { "stopped_or_date_changed" }
@@ -1302,7 +1303,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 check(ReserveDay.handedOver(row,date)&&ReserveHandover.closeLeftover(svc,runId)==ReserveHandover.Close.CLOSED){
                     "startup_handover_max_close_not_verified"
                 }
-            }else MaxBoostCoordinator.finish(svc,engine,runId,row)
+            }else MaxBoostCoordinator.finish(svc,engine,runId,row,manualPass)
         }
     }
 
@@ -1806,7 +1807,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             .put("reserveSource",ReserveDay.SOURCE).put("reserveRunDay",pass.runDay).put("reserveRun",pass.run)
         try {
             val joined=watch(runId,date,row,join,true)
-            if(joined)boost(runId,date,row,adBudget,engine)
+            if(joined)boost(runId,date,row,adBudget,engine,manualPass=pass.takeIf{it.manualUnit!=null})
         } finally {
             active=null;activeRow=null
         }

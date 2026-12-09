@@ -38,6 +38,30 @@ class AutomationEngine(
         const val BOOST_DIALOG_REFUSED = "boost_dialog_requires_challenge_owner_no_skip"
     }
     private val ui = Ui(svc)
+    internal suspend fun <T> manualNative(check:()->Boolean,block:suspend ()->T):T{
+        check(ui.manualNativeInput==null){"nested_manual_navigation"}
+        ui.manualNativeInput=check
+        try{check(check()){"manual_native_absent"};return block()}finally{ui.manualNativeInput=null}
+    }
+    /** A matching max receipt does not authorize navigation to the target list: observe it only. */
+    internal suspend fun manualReturnedCategory(cat:Cat?):Boolean {
+        if(cat==null||activeFilteredCategory!=cat||tomorrowPage!=cat||!listShown()||dateControls().singleOrNull()?.let{ui.label(it)}!="明日")return false
+        val window=ManualTomorrow.nativeShape(svc,false,true)?:return false
+        val selected=tomorrowTiles().second.filter{it.kind==TomorrowCategoryStart.Kind.SELECTED}.singleOrNull()?.cat
+        return ManualTomorrowPolicy.returnedList(cat,tomorrowPage,selected,dateControls().singleOrNull()?.let{ui.label(it)},ManualTomorrow.quickWindow(svc,window))
+    }
+    /** Never Back or press a generic close. A prior open refusal proves no particular sheet belongs to us. */
+    internal suspend fun manualCloseExpected(card:TomorrowCard?,cat:Cat?):Boolean{
+        val nodes=limitedSheetNodes()
+        if(nodes.isEmpty())return manualReturnedCategory(cat)
+        val expected=card?:return false
+        val expectedWindow=ManualTomorrow.nativeShape(svc,true)?:return false
+        fun sheet()=ManualTomorrow.nativeShape(svc,true)==expectedWindow&&tomorrowDetail().let{it.title?.trim()==expected.title.trim()&&
+            TomorrowReservePolicy.day(it.period)==TomorrowReservePolicy.day(expected.period)}
+        if(!sheet())return false
+        val close=nodes.singleOrNull{it.isVisibleToUser&&it.isEnabled&&it.isClickable&&it.viewIdResourceName=="$pkg:id/close"}?:return false
+        return manualNative(::sheet){close.refresh()&&sheet()&&ui.clickSemantic(close)}
+    }
     private val pkg = "us.ana_pocket.ANAPocket"
     private val overlay = OverlayKeeper(svc)
     private val detailEvaluator = DetailStateEvaluator(pkg)
@@ -280,7 +304,7 @@ class AutomationEngine(
         Evidence.write(svc,"category_strip_actions_"+System.currentTimeMillis()+".txt",nodes.joinToString("\n"){n->val b=Rect();n.getBoundsInScreen(b);n.className.toString()+" bounds="+b+" scrollable="+n.isScrollable+" actions="+n.actionList.map{it.id}})
         for(n in nodes){
             val action=if(n.actionList.any{it.id==direct})direct else generic
-            if(n.performAction(action)){delay(700);ui.refreshCache();if(categoryStripSignature()!=before&&categoryStripSignature()!="missing"){Logger.i("CHSTRIP","native action moved forward="+forward);return true}}
+            if(ui.nativeInputOk()&&n.performAction(action)){delay(700);ui.refreshCache();if(categoryStripSignature()!=before&&categoryStripSignature()!="missing"){Logger.i("CHSTRIP","native action moved forward="+forward);return true}}
         }
         val plan=CategoryDragPlan.points(strip.left,strip.right,forward)?:return false
         ui.swipeSlow(plan.first,strip.centerY(),plan.second,strip.centerY(),1400);delay(650);ui.refreshCache()
@@ -350,11 +374,23 @@ class AutomationEngine(
     /** R40: actual icon selection inside the native strip; never fall back to all-category scanning. */
     suspend fun prepareFilteredCategory(cat: Cat, allowLoginSubmission:Boolean=true, dayOffset:Int=0,
         /** 12/06 Codex review C: the column re-check only navigates; it never writes the login record. */
-        recordLogin:Boolean=dayOffset==0): Boolean {
+        recordLogin:Boolean=dayOffset==0,manualNative:(()->Boolean)?=null): Boolean {
         check(dayOffset==0||dayOffset==1){"bad_day_offset"}
         continueInCategory=null
         preparedTomorrowTop=null
         // H14 R5: the evening pass (dayOffset 1) only navigates; it never writes today's login record.
+        if(manualNative!=null){
+            // Foreground-only navigation. No wake, launch, Back, Recents, coordinate fallback or popup recovery on this path.
+            if(!manualNative())return false
+            for(label in listOf("\u305f\u3081\u308b","\u30c1\u30e3\u30ec\u30f3\u30b8")){
+                if(hasJoinableTab())break
+                if(!manualNative())return false
+                val n=ui.activeNodes(pkg=pkg,foregroundOnly=true).singleOrNull{it.isVisibleToUser&&it.isEnabled&&ui.label(it)==label}?:return false
+                if(!n.refresh()||!manualNative()||!ui.clickSemantic(n))return false
+                delay(800)
+            }
+            if(!manualNative()||!hasJoinableTab())return false
+        }else{
         wakeScreen(); ensureForeground()
         if(MaxBoostCoordinator.visible(svc))MaxBoostCoordinator.refuseGenericNavigation(svc)
         check(StartupFlow(svc).prepare("NAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok) { "startup_popup_blocks_category_navigation" }
@@ -362,6 +398,7 @@ class AutomationEngine(
         check(ensureListPage() && ensureChallengeTab()) { "filtered_list_unreachable" }
         clearCategoryOverlays()
         check(StartupFlow(svc).prepare("CATNAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok){"category_popup_blocks_navigation"}
+        }
         // A selected joinable tab does not expand its collapsed header when tapped again.
         check(scrollToTop()) { "filtered_navigation_top_not_verified" }
         if(categoryRow()==null){
@@ -369,7 +406,7 @@ class AutomationEngine(
         }
         repeat(12) { if (categoryRow() == null) delay(400) }
         check(categoryRow() != null && ensureJoinableTab() && selectDate(dayOffset)) { "native_category_strip_not_observed" }
-        awaitClearCategoryFrame()
+        if(manualNative==null)awaitClearCategoryFrame() else check(manualNative()){"manual_native_frame_unverified"}
         for(reset in 0 until 4){
             val r=Rect();(categoryRow()?:error("category_strip_disappeared")).getBoundsInScreen(r)
             val allVisible=ui.activeNodes(pkg=pkg,foregroundOnly=true).any{n->val b=Rect();n.getBoundsInScreen(b);n.isVisibleToUser&&ui.label(n)=="すべて"&&r.contains(b)&&b.width()>0}
@@ -393,8 +430,8 @@ class AutomationEngine(
         var overlapTried=false
         var lateOverlayDismissed=false
         repeat(8) { scan ->
-            check(!stop) { "user_stopped" }
-            awaitClearCategoryFrame()
+            check(!stop&&manualNative?.invoke()!=false) { "user_stopped" }
+            if(manualNative==null)awaitClearCategoryFrame() else check(manualNative()){"manual_native_frame_unverified"}
             val strip = Rect(); (categoryRow() ?: error("category_strip_missing")).getBoundsInScreen(strip)
             val candidates = ui.activeNodes(pkg = pkg,foregroundOnly=true).filter { n ->
                 val b = Rect(); n.getBoundsInScreen(b)
@@ -464,7 +501,7 @@ class AutomationEngine(
             }
             if(!scrollCategoryStrip(true)){
                 // A promo can cover the target and leave other chips visible. Re-read after a verified close.
-                if(scan<7&&!lateOverlayDismissed&&!stop&&TokyoDate.of()==scanDate&&dismissCategoryOverlay()){
+                if(manualNative==null&&scan<7&&!lateOverlayDismissed&&!stop&&TokyoDate.of()==scanDate&&dismissCategoryOverlay()){
                     lateOverlayDismissed=true
                     Logger.i("CHSTRIP","category=$cat retry_after_late_overlay=true")
                     return@repeat
@@ -749,6 +786,7 @@ class AutomationEngine(
                 delay(650)
                 return@repeat
             }
+            if(!ui.nativeInputOk())return partial("native_changed")
             val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(650)
             if(!moved||dailyPositionSignature()==signature){val(w,hh)=screen();swipeListWithFallback(w,hh,false)}
         }
@@ -783,6 +821,7 @@ class AutomationEngine(
             }
             val list=ui.activeNodes(pkg=pkg,foregroundOnly=true).firstOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}?:return false
             val signature=dailyPositionSignature()
+            if(!ui.nativeInputOk())return false
             if(!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)){val(ww,hh)=screen();swipeListWithFallback(ww,hh,false)}
             delay(650);if(dailyPositionSignature()==signature)return false
         }
@@ -1023,9 +1062,9 @@ class AutomationEngine(
             if(it is kotlinx.coroutines.CancellationException)throw it;false}
     }
     @Volatile var tomorrowPage:Cat?=null;private set
-    suspend fun prepareTomorrowCategory(cat:Cat):Boolean {
+    suspend fun prepareTomorrowCategory(cat:Cat,manualNative:(()->Boolean)?=null):Boolean {
         tomorrowPage=null
-        val ok=prepareFilteredCategory(cat,allowLoginSubmission=false,dayOffset=1)&&dateLabel()=="明日"
+        val ok=prepareFilteredCategory(cat,allowLoginSubmission=false,dayOffset=1,manualNative=manualNative)&&dateLabel()=="明日"
         if(ok)tomorrowPage=cat
         return ok
     }
@@ -2315,6 +2354,7 @@ class AutomationEngine(
      * 按返回键会把 App 退出，所以必须先判断再决定 back 还是切 tab。
      */
     private suspend fun ensureListPage(): Boolean {
+        if(ui.manualNativeInput!=null)return ui.nativeInputOk()&&listShown()&&hasJoinableTab()
         repeat(4) {
             val t = pageType()
             Logger.i("CHAL", "ensureListPage: page=$t")
