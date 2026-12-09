@@ -27,7 +27,7 @@ class UnityStoreSkipTest {
     }
     private fun memoryVariant(activity:String=UnityClosePolicy.ACTIVITY,label:String="打开商店",
                               frame:Boolean=true,left:Int=518,top:Int=103,used:Int=0):Boolean =
-        UnityClosePolicy.memoryPlayableStore(activity,"android.widget.Button",label,true,frame,left,top,146,52,720,1650,used)
+        UnityClosePolicy.rightPlayableStore(activity,"android.widget.Button",label,true,frame,left,top,146,52,720,1650,used)
 
     @Test fun canAdvanceTheExactObservedRightStoreControlOnce(){
         assertTrue(memoryVariant())
@@ -42,5 +42,13 @@ class UnityStoreSkipTest {
         assertFalse(memoryVariant(activity="com.google.android.gms.ads.AdActivity"))
     }
 
+    @Test fun greyCrossFromTheVerifiedUnityEndCardIsVisibleOnlyToTheScopedRecognizer(){
+        val pixels=IntArray(34*34){0xff161821.toInt()}
+        for(y in 4..29)for(x in 4..29)if(kotlin.math.abs(x-y)<=1||kotlin.math.abs(x+y-33)<=1)
+            pixels[y*34+x]=0xffd0d1d3.toInt()
+        assertFalse(AdCloseIcon.isWhiteCross(34,34,pixels))
+        assertTrue(UnityClosePolicy.rightPlayableEndCross(34,34,pixels))
+        assertFalse(UnityClosePolicy.rightPlayableEndCross(34,34,IntArray(34*34){0xff161821.toInt()}))
+    }
     @Test fun mustBeAClickableButton(){assertFalse(skip(clickable=false));assertFalse(skip(cls="android.view.View"))}
 }

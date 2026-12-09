@@ -469,10 +469,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     else if (!initial && offered == expectedReward &&
                         (next == previous + 1 || previous == 5 && next == null)) previous + 1 else null
                 if(confirmedSerial==previous+1)return AdFrame(true,true,confirmedSerial,true)
-                closeNode = closeDriver.identifyClose(allowMemoryPlayableAdvance=true)
+                closeNode = closeDriver.identifyClose(allowUnityRightPlayableAdvance=true)
                 // R5b review: no canvas probe touch during a reservation; an ad that needs it ends UNCONFIRMED (pass stops).
                 if (closeNode == null && !ReserveDay.reserving(date) && closeDriver.revealIfNeeded())
-                    closeNode = closeDriver.identifyClose(allowMemoryPlayableAdvance=true)
+                    closeNode = closeDriver.identifyClose(allowUnityRightPlayableAdvance=true)
                 if (closeDriver.observedStoreOverlay && !a.optBoolean("storeSheetObserved")) {
                     a.put("storeSheetObserved", true); ChallengeStore.save(svc, date, row)
                 }
@@ -487,6 +487,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     part = AdSignals.part(ls), storeOverlay = closeDriver.observedStoreOverlay,
                     nativePangleRender = closeDriver.isNativePangleRender(),
                     unitySkipStoreVideo = ui.currentPackage() == pkg && UnityClosePolicy.skipStoreVideo(AutoAccessibilityService.foregroundActivity, ls),
+                    unityRightPlayable=closeDriver.observedUnityRightPlayable,
                     advanceControl=closeDriver.observedAdvanceControl,
                     animatedPlayable=ad&&closeDriver.isAnimatedVideoPlayable(),
                     closeControl=closeNode?.let{n->Rect().let{r->n.getBoundsInScreen(r);AdCloseControl(n.windowId,r.left,r.top,r.right,r.bottom)}},
@@ -495,12 +496,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             override suspend fun close(): Boolean {
                 val n = closeNode ?: return false
                 if (ChallengeSignals.dialog(labels())) return false
-                val memoryAdvance=closeDriver.observedMemoryStoreAdvance
-                if (memoryAdvance || !savedCloseScene && System.currentTimeMillis() - a.getLong("startedAt") >= 95_000L) {
-                    if(!memoryAdvance)savedCloseScene=true
+                val rightAdvance=closeDriver.observedUnityRightStoreAdvance
+                val rightEnd=closeDriver.observedUnityRightEndCross
+                if (rightAdvance || rightEnd || !savedCloseScene && System.currentTimeMillis() - a.getLong("startedAt") >= 95_000L) {
+                    if(!rightAdvance)savedCloseScene=true
                     val window = n.windowId
                     FaultStore.beforeRecovery(svc,runId,"challenge",evidenceAttempt,incident,
-                        if(memoryAdvance)"unity_store_advance" else "ad_close")
+                        if(rightAdvance)"unity_store_advance" else if(rightEnd)"unity_post_store_close" else "ad_close")
                     ui.refreshCache()
                     if (stopped() || ui.root()?.windowId != window || ChallengeSignals.dialog(labels()) || !n.refresh()) return false
                 }
@@ -509,7 +511,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 if(fyberCorner!=null&&(ui.currentPackage()!=pkg||ui.root()?.windowId!=fyberCorner.window||
                     fyberCorner!=AdCloseControl(n.windowId,r.left,r.top,r.right,r.bottom)))return false
                 Logger.i("CHCLOSE", "run=$runId store=${closeDriver.observedStoreOverlay} bounds=$r")
-                val sent=closeDriver.dispatchMemoryStoreAdvance(n) ?:
+                val sent=closeDriver.dispatchUnityRightStoreAction(n) ?:
                     if (closeDriver.observedTapOnly) ui.tap(r.centerX(), r.centerY()) else ui.click(n)
                 if(fyberCorner!=null)Logger.i("CHCLOSE","run=$runId fyber_corner_gesture_completed=$sent bounds=$r")
                 return sent

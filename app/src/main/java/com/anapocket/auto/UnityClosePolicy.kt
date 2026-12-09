@@ -16,14 +16,17 @@ object UnityClosePolicy {
         activity==ACTIVITY&&skipsSoFar<MAX_STORE_SKIPS&&clickable&&nodeClass=="android.widget.Button"&&
             label.trim() in setOf("打开商店","Open Store","ストアを開く")&&width>0&&height>0&&
             left>=0&&left+width<=screenWidth*.40&&top>=0&&top+height<=screenHeight*.15
-    /** 12/10 Mahjong playable. Its matching right control advances the existing ad, once per attempt. */
-    fun memoryPlayableStore(activity:String?, nodeClass:String, label:String, clickable:Boolean, frameVerified:Boolean,
+    /** Verified Unity playable frame, same right control on Mahjong and Bingo. One advance per attempt. */
+    fun rightPlayableStore(activity:String?, nodeClass:String, label:String, clickable:Boolean, frameVerified:Boolean,
                             left:Int, top:Int, width:Int, height:Int, screenWidth:Int, screenHeight:Int,
                             skipsSoFar:Int):Boolean =
         activity==ACTIVITY && skipsSoFar==0 && frameVerified && clickable &&
             nodeClass=="android.widget.Button" && label=="打开商店" && screenWidth>0 && screenHeight>0 &&
             left>=screenWidth*.65 && left+width<=screenWidth && width.toDouble() in (screenWidth*.15)..(screenWidth*.26) &&
             top>=0 && top+height<=screenHeight*.15 && height.toDouble() in (screenHeight*.02)..(screenHeight*.055)
+
+    fun rightPlayableEndCross(width:Int,height:Int,pixels:IntArray):Boolean =
+        AdCloseIcon.isWhiteCross(width,height,pixels,lightFloor=190)
 
     /**
      * 11/17 00:22/00:45/02:31 joins: a Unity video with a top-right Button 「Skip 打开商店」, Privacy and a bottom ProgressBar

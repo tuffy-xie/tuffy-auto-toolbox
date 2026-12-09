@@ -57,11 +57,11 @@ object AdCloseIcon {
         }
         return matched >= count * .9 && arms.all { it >= count * .15 }
     }
-    fun isWhiteCross(width: Int, height: Int, pixels: IntArray): Boolean {
+    fun isWhiteCross(width:Int,height:Int,pixels:IntArray,lightFloor:Int=215):Boolean {
         if (width < 12 || height < 12 || pixels.size != width * height) return false
         fun white(p: Int): Boolean {
             val r = (p ushr 16) and 255; val g = (p ushr 8) and 255; val b = p and 255
-            return min(r, min(g, b)) >= 215 && max(r, max(g, b)) - min(r, min(g, b)) <= 30
+            return min(r, min(g, b)) >= lightFloor && max(r, max(g, b)) - min(r, min(g, b)) <= 30
         }
         var x0 = width; var y0 = height; var x1 = -1; var y1 = -1; var count = 0
         for (y in 0 until height) for (x in 0 until width) if (white(pixels[y * width + x])) {

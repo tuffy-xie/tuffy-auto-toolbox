@@ -99,7 +99,8 @@ data class AdFrame(
     val animatedPlayable:Boolean=false,
     val closeControl:AdCloseControl?=null,
     val verifiedFyberCorner:Boolean=false,
-    val nativeLoadingWindow:Int?=null
+    val nativeLoadingWindow:Int?=null,
+    val unityRightPlayable:Boolean=false
 )
 
 /** This observation lives only in the active routine's call chain. Never restore it from evidence or the ledger. */
@@ -206,9 +207,13 @@ class AdInteraction(private val port: AdInteractionPort) {
                 }
             }
             if (!nativePangleWait && observedPart == null && f.anaForeground && f.adSurface && !f.blocked && !f.error &&
-                (f.nativePangleRender || f.unitySkipStoreVideo)) {
+                (f.nativePangleRender || f.unitySkipStoreVideo || f.unityRightPlayable)) {
                 nativePangleWait = true
-                port.extendedObservationSource(if (f.nativePangleRender) "native_pangle" else "unity_skip_store_video")
+                port.extendedObservationSource(when {
+                    f.nativePangleRender->"native_pangle"
+                    f.unityRightPlayable->"unity_right_playable_store"
+                    else->"unity_skip_store_video"
+                })
                 port.observationBudgetChanged(300_000L)
             }
             val segmentBudget = if (nativePangleWait && observedPart == null) 300_000L else 95_000L

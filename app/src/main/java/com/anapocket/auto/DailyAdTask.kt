@@ -382,8 +382,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
     private val closeDriver = AdUiClose(svc)
     private val observedStoreOverlay get() = closeDriver.observedStoreOverlay
     private var observedClose: android.view.accessibility.AccessibilityNodeInfo? = null
-    private suspend fun identifyClose(allowMemoryPlayableAdvance:Boolean=false) =
-        closeDriver.identifyClose(allowMemoryPlayableAdvance)
+    private suspend fun identifyClose(allowUnityRightPlayableAdvance:Boolean=false) =
+        closeDriver.identifyClose(allowUnityRightPlayableAdvance)
     private fun watchNode() = ui.foregroundNodes().firstOrNull {
         it.isVisibleToUser && it.isEnabled && ui.label(it).trim() in Sel.WATCH_AD
     }
@@ -549,9 +549,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 if(ui.currentPackage()==pkg&&entry()&&AdSignals.watched(ls)!=null)return AdFrame(true,true,AdSignals.watched(ls),blocked=blocked())
                 val loading=AdNativeLoadingWindow.find(ui,pkg)
                 if(loading!=null)return AdFrame(true,false,blocked=blocked(),nativeLoadingWindow=loading.windowId)
-                observedClose = identifyClose(allowMemoryPlayableAdvance=true)
+                observedClose = identifyClose(allowUnityRightPlayableAdvance=true)
                 if (observedClose == null && closeDriver.revealIfNeeded())
-                    observedClose = identifyClose(allowMemoryPlayableAdvance=true)
+                    observedClose = identifyClose(allowUnityRightPlayableAdvance=true)
                 return AdFrame(ui.currentPackage() == pkg, entry(), AdSignals.watched(ls),
                     AdSignals.receipt(ls), observedClose != null, AdSignals.limit(ls), AdSignals.error(ls), blocked(),
                     ui.currentPackage() == pkg && (closeDriver.isAdSurface() ||
@@ -559,6 +559,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     part = AdSignals.part(ls), storeOverlay = observedStoreOverlay,
                     nativePangleRender = closeDriver.isNativePangleRender(),
                     unitySkipStoreVideo = ui.currentPackage() == pkg && UnityClosePolicy.skipStoreVideo(AutoAccessibilityService.foregroundActivity, ls),
+                    unityRightPlayable=closeDriver.observedUnityRightPlayable,
                     advanceControl=closeDriver.observedAdvanceControl)
             }
             override suspend fun extendedObservationSource(source: String) {
@@ -566,18 +567,19 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             }
             override suspend fun close(): Boolean {
                 val n = observedClose ?: return false
-                val memoryAdvance=closeDriver.observedMemoryStoreAdvance
-                if (memoryAdvance || !savedCloseScene && System.currentTimeMillis()-attempt.startedAt>=95_000L) {
-                    if(!memoryAdvance)savedCloseScene=true
+                val rightAdvance=closeDriver.observedUnityRightStoreAdvance
+                val rightEnd=closeDriver.observedUnityRightEndCross
+                if (rightAdvance || rightEnd || !savedCloseScene && System.currentTimeMillis()-attempt.startedAt>=95_000L) {
+                    if(!rightAdvance)savedCloseScene=true
                     FaultStore.beforeRecovery(svc,runId,"daily_ads",index,incident,
-                        if(memoryAdvance)"unity_store_advance" else "ad_close")
+                        if(rightAdvance)"unity_store_advance" else if(rightEnd)"unity_post_store_close" else "ad_close")
                     ui.refreshCache()
                     if (stopped()||ui.root()?.windowId!=n.windowId) return false
                 }
                 if (!n.refresh() || !n.isVisibleToUser || !n.isEnabled || entry() || AdSignals.receipt(labels())) return false
                 val r = closeDriver.controlBounds(n) ?: return false
                 Logger.i("ADCLOSE", "run=" + runId + " #" + attempt.index + " store=" + observedStoreOverlay + " label=" + ui.label(n) + " bounds=" + r)
-                return closeDriver.dispatchMemoryStoreAdvance(n) ?:
+                return closeDriver.dispatchUnityRightStoreAction(n) ?:
                     if (closeDriver.observedTapOnly && r.width() > 0 && r.height() > 0) ui.tap(r.centerX(), r.centerY()) else ui.click(n)
             }
             override suspend fun receiptObserved(frame:AdFrame,before:Int) {
