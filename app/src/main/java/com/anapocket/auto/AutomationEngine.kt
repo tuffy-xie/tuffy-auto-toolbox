@@ -959,17 +959,21 @@ class AutomationEngine(
         Logger.i("TOMORROW","unlock_video_tap_sent")
         delay(3000)
         val close=AdUiClose(svc);close.beginFlow()
-        val until=SystemClock.elapsedRealtime()+180_000L;var left=false
+        val until=SystemClock.elapsedRealtime()+180_000L
+        val watch=TomorrowUnlockClose()
+        fun finish(result:UnlockTap,reason:String):UnlockTap{
+            Logger.i("TOMORROW","unlock_close_result category="+(activeFilteredCategory?.name?:"unknown")+" "+watch.summary(result,reason))
+            return result
+        }
         while(SystemClock.elapsedRealtime()<until){
-            if(stop||!AutoAccessibilityService.isConnected())return if(left)UnlockTap.STUCK else UnlockTap.NOT_DISPATCHED
+            if(stop||!AutoAccessibilityService.isConnected())return finish(watch.unreturned(),"stopped_or_disconnected")
             close.restoreAdAfterStore();ui.refreshCache()
             val inAd=ui.currentPackage()!=pkg||close.isRecoverableSurface()||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
-            if(inAd)left=true
+            if(watch.nativeDateReturn(inAd){dateLabel()!=null})return finish(UnlockTap.RETURNED,"native_date_visible")
             if(!inAd){
                 // Back on ANA's own list (or its unlock dialog never turned into a video).
-                if(left&&dateLabel()!=null)return UnlockTap.RETURNED
-                if(!left&&SystemClock.elapsedRealtime()>until-150_000L&&TomorrowReservePolicy.unlockDialog(anaLabels())){
-                    Logger.w("TOMORROW","unlock_video_never_started");tapLabel{it=="今はしない"};return UnlockTap.NOT_DISPATCHED}
+                if(!watch.adLikeSeen&&SystemClock.elapsedRealtime()>until-150_000L&&TomorrowReservePolicy.unlockDialog(anaLabels())){
+                    Logger.w("TOMORROW","unlock_video_never_started");tapLabel{it=="今はしない"};return finish(UnlockTap.NOT_DISPATCHED,"offer_still_visible")}
                 delay(1000);continue
             }
             val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
@@ -982,12 +986,15 @@ class AutomationEngine(
             val x=close.identifyClose()
             if(x!=null){
                 val r=close.controlBounds(x)
-                if(close.observedTapOnly&&r!=null&&r.width()>0&&r.height()>0)ui.tap(r.centerX(),r.centerY()) else ui.click(x)
+                val target=r?.let{bounds->TomorrowUnlockClose.Checked(bounds.width(),bounds.height()){
+                    ui.tap(bounds.centerX(),bounds.centerY())
+                }}
+                watch.candidate(close.observedTapOnly,target){ui.click(x)}
                 delay(2000)
             }else delay(1500)
         }
         Logger.w("TOMORROW","unlock_video_not_closed_in_180s")
-        return if(left)UnlockTap.STUCK else UnlockTap.NOT_DISPATCHED
+        return finish(watch.unreturned(),"deadline")
     }
     fun tomorrowDetail():TomorrowDetail {
         val d=limitedDetail()

@@ -19,7 +19,7 @@ class H14Round5TomorrowReserveTest {
     private class FakePort(val pages: Map<Cat, List<TomorrowCard>>, val locked: MutableSet<Cat>, val details: Map<String, TomorrowDetail>,
                            val unlockResult: UnlockTap = UnlockTap.RETURNED, val unlockClears: Boolean = true,
                            val outcome: ReserveOutcome = ReserveOutcome("RESERVED", "done", 5, true), val stopAfterPrepares: Int = Int.MAX_VALUE, val scanFails: Set<Cat> = emptySet(),
-                           val stopAtUnlockDialog: Boolean = false) : TomorrowPort {
+                           val stopAtUnlockDialog: Boolean = false, val unlockFlow:(suspend ()->UnlockTap)?=null) : TomorrowPort {
         val prepared = mutableListOf<Cat>(); val unlocks = mutableListOf<Cat>(); val joins = mutableListOf<String>(); val lines = mutableListOf<String>()
         var page: Cat? = null; var current: TomorrowCard? = null; var inDialog = false; var latched = false
         override fun stopped(): Boolean { if (stopAtUnlockDialog && inDialog) latched = true; return prepared.size >= stopAfterPrepares || latched }
@@ -29,8 +29,9 @@ class H14Round5TomorrowReserveTest {
             inDialog = true
             if (!beforeTap()) { inDialog = false; return UnlockTap.REFUSED_BEFORE_TAP }
             inDialog = false
-            unlocks.add(page!!); if (unlockResult == UnlockTap.RETURNED && unlockClears) locked.remove(page!!)
-            return unlockResult
+            unlocks.add(page!!);val result=unlockFlow?.invoke()?:unlockResult
+            if (result == UnlockTap.RETURNED && unlockClears) locked.remove(page!!)
+            return result
         }
         override suspend fun scan(cat: Cat): List<TomorrowCard>? = if (cat in scanFails) null else pages[cat].orEmpty()
         override suspend fun open(card: TomorrowCard): Boolean { current = card; return details.containsKey(TomorrowReservePolicy.identity(card)) }
@@ -205,6 +206,64 @@ class H14Round5TomorrowReserveTest {
         val retry = FakePort(mapOf(Cat.WALK to listOf(a)), mutableSetOf(), details(a))
         run(retry, settings(AnaMode.BOTH, Cat.WALK), st, "TM_2")
         assertTrue(retry.joins.isEmpty())
+    }
+
+    @Test fun observedUnlockWithStaleBoundsCannotReachClickOrCoordinatesWhileOrdinaryControlIsUnchanged()=runBlocking{
+        val watch=TomorrowUnlockClose();var coords=0;var general=0
+        fun box(w:Int,h:Int,ok:Boolean)=TomorrowUnlockClose.Checked(w,h){coords++;ok}
+        for(bad in listOf(null,box(0,8,true),box(8,-1,true))){
+            watch.candidate(true,bad){general++;true}
+        }
+        assertEquals(0,coords);assertEquals(0,general)
+        watch.candidate(true,box(9,8,true)){general++;true}
+        watch.candidate(true,box(9,8,false)){general++;true}
+        assertEquals(2,coords);assertEquals(0,general) // callback false does not authorize a different input
+        watch.candidate(false,null){general++;true}
+        watch.candidate(false,box(9,8,true)){general++;false}
+        assertEquals(2,coords);assertEquals(2,general)
+        val diag=watch.summary(watch.unreturned(),"deadline")
+        assertTrue(diag.contains("observedInvalidSkipped=3 coordGestureCompleted=1 coordUnconfirmed=1"))
+        assertTrue(diag.contains("generalCallTrue=1 generalUnconfirmed=1"))
+    }
+
+    @Test fun completedCloseGestureCannotAdvanceTheRunnerWithoutNativeDateAndAFreshUnlockedPage(){
+        val a=card(Cat.WALK,walk2);val m=card(Cat.MOV_ANY,any5)
+        for((landed,clear) in listOf(false to false,true to false,true to true)){
+            val st=store("unlock_"+landed+"_"+clear);val watch=TomorrowUnlockClose();var calls=0
+            val port=FakePort(mapOf(Cat.MOV_ANY to listOf(m),Cat.WALK to listOf(a)),mutableSetOf(Cat.MOV_ANY),details(m,a),
+                unlockClears=clear,unlockFlow={
+                    assertFalse(watch.nativeDateReturn(false){fail("no observed ad-like scene yet");true})
+                    assertFalse(watch.nativeDateReturn(true){fail("do not read a native date on an ad-like scene");true})
+                    watch.candidate(true,TomorrowUnlockClose.Checked(9,8){calls++;true}){fail("unexpected generic click");false}
+                    if(watch.nativeDateReturn(false){landed})UnlockTap.RETURNED else watch.unreturned()
+                })
+            val out=run(port,settings(AnaMode.BOTH,Cat.MOV_ANY,Cat.WALK),st)
+            assertEquals(1,calls);assertEquals(listOf(Cat.MOV_ANY),port.unlocks)
+            assertEquals(landed&&clear,TomorrowReservePolicy.identity(m) in port.joins)
+            if(!landed){
+                assertTrue(out.stoppedEarly);assertEquals("UNLOCK_STUCK",out.pages.single().result)
+                assertFalse(Cat.WALK in port.prepared)
+            }
+            if(!clear){
+                assertEquals("UNLOCK_UNCONFIRMED",st.tabState(target,Cat.MOV_ANY))
+                val later=FakePort(mapOf(Cat.MOV_ANY to listOf(m)),mutableSetOf(Cat.MOV_ANY),details(m))
+                run(later,settings(AnaMode.BOTH,Cat.MOV_ANY),st,"TM_later")
+                assertTrue(later.unlocks.isEmpty()&&later.joins.isEmpty())
+            }else{
+                assertEquals("UNLOCKED_BY_AD",st.tabState(target,Cat.MOV_ANY));assertTrue(out.complete)
+            }
+        }
+    }
+
+    @Test fun productionUnlockUsesTheCheckedCandidateAndKeepsNativeReturnAndOriginalTimeout(){
+        val engine=listOf("src/main/java/com/anapocket/auto/AutomationEngine.kt","app/src/main/java/com/anapocket/auto/AutomationEngine.kt")
+            .map{File(it)}.first{it.isFile}.readText()
+        val block=engine.substringAfter("suspend fun tomorrowUnlock(").substringBefore("fun tomorrowDetail(")
+        assertTrue(block.contains("val r=close.controlBounds(x)"))
+        assertTrue(block.contains("watch.candidate(close.observedTapOnly,target){ui.click(x)}"))
+        assertTrue(block.contains("watch.nativeDateReturn(inAd){dateLabel()!=null}"))
+        assertTrue(block.contains("return finish(watch.unreturned(),\"deadline\")"))
+        assertTrue(block.contains("+180_000L"));assertFalse(block.contains("else ui.click(x)"))
     }
 
     @Test fun aCardAlreadyReservedByHandIsRecordedWithoutATap() {
