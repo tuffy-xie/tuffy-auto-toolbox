@@ -810,7 +810,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     if(OfficialAdQuota.isComplete(initialCounter)){
                         limit=true;detail="official_limit"
                     }
-                    var expectedCounter = initialCounter
+                    var expectedCounter:Int = initialCounter
                     var runStarts = 0
                     val reviewsAtStart=OfficialAdStore.reviewedKeys(svc,date).size
                     while (!limit && !AutoAccessibilityService.stopRequested) {
@@ -830,16 +830,16 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                         if (rows.size >= OfficialAdStore.startCap(svc,date)) { blockedReason="official_attempt_safety_limit"; break }
                         if (runStarts >= OfficialLoadFailurePolicy.runCap(runLimit,reviewsAtStart,OfficialAdStore.reviewedKeys(svc,date).size)) { detail = "controlled_run_finished"; break }
                         val before = stableCounter()
-                        if (before != expectedCounter && OfficialLoadFailurePolicy.lateCountBeforeNext(rows, OfficialAdStore.reviewedKeys(svc, date), expectedCounter, before)) {
-                            OfficialAdStore.observe(svc, date, before!!, runId, "reviewed_uncounted_receipt_counted_late_before_next_start")
+                        if (before != null && before != expectedCounter && OfficialLoadFailurePolicy.lateCountBeforeNext(rows, OfficialAdStore.reviewedKeys(svc, date), expectedCounter, before)) {
+                            OfficialAdStore.observe(svc, date, before, runId, "reviewed_uncounted_receipt_counted_late_before_next_start")
                             Logger.i("ADLATECOUNT", "run=$runId baseline=$expectedCounter->$before prior uncounted receipt counted late; original unconfirmed kept")
                             expectedCounter = before
                         }
                         if(before!=null && before>expectedCounter){
                             val window=advancedCounterWindow(date)
                             val fresh=window?.let{refreshOfficialEntry(runId){advancedCounterWindow(date)==it}}
-                            if(OfficialAdQuota.mayRebaseIdlePosition(expectedCounter,before,fresh)){
-                                OfficialAdStore.observe(svc,date,fresh!!,runId,"fresh_native_shared_counter_advance_between_viewings")
+                            if(fresh!=null && OfficialAdQuota.mayRebaseIdlePosition(expectedCounter,before,fresh)){
+                                OfficialAdStore.observe(svc,date,fresh,runId,"fresh_native_shared_counter_advance_between_viewings")
                                 Logger.i("ADBASELINE","run=$runId shared_counter_advance=$expectedCounter->$fresh receipt_attributed=false")
                                 expectedCounter=fresh
                                 if(OfficialAdQuota.isComplete(fresh)){limit=true;detail="official_limit"}
