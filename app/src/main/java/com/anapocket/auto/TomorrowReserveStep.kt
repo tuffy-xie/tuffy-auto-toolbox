@@ -474,6 +474,8 @@ object TomorrowReserveStep {
         val terminalText=JSONObject().put("day", day).put("target", summary.target).put("run", run)
             .put("ran", summary.ran).put("complete", summary.complete).put("logSaved", saved).put("logFirstCommit", firstSaved).put("pages", pages).put("outcomes", rows).toString(2)
         Evidence.write(svc,terminalName,terminalText)
+        // This is a committed business terminal, NOT proof the outer controller has already released its lease/locked.
+        if(firstSaved&&saved&&summary.ran)UnifiedSweepJournal.tomorrow(svc,day,summary.target,run,terminalAt,terminalName,terminalText)
         if(onPartial!=null&&firstSaved&&saved&&summary.ran&&!summary.complete&&summary.reserved+summary.already>0&&
             !resetFailed&&!port.failed&&!port.stopped()&&!engine.limitedAbort&&summary.pages.none{it.result in setOf("STOPPED","SCAN_FAILED","PREPARE_FAILED","UNREADABLE","LOCKED_EMPTY","EMPTY_UNCONFIRMED","UNLOCK_NOT_STARTED")}){
             val unresolved=summary.outcomes.filter{it.result in setOf("JOIN_UNCLEAR","UNCONFIRMED","PARTIAL")}

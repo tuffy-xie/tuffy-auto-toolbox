@@ -7,9 +7,10 @@ import org.json.JSONObject
 object RoutineStore {
     private fun sp(c:Context)=c.getSharedPreferences("ana_daily_routine_v1",Context.MODE_PRIVATE)
     @Synchronized fun read(c:Context,date:String=TokyoDate.of()):JSONObject?=sp(c).getString("day_"+date,null)?.let{JSONObject(it)}
-    @Synchronized fun update(c:Context,date:String,runId:String,stage:String,state:String,detail:String,final:Boolean=false){
+    @Synchronized internal fun update(c:Context,date:String,runId:String,stage:String,state:String,detail:String,final:Boolean=false):UnifiedSweepFacts.Hint{
         val row=merged(read(c,date),date,runId,stage,state,detail,System.currentTimeMillis(),final)
         check(sp(c).edit().putString("day_"+date,row.toString()).commit()){ "routine_state_write_failed" }
+        return UnifiedSweepFacts.hint(row,false)
     }
     /**
      * The day row after one step update: the same run keeps its earlier steps, a new run starts a fresh row. Pure.
@@ -22,13 +23,14 @@ object RoutineStore {
         row.getJSONObject("steps").put(stage,JSONObject().put("state",state).put("detail",detail))
         return row
     }
-    @Synchronized fun finish(c:Context,date:String,runId:String,outcome:RoutineOutcome,summary:String,evidenceComplete:Boolean=false){
+    @Synchronized internal fun finish(c:Context,date:String,runId:String,outcome:RoutineOutcome,summary:String,evidenceComplete:Boolean=false):UnifiedSweepFacts.Hint{
         val now=System.currentTimeMillis()
         val row=merged(read(c,date),date,runId,outcome.state,outcome.state,outcome.detail,now,final=true)
             .put("summary",summary).put("finishedAt",now).put("evidenceComplete",evidenceComplete)
         val a=JSONArray(sp(c).getString("history","[]"));a.put(row)
         val keep=JSONArray();for(i in (a.length()-20).coerceAtLeast(0) until a.length())keep.put(a.getJSONObject(i))
         check(sp(c).edit().putString("day_"+date,row.toString()).putString("history",keep.toString()).commit())
+        return UnifiedSweepFacts.hint(row,true)
     }
     fun history(c:Context)=JSONArray(sp(c).getString("history","[]"))
     fun reconcile(c:Context,d:String=TokyoDate.of()){val row=read(c,d)
@@ -46,6 +48,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     exitFence:RoutineExitFence=RoutineExitFence()):Pair<RoutineOutcome,String>{
         val settings=Prefs.loadBlocking(svc)
         val overlay=OverlayKeeper(svc)
+        val sweepLinks=UnifiedSweepFacts.Lineage()
         var limitedTried=false
         var limitedPageUnopened=false
         var startupWaitingForAds=false
@@ -59,7 +62,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             override fun sameDate()=TokyoDate.of()==date
             override suspend fun progress(stage:String,result:RoutineStepResult){
                 RunForegroundService.start(svc,result.detail)
-                RoutineStore.update(svc,date,run,stage,if(result.state=="RUNNING")"RUNNING" else result.state,result.detail)
+                val committed=RoutineStore.update(svc,date,run,stage,if(result.state=="RUNNING")"RUNNING" else result.state,result.detail)
+                UnifiedSweepJournal.progress(svc,committed)
                 AnaProcessRecovery.routineProgress(svc,RoutineStore.read(svc,date))
                 Logger.i("ROUTINE","run=$run stage=$stage state="+result.state+" "+result.detail)
             }
@@ -143,14 +147,14 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     return includeHandover(RoutineStepResult(if(partialReuse)"PARTIALLY_COMPLETED" else "ALREADY_DONE",
                         if(partialReuse)"完整扫描已保存；隔离项仍UNKNOWN，未重复扫描或观看" else "已开启的交通任务范围已处理，未重复观看"))
                 }
-                var result=ChallengeTaskController(svc).run("CH"+java.util.UUID.randomUUID().toString(),selected,allCards=true,reuseCompleted=!challengesOnly,allowLogin=!challengesOnly)
+                var result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=!challengesOnly,allowLogin=!challengesOnly)
                 // 11/24 00:03: ANA stayed open across midnight, STARTUP saw no login offer for 23 s, then the offer appeared and
                 // blocked the travel scan. The ADS gate later handled the same offer; do that here once and scan again.
                 if(LateLoginPolicy.retry(result.detail,LoginBonusStore.read(svc,date)?.optString("state"),
                         OfficialAdStore.attempts(svc,date).any{!it.terminal},challengesOnly)){
                     val gate=StartupFlow(svc).prepare(run+"_late_login",launch=false)
                     Logger.i("ROUTINE","run=$run late_login_offer ok="+gate.ok+" login="+gate.loginState+" "+gate.reason)
-                    if(gate.ok)result=ChallengeTaskController(svc).run("CH"+java.util.UUID.randomUUID().toString(),selected,allCards=true,reuseCompleted=true,allowLogin=!challengesOnly)
+                    if(gate.ok)result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=true,allowLogin=!challengesOnly)
                 }
                 val maxBoost=MaxBoostDialogPolicy.blocksRoutine(result.detail,MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc))
                 val independent=ChallengeStore.blocksIndependentNavigation(svc,date)
@@ -202,7 +206,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     val gate=StartupFlow(svc).prepare(run+"_before_ads",launch=false)
                     if(!gate.ok)return RoutineStepResult("BLOCKED",gate.reason,false)
                 }
-                val child="AD"+java.util.UUID.randomUUID().toString()
+                val child=sweepLinks.ad("AD"+java.util.UUID.randomUUID().toString())
                 val r=DailyAdTaskController(svc).run(child,if(manual)"routine-manual" else "routine-schedule",manualNew=manual,
                     onNativeLoadingTimeout={attempt,frame->
                         nativeLoadingProof=StalledAdRestartPolicy.NativeLoadingProof(run,StalledAdRestart.dailyKey(date,attempt),frame)
@@ -305,13 +309,15 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             // Persist the stop (original attempts were already finished by their own finally blocks), then propagate.
             runCatching{
                 val stopped=RoutineOutcome("STOPPED","执行已取消："+AutoAccessibilityService.stopReason.ifBlank{"lifecycle"}+"；原观看记录保留，未重播",emptyMap())
-                RoutineStore.finish(svc,date,run,stopped,RoutineSummary.build(svc,date,stopped,run))
+                val committed=RoutineStore.finish(svc,date,run,stopped,RoutineSummary.build(svc,date,stopped,run))
+                UnifiedSweepJournal.terminal(svc,committed,sweepLinks.snapshot(),"CANCELLED_RETURN")
             }
             throw e
         }catch(e:Exception){
             val failed=RoutineOutcome(if(AutoAccessibilityService.stopRequested)"STOPPED" else "BLOCKED","执行中止："+(e.message?:e.javaClass.simpleName).take(140),emptyMap())
             val summary=RoutineSummary.build(svc,date,failed,run)
-            RoutineStore.finish(svc,date,run,failed,summary)
+            val committed=RoutineStore.finish(svc,date,run,failed,summary)
+            UnifiedSweepJournal.terminal(svc,committed,sweepLinks.snapshot(),"EXCEPTION_RETURN")
             Evidence.write(svc,"routine_"+run+"_result.json",RoutineStore.read(svc,date).toString())
             return failed to summary
         }finally{overlay.hide()}
@@ -325,11 +331,12 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         // Codex review B9: the last stop/date check and the save under the lock requestStop takes, so a stop can no longer land
         // between them. A result changed by that check gets its own short summary (never the finished one built before).
         val saved:RoutineOutcome;val summary:String
-        synchronized(ReliableLedger){
+        val committed=synchronized(ReliableLedger){
             saved=RoutineFinalPolicy.settle(settled,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
             summary=if(saved.state==settled.state)built else RoutineFinalPolicy.changedSummary(saved)
             RoutineStore.finish(svc,date,run,saved,summary,evidenceComplete=!challengesOnly&&verdict.complete)
         }
+        UnifiedSweepJournal.terminal(svc,committed,sweepLinks.snapshot(),"NORMAL_RETURN")
         Evidence.write(svc,"routine_"+run+"_result.json",RoutineStore.read(svc,date).toString())
         return saved to summary
     }
