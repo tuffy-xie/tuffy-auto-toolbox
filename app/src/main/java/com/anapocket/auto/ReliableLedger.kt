@@ -73,6 +73,12 @@ object ReliableLedger {
     }
     @Synchronized fun challengesForDisplay(c:Context,date:String):JSONArray =
         readExisting(c){if(challengesImported(it,date))queryChallenges(it,date) else null}?:legacyChallenges(c,date)
+    /** Exact existing record only. Unlike challenge(), never imports legacy rows, opens writable or creates a database. */
+    internal fun existingDayReviewRow(c:Context,date:String,key:String):JSONObject?=readExisting(c){db->
+        db.rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? AND identity=?",arrayOf(date,key)).use{
+            if(it.moveToFirst())JSONObject(it.getString(0)) else null
+        }
+    }
     @Synchronized fun challenge(c:Context,date:String,key:String):JSONObject? {
         importChallenges(c,date)
         return db(c).rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? AND identity=?",arrayOf(date,key)).use{if(it.moveToFirst())JSONObject(it.getString(0)) else null}

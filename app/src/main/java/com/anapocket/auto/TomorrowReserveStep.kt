@@ -299,6 +299,13 @@ object TomorrowReserveLog {
         return sp(c).edit().putString(day, JSONObject().put("run", run).put("target", s.target).put("line", s.line()).put("complete", s.complete)
             .put("reserved", s.reserved).put("videos", s.videos).put("at", System.currentTimeMillis()).toString()).commit()
     }
+    internal fun dayReviewSnapshot(c:Context,e:DayReviewFacts.End):String?{
+        val raw=sp(c).getString(e.day,null)?:return null
+        val j=JSONObject(raw)
+        return DayReviewFacts.sha(raw).takeIf{j.optString("run")==e.run&&j.optString("target")==e.target&&
+            j.has("reserved")&&j.optInt("reserved")==e.reserveCount&&j.has("videos")&&!j.optBoolean("complete",true)&&
+            j.optLong("at") in 1L..e.at}
+    }
     fun line(c: Context, day: String = TokyoDate.of()): String? = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("line") }.getOrNull() }
     /**
      * Display only (H14 R5b UI, Codex UI review 3): the preferences file parsed as it is on disk, without loading it through
@@ -401,7 +408,8 @@ object TomorrowReserveStep {
         return true
     }
     /** One evening pass. Never changes today's routine rows, ledgers or the daily report's state. */
-    suspend fun run(svc: AutoAccessibilityService, run: String): TomorrowSummary {
+    suspend fun run(svc: AutoAccessibilityService, run: String): TomorrowSummary=run(svc,run,null)
+    internal suspend fun run(svc: AutoAccessibilityService, run: String,onPartial:((DayReviewFacts.End)->Unit)?): TomorrowSummary {
         val settings = Prefs.loadBlocking(svc); val day = TokyoDate.of()
         val engine = AutomationEngine(svc, settings)
         // R5b: [ReserveDay] lets the challenge flow record under the target day while every action is gated by today and 23:30.
@@ -426,6 +434,7 @@ object TomorrowReserveStep {
         fun final(s: TomorrowSummary) = if (TomorrowLogPolicy.stopped(AutoAccessibilityService.stopRequested, TokyoDate.of() == day, port.failed,
                 AutoAccessibilityService.currentRunId == run, AccountSafetyStore.pending(svc) != null, engine.limitedAbort) || !begun) s.copy(stoppedEarly = true) else s
         var summary = final(ranSummary)
+        var resetFailed=false
         // Review P1-6 + R5b review 2/3: only a pass that ended normally (no early stop, no exception, no swallowed navigation
         // failure), is still the current run, on ANA's own page and with no safety hold, tidies up; an unfinished pass keeps
         // its scene for the lock-only exit.
@@ -433,7 +442,7 @@ object TomorrowReserveStep {
             // Codex review B10: a way back to 「今日」 that failed, threw or timed out is reported (never swallowed as done).
             val back = runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
                 .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; false } == true
-            if (!back) { Logger.w("TOMORROW", "run=$run back_to_today_not_verified"); summary = summary.copy(stoppedEarly = true) }
+            if (!back) { resetFailed=true;Logger.w("TOMORROW", "run=$run back_to_today_not_verified"); summary = summary.copy(stoppedEarly = true) }
         }
         summary = final(summary) // the way back to 「今日」 may itself be stopped
         // Codex review B10: the last check and the save under the lock requestStop takes; a save that did not reach the disk is
@@ -460,8 +469,20 @@ object TomorrowReserveStep {
         summary.outcomes.forEach { o -> rows.put(JSONObject().put("result", o.result).put("reason", o.reason).put("page", o.card.page.name)
             .put("period", o.card.period.orEmpty()).put("title", o.card.title)) }
         val pages = JSONArray(); summary.pages.forEach { pages.put(JSONObject().put("cat", it.cat.name).put("result", it.result).put("videos", it.videos)) }
-        Evidence.write(svc, "tomorrow_${run}_${System.currentTimeMillis()}.json", JSONObject().put("day", day).put("target", summary.target).put("run", run)
-            .put("ran", summary.ran).put("complete", summary.complete).put("logSaved", saved).put("logFirstCommit", firstSaved).put("pages", pages).put("outcomes", rows).toString(2))
+        val terminalAt=System.currentTimeMillis()
+        val terminalName="tomorrow_${run}_${terminalAt}.json"
+        val terminalText=JSONObject().put("day", day).put("target", summary.target).put("run", run)
+            .put("ran", summary.ran).put("complete", summary.complete).put("logSaved", saved).put("logFirstCommit", firstSaved).put("pages", pages).put("outcomes", rows).toString(2)
+        Evidence.write(svc,terminalName,terminalText)
+        if(onPartial!=null&&firstSaved&&saved&&summary.ran&&!summary.complete&&summary.reserved+summary.already>0&&
+            !resetFailed&&!port.failed&&!port.stopped()&&!engine.limitedAbort&&summary.pages.none{it.result in setOf("STOPPED","SCAN_FAILED","PREPARE_FAILED","UNREADABLE","LOCKED_EMPTY","EMPTY_UNCONFIRMED","UNLOCK_NOT_STARTED")}){
+            val unresolved=summary.outcomes.filter{it.result in setOf("JOIN_UNCLEAR","UNCONFIRMED","PARTIAL")}
+            val blockedCategories=summary.pages.count{it.result in setOf("UNLOCK_UNCONFIRMED","UNLOCK_STUCK","LOCKED_VIDEO_USED")}
+            if(unresolved.isNotEmpty()||blockedCategories>0){
+                val keys=unresolved.filter{it.result!="JOIN_UNCLEAR"}.mapNotNull{TomorrowReservePolicy.list(it.card,summary.target,settings).card?.key}.distinct().take(16)
+                onPartial(DayReviewFacts.End(run,day,summary.target,terminalAt,terminalName,DayReviewFacts.sha(terminalText),summary.reserved,unresolved.size,keys,blockedCategories))
+            }
+        }
         Logger.i("TOMORROW", "END run=$run target=${summary.target} " + summary.line())
         return summary
     }

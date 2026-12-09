@@ -171,13 +171,14 @@ object Prefs {
 
     private val RETRY_EPOCH=stringPreferencesKey("regular_retry_selection_epoch")
     private val TM_EPOCH=stringPreferencesKey("tomorrow_alarm_configuration_epoch")
+    private val DAY_REVIEW_EPOCH=stringPreferencesKey("day_review_scope_epoch")
     internal suspend fun retrySettings(store:DataStore<Preferences>):RetrySettings=
-        store.data.first().let{RetrySettings(AppSettings.fromJson(it[KEY]),it[RETRY_EPOCH]?:RetrySettings.INITIAL,it[TM_EPOCH]?:TomorrowSlot.INITIAL)}
+        store.data.first().let{RetrySettings(AppSettings.fromJson(it[KEY]),it[RETRY_EPOCH]?:RetrySettings.INITIAL,it[TM_EPOCH]?:TomorrowSlot.INITIAL,it[DAY_REVIEW_EPOCH]?:DayReviewFacts.INITIAL)}
     internal fun retrySettingsBlocking(ctx:Context)=runBlocking{retrySettings(ctx.settingStore)}
 
     // Never let the historical permissive JSON decoder synthesize a disabled reservation from unreadable data.
     // Even if the surrounding DataStore is healthy, a corrupt scheduling key must not cancel a valid OS alarm.
-    internal fun strictTomorrowSelection(raw:String?,regular:String?,tm:String?):RetrySettings? {
+    internal fun strictTomorrowSelection(raw:String?,regular:String?,tm:String?,dayReview:String?=null):RetrySettings? {
         if(raw==null)return null // no authoritative reservation configuration; do not cancel an existing OS slot
         val o=try{JSONObject(raw)}catch(e:org.json.JSONException){return null}
         val enabled=o.opt("enabled") as? Boolean?:return null
@@ -189,10 +190,10 @@ object Prefs {
         val h=integer("tomorrowHour",0..23)?:return null;val m=integer("tomorrowMinute",0..59)?:return null
         val s=AppSettings.fromJson(raw)
         if(s.enabled!=enabled||s.mode!=mode||s.tomorrowHour!=h||s.tomorrowMinute!=m)return null
-        return RetrySettings(s,regular?:RetrySettings.INITIAL,tm?:TomorrowSlot.INITIAL)
+        return RetrySettings(s,regular?:RetrySettings.INITIAL,tm?:TomorrowSlot.INITIAL,dayReview?:DayReviewFacts.INITIAL)
     }
     internal fun tomorrowSelectionForAlarm(ctx:Context,remainingMs:Long)=runBlocking{
-        kotlinx.coroutines.withTimeoutOrNull(remainingMs.coerceIn(0L,1500L)){ctx.settingStore.data.first().let{strictTomorrowSelection(it[KEY],it[RETRY_EPOCH],it[TM_EPOCH])}}
+        kotlinx.coroutines.withTimeoutOrNull(remainingMs.coerceIn(0L,1500L)){ctx.settingStore.data.first().let{strictTomorrowSelection(it[KEY],it[RETRY_EPOCH],it[TM_EPOCH],it[DAY_REVIEW_EPOCH])}}
     }
     // Bound the new authoritative read on an already-delivered BroadcastReceiver; unrelated OS I/O remains unchanged.
     internal suspend fun timedSelection(store:DataStore<Preferences>,limitMs:Long)=
@@ -210,6 +211,7 @@ object Prefs {
                 if(expectedSchedule!=null)check(ScheduleSelectionWrites.key(saved)==expectedSchedule){"schedule_changed_reload"}
                 val previous=RegularRetrySelection.selected(saved)
                 check(previous==expected){"selection_changed_reload"}
+                if(DayReviewFacts.scope(saved)!=DayReviewFacts.scope(s))values[DAY_REVIEW_EPOCH]=java.util.UUID.randomUUID().toString()
                 if(TomorrowSlot.config(saved)!=TomorrowSlot.config(s))values[TM_EPOCH]=java.util.UUID.randomUUID().toString()
                 if(previous!=selected)values[RETRY_EPOCH]=java.util.UUID.randomUUID().toString()
                 values[KEY]=s.toJson() // same durable transaction as the invalidation, both directions
@@ -245,7 +247,8 @@ object Prefs {
     internal suspend fun setCategoryInStore(store:DataStore<Preferences>,cat:Cat,on:Boolean)=updateCategoryInStore(store,cat,on)
     private suspend fun updateCategoryInStore(store:DataStore<Preferences>,cat:Cat,on:Boolean?):AppSettings {
         var result=AppSettings()
-        TravelSelection.mutex.lock();try{store.edit { p->result=AppSettings.fromJson(p[KEY]).let{it.copy(catEnabled=it.catEnabled+(cat.name to (on?:!it.catOn(cat))))};p[KEY]=result.toJson() }}finally{TravelSelection.mutex.unlock()}
+        TravelSelection.mutex.lock();try{store.edit { p->val old=AppSettings.fromJson(p[KEY]);result=old.copy(catEnabled=old.catEnabled+(cat.name to (on?:!old.catOn(cat))))
+            if(old.catOn(cat)!=result.catOn(cat))p[DAY_REVIEW_EPOCH]=java.util.UUID.randomUUID().toString();p[KEY]=result.toJson() }}finally{TravelSelection.mutex.unlock()}
         return result
     }
     /** 供无障碍服务/闹钟接收器等非协程上下文使用。 */

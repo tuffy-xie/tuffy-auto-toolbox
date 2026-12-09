@@ -109,7 +109,8 @@ internal class TomorrowSlot(
     }
     /** Legacy untagged delivery is accepted only before any modern ticket and in an actual nominal minute.
      * Standalone stale/early receipts never mutate or displace another ticket. */
-    fun delivery(id:String?,gate:(RetrySettings)->TomorrowGateResult,launch:()->Boolean):String{
+    fun delivery(id:String?,gate:(RetrySettings)->TomorrowGateResult,launch:()->Boolean):String=delivery(id,gate,launch,{})
+    fun delivery(id:String?,gate:(RetrySettings)->TomorrowGateResult,launch:()->Boolean,origin:(DayReviewFacts.Origin?)->Unit):String{
         val time=now();val old=read()
         if(uncertain)return "untrusted_or_disabled"
         if(old!=null&&(id!=old.id||old.phase!=Phase.ARMED))return "stale_or_early"
@@ -147,7 +148,10 @@ internal class TomorrowSlot(
                     val final=gate(s);decision=final
                     val dispatchTime=now()
                     if(final===TomorrowGateResult.Start&&withinBudget()&&dispatchTime>=checked&&TokyoDate.of(dispatchTime)==t.date&&
-                       TomorrowWindowPolicy.hasRoom(TomorrowClock.nowMinute(dispatchTime)))started=launch()
+                       TomorrowWindowPolicy.hasRoom(TomorrowClock.nowMinute(dispatchTime))){
+                        origin(DayReviewFacts.origin(id,old?.phase==Phase.ARMED,t.retry,t.at,s,dispatchTime))
+                        started=launch()
+                    }
                 }
             })
         }

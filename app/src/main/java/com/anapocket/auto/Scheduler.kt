@@ -96,6 +96,7 @@ object Scheduler {
     }
     fun dispatchTomorrow(ctx: Context, reason: String,id:String?=null,enteredAt:Long=android.os.SystemClock.elapsedRealtime()) {
         var trace="gate=not_entered"
+        var dayReviewOrigin:DayReviewFacts.Origin?=null
         tmOperation(ctx,"delivery",enteredAt,id,detail={trace}){tmSlots(ctx).delivery(id,{selection->
             val st=selection.settings;val ms=System.currentTimeMillis();val now=TomorrowClock.nowMinute(ms);val date=TokyoDate.of(ms)
             val start=TomorrowWindowPolicy.start(st.tomorrowHour,st.tomorrowMinute)
@@ -120,7 +121,7 @@ object Scheduler {
                 is TomorrowGateResult.Skip->Logger.i("TOMORROW","gate skip "+decision.reason)
                 TomorrowGateResult.Start->Unit
             }}
-        },{AutoAccessibilityService.triggerTomorrow(reason){tmLane.remaining()>0L}.also{trace="gate=start/admitted="+it;Logger.i("TOMORROW","gate start reason=$reason started=$it")}})}
+        },{AutoAccessibilityService.triggerTomorrow(reason,dayReviewOrigin){tmLane.remaining()>0L}.also{trace="gate=start/admitted="+it;Logger.i("TOMORROW","gate start reason=$reason started=$it")}},{dayReviewOrigin=it})}
     }
 
     fun schedule(ctx: Context, hour: Int, minute: Int) {

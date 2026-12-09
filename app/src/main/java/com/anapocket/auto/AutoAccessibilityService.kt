@@ -65,7 +65,9 @@ class AutoAccessibilityService : AccessibilityService() {
 
         fun triggerRoutine(reason:String):Boolean { val s=instance?:return false; s.startDailyRoutine(reason); return true }
 
-        fun triggerTomorrow(reason:String,canStart:()->Boolean={true}):Boolean { val s=instance?:return false; return s.startTomorrowReserve(reason,canStart) }
+        internal fun triggerTomorrow(reason:String,origin:DayReviewFacts.Origin?=null,canStart:()->Boolean={true}):Boolean {
+            val s=instance?:return false;return s.startTomorrowReserve(reason,canStart,origin)
+        }
 
         fun triggerDailyAds(reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): Boolean {
             val s = instance ?: return false
@@ -196,7 +198,7 @@ class AutoAccessibilityService : AccessibilityService() {
      * H14 R5 evening pass: reserve tomorrow's cards. Never touches today's rows; stops itself at 23:30 and is cancelled at 23:35,
      * so the 00:03 run always finds the phone free. Returns false when something else holds the phone.
      */
-    @Synchronized fun startTomorrowReserve(reason:String,canStart:()->Boolean={true}):Boolean{
+    @Synchronized internal fun startTomorrowReserve(reason:String,canStart:()->Boolean={true},origin:DayReviewFacts.Origin?=null):Boolean{
         if(!canStart())return false
         if(isRunning){Logger.w("TOMORROW","busy, ignored $reason");return false}
         val run="TM"+java.util.UUID.randomUUID().toString()
@@ -206,6 +208,8 @@ class AutoAccessibilityService : AccessibilityService() {
         currentRun=ActiveRun(run);stopRequested=false;stopReason="";isRunning=true
         val untilStop=((TomorrowWindowPolicy.STOP_MINUTE+5-TomorrowClock.nowMinute()).coerceAtLeast(1))*60_000L
         val deadlineCancel=java.util.concurrent.atomic.AtomicBoolean(false)
+        var terminal:DayReviewFacts.End?=null
+        var normallyExited=false
         val main=scope.launch{
             val overlay=OverlayKeeper(this@AutoAccessibilityService)
             @Suppress("DEPRECATION") val wake=(getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK,"tuffy:tomorrow")
@@ -216,9 +220,10 @@ class AutoAccessibilityService : AccessibilityService() {
                 Logger.i("TOMORROW","START run=$run reason=$reason")
                 val ready=DeviceReady.ensure(this@AutoAccessibilityService,run);check(ready.ready){"device_not_ready:"+ready.reason}
                 check(AccountSafety.authorize(this@AutoAccessibilityService,"tomorrow_start")){"account_safety_blocked"}
-                val s=TomorrowReserveStep.run(this@AutoAccessibilityService,run)
+                val s=TomorrowReserveStep.run(this@AutoAccessibilityService,run,if(origin==null)null else { e->terminal=e })
                 lastSummary=s.line();RunStore.appendHistory(this@AutoAccessibilityService,run,s.line())
                 TaskExit.finish(this@AutoAccessibilityService,run,s.complete)
+                normallyExited=true
             }catch(e:kotlinx.coroutines.CancellationException){Logger.w("TOMORROW","run=$run cancelled reason="+stopReason.ifBlank{"lifecycle"})
                 // R5b review 4: the 23:35 cancel locks (scene kept, bounded) while this pass still owns the UI, i.e. before
                 // the finally below releases ANA's ownership to a check-in.
@@ -230,8 +235,13 @@ class AutoAccessibilityService : AccessibilityService() {
                 runCatching{TaskExit.finish(this@AutoAccessibilityService,run,false)}}
             finally{
                 overlay.hide();if(wake.isHeld)wake.release()
+                val regularEnd=normallyExited&&currentRunId==run&&!stopRequested&&stopReason.isBlank()&&isConnected()
                 if(currentRunId==run){isRunning=false;stopRequested=false;RunForegroundService.stop(this@AutoAccessibilityService)}
                 runCatching{Scheduler.scheduleTomorrow(this@AutoAccessibilityService)}
+                val e=terminal
+                if(regularEnd&&origin!=null&&e!=null&&activeRunForRetry!=run&&CheckinRuntime.ownership.owner()?.run!=run){
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO){DayReviewLocal.issueAfterExit(applicationContext,origin,e)}
+                }
             }
         }
         scope.launch{
