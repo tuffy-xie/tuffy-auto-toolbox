@@ -1,6 +1,11 @@
 package com.anapocket.auto
 
-data class RoutineStepResult(val state:String,val detail:String,val continueRun:Boolean=true)
+data class RoutineStepResult(
+    val state:String,
+    val detail:String,
+    val continueRun:Boolean=true,
+    val blockedReason:String=""
+)
 data class RoutineOutcome(val state:String,val detail:String,val steps:Map<String,RoutineStepResult>)
 interface RoutinePort {
     fun connected():Boolean = true

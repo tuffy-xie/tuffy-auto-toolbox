@@ -12,6 +12,21 @@ class LockAfterEveryRunTest {
         assertTrue(TaskExitPolicy.lockUnfinished("watchdog",true,true))
         assertTrue(TaskExitPolicy.lockUnfinished("account_safety_LOGIN",true,true))
     }
+    @Test fun onlyManualAdOnlyDepartureEvidenceStopKeepsTheScreenAvailable() {
+        val ads=RoutineStepResult("BLOCKED","原观看身份缺少离开入口的证据",false,
+            OfficialAdRecoveryPolicy.ORIGINAL_DEPARTURE_PROOF_MISSING)
+        val steps=mapOf("ADS" to ads,"CHALLENGES" to RoutineStepResult("DISABLED_BY_USER",""),
+            "REWARDS" to RoutineStepResult("DISABLED",""))
+        val blocked=RoutineOutcome("BLOCKED",ads.detail,steps)
+        assertTrue(TaskExitPolicy.keepManualDailyAdScene("manual",blocked))
+        assertFalse(TaskExitPolicy.keepManualDailyAdScene("alarm",blocked))
+        assertFalse(TaskExitPolicy.keepManualDailyAdScene("auto_retry",blocked))
+        assertFalse(TaskExitPolicy.keepManualDailyAdScene("manual",blocked.copy(state="DONE")))
+        assertFalse(TaskExitPolicy.keepManualDailyAdScene("manual",blocked.copy(detail="accessibility_disconnected")))
+        assertFalse(TaskExitPolicy.keepManualDailyAdScene("manual",blocked.copy(steps=steps+("ADS" to ads.copy(blockedReason="official_error_dialog")))))
+        assertFalse(TaskExitPolicy.keepManualDailyAdScene("manual",blocked.copy(steps=steps+("CHALLENGES" to RoutineStepResult("DONE","")))))
+        assertFalse(TaskExitPolicy.keepManualDailyAdScene("manual",blocked.copy(steps=steps+("REWARDS" to RoutineStepResult("DONE","")))))
+    }
     @Test fun theUsersOwnStopNeverLocks() {
         assertFalse(TaskExitPolicy.lockUnfinished("user",true,true))
     }

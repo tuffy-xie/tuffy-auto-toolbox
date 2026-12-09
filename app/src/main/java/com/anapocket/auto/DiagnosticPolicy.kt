@@ -59,6 +59,14 @@ object FaultBudgetPolicy {
 }
 
 object TaskExitPolicy {
+    /** Keep the screen available after a manually requested ad-only run stops on the old attempt. */
+    fun keepManualDailyAdScene(reason:String,outcome:RoutineOutcome):Boolean {
+        val ads=outcome.steps["ADS"] ?: return false
+        return reason=="manual" && outcome.state=="BLOCKED" && outcome.detail==ads.detail &&
+            ads.state=="BLOCKED" && ads.blockedReason==OfficialAdRecoveryPolicy.ORIGINAL_DEPARTURE_PROOF_MISSING &&
+            outcome.steps["CHALLENGES"]?.state=="DISABLED_BY_USER" && outcome.steps["REWARDS"]?.state=="DISABLED"
+    }
+
     fun canLock(returnedHome:Boolean,stopped:Boolean,pending:Boolean,sameRun:Boolean)=returnedHome&&!stopped&&!pending&&sameRun
     fun lockConfirmed(screenOff:Boolean,keyguardLocked:Boolean)=screenOff&&keyguardLocked
     fun allowed(finished:Boolean,stopped:Boolean,pending:Boolean,adSurface:Boolean,anaForeground:Boolean)=

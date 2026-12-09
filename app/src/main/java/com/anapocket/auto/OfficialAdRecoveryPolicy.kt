@@ -2,6 +2,7 @@ package com.anapocket.auto
 
 /** This only binds an already-started last attempt. It never permits a replacement advertisement. */
 object OfficialAdRecoveryPolicy {
+    const val ORIGINAL_DEPARTURE_PROOF_MISSING = "original_ad_departure_proof_missing"
     fun mayBind(rows:List<AdAttempt>,date:String,today:String,counter:Int?,departureProof:Boolean):Boolean {
         val last=rows.lastOrNull()?:return false
         return date==today&&departureProof&&last.date==date&&last.state==AdState.UNCONFIRMED&&

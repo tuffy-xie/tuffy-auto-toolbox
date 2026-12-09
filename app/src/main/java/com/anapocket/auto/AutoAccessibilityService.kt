@@ -503,7 +503,9 @@ class AutoAccessibilityService : AccessibilityService() {
                 Logger.i("ROUTINE","END run=$run state="+outcome.state)
                 exitFence.deviceExit{
                     if(outcome.state!="DONE")FaultStore.capture(this@AutoAccessibilityService,run,"routine",outcome.detail)
-                    TaskExit.finish(this@AutoAccessibilityService,run,TaskExitPolicy.routineFinished(outcome.state))
+                    val keepManualAdScene=TaskExitPolicy.keepManualDailyAdScene(reason,outcome)
+                    if(keepManualAdScene)Logger.i("EXIT","run=$run scene kept, manual_daily_ad_waiting_for_original_evidence_no_lock")
+                    TaskExit.finish(this@AutoAccessibilityService,run,TaskExitPolicy.routineFinished(outcome.state),lockAfter=!keepManualAdScene)
                 }
             }catch(e:kotlinx.coroutines.CancellationException){
                 // Cancellation is not a business failure: record it, let finally release the run, then propagate.

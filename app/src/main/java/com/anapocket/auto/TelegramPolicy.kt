@@ -36,7 +36,7 @@ object TelegramText {
         "original_ad_surface_missing_counter_unchanged" -> "原广告界面已不在，官方次数核对未增加；该次观看仍待核对，未重看"
         "original_ad_surface_missing_receipt_unproven" -> "原广告界面已不在，次数有增加但缺少同条奖励回执；未重复观看"
         "original_ad_surface_missing_counter_unavailable" -> "原广告界面已不在，官方次数无法稳定核对；未重新观看"
-        "original_ad_departure_proof_missing" -> "原观看身份缺少离开入口的证据，未重复观看"
+        OfficialAdRecoveryPolicy.ORIGINAL_DEPARTURE_PROOF_MISSING -> "原观看身份缺少离开入口的证据，未重复观看"
         "original_ana_task_unavailable" -> "原ANA任务未能恢复，未重新打开广告"
         "original_ad_recovery_binding_or_budget_rejected" -> "原观看身份或恢复次数不满足安全条件，未新增观看"
         "existing_official_ad_recovery_not_confirmed" -> "原广告恢复未取得同条新鲜奖励回执，未新增观看"
