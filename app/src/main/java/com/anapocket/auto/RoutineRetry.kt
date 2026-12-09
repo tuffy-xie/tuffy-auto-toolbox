@@ -172,7 +172,7 @@ object RoutineRetry {
             // The first stop of the day has nothing to compare with; later ones count only when nothing moved.
             // Maintenance never counts as a stall, and resets the run of stalls before it.
             val stalls=if(maintenance)0 else if(last!=null&&last==fp)p.getInt("stall_$date",0)+1 else 0
-            val safety=AccountSafetyStore.pending(c)!=null;val on=Prefs.loadBlocking(c).enabled;val userStopped=AnaProcessRecovery.userStoppedRun(c)==run
+            val selection=Prefs.retrySettingsBlocking(c);val safety=AccountSafetyStore.pending(c)!=null;val on=selection.selected;val userStopped=AnaProcessRecovery.userStoppedRun(c)==run
             val normal=RoutineRetryPolicy.nextDelay(state,detail,watchdogRun==run,attempts,stalls,nowMinute(),safety,on,userStopped)
             val reward=RewardClaimStore.read(c,date)
             val noFill=if(normal!=null)null else RoutineRetryPolicy.rewardNoFillDelay(state,reward?.optString("state"),
@@ -182,28 +182,40 @@ object RoutineRetry {
             // Review I7 + R2: maintenance mark, fingerprint, stall count, no-fill mark and pending retry are ONE commit.
             // The retry that follows a maintenance stop does not take one of the day's attempts (see fire).
             val commit=RoutineRetryPolicy.afterRunCommit(run,maintenance,fp,stalls,delay,noFill!=null)
-            write(p,date,commit)
+            write(p,date,commit,selection.epoch)
             if(delay==null){Logger.i("RETRY","run=$run state=$state no_retry attempts=$attempts stalls=$stalls");return}
             if(noFill!=null)Logger.i("RETRY","run=$run reward_no_fill retry="+(p.getInt("nofill_count_$date",0)+1))
             // Codex X3 review b2: the day may have turned during the ledger I/O above; re-check on the same clock as `at`.
             val now=System.currentTimeMillis()
-            if(RoutineRetryPolicy.crossedMidnight(runDay,TokyoDate.of(now))){write(p,date,RoutineRetryPolicy.withdrawn(commit))
+            if(RoutineRetryPolicy.crossedMidnight(runDay,TokyoDate.of(now))){write(p,date,RoutineRetryPolicy.withdrawn(commit),selection.epoch)
                 Logger.i("RETRY","run=$run run_day=$runDay crossed_midnight_before_alarm pending_withdrawn");return}
             val at=now+delay*60_000L
             if(!Scheduler.scheduleRoutineRetry(c,at,date,run)){
-                write(p,date,RoutineRetryPolicy.withdrawn(commit))
+                write(p,date,RoutineRetryPolicy.withdrawn(commit),selection.epoch)
                 Logger.w("RETRY","run=$run alarm_not_set pending_withdrawn no_retry");return
             }
             Logger.i("RETRY","run=$run state=$state next_in=${delay}min attempt=${attempts+1} stalls=$stalls")
         }catch(e:Exception){Logger.w("RETRY","schedule failed: "+e.javaClass.simpleName)}
     }
-    private fun write(p:android.content.SharedPreferences,date:String,w:RoutineRetryPolicy.AfterRunCommit){
-        check(p.edit().remove("ind_source_$date").remove("ind_at_$date").putBoolean("maint_$date",w.maintenance).putString("fp_$date",w.fingerprint).putInt("stall_$date",w.stalls)
+    private fun write(p:android.content.SharedPreferences,date:String,w:RoutineRetryPolicy.AfterRunCommit,epoch:String){
+        check(p.edit().remove("selection_due_$date").remove("selection_armed_$date").remove("selection_timeout_$date").remove("selection_review_$date").apply{if(w.pendingRun==null)remove("selection_epoch_$date") else putString("selection_epoch_$date",epoch)}.remove("ind_source_$date").remove("ind_at_$date").putBoolean("maint_$date",w.maintenance).putString("fp_$date",w.fingerprint).putInt("stall_$date",w.stalls)
             .putBoolean("nofill_$date",w.noFillMark).apply{if(w.pendingRun==null)remove("pending_$date") else putString("pending_$date",w.pendingRun)}.commit())
     }
 
     /** H14 R5: a same-day retry (normal or reward no-fill) is still queued; the evening tomorrow pass waits for it. */
-    fun pendingToday(c:Context)=sp(c).getString("pending_"+TokyoDate.of(),null)!=null
+    internal fun pendingToday(c:Context,selection:RetrySettings):Boolean{
+        if(!selection.selected)return false // tomorrow-only never reads the unrelated retry store
+        return storeRead {
+            val day=TokyoDate.of();val p=sp(c);val src=p.getString("pending_"+day,null)
+            src!=null&&RegularRetrySelection.permits(p,day,src,selection)
+        }?:true // in BOTH mode, an unreadable owner's state is not proof it is safe to preempt
+    }
+
+    internal fun alarmEpoch(c:Context,date:String,source:String)=RegularRetrySelection.ticketEpoch(sp(c),date,source)
+    private inline fun <T> storeRead(op:()->T):T?=try{op()}
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:java.io.IOException){null}catch(e:SecurityException){null}
+        catch(e:ClassCastException){null}catch(e:IllegalStateException){null}
 
     /** Turning the schedule off withdraws today's queued retry at once, so turning it back on cannot revive it. */
     @Synchronized fun revoke(c:Context,reason:String){
@@ -212,14 +224,50 @@ object RoutineRetry {
     }
 
     /** The retry alarm: start the same continue a person would, unless something else holds the phone. */
-    @Synchronized fun fire(c:Context,date:String?,sourceRun:String?) {
+    @Synchronized fun fire(c:Context,date:String?,sourceRun:String?,epoch:String?=null) {
         if(date==null||sourceRun==null||TokyoDate.of()!=date){
             Logger.i("RETRY","alarm without matching business day")
             return
         }
-        val p=sp(c);val pending=p.getString("pending_$date",null)
-        if(pending!=sourceRun){Logger.i("RETRY","alarm without matching pending retry for $date");return}
+        val p=storeRead{sp(c)}?:return
+        if(storeRead{RegularRetrySelection.delivered(p,date,sourceRun,epoch)}!=true){Logger.i("RETRY","stale or unreadable retry delivery day=$date");return}
 
+        fun neutral():String{
+            val result=RegularRetrySelection.defer(p,date,sourceRun,{System.currentTimeMillis()},{TokyoDate.of(it)},RegularRetrySelection::endOf){
+                Scheduler.scheduleRoutineRetry(c,it,date,sourceRun)
+            }
+            Logger.i("RETRY","settings_transition_retry="+result+" day="+date)
+            return result
+        }
+        fun deferSelection(){if(storeRead{neutral();true}!=true)Logger.w("RETRY","settings_deferral_unverified")}
+        RegularRetrySelection.fence.delivery(::deferSelection){
+            val read=storeRead{Pair(true,Prefs.retrySelectionForAlarm(c))}
+            if(read==null){Logger.w("RETRY","selection_storage_unavailable manual_review no_new_action");return@delivery}
+            val selection=read.second
+            if(selection==null){
+                val now=System.currentTimeMillis()
+                val result=storeRead{RegularRetrySelection.onReadTimeout(p,date,sourceRun,epoch,now,{TokyoDate.of(it)},
+                    RegularRetrySelection.endOf(now),::neutral)}
+                Logger.w("RETRY","selection_read_timeout result="+(result?:"storage_unavailable")+" day="+date)
+                return@delivery
+            }
+            if(TokyoDate.of()!=date)return@delivery
+            val permitted=storeRead{RegularRetrySelection.permits(p,date,sourceRun,selection)}
+            if(permitted!=true){
+                val cleared=permitted==false&&storeRead{RegularRetrySelection.clearExact(p,date,sourceRun)}==true
+                Logger.i("RETRY","old_selection_or_unreadable_ignored day="+date+" withdrawn="+cleared);return@delivery
+            }
+            val at=storeRead{RegularRetrySelection.due(p,date,sourceRun)}?:return@delivery
+            val now=System.currentTimeMillis()
+            if(at>0L&&!RegularRetrySelection.validTrackedTime(p,date,sourceRun,now,RegularRetrySelection.endOf(now))){
+                storeRead{RegularRetrySelection.clearExact(p,date,sourceRun)};return@delivery
+            }
+            if(at>now){deferSelection();return@delivery}
+            fireSelected(c,p,date,sourceRun)
+        }
+    }
+    private fun fireSelected(c:Context,p:android.content.SharedPreferences,date:String,sourceRun:String){
+        val pending=sourceRun
         // Snapshot is published once by the service running setter; never combine a stale id with a second busy read.
         val active=AutoAccessibilityService.activeRunForRetry
         fun marker()=if(p.getString("ind_source_$date",null)==sourceRun)p.getLong("ind_at_$date",0L) else 0L
@@ -244,6 +292,7 @@ object RoutineRetry {
                 }
                 override fun arm(at:Long)=current()&&at>System.currentTimeMillis()&&Scheduler.scheduleRoutineRetry(c,at,date,sourceRun)
                 override fun record(at:Long){if(current()){
+                    if(!RegularRetrySelection.recordHandback(p,date,sourceRun,at,System.currentTimeMillis()))Logger.w("RETRY","settings_handoff_marker_unverified")
                     if(!p.edit().putString("ind_source_$date",sourceRun).putLong("ind_at_$date",at).commit())
                         Logger.w("RETRY","independent_alarm_armed_marker_write_failed sourceRun=$sourceRun")
                     else Logger.i("RETRY","independent_defer=$wait due=$at sourceRun=$sourceRun")
@@ -258,10 +307,31 @@ object RoutineRetry {
         }
 
         // A run is already active; it schedules its own follow-up.
+        fun nextHandback(minutes:Int):Long? {
+            val now=System.currentTimeMillis()
+            val at=RegularRetrySelection.handbackAt(p,date,sourceRun,now,RegularRetrySelection.endOf(now),minutes)
+            if(at==null&&TokyoDate.of()==date)RegularRetrySelection.clearExact(p,date,sourceRun)
+            return at?.takeIf{TokyoDate.of()==date}
+        }
+        fun armHandback(at:Long):Boolean{
+            if(!Scheduler.scheduleRoutineRetry(c,at,date,sourceRun))return false
+            if(!RegularRetrySelection.recordHandback(p,date,sourceRun,at,System.currentTimeMillis()))Logger.w("RETRY","settings_handoff_marker_unverified")
+            return true
+        }
         // H14 R5 (review P1-2): today's retry always wins over the evening tomorrow pass; stop it and fire again shortly.
         if(active?.startsWith("TM")==true&&AutoAccessibilityService.isRunning&&AutoAccessibilityService.currentRunId==active){
-            AutoAccessibilityService.instance?.requestStop("today_retry_wins")
-            if(Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+3*60_000L,date,sourceRun)){Logger.i("RETRY","tomorrow_pass_stopped retry_in=3min sourceRun=$pending");return}
+            val at=nextHandback(3)?:return
+            if(RegularRetrySelection.due(p,date,sourceRun)>0L){
+                val now=System.currentTimeMillis()
+                if(TokyoDate.of(now)!=date)return
+                if(!RegularRetrySelection.mayStopTrackedTomorrow(now,at,RegularRetrySelection.endOf(now))){
+                    RegularRetrySelection.clearExact(p,date,sourceRun);return
+                }
+            }
+            // The handback lookup cannot lengthen the historical final owner-check -> requestStop interval.
+            if(AutoAccessibilityService.isRunning&&AutoAccessibilityService.currentRunId==active)
+                AutoAccessibilityService.instance?.requestStop("today_retry_wins")
+            if(armHandback(at)){Logger.i("RETRY","tomorrow_pass_stopped retry_in=3min sourceRun=$pending");return}
             check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit());Logger.w("RETRY","tomorrow_pass_stopped alarm_not_set pending_withdrawn sourceRun=$pending");return
         }
         if(active!=null){Logger.i("RETRY","alarm_during_active_run left_to_active_run sourceRun=$pending");return}
@@ -270,7 +340,8 @@ object RoutineRetry {
         if(drop!=null){p.edit().remove("pending_$date").commit();Logger.i("RETRY","dropped: $drop sourceRun=$pending");return}
         if(CheckinRuntime.activeApp!=null||!AutoAccessibilityService.isConnected()){
             if(trackedIdle!=null){IndependentRetryCollision.handle(date,sourceRun,IndependentRetryCollision.Wait.CHECKIN,trackedIdle);return}
-            if(!Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+10*60_000L,date,sourceRun)){
+            val at=nextHandback(10)?:return
+            if(!armHandback(at)){
                 // Review R2: no pending retry is left without an alarm to fire it.
                 check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit())
                 Logger.w("RETRY","deferral alarm_not_set pending_withdrawn sourceRun=$pending");return

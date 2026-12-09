@@ -65,7 +65,7 @@ object TomorrowGate {
         !connected -> TomorrowGateResult.Defer("service_not_connected")
         running -> TomorrowGateResult.Defer("another_run_active")
         checkinBusy -> TomorrowGateResult.Defer("checkin_pending")
-        todayRetryPending -> TomorrowGateResult.Defer("today_retry_pending")
+        mode.today && todayRetryPending -> TomorrowGateResult.Defer("today_retry_pending")
         // Review P1-2: dispatched is not enough; today's run must have ended (no RUNNING row) with no retry queued.
         mode.today && !todaySettled -> TomorrowGateResult.Defer("today_run_not_settled")
         else -> TomorrowGateResult.Start

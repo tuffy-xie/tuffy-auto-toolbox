@@ -208,18 +208,48 @@ class MainActivity:AppCompatActivity(){
    catEnabled=rows.associate{it.cat.name to it.toggle.isChecked},catKm=rows.associate{it.cat.name to (CategoryDistancePolicy.parse(it.cat,it.input.text.toString())?:if(it.cat.longDistance)0 else it.cat.defaultKm)})
   // H14 X3 (Codex X1 review a4 「切页只读」): nothing changed (e.g. leaving Settings without an edit) → no write, no alarm.
   if(next==current){if(!quiet)toast("设置已保存");return true}
-  // A failed durable write is a refused save (callers restore their switches), never a crash or a half-applied `current`.
-  try{Prefs.saveBlocking(this,next)}catch(e:Exception){Logger.w("SETTINGS","save failed "+e.javaClass.simpleName);toast("设置保存失败，未生效");return false}
-  // Codex UI review 4: the evening alarm is re-armed only when its own inputs change, so re-confirming the same mode or saving
-  // an unrelated setting never moves a pending 15-minute recheck.
-  // Codex UI review 5: likewise the daily alarm, so an unrelated save never replaces a 00:03 alarm not yet delivered.
-  val old=current;current=next;if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled")
-  if(old.enabled!=next.enabled||old.hour!=next.hour||old.minute!=next.minute)Scheduler.schedule(this,current.hour,current.minute)
-  if(old.enabled!=next.enabled||old.mode!=next.mode||old.tomorrowHour!=next.tomorrowHour||old.tomorrowMinute!=next.tomorrowMinute)runCatching{Scheduler.scheduleTomorrow(this,current)}
-  if(old.enabled!=next.enabled||old.hour!=next.hour||old.minute!=next.minute){
-   CheckinRuntime.updateAnaWindow(this);CheckinScheduler.protection(this)
+  val old=current;val allowed=RegularRetrySelection.selected(old)
+  if(ScheduleSelectionWrites.key(old)!=ScheduleSelectionWrites.key(next)){
+   // No blocking UI wait for a running receiver or DataStore; failure doesn't launch a button's follow-on task.
+   val app=applicationContext
+   settingsReady=false;setSettingsEntries(false)
+   scope.launch {
+    var actual:AppSettings?=null
+    try{actual=withContext(Dispatchers.IO){
+     ScheduleSelectionWrites.app.save(old,{Prefs.load(app)},
+      {Prefs.save(app,next,allowed,ScheduleSelectionWrites.key(old))},
+      {before,after->selectionSchedules(app,before,after)})
+    }}
+    catch(e:CancellationException){throw e}
+    catch(e:Exception){Logger.w("SETTINGS","selection write unverified: "+e.javaClass.simpleName)}
+    finally{
+     // UI-only readback. Alarm reconciliation already ran inside the dedicated writer lane.
+     if(actual==null)withContext(NonCancellable+Dispatchers.IO){
+      actual=try{Prefs.load(app)}catch(e:Exception){Logger.w("SETTINGS","selection readback unavailable");null}
+     }
+     if(!isDestroyed&&!isFinishing){
+      val read=actual
+      if(read!=null){current=read;applySettings();settingsReady=true;setSettingsEntries(true);refresh()
+       toast(if(read==next)"设置已保存" else "未能应用此次设置，已显示当前设置")}
+      else toast("设置状态尚未核实，请重新打开设置")
+     }
+    }
+   }
+   return false // completion and feedback go to the async branch, not to a synchronous success callback
   }
+  // A failed durable write is a refused save (callers restore their switches).
+  try{Prefs.saveBlocking(this,next,allowed,ScheduleSelectionWrites.key(old))}catch(e:Exception){Logger.w("SETTINGS","save failed "+e.javaClass.simpleName);toast("设置保存失败，未生效");return false}
+  current=next // scope/time unchanged; do not touch either alarm
   if(!quiet)toast("设置已保存");refresh();return true
+ }
+
+ private fun selectionSchedules(ctx:android.content.Context,old:AppSettings,actual:AppSettings){
+  if(old.enabled!=actual.enabled||old.hour!=actual.hour||old.minute!=actual.minute)Scheduler.schedule(ctx,actual.hour,actual.minute)
+  if(old.enabled!=actual.enabled||old.mode!=actual.mode||old.tomorrowHour!=actual.tomorrowHour||old.tomorrowMinute!=actual.tomorrowMinute)
+   runCatching{Scheduler.scheduleTomorrow(ctx,actual)}
+  if(old.enabled!=actual.enabled||old.hour!=actual.hour||old.minute!=actual.minute){
+   CheckinRuntime.updateAnaWindow(ctx);CheckinScheduler.protection(ctx)
+  }
  }
 
  private fun requestChallengeScan(resetOnly:Boolean){

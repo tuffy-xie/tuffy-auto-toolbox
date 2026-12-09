@@ -50,7 +50,7 @@ object Scheduler {
     /** Gate for the evening pass. Today's work always wins; a deferred pass looks again in 15 minutes while there is room. */
     @Synchronized
     fun dispatchTomorrow(ctx: Context, reason: String) {
-        val st = Prefs.loadBlocking(ctx); val nowMs = System.currentTimeMillis(); val now = TomorrowClock.nowMinute(nowMs); val date = TokyoDate.of(nowMs)
+        val selection=Prefs.retrySettingsBlocking(ctx);val st=selection.settings; val nowMs = System.currentTimeMillis(); val now = TomorrowClock.nowMinute(nowMs); val date = TokyoDate.of(nowMs)
         val start = TomorrowWindowPolicy.start(st.tomorrowHour, st.tomorrowMinute)
         // Review P2: a complete 19:00 pass skips only its own rechecks; the 22:30 slot always looks for cards added later.
         // Codex review B12: the file is read only while the answer matters (before 22:30).
@@ -60,7 +60,7 @@ object Scheduler {
         // Review P1-3: a check-in that is running OR still pending today keeps the phone.
         val checkin = CheckinRuntime.activeApp != null || runCatching { CheckinRuntime.hasPending(ctx) }.getOrDefault(true)
         val r = TomorrowGate.decide(st.mode, st.enabled, now, start, AutoAccessibilityService.isConnected(), AutoAccessibilityService.isRunning,
-            checkin, RoutineRetry.pendingToday(ctx), settled, AccountSafetyStore.pending(ctx) != null)
+            checkin, RoutineRetry.pendingToday(ctx,selection), settled, AccountSafetyStore.pending(ctx) != null)
         when (r) {
             is TomorrowGateResult.Start -> {
                 val started = AutoAccessibilityService.triggerTomorrow(reason)
@@ -160,8 +160,9 @@ object Scheduler {
     fun scheduleRoutineRetry(ctx: Context, at: Long, date:String, sourceRun:String): Boolean {
         if(TokyoDate.of()!=date||TokyoDate.of(at)!=date)return false
         return try {
+            val epoch=RoutineRetry.alarmEpoch(ctx,date,sourceRun)?:return false
             val intent=Intent(ctx,AlarmReceiver::class.java).putExtra("routineRetry",true)
-                .putExtra("retryDay",date).putExtra("retrySourceRun",sourceRun)
+                .putExtra("retryDay",date).putExtra("retrySourceRun",sourceRun).putExtra("regularRetryEpoch",epoch)
             val pi = pending(ctx, REQ_ROUTINE_RETRY, intent)
             val alm = am(ctx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alm.canScheduleExactAlarms()) alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)

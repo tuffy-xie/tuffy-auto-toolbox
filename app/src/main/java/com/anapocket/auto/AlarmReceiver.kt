@@ -13,7 +13,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 Logger.init(context)
                 if(intent?.getBooleanExtra("routineRetry",false)==true){
                     Logger.i("ALARM","routine retry fired")
-                    RoutineRetry.fire(context,intent.getStringExtra("retryDay"),intent.getStringExtra("retrySourceRun"))
+                    RoutineRetry.fire(context,intent.getStringExtra("retryDay"),intent.getStringExtra("retrySourceRun"),intent.getStringExtra("regularRetryEpoch"))
                 }else if(intent?.getBooleanExtra("tomorrowReserve",false)==true){
                     Logger.i("ALARM","tomorrow reserve fired")
                     Scheduler.dispatchTomorrow(context,"alarm")

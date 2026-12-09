@@ -169,9 +169,38 @@ object Prefs {
         return loadFromStore(ctx.settingStore)
     }
 
-    suspend fun save(ctx: Context, s: AppSettings) {
-        TravelSelection.mutex.lock();try{ctx.settingStore.edit { it[KEY] = s.toJson() }}finally{TravelSelection.mutex.unlock()}
-        Evidence.write(ctx, "settings_snapshot.json", s.toJson())
+    private val RETRY_EPOCH=stringPreferencesKey("regular_retry_selection_epoch")
+    internal suspend fun retrySettings(store:DataStore<Preferences>):RetrySettings=
+        store.data.first().let{RetrySettings(AppSettings.fromJson(it[KEY]),it[RETRY_EPOCH]?:RetrySettings.INITIAL)}
+    internal fun retrySettingsBlocking(ctx:Context)=runBlocking{retrySettings(ctx.settingStore)}
+
+    // Bound the new authoritative read on an already-delivered BroadcastReceiver; unrelated OS I/O remains unchanged.
+    internal suspend fun timedSelection(store:DataStore<Preferences>,limitMs:Long)=
+        kotlinx.coroutines.withTimeoutOrNull(limitMs){retrySettings(store)}
+    internal fun retrySelectionForAlarm(ctx:Context)=runBlocking{timedSelection(ctx.settingStore,1500L)}
+
+    internal suspend fun saveInStore(store:DataStore<Preferences>,s:AppSettings,expected:Boolean,
+                                     fence:RetrySelectionFence=RegularRetrySelection.fence,
+                                     expectedSchedule:ScheduleSelectionWrites.Key?=null) {
+        val selected=RegularRetrySelection.selected(s)
+        suspend fun persist(){
+            TravelSelection.mutex.lock()
+            try{store.edit { values->
+                val saved=AppSettings.fromJson(values[KEY])
+                if(expectedSchedule!=null)check(ScheduleSelectionWrites.key(saved)==expectedSchedule){"schedule_changed_reload"}
+                val previous=RegularRetrySelection.selected(saved)
+                check(previous==expected){"selection_changed_reload"}
+                if(previous!=selected)values[RETRY_EPOCH]=java.util.UUID.randomUUID().toString()
+                values[KEY]=s.toJson() // same durable transaction as the invalidation, both directions
+            }}finally{TravelSelection.mutex.unlock()}
+        }
+        if(expected!=selected)fence.change{persist()} else persist()
+    }
+    suspend fun save(ctx:Context,s:AppSettings)=save(ctx,s,null,null)
+    internal suspend fun save(ctx: Context, s: AppSettings, expected:Boolean?, expectedSchedule:ScheduleSelectionWrites.Key?=null) {
+        val observed=expected?:RegularRetrySelection.selected(load(ctx))
+        saveInStore(ctx.settingStore,s,observed,expectedSchedule=expectedSchedule)
+        Evidence.write(ctx,"settings_snapshot.json",s.toJson())
     }
 
     internal suspend fun loadFromStore(store:DataStore<Preferences>)=AppSettings.fromJson(store.data.first()[KEY])
@@ -197,5 +226,7 @@ object Prefs {
     /** 供无障碍服务/闹钟接收器等非协程上下文使用。 */
     fun loadBlocking(ctx: Context): AppSettings = runBlocking { load(ctx) }
 
-    fun saveBlocking(ctx: Context, s: AppSettings) = runBlocking { save(ctx, s) }
+    fun saveBlocking(ctx:Context,s:AppSettings)=runBlocking{save(ctx,s)}
+    internal fun saveBlocking(ctx: Context, s: AppSettings, expected:Boolean?, expectedSchedule:ScheduleSelectionWrites.Key?=null) =
+        runBlocking { save(ctx,s,expected,expectedSchedule) }
 }
