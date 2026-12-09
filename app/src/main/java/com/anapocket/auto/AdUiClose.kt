@@ -32,20 +32,71 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     private var scrollToCloseSwipes=0
     private var unityStoreSkips=0
     private var unityStoreSeenAt=0L
-    /** Last resort on a Unity playable with no close; never confirms a reward (see UnityClosePolicy.storeSkip). */
-    private fun unityStoreSkip():android.view.accessibility.AccessibilityNodeInfo? {
+    private var unityStoreCandidate:AdCloseControl?=null
+    private var memoryStoreAdvance:AdCloseControl?=null
+    val observedMemoryStoreAdvance:Boolean get()=memoryStoreAdvance!=null
+
+    private fun memoryPlayableNode(skips:Int):android.view.accessibility.AccessibilityNodeInfo? {
+        val token=flowOwner ?: return null
+        val activity=AutoAccessibilityService.foregroundActivity
+        if(activity!=UnityClosePolicy.ACTIVITY || ui.currentPackage()!=pkg ||
+            !AutoAccessibilityService.isRunning || AutoAccessibilityService.stopRequested ||
+            AutoAccessibilityService.currentRunId!=flowRun || TokyoDate.of()!=flowDate ||
+            token.app!="ANA" || token.run!=flowRun || AccountSafetyStore.pending(svc)!=null ||
+            !CheckinRuntime.ownership.valid(token,android.os.SystemClock.elapsedRealtime()))return null
+        val root=ui.root() ?: return null
+        if(root.packageName?.toString()!=pkg ||
+            svc.windows.none{it.id==root.windowId&&it.isActive&&it.isFocused})return null
+        val nodes=ui.foregroundNodes().filter{it.windowId==root.windowId&&it.isVisibleToUser}
+        val frameVerified=nodes.count{it.viewIdResourceName=="btitle"&&ui.label(it)=="🧠 记忆力测试"}==1 &&
+            nodes.count{it.viewIdResourceName=="ctaBtn"&&ui.label(it)=="下载"}==1 &&
+            nodes.count{ui.label(it)=="Privacy"}==1 &&
+            nodes.none{AdSignals.closeLabel(ui.label(it)) || ui.label(it).startsWith("Skip ")}
+        val m=svc.resources.displayMetrics
+        return nodes.singleOrNull{node->
+            val bounds=android.graphics.Rect();node.getBoundsInScreen(bounds)
+            node.isEnabled && UnityClosePolicy.memoryPlayableStore(activity,node.className?.toString().orEmpty(),
+                ui.label(node),node.isClickable,frameVerified,bounds.left,bounds.top,bounds.width(),bounds.height(),
+                m.widthPixels,m.heightPixels,skips)
+        }
+    }
+
+    private fun controlOf(node:android.view.accessibility.AccessibilityNodeInfo):AdCloseControl {
+        val bounds=android.graphics.Rect();node.getBoundsInScreen(bounds)
+        return AdCloseControl(node.windowId,bounds.left,bounds.top,bounds.right,bounds.bottom)
+    }
+
+    /** This return value is a gesture result, never an ad receipt. */
+    fun dispatchMemoryStoreAdvance(node:android.view.accessibility.AccessibilityNodeInfo):Boolean? {
+        val expected=memoryStoreAdvance ?: return null
+        if(controlOf(node)!=expected)return false
+        val bounds=android.graphics.Rect();node.getBoundsInScreen(bounds)
+        val sent=ui.tapSent(bounds.centerX(),bounds.centerY()){
+            val fresh=memoryPlayableNode(0)
+            fresh!=null&&controlOf(fresh)==expected
+        }
+        memoryStoreAdvance=null
+        Logger.i("ADCLOSE","run=$flowRun sdk=unity memory_playable_store_advance_dispatched=$sent")
+        return sent
+    }
+
+    /** Last resort on a Unity playable with no close. */
+    private fun unityStoreSkip(allowMemoryPlayableAdvance:Boolean):android.view.accessibility.AccessibilityNodeInfo? {
         if(ui.currentPackage()!=pkg||AutoAccessibilityService.stopRequested)return null
         val m=svc.resources.displayMetrics
-        val hit=ui.foregroundNodes().filter{n->val r=android.graphics.Rect();n.getBoundsInScreen(r)
+        val right=if(allowMemoryPlayableAdvance)memoryPlayableNode(unityStoreSkips) else null
+        val hit=right ?: ui.foregroundNodes().filter{n->val r=android.graphics.Rect();n.getBoundsInScreen(r)
             n.isVisibleToUser&&n.isEnabled&&UnityClosePolicy.storeSkip(AutoAccessibilityService.foregroundActivity,n.className?.toString().orEmpty(),
                 ui.label(n),n.isClickable,r.left,r.top,r.width(),r.height(),m.widthPixels,m.heightPixels,unityStoreSkips)}.singleOrNull()
-            ?:run{unityStoreSeenAt=0L;return null}
+            ?:run{unityStoreSeenAt=0L;unityStoreCandidate=null;return null}
+        val control=controlOf(hit)
         val now=android.os.SystemClock.elapsedRealtime()
-        if(unityStoreSeenAt==0L)unityStoreSeenAt=now
+        if(unityStoreSeenAt==0L||unityStoreCandidate!=control){unityStoreSeenAt=now;unityStoreCandidate=control}
         // The playable keeps counting while it is shown; the control is pressed only after it stood alone for a while.
         if(!UnityClosePolicy.storeSkipDue(now-unityStoreSeenAt))return null
         unityStoreSeenAt=0L;unityStoreSkips++;observedTapOnly=true;observedAdvanceControl=true
-        Logger.i("ADCLOSE","sdk=unity storeSkipToClose request="+unityStoreSkips)
+        if(right!=null)memoryStoreAdvance=control
+        Logger.i("ADCLOSE","sdk=unity storeSkipToClose request=$unityStoreSkips memory_playable="+(right!=null))
         return hit
     }
     val recentlyRevealed: Boolean get() = android.os.SystemClock.elapsedRealtime() - lastReveal < 5000L
@@ -55,6 +106,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         chromeReturn=PangleChromeReturnPolicy();googlePageReturn=GoogleAdPageReturnPolicy();flowOwner=CheckinRuntime.ownership.owner()
         flowRun=AutoAccessibilityService.currentRunId;flowDate=TokyoDate.of()
         lastReveal = -100_000L; canvasControlBounds = null; canvasControlProof = "";stallSample=null;scrollToCloseSwipes=0;unityStoreSkips=0;unityStoreSeenAt=0L
+        unityStoreCandidate=null;memoryStoreAdvance=null
     }
     fun releaseVisualCache(){canvasControlBounds=null;flowOwner=null;stallSample=null}
     /** Called only after the existing segment timeout; normal identification never calls this. */
@@ -279,8 +331,9 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
     var observedAdvanceControl=false
         private set
-    suspend fun identifyClose(): android.view.accessibility.AccessibilityNodeInfo? {
+    suspend fun identifyClose(allowMemoryPlayableAdvance:Boolean=false): android.view.accessibility.AccessibilityNodeInfo? {
         verifiedFyberCorner=null
+        memoryStoreAdvance=null
         observedAdvanceControl=false
         canvasControlBounds = null
         if(isNativeChallengeReceipt())return null
@@ -440,7 +493,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         }
         val pangle = pangleSurface()
         val knownFullscreen = AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity) || isOpaquePlayable()
-        if (!pangle && !fyber && !knownFullscreen) return unityStoreSkip()
+        if (!pangle && !fyber && !knownFullscreen) return unityStoreSkip(allowMemoryPlayableAdvance)
         val density = svc.resources.displayMetrics.density
         val applovin = AppLovinClosePolicy.isActivity(AutoAccessibilityService.foregroundActivity)
         val candidates = ui.foregroundNodes().filter {
@@ -461,7 +514,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             it.isVisibleToUser && it.isEnabled && AppLovinClosePolicy.skip(AutoAccessibilityService.foregroundActivity, it.className?.toString().orEmpty(), ui.label(it), it.isClickable, r.left, r.top, r.width(), r.height(), m.widthPixels, m.heightPixels, m.density)
         }.singleOrNull()
         fun advanceToEndCard() = applovinSkip?.also { observedTapOnly = true; observedAdvanceControl = true; Logger.i("ADCLOSE", "sdk=applovin observedSkipToEndCard=true") }
-        if (candidates.isEmpty()) return advanceToEndCard() ?: unityStoreSkip()
+        if (candidates.isEmpty()) return advanceToEndCard() ?: unityStoreSkip(allowMemoryPlayableAdvance)
         lastVisualRequestAt=android.os.SystemClock.elapsedRealtime()
         val visualControls=ui.inspectBitmap { bmp ->
             val advance=mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
@@ -494,7 +547,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             return matched ?: visualControls?.second?.also {
                 observedAdvanceControl=true
                 Logger.i("ADCLOSE","sdk=applovin observedRightSkipToEndCard=true")
-            } ?: advanceToEndCard() ?: unityStoreSkip()
+            } ?: advanceToEndCard() ?: unityStoreSkip(allowMemoryPlayableAdvance)
     }
 
 }

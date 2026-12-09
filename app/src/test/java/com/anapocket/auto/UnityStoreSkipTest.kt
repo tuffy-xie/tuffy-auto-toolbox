@@ -25,5 +25,22 @@ class UnityStoreSkipTest {
     @Test fun notBeforeItStoodAloneForThirtySeconds(){
         assertFalse(UnityClosePolicy.storeSkipDue(29_999));assertTrue(UnityClosePolicy.storeSkipDue(30_000))
     }
+    private fun memoryVariant(activity:String=UnityClosePolicy.ACTIVITY,label:String="打开商店",
+                              frame:Boolean=true,left:Int=518,top:Int=103,used:Int=0):Boolean =
+        UnityClosePolicy.memoryPlayableStore(activity,"android.widget.Button",label,true,frame,left,top,146,52,720,1650,used)
+
+    @Test fun canAdvanceTheExactObservedRightStoreControlOnce(){
+        assertTrue(memoryVariant())
+        assertFalse(memoryVariant(used=1))
+        assertFalse(memoryVariant(frame=false))
+    }
+
+    @Test fun doesNotAdvanceVideoSkipOrDownloadOrAnotherAdSdk(){
+        assertFalse(memoryVariant(label="下载",left=254,top=1589))
+        assertFalse(memoryVariant(label="Skip 打开商店"))
+        assertFalse(memoryVariant(label="Privacy"))
+        assertFalse(memoryVariant(activity="com.google.android.gms.ads.AdActivity"))
+    }
+
     @Test fun mustBeAClickableButton(){assertFalse(skip(clickable=false));assertFalse(skip(cls="android.view.View"))}
 }
