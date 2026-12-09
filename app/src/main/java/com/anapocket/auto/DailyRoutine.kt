@@ -237,6 +237,13 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 }
                 return settled
             }
+            override fun nativeDailyRewardDeferral():RoutineStepResult?{
+                val proof=nativeLoadingProof?:return null // ordinary, historical and SDK stops retain existing reward admission
+                if(challengesOnly)return null
+                return NativeDailyRewardHandoff.probe {
+                    if(!Prefs.loadBlocking(svc).rewardEnabled)null else NativeDailyRewardHandoff.observe(svc,run,date,proof)
+                }
+            }
             override suspend fun rewards(blockedBefore:Boolean):RoutineStepResult{
                 val latest=Prefs.loadBlocking(svc)
                 if(!latest.rewardEnabled)return RoutineStepResult("DISABLED","领取报酬未开启")

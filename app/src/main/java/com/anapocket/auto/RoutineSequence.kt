@@ -15,6 +15,8 @@ interface RoutinePort {
     suspend fun ads():RoutineStepResult
     /** Revisit stages held by the original ad only after the official daily quota is verified. */
     suspend fun afterAds(travel:RoutineStepResult?):Map<String,RoutineStepResult> = emptyMap()
+    /** Observational handoff only; a waiting reward step has not begun and must not navigate. */
+    fun nativeDailyRewardDeferral():RoutineStepResult?=null
     /** Last, after every other task (user, 11/23). Earlier stopped stages defer it; it never blocks the day. */
     suspend fun rewards(blockedBefore:Boolean):RoutineStepResult = RoutineStepResult("DISABLED","")
 }
@@ -32,6 +34,12 @@ class RoutineSequence(private val port:RoutinePort) {
                 val r=port.limited(results["CHALLENGES"])?:continue
                 val kept=r.copy(state=if(r.state=="BLOCKED")"UNCONFIRMED" else r.state,continueRun=true)
                 results[stage]=kept;port.progress(stage,kept);continue
+            }
+            if(stage=="REWARDS"&&results["ADS"]?.state=="BLOCKED"){
+                val hold=port.nativeDailyRewardDeferral()
+                if(hold!=null){
+                    results[stage]=hold;port.progress(stage,hold);continue
+                }
             }
             port.progress(stage,RoutineStepResult("RUNNING",RoutinePolicy.stageLabel(stage)))
             val result=when(stage){"STARTUP"->port.startup();"CHALLENGES"->port.challenges();"ADS"->port.ads()

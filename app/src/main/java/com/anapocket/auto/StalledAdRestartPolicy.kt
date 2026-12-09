@@ -6,6 +6,9 @@ object StalledAdRestartPolicy {
 
     /** An ordinary local value, owned by one routine invocation; never reconstructed on a later retry. */
     class NativeLoadingProof(private val run:String,private val attemptKey:String,private val frame:NativeLoadingObservation) {
+        /** For read-only reward admission only; no live window is certified by this check. */
+        fun belongsToRewardHandoff(controller:String,key:String)=controller==run&&key==attemptKey
+        fun sameOriginalRewardWindow(window:Int)=window==frame.windowId
         fun matches(controller:String,key:String,currentWindow:Int?,nowElapsed:Long)=
             controller==run&&key==attemptKey&&frame.windowId>=0&&currentWindow==frame.windowId&&
                 frame.observedAtElapsed>=0L&&nowElapsed-frame.observedAtElapsed in 0..NATIVE_FRESH_MS
