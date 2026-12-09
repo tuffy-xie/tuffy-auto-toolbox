@@ -94,7 +94,7 @@ object RoutineRetryPolicy {
 /** Neutral deferral only: this port cannot start/stop a task, issue UI or charge a real attempt. */
 internal object IndependentRetryCollision {
     private const val SLOT=5*60_000L
-    private val independent=Regex("(AD|CH)[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+    private val independent=Regex("(AD|CH|FX)[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
     enum class Wait { EARLY, INDEPENDENT, TOMORROW, CHECKIN }
     fun wait(owner:String?,mark:Long,now:Long,otherBusy:Boolean):Wait?=when{
         mark>now->Wait.EARLY // before every owner decision; even a duplicate during TM cannot preempt it

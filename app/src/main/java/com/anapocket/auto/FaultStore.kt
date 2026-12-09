@@ -201,6 +201,8 @@ object TaskExit {
         while(!confirmed&&tries<2){
             if(!mayLock())break
             tries++;proof.put("lockRequestedAt",System.currentTimeMillis()).put("lockAttempts",tries);save()
+            val fixedWake=runCatching{FixedSweepWake.before(svc,run)}.getOrNull()
+            if(!mayLock())break
             val accepted=android.os.Build.VERSION.SDK_INT>=28&&svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
             proof.put("lockActionAccepted",accepted)
             val stable=LockScreenConfirmation()
@@ -211,6 +213,7 @@ object TaskExit {
                 delay(250)
                 confirmed=stable.observe(android.os.SystemClock.elapsedRealtime(),!pm.isInteractive,km.isKeyguardLocked)
             }
+            FixedSweepWake.after(fixedWake,accepted,confirmed)
         }
         proof.put("screenOff",!pm.isInteractive).put("keyguardLocked",km.isKeyguardLocked).put("lockConfirmed",confirmed).put("finishedAt",System.currentTimeMillis());save()
         Logger.i("EXIT","run=$run lockConfirmed=$confirmed attempts=$tries screenOff="+!pm.isInteractive+" keyguard="+km.isKeyguardLocked)

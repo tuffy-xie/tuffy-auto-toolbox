@@ -77,7 +77,7 @@ object OfficialAdStore {
         };check(keys.distinct().size==keys.size){"duplicate_load_review"};return keys.toSet()
     }
     @Synchronized fun reviewedKeys(c:Context,date:String)=reviewKeys(c,date,attempts(c,date))
-    fun allResolved(c:Context,date:String):Boolean {val rows=attempts(c,date);val keys=reviewKeys(c,date,rows);return rows.all{OfficialLoadFailurePolicy.resolved(it,keys)}}
+    fun allResolved(c:Context,date:String,readOnly:Boolean=false):Boolean {val rows=attempts(c,date,readOnly);val keys=reviewKeys(c,date,rows);return rows.all{OfficialLoadFailurePolicy.resolved(it,keys)}}
     fun startCap(c:Context,date:String)=OfficialLoadFailurePolicy.startCap(reviewedKeys(c,date).size)
     fun nativeLoadFailureProof(c:Context,date:String,a:AdAttempt):String?{
         if(!OfficialLoadFailurePolicy.failedLoad(a)||a.date!=date)return null

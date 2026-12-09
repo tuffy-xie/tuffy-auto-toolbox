@@ -27,15 +27,18 @@ object MaxBoostCompletionStore {
     /** The row's final max dialog was closed and its page verified (journal phase ROUTED). */
     fun routed(c:android.content.Context,date:String,key:String)=ReliableLedger.read(c,AREA,date,key){null}?.let{JSONObject(it).optString("phase")=="ROUTED"}==true
     /** The row's max journal phase, or null when it has none (Codex review A5: an unrouted 5/5 may own a prompt). */
-    fun phase(c:android.content.Context,date:String,key:String):String?=
-        runCatching{ReliableLedger.read(c,AREA,date,key){null}?.let{JSONObject(it).optString("phase")}}.getOrElse{"UNREADABLE"}
-    fun pending(c:android.content.Context,date:String):MaxBoostBinding? {
-        val rows=ChallengeStore.rows(c,date);val found=mutableListOf<MaxBoostBinding>()
+    private fun payload(c:android.content.Context,date:String,key:String,readOnly:Boolean)=
+        FixedReadPath.choose(readOnly,{ReliableLedger.readForDisplay(c,AREA,date,key)},{ReliableLedger.read(c,AREA,date,key){null}})
+    fun phase(c:android.content.Context,date:String,key:String,readOnly:Boolean=false):String?=
+        runCatching{payload(c,date,key,readOnly)?.let{JSONObject(it).optString("phase")}}.getOrElse{"UNREADABLE"}
+    fun pending(c:android.content.Context,date:String,readOnly:Boolean=false):MaxBoostBinding? {
+        val rows=FixedReadPath.choose(readOnly,{ReliableLedger.challengesForDisplay(c,date)},{ChallengeStore.rows(c,date)})
+        val found=mutableListOf<MaxBoostBinding>()
         for(i in 0 until rows.length()){
             val row=rows.getJSONObject(i)
             // R5b: a finished evening pass's journal is history; the target day's own run is not held by it.
             if(ReserveDay.handedOver(row))continue
-            val raw=ReliableLedger.read(c,AREA,date,row.getString("key")){null}?:continue
+            val raw=payload(c,date,row.getString("key"),readOnly)?:continue
             val j=JSONObject(raw);if(j.optString("phase")!="ROUTED")found.add(decode(j.getJSONObject("binding")))
         }
         check(found.size<=1){"MAX_BOOST_DIALOG_DISMISS_FAILED:multiple_pending_completions"}
@@ -153,7 +156,7 @@ object MaxBoostCoordinator {
         if(svc.windows.none{it.id==id&&(it.isActive||it.isFocused)})return false
         return listOf("current_point","boost_list").all{name->root.findAccessibilityNodeInfosByViewId(prefix+name).count{relevant(it)}==1}
     }
-    fun hasPending(svc:AutoAccessibilityService,date:String)=MaxBoostCompletionStore.pending(svc,date)!=null
+    fun hasPending(svc:AutoAccessibilityService,date:String,readOnly:Boolean=false)=MaxBoostCompletionStore.pending(svc,date,readOnly)!=null
     suspend fun recover(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,date:String,allowLogin:Boolean=false){
         val journal=MaxBoostCompletionStore.pending(svc,date)
         // R5b review 4/5/6: last evening's reservation may have left an ordinary Boost prompt or its max dialog: a dialog

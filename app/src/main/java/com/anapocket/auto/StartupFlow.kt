@@ -303,9 +303,9 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
         FaultStore.capture(svc,run,"startup","unknown_or_unstable_foreground")
         return StartupResult(false,"BLOCKED",closed,if(knownReward)"每日奖励已识别但领取控件未就绪；保留窗口未关闭" else "启动页面未稳定，已保存证据")
     }
-    suspend fun reconcileLoginHistory(run: String, date: String): Boolean {
+    suspend fun reconcileLoginHistory(run: String, date: String,scopeLive:()->Boolean={true}): Boolean {
         val original = LoginBonusStore.read(svc,date)?.takeIf { LoginHistoryPolicy.eligible(it,date) } ?: return false
-        fun live() = !blocked() && TokyoDate.of()==date && AutoAccessibilityService.currentRunId==run &&
+        fun live() = scopeLive() && !blocked() && TokyoDate.of()==date && AutoAccessibilityService.currentRunId==run &&
             ui.currentPackage()==pkg && !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity) &&
             !LimitedVideoHold.active(svc,date) && AccountSafetyStore.pending(svc)==null &&
             !MaxBoostCoordinator.visible(svc) && !challengeResumeVisible()

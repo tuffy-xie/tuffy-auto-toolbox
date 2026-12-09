@@ -42,8 +42,8 @@ object ChallengeStore {
     // Codex review B8 (1): a positive coverage left by a run killed before its commit never counts.
     fun coverage(ctx: Context, date: String, cat: Cat): Int =
         ChallengeScanStore.coveredKm(ctx, date, cat, sp(ctx).getInt("covered_" + date + "_" + cat.name, 0))
-    fun pendingRows(ctx:Context,date:String):List<JSONObject> {
-        val a=rows(ctx,date)
+    fun pendingRows(ctx:Context,date:String,readOnly:Boolean=false):List<JSONObject> {
+        val a=if(readOnly)ReliableLedger.challengesForDisplay(ctx,date) else rows(ctx,date)
         return (0 until a.length()).map{a.getJSONObject(it)}.filter{it.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED","PILOT_JOIN_CONFIRMED","AD_BUDGET_REACHED")&&!ReserveDay.handedOver(it)}
     }
     fun unconfirmedAd(row:JSONObject):Boolean {
@@ -59,13 +59,13 @@ object ChallengeStore {
         row.optInt("officialObservedBoost"),row.optLong("officialObservedAt"))
     /** An unknown ad receipt that still owns the screen/navigation. Summaries keep using [unconfirmedAd]. */
     fun navigationBlockingAd(row:JSONObject):Boolean=!ReserveDay.handedOver(row)&&OfficialMaxSettlement.blocksNavigation(unconfirmedAd(row),officialMaxSettled(row))
-    fun blocksIndependentNavigation(ctx:Context,date:String):Boolean {
-        val a=rows(ctx,date)
+    fun blocksIndependentNavigation(ctx:Context,date:String,readOnly:Boolean=false):Boolean {
+        val a=if(readOnly)ReliableLedger.challengesForDisplay(ctx,date) else rows(ctx,date)
         // Codex review A4: a card held aside in this process (its set-aside write failed) holds only itself.
         return (0 until a.length()).any{val r=a.getJSONObject(it);navigationBlockingAd(r)&&!PendingInitialJoinStore.isolated(r,date)&&
             !ResumeSetAsideMemory.has(date,r.optString("key"))}
     }
-    fun hasPending(ctx:Context,date:String)=pendingRows(ctx,date).isNotEmpty()
+    fun hasPending(ctx:Context,date:String,readOnly:Boolean=false)=pendingRows(ctx,date,readOnly).isNotEmpty()
     private fun sp(ctx: Context) = ctx.getSharedPreferences("challenge_boost_v1", Context.MODE_PRIVATE)
     @Synchronized fun rows(ctx:Context,date:String):JSONArray=ReliableLedger.challenges(ctx,date)
     @Synchronized fun save(ctx:Context,date:String,row:JSONObject)=ReliableLedger.saveChallenge(ctx,date,row)
@@ -1754,6 +1754,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private suspend fun processChallenge(engine: AutomationEngine, runId: String, date: String, card: ChallengeCard,
         adBudget: Int, pilot: Boolean, rejoinRow: JSONObject? = null): Boolean {
         if(!TravelSelection.enabled(svc,card.cat)){TravelSelection.audit(svc,date,runId,card.cat);return false}
+        // A durable ordinary native enrolment (even interrupted before its last tap) is never replayed by the primary.
+        if(FixedPlainJoin.held(svc,date,card)){Logger.i("CHPLAN","fixed_plain_already_dispatched no_new_join");return false}
         if (rejoinRow==null&&ChallengeStore.find(svc,date,card.key)?.optJSONArray("ads")?.length()?.let{it>0}==true) return false
         check(!AutoAccessibilityService.stopRequested && !blocked() && ReserveDay.live(date)) { "stopped_or_date_changed" }
         check(withTimeoutOrNull(20_000L){engine.openChallenge(card)}==true) { "target_detail_unreachable_" + card.cat }
@@ -1787,7 +1789,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
      * the 明日 page. The same [watch] / [boost] / max-dialog code as a today card; the row lives under the target day and is
      * written before the first dispatch. Never the free 「Nptに参加予約」 (5 pt, no Boost). Returns the saved row.
      */
-    suspend fun reserveCard(engine:AutomationEngine,runId:String,pass:ReserveDay.Pass,card:ChallengeCard,adBudget:Int=6):JSONObject {
+    suspend fun reserveCard(engine:AutomationEngine,runId:String,pass:ReserveDay.Pass,card:ChallengeCard,adBudget:Int=6,openedListCard:TomorrowCard?=null):JSONObject {
         val date=pass.target
         check(ReserveDay.active==pass&&ReserveDay.live(date)&&!AutoAccessibilityService.stopRequested&&!blocked()){"tomorrow_reserve_stopped"}
         // R5b review 3: the 23:23 stop comes before any row or ad is written, so a card it stops keeps its next-day join.
@@ -1805,6 +1807,19 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val row=JSONObject().put("key",card.key).put("date",date).put("cat",card.cat.name).put("title",card.title)
             .put("meters",card.meters).put("runId",runId).put("joined",false).put("boost",0).put("state","READY").put("ads",JSONArray())
             .put("reserveSource",ReserveDay.SOURCE).put("reserveRunDay",pass.runDay).put("reserveRun",pass.run)
+        // Additional diagnostics must not strand the original SUBMITTED transaction before its real watch.
+        val fixedKeys=FixedCardCoverage.optional{
+            val fixedDate=byId("text_date")?.let{ui.label(it)}
+            val fixedLabels=labels()
+            val detailed=FixedCardCoverage.key(date,card.cat,card,fixedDate)
+            val listKey=FixedCardCoverage.linkedListKey(pass,card,openedListCard,fixedDate,fixedLabels)
+            Triple(detailed,listKey,listKey?.let{FixedCardCoverage.nativeSheetKey(pass,card,fixedDate,fixedLabels)})
+        }
+        fixedKeys?.let{(detail,listKey,sheet)->
+            detail?.let{row.put("fixedCardPeriodKey",it)}
+            listKey?.let{row.put("fixedListPeriodKey",it)}
+            sheet?.let{row.put("fixedSheetDateKey",it)}
+        }
         try {
             val joined=watch(runId,date,row,join,true)
             if(joined)boost(runId,date,row,adBudget,engine,manualPass=pass.takeIf{it.manualUnit!=null})

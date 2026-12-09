@@ -88,6 +88,7 @@ class AutoAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        FixedSweepWake.bind(this)
         isRunning = false
         runCatching {
             OfficialAdStore.reconcileInterruptedDays(this)
@@ -125,8 +126,13 @@ class AutoAccessibilityService : AccessibilityService() {
         }
     }
 
+    internal val fixedEventSeq=java.util.concurrent.atomic.AtomicLong()
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if(event!=null&&isRunning&&currentRunId.startsWith("FX"))fixedEventSeq.incrementAndGet()
+        if(event!=null)FixedPlainScene.event(this,event)
+        if(event!=null)FixedSweepWake.changed(this,event.packageName?.toString().orEmpty())
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            FixedSweepWake.event(this,event.packageName?.toString().orEmpty())
             CheckinRuntime.windowEvent(event.packageName?.toString().orEmpty())
             val component = event.className?.toString().orEmpty()
             nativeHomeEvents.observe(event.packageName?.toString().orEmpty(),component,event.windowId)
@@ -159,6 +165,7 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        FixedSweepWake.unbind(this)
         CheckinRuntime.serviceLost()
         requestStop("service_destroyed")
         scope.cancel()
@@ -254,6 +261,51 @@ class AutoAccessibilityService : AccessibilityService() {
                 if(instance===me&&!isRunning)scope.launch(kotlinx.coroutines.Dispatchers.IO){CheckinRuntime.resumePending(me)}
             }
         }
+        return true
+    }
+
+    @Synchronized internal fun startFixedSweep(slot:FixedSweepPlan.Slot,rail:FixedSweepPlan.Rail,selection:RetrySettings,f:FixedSweepEvidence.Facts,revision:Long,entered:Long):Boolean{
+        val me=this
+        if(instance!==me||isRunning||CheckinRuntime.activeApp!=null||
+            !FixedSweepPlan.valid(slot,FixedSweepScheduler.config(selection),System.currentTimeMillis()))return false
+        val safe=AccountSafetyStore.safeEpoch(me)?:return false
+        if(AccountSafetyStore.pending(me)!=null||!Prefs.fixedLive(revision)||android.os.SystemClock.elapsedRealtime()-entered !in 0..5_500)return false
+        val run="FX"+java.util.UUID.randomUUID()
+        val t=CheckinRuntime.ownership.reserveIdleFixed(run)?:return false
+        if(instance!==me||isRunning||CheckinRuntime.activeApp!=null||AccountSafetyStore.safeEpoch(me)!=safe){
+            CheckinRuntime.ownership.release(t);return false
+        }
+        val begin=android.os.SystemClock.elapsedRealtime();val wall=System.currentTimeMillis()
+        currentRun=ActiveRun(run,explicitManualLease=true);stopRequested=false;stopReason="";isRunning=true
+        Logger.i("FIXED_SWEEP","admitted rail=$rail day="+slot.day+" due="+slot.at+" admittedAt="+wall+" run=$run")
+        val job=scope.launch{
+            var fgs=false
+            fun live()=Prefs.fixedLive(revision)&&kotlin.math.abs((System.currentTimeMillis()-wall)-(android.os.SystemClock.elapsedRealtime()-begin))<2_000&&instance===me&&isRunning&&currentRunId==run&&!stopRequested&&
+                CheckinRuntime.ownership.valid(t,android.os.SystemClock.elapsedRealtime())&&CheckinRuntime.activeApp==null&&
+                AccountSafetyStore.safeEpoch(me)==safe&&TokyoDate.of()==slot.day&&
+                (rail!=FixedSweepPlan.Rail.TOMORROW||TomorrowClock.nowMinute()<FixedSweepPlan.TM_CUTOFF)&&
+                android.os.SystemClock.elapsedRealtime()-begin in 0 until FixedSweepExecution.JOB_MS
+            try{
+                val result=kotlinx.coroutines.withTimeoutOrNull(FixedSweepExecution.JOB_MS){
+                    if(!live()||!FixedSweepExecution.current(me,slot,rail,selection))return@withTimeoutOrNull "scope_changed"
+                    if(!FixedSweepTrace.put(me,slot.at,rail.name,"admitted",run=run))return@withTimeoutOrNull "trace_unverified"
+                    fgs=true;if(!FixedSweepService.ensure(me,run,::live))return@withTimeoutOrNull "foreground_denied"
+                    FixedSweepExecution.run(me,run,slot,rail,selection,f,::live)
+                }?:"timebox_expired"
+                FixedSweepWake.watchEnd(me,run,live()&&(result.startsWith("inventory_observed")||result.startsWith("plain_native_join_confirmed_list_restored")||result=="plain_original_confirmed_list_restored"))
+                FixedSweepTrace.put(me,slot.at,rail.name,"terminal",result,run)
+                Logger.i("FIXED_SWEEP","end rail=$rail day="+slot.day+" due="+slot.at+" run=$run result=$result")
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){FixedSweepTrace.put(me,slot.at,rail.name,"terminal","exception_"+e.javaClass.simpleName,run);Logger.w("FIXED_SWEEP","end rail=$rail day="+slot.day+" due="+slot.at+" run=$run reason="+e.javaClass.simpleName)}
+            finally{
+                synchronized(me){if(fgs)FixedSweepService.finish(run);if(instance===me&&currentRunId==run){
+                    isRunning=false;stopRequested=false;currentRun=ActiveRun("")};CheckinRuntime.ownership.release(t)}
+                if(instance===me&&!isRunning)scope.launch(kotlinx.coroutines.Dispatchers.IO){CheckinRuntime.resumePending(me);Scheduler.finishFixed(me)}
+            }
+        }
+        // Cancellation before dispatch (including service destruction) never leaves a synthetic UI lease.
+        job.invokeOnCompletion{ synchronized(me){if(currentRunId==run&&instance===me){
+            isRunning=false;currentRun=ActiveRun("")};CheckinRuntime.ownership.release(t)} }
         return true
     }
 

@@ -304,7 +304,7 @@ class AutomationEngine(
         Evidence.write(svc,"category_strip_actions_"+System.currentTimeMillis()+".txt",nodes.joinToString("\n"){n->val b=Rect();n.getBoundsInScreen(b);n.className.toString()+" bounds="+b+" scrollable="+n.isScrollable+" actions="+n.actionList.map{it.id}})
         for(n in nodes){
             val action=if(n.actionList.any{it.id==direct})direct else generic
-            if(ui.nativeInputOk()&&n.performAction(action)){delay(700);ui.refreshCache();if(categoryStripSignature()!=before&&categoryStripSignature()!="missing"){Logger.i("CHSTRIP","native action moved forward="+forward);return true}}
+            if(ui.nativeInputOk()&&ui.scopedScroll(n,action,false)){delay(700);ui.refreshCache();if(categoryStripSignature()!=before&&categoryStripSignature()!="missing"){Logger.i("CHSTRIP","native action moved forward="+forward);return true}}
         }
         val plan=CategoryDragPlan.points(strip.left,strip.right,forward)?:return false
         ui.swipeSlow(plan.first,strip.centerY(),plan.second,strip.centerY(),1400);delay(650);ui.refreshCache()
@@ -352,6 +352,7 @@ class AutomationEngine(
         return PreparedTop(cat,window,position)
     }
 
+    internal fun fixedReturnedToday(cat:Cat)=todayList(cat)!=null
     private fun todayList(cat:Cat):String?{
         if(stop||TokyoDate.of()!=scanDate||activeFilteredCategory!=cat||ui.currentPackage()!=pkg||
             dateControls().singleOrNull()?.let{ui.label(it)}!="今日"||!listShown()||categoryRow()==null)return null
@@ -544,7 +545,13 @@ class AutomationEngine(
     }
     /** Only 参加中 → 進行中 and this exact business day; yesterday's PROCESSING is excluded. */
     suspend fun auditParticipating(run:String, requiredKeys:Set<String> = emptySet(),
-        maxDetail: (suspend (ChallengeCard) -> Unit)? = null):List<ChallengeCard> {
+        maxDetail: (suspend (ChallengeCard) -> Unit)? = null):List<ChallengeCard>{
+        FixedPlainAuditIsolation.optional({FixedPlainGuard.reconcileAtOrdinaryAudit(svc,this,scanDate)},
+            {!stop&&ManualTomorrow.navigationFrame(svc)!=null},{Logger.i("FIXED_COMPAT",it)})
+        return auditBoundParticipating(run,requiredKeys,false,maxDetail)
+    }
+    internal suspend fun auditBoundParticipating(run:String,requiredKeys:Set<String>,plain:Boolean,
+        maxDetail: (suspend (ChallengeCard) -> Unit)?):List<ChallengeCard> {
         check(ensureListPage() && ensureChallengeTab()) { "participating_list_unreachable" }
         val filters={ui.activeLabels(pkg=pkg).contains("進行中")}
         // 11/27 00:36–01:18: a second audit in the same run found 参加中 already selected but scrolled down by the
@@ -580,14 +587,14 @@ class AutomationEngine(
                 if(card!=null&&ParticipatingDayPolicy.inspect(deadline,scanDate,card.key,st.catOn(card.cat),card.meters,st.kmOf(card.cat)*1000,requiredKeys)){
                     found[card.key]=card
                     if(maxDetail!=null&&detailCandidate==null&&card.key in requiredKeys&&card.key !in reviewed&&
-                        fields.singleOrNull{it.viewIdResourceName=="$pkg:id/boost_count_text"}?.let{ui.label(it)}=="5")
+                        (plain||fields.singleOrNull{it.viewIdResourceName=="$pkg:id/boost_count_text"}?.let{ui.label(it)}=="5"))
                         detailCandidate=card to n
                 }
             }
             if(maxDetail!=null&&detailCandidate!=null){
                 val (card, title) = detailCandidate
                 reviewed.add(card.key)
-                reviewParticipatingMax(card, title, maxDetail)
+                reviewParticipatingMax(card, title, maxDetail,plain)
                 if(reviewed.containsAll(requiredKeys))return found.values.toList()
                 return@repeat
             }
@@ -604,14 +611,14 @@ class AutomationEngine(
                 participatingExhausted=ParticipatingReadPolicy.exhausted(topVerified,anyCard,stable,loading,false)
                 Logger.i("CHPART","run=$run end top=$topVerified cards=$anyCard exhausted=$participatingExhausted")
                 return found.values.toList()}
-            val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(500)
+            val moved=ui.scopedScroll(list,AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(500)
             if(!moved||dailyPositionSignature()==signature){val(w,h)=screen();swipeListWithFallback(w,h,false)}
             if(stable>=5&&dailyPositionSignature()==signature)return found.values.toList()
         }
         error("participating_in_progress_scan_budget_exhausted")
     }
     private suspend fun reviewParticipatingMax(card: ChallengeCard, title: AccessibilityNodeInfo,
-        read: suspend (ChallengeCard) -> Unit) {
+        read: suspend (ChallengeCard) -> Unit,semanticOnly:Boolean=false) {
         fun live() = !stop && AutoAccessibilityService.isConnected() && TokyoDate.of() == scanDate
         fun foreground() = ui.activeNodes(pkg=pkg,foregroundOnly=true).filter { it.isVisibleToUser }
         fun sameList(ns: List<AccessibilityNodeInfo>): Boolean =
@@ -655,7 +662,10 @@ class AutomationEngine(
             fun mayOpen() = live() && svc.rootInActiveWindow?.windowId == n.windowId &&
                 n.refresh() && exactTitle(n) && android.graphics.Rect().also { n.getBoundsInScreen(it) } == bounds
             dumpUi("handover_detail_before_"+card.cat.name+"_"+attempt)
-            val sent = if (attempt == 0 && item != null) ui.clickSemanticSent(item, ::mayOpen)
+            val sent = if(semanticOnly){
+                if(attempt!=0||item==null||!item.refresh()||!mayOpen()||!ui.nativeInputOk())return
+                ui.clickSemanticSent(item){ui.nativeInputOk()&&mayOpen()&&item.windowId==n.windowId&&item.refresh()&&item.isVisibleToUser&&item.isEnabled&&item.isClickable}
+            }else if (attempt == 0 && item != null) ui.clickSemanticSent(item, ::mayOpen)
                 else ui.tapSent(bounds.centerX(), bounds.centerY(), ::mayOpen)
             Logger.i("RESERVE","handover_detail_open key=${card.key} sent=$sent attempt=$attempt semantic=${attempt==0&&item!=null}")
             if (!sent) return@repeat
@@ -744,7 +754,7 @@ class AutomationEngine(
                 Logger.i("CHPLAN","category=$cat pages=${page+1} complete=true eligible=${found.size} source=JOINABLE")
                 return found.values.toList()
             }
-            val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(650)
+            val moved=ui.scopedScroll(list,AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(650)
             if(!moved||dailyPositionSignature()==signature){val(w,h)=screen();swipeListWithFallback(w,h,false)}
         }
         error("filtered_scan_budget_exhausted_"+cat)
@@ -787,7 +797,7 @@ class AutomationEngine(
                 return@repeat
             }
             if(!ui.nativeInputOk())return partial("native_changed")
-            val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(650)
+            val moved=ui.scopedScroll(list,AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(650)
             if(!moved||dailyPositionSignature()==signature){val(w,hh)=screen();swipeListWithFallback(w,hh,false)}
         }
         return partial("screen_budget").ifEmpty{found.values.toList()}
@@ -822,7 +832,7 @@ class AutomationEngine(
             val list=ui.activeNodes(pkg=pkg,foregroundOnly=true).firstOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}?:return false
             val signature=dailyPositionSignature()
             if(!ui.nativeInputOk())return false
-            if(!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)){val(ww,hh)=screen();swipeListWithFallback(ww,hh,false)}
+            if(!ui.scopedScroll(list,AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)){val(ww,hh)=screen();swipeListWithFallback(ww,hh,false)}
             delay(650);if(dailyPositionSignature()==signature)return false
         }
         return false

@@ -103,6 +103,29 @@ object ReliableLedger {
         }
     }
     /** Serialize review against the latest row; reuse original FULL save/identity guards, never insert an attempt. */
+    /** Independently verified native JOIN receipt: not an ad, not a 5/5 Boost, never rewrites an existing business row. */
+    @Synchronized internal fun confirmFixedPlain(c:Context,date:String,d:FixedPlainGuard.Debt,participation:Long):Boolean{
+        if(TokyoDate.of()!=date||participation<=0)return false
+        importChallenges(c,date)
+        return transaction(c){sql->
+            val j=queryPayload(sql,FixedPlainGuard.AREA,date,"items")?.let{JSONObject(it)}?:return@transaction false
+            val r=j.optJSONObject(d.key)?:return@transaction false
+            if(r.optLong("mission")!=d.mission||r.optString("run")!=d.run||
+                r.optString("state")!="armed_unknown"||d.key!=FixedPlainGuard.key(date,d.card))return@transaction false
+            if(queryPayload(sql,"challenge",date,d.card.key)!=null)return@transaction false
+            val c0=d.card
+            val row=JSONObject().put("date",date).put("key",c0.key).put("cat",c0.cat.name).put("title",c0.title)
+                .put("meters",c0.meters).put("runId",d.run).put("ads",JSONArray()).put("joined",true).put("boost",JSONObject.NULL)
+                .put("state","PLAIN_JOIN_CONFIRMED").put("nativeJoinSource","official_same_mission_participation_and_attended")
+                .put("officialMissionId",d.mission).put("officialParticipationId",participation)
+            val n=sql.rawQuery("SELECT COALESCE(MAX(ordinal),-1)+1 FROM records WHERE area='challenge' AND scope=?",arrayOf(date)).use{it.moveToFirst();it.getInt(0)}
+            sql.execSQL("INSERT INTO records(area,scope,identity,ordinal,payload) VALUES('challenge',?,?,?,?)",arrayOf(date,c0.key,n,row.toString()))
+            r.put("state","native_join_confirmed").put("participation",participation).put("verifiedAt",System.currentTimeMillis())
+            if(j.optString("open")==d.key)j.remove("open")
+            sql.execSQL("UPDATE records SET payload=? WHERE area=? AND scope=? AND identity=?",arrayOf(j.toString(),FixedPlainGuard.AREA,date,"items"))
+            true
+        }
+    }
     @Synchronized fun updateChallenge(c:Context,date:String,key:String,change:(JSONObject)->JSONObject?):JSONObject? {
         val previous=challenge(c,date,key)?:return null
         val next=change(JSONObject(previous.toString()))?:return null

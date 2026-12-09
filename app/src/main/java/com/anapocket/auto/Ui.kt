@@ -35,6 +35,17 @@ class Ui(private val svc: AutoAccessibilityService) {
     /** Optional native-only navigation bound to the one manual TM engine instance, never to ad playback. */
     internal var manualNativeInput:(()->Boolean)?=null
     internal fun nativeInputOk()=manualNativeInput?.invoke()!=false
+    internal fun scopedScroll(n:AccessibilityNodeInfo,action:Int,listOnly:Boolean=true):Boolean{
+        if(manualNativeInput==null)return n.performAction(action)
+        return FixedScrollGate.perform(::actionAllowed,{
+            val root=svc.rootInActiveWindow
+            val w=svc.windows.filter{it.isActive||it.isFocused}.singleOrNull()
+            w!=null&&w.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION&&w.isFocused&&w.isActive&&
+                root!=null&&root.packageName?.toString()==StartupPolicy.ANA&&root.windowId==w.id&&n.windowId==w.id&&
+                n.refresh()&&n.isVisibleToUser&&n.isEnabled&&n.packageName?.toString()==StartupPolicy.ANA&&
+                (!listOnly||n.viewIdResourceName==StartupPolicy.ANA+":id/list")&&svc.rootInActiveWindow?.windowId==w.id
+        },{n.performAction(action)})
+    }
     /** Stop first, then account safety (see [UiStopGate]). */
     private fun actionAllowed(): Boolean {
         if(!nativeInputOk())return false

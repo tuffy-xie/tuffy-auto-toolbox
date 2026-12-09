@@ -171,6 +171,10 @@ object Prefs {
 
     private val RETRY_EPOCH=stringPreferencesKey("regular_retry_selection_epoch")
     private val TM_EPOCH=stringPreferencesKey("tomorrow_alarm_configuration_epoch")
+    private val FIXED_EPOCH=stringPreferencesKey("fixed_sweep_configuration_epoch_v1")
+    internal val fixedRevision=java.util.concurrent.atomic.AtomicLong()
+    internal val fixedWrites=java.util.concurrent.atomic.AtomicInteger()
+    internal fun fixedLive(revision:Long)=fixedWrites.get()==0&&fixedRevision.get()==revision
     private val DAY_REVIEW_EPOCH=stringPreferencesKey("day_review_scope_epoch")
     internal suspend fun retrySettings(store:DataStore<Preferences>):RetrySettings=
         store.data.first().let{RetrySettings(AppSettings.fromJson(it[KEY]),it[RETRY_EPOCH]?:RetrySettings.INITIAL,it[TM_EPOCH]?:TomorrowSlot.INITIAL,it[DAY_REVIEW_EPOCH]?:DayReviewFacts.INITIAL)}
@@ -192,6 +196,13 @@ object Prefs {
         if(s.enabled!=enabled||s.mode!=mode||s.tomorrowHour!=h||s.tomorrowMinute!=m)return null
         return RetrySettings(s,regular?:RetrySettings.INITIAL,tm?:TomorrowSlot.INITIAL,dayReview?:DayReviewFacts.INITIAL)
     }
+    internal fun fixedSweepSelection(c:Context):RetrySettings?=runBlocking{ kotlinx.coroutines.withTimeoutOrNull(750L){
+        c.settingStore.data.first().let{v->val raw=v[KEY]?:return@let null
+            val selected=strictTomorrowSelection(raw,v[RETRY_EPOCH],v[TM_EPOCH],v[DAY_REVIEW_EPOCH])?:return@let null
+            val o=JSONObject(raw);val h=o.opt("hour");val m=o.opt("minute");val a=o.opt("adEnabled")
+            if(h !is Int||h !in 0..23||m !is Int||m !in 0..59||a !is Boolean||
+                Cat.entries.any{o.optJSONObject("catEnabled")?.opt(it.name) !is Boolean ||o.optJSONObject("catKm")?.opt(it.name) !is Int})null else selected.copy(fixedEpoch=v[FIXED_EPOCH]?:"fixed-initial")
+        }} }
     internal fun tomorrowSelectionForAlarm(ctx:Context,remainingMs:Long)=runBlocking{
         kotlinx.coroutines.withTimeoutOrNull(remainingMs.coerceIn(0L,1500L)){ctx.settingStore.data.first().let{strictTomorrowSelection(it[KEY],it[RETRY_EPOCH],it[TM_EPOCH],it[DAY_REVIEW_EPOCH])}}
     }
@@ -206,16 +217,20 @@ object Prefs {
         val selected=RegularRetrySelection.selected(s)
         suspend fun persist(){
             TravelSelection.mutex.lock()
+            fixedWrites.incrementAndGet()
             try{store.edit { values->
                 val saved=AppSettings.fromJson(values[KEY])
                 if(expectedSchedule!=null)check(ScheduleSelectionWrites.key(saved)==expectedSchedule){"schedule_changed_reload"}
                 val previous=RegularRetrySelection.selected(saved)
+                if(DayReviewFacts.scope(saved)!=DayReviewFacts.scope(s)||saved.adEnabled!=s.adEnabled){
+                    fixedRevision.incrementAndGet();values[FIXED_EPOCH]=java.util.UUID.randomUUID().toString()
+                }
                 check(previous==expected){"selection_changed_reload"}
                 if(DayReviewFacts.scope(saved)!=DayReviewFacts.scope(s))values[DAY_REVIEW_EPOCH]=java.util.UUID.randomUUID().toString()
                 if(TomorrowSlot.config(saved)!=TomorrowSlot.config(s))values[TM_EPOCH]=java.util.UUID.randomUUID().toString()
                 if(previous!=selected)values[RETRY_EPOCH]=java.util.UUID.randomUUID().toString()
                 values[KEY]=s.toJson() // same durable transaction as the invalidation, both directions
-            }}finally{TravelSelection.mutex.unlock()}
+            }}finally{fixedRevision.incrementAndGet();fixedWrites.decrementAndGet();TravelSelection.mutex.unlock()}
         }
         // Register the existing regular-retry transition before *any* suspend/read; its historical admission priority is unchanged.
         // Writers always take regular -> tomorrow -> TravelSelection; no receiver waits on these writers.
@@ -227,18 +242,21 @@ object Prefs {
     internal suspend fun save(ctx: Context, s: AppSettings, expected:Boolean?, expectedSchedule:ScheduleSelectionWrites.Key?=null) {
         val observed=expected?:RegularRetrySelection.selected(load(ctx))
         saveInStore(ctx.settingStore,s,observed,expectedSchedule=expectedSchedule)
+        FixedSweepScheduler.refresh(ctx)
         Evidence.write(ctx,"settings_snapshot.json",s.toJson())
     }
 
     internal suspend fun loadFromStore(store:DataStore<Preferences>)=AppSettings.fromJson(store.data.first()[KEY])
     suspend fun setCategory(ctx:Context,cat:Cat,on:Boolean):AppSettings {
         val result=setCategoryInStore(ctx.settingStore,cat,on)
+        FixedSweepScheduler.refresh(ctx)
         Evidence.write(ctx,"settings_snapshot.json",result.toJson())
         Logger.i("SELECTION","cat=$cat selected=$on km="+result.kmOf(cat))
         return result
     }
     suspend fun toggleCategory(ctx:Context,cat:Cat):AppSettings {
         val result=toggleCategoryInStore(ctx.settingStore,cat)
+        FixedSweepScheduler.refresh(ctx)
         Evidence.write(ctx,"settings_snapshot.json",result.toJson())
         Logger.i("SELECTION","cat=$cat selected="+result.catOn(cat)+" km="+result.kmOf(cat))
         return result
@@ -247,8 +265,8 @@ object Prefs {
     internal suspend fun setCategoryInStore(store:DataStore<Preferences>,cat:Cat,on:Boolean)=updateCategoryInStore(store,cat,on)
     private suspend fun updateCategoryInStore(store:DataStore<Preferences>,cat:Cat,on:Boolean?):AppSettings {
         var result=AppSettings()
-        TravelSelection.mutex.lock();try{store.edit { p->val old=AppSettings.fromJson(p[KEY]);result=old.copy(catEnabled=old.catEnabled+(cat.name to (on?:!old.catOn(cat))))
-            if(old.catOn(cat)!=result.catOn(cat))p[DAY_REVIEW_EPOCH]=java.util.UUID.randomUUID().toString();p[KEY]=result.toJson() }}finally{TravelSelection.mutex.unlock()}
+        TravelSelection.mutex.lock();fixedWrites.incrementAndGet();try{store.edit { p->val old=AppSettings.fromJson(p[KEY]);result=old.copy(catEnabled=old.catEnabled+(cat.name to (on?:!old.catOn(cat))))
+            if(old.catOn(cat)!=result.catOn(cat)){fixedRevision.incrementAndGet();p[FIXED_EPOCH]=java.util.UUID.randomUUID().toString();p[DAY_REVIEW_EPOCH]=java.util.UUID.randomUUID().toString()};p[KEY]=result.toJson() }}finally{fixedRevision.incrementAndGet();fixedWrites.decrementAndGet();TravelSelection.mutex.unlock()}
         return result
     }
     /** 供无障碍服务/闹钟接收器等非协程上下文使用。 */

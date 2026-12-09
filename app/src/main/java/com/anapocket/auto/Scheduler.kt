@@ -36,6 +36,7 @@ object Scheduler {
     fun schedule(ctx: Context, afterBoot:Boolean=false) {
         val enteredAt=android.os.SystemClock.elapsedRealtime()
         val app=ctx.applicationContext
+        FixedSweepScheduler.refresh(app)
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()){
             // Only reconcile the existing TM alarm off-main; do not let a slow unrelated bootstrap consume its budget.
             tmBackground.launch{scheduleTomorrow(app,afterBoot=afterBoot,enteredAt=enteredAt)}
@@ -229,8 +230,19 @@ object Scheduler {
         DailySchedulePolicy.next(hour, minute, System.currentTimeMillis())
 
     /** Shared gate for AlarmManager, WorkManager and accessibility reconnect. */
-    @Synchronized
-    fun dispatchDaily(ctx: Context, reason: String) {
+    @Volatile internal var dailyEntering=false
+        private set
+    @Synchronized fun dispatchDaily(ctx:Context,reason:String){
+        dailyEntering=true
+        try{dispatchDailyOwned(ctx,reason)}finally{dailyEntering=false}
+    }
+    /** Only a real original alarm/worker already delivered during FX may request this deferred original entry. */
+    @Synchronized internal fun finishFixed(ctx:Context){
+        val sp=ctx.getSharedPreferences("ana_ad_schedule",Context.MODE_PRIVATE)
+        if(sp.getString("primary_interrupted_by_fixed","")!=TokyoDate.of()||AutoAccessibilityService.isRunning)return
+        dispatchDaily(ctx,"original_delivery_deferred_by_fixed")
+    }
+    private fun dispatchDailyOwned(ctx: Context, reason: String) {
         val st = Prefs.loadBlocking(ctx)
         if (!st.enabled) { RunStore.clearPendingTrigger(ctx); return }
         // H14 R5: "明日のみ" leaves today's ANA routine unscheduled; check-ins are separate and unaffected.
@@ -239,7 +251,11 @@ object Scheduler {
         if (!DailySchedulePolicy.due(st.hour, st.minute, now)) return
         val date = TokyoDate.of(now)
         val sp = ctx.getSharedPreferences("ana_ad_schedule", Context.MODE_PRIVATE)
-        if (sp.getString("dispatched_date", "") == date || AutoAccessibilityService.isRunning) return
+        if (sp.getString("dispatched_date", "") == date)return
+        if(AutoAccessibilityService.isRunning){
+            if(UnifiedSweepFacts.id(AutoAccessibilityService.currentRunId,"FX"))check(sp.edit().putString("primary_interrupted_by_fixed",date).commit())
+            return
+        }
         if (!AutoAccessibilityService.isConnected()) {
             RunStore.setPendingTrigger(ctx, reason)
             Notifier.needService(ctx)
@@ -250,9 +266,16 @@ object Scheduler {
             }
             return
         }
-        check(sp.edit().putString("dispatched_date", date).commit()) { "schedule_write_failed" }
-        RunStore.clearPendingTrigger(ctx)
-        AutoAccessibilityService.triggerRoutine(reason)
+        // The real service monitor covers both the receipt and the actual routine admission.
+        // Otherwise an FX (or any existing owner) may win after isRunning was sampled above.
+        val svc=AutoAccessibilityService.instance?:return
+        synchronized(svc){
+            if(AutoAccessibilityService.instance!==svc||TokyoDate.of()!=date)return
+            if(AutoAccessibilityService.isRunning){if(UnifiedSweepFacts.id(AutoAccessibilityService.currentRunId,"FX"))check(sp.edit().putString("primary_interrupted_by_fixed",date).commit());return}
+            check(sp.edit().putString("dispatched_date", date).remove("primary_interrupted_by_fixed").commit()) { "schedule_write_failed" }
+            RunStore.clearPendingTrigger(ctx)
+            svc.startDailyRoutine(reason,runDay=date)
+        }
     }
 
     fun describeNext(hour: Int, minute: Int): String = fmt(nextTrigger(hour, minute))

@@ -57,7 +57,7 @@ internal class ScheduleSelectionWrites {
     }
 }
 
-internal data class RetrySettings(val settings:AppSettings,val epoch:String,val tomorrowEpoch:String=TomorrowSlot.INITIAL,val reviewEpoch:String=DayReviewFacts.INITIAL){
+internal data class RetrySettings(val settings:AppSettings,val epoch:String,val tomorrowEpoch:String=TomorrowSlot.INITIAL,val reviewEpoch:String=DayReviewFacts.INITIAL,val fixedEpoch:String="fixed-initial"){
     val selected get()=settings.enabled&&settings.mode.today
     companion object{const val INITIAL="legacy-initial"}
 }

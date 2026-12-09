@@ -152,7 +152,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     override suspend fun reserveAndBoost(card: TomorrowCard, regular: ChallengeCard): ReserveOutcome {
         if (stopped()) return ReserveOutcome("UNCONFIRMED", "stopped_before_dispatch")
         val child = "CH" + java.util.UUID.randomUUID()
-        val (row, why) = try { controller.reserveCard(e, child, pass, regular) to "done" } catch (t: Exception) {
+        val (row, why) = try { controller.reserveCard(e, child, pass, regular, openedListCard=ownOpened?.takeIf{it==card}) to "done" } catch (t: Exception) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             Logger.w("TOMORROW", "reserve ${regular.key} stopped: " + t.message)
             ChallengeStore.find(ctx, pass.target, regular.key) to ("error:" + (t.message ?: t.javaClass.simpleName)).take(160)
@@ -515,12 +515,14 @@ object TomorrowReserveStep {
         }
         val rows = JSONArray()
         summary.outcomes.forEach { o -> rows.put(JSONObject().put("result", o.result).put("reason", o.reason).put("page", o.card.page.name)
-            .put("period", o.card.period.orEmpty()).put("title", o.card.title)) }
+            .put("period", o.card.period.orEmpty()).put("title", o.card.title)
+            .put("fixedCardPeriodKey",Cards.fromTitle(o.card.title)?.let{FixedCardCoverage.key(summary.target,o.card.page,it,o.card.period)})) }
         val pages = JSONArray(); summary.pages.forEach { pages.put(JSONObject().put("cat", it.cat.name).put("result", it.result).put("videos", it.videos)) }
         val terminalAt=System.currentTimeMillis()
         val terminalName="tomorrow_${run}_${terminalAt}.json"
         val terminalText=JSONObject().put("day", day).put("target", summary.target).put("run", run)
-            .put("ran", summary.ran).put("complete", summary.complete).put("logSaved", saved).put("logFirstCommit", firstSaved).put("pages", pages).put("outcomes", rows).toString(2)
+            .put("ran", summary.ran).put("complete", summary.complete).put("logSaved", saved).put("logFirstCommit", firstSaved).put("pages", pages).put("outcomes", rows)
+            .put("fixedSweepScope",DayReviewFacts.sha(DayReviewFacts.scope(settings))).toString(2)
         Evidence.write(svc,terminalName,terminalText)
         // This is a committed business terminal, NOT proof the outer controller has already released its lease/locked.
         if(firstSaved&&saved&&summary.ran)UnifiedSweepJournal.tomorrow(svc,day,summary.target,run,terminalAt,terminalName,terminalText)

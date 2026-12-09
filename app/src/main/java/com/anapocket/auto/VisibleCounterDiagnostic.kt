@@ -10,11 +10,11 @@ import org.json.JSONObject
 
 /** Passive preflight only; scheduler and controller do not consume its sidecar or its Unit return. */
 internal object VisibleCounterDiagnostic {
-    suspend fun collect(svc:AutoAccessibilityService,date:String,run:String){
+    suspend fun collect(svc:AutoAccessibilityService,date:String,run:String,fixedLive:(()->Boolean)?=null,onSeen:(Int)->Unit={}){
         try {
             val owner=CheckinRuntime.ownership.owner()?:return
             fun live()=owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&
-                AutoAccessibilityService.isRunning&&AutoAccessibilityService.currentRunId==run&&AutoAccessibilityService.activeRoutineDay()==date&&
+                AutoAccessibilityService.isRunning&&AutoAccessibilityService.currentRunId==run&&(if(fixedLive==null)AutoAccessibilityService.activeRoutineDay()==date else UnifiedSweepFacts.id(run,"FX")&&fixedLive())&&
                 AutoAccessibilityService.isConnected()&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date&&
                 NativeDailyLaunchRecovery.awakeUnlocked(svc)&&AccountSafetyStore.pending(svc)==null&&CheckinRuntime.activeApp==null
             if(!live()||AutoAccessibilityService.foregroundActivity!=VisibleDailyCounter.HOME)return
@@ -56,6 +56,7 @@ internal object VisibleCounterDiagnostic {
                 VisibleDailyCounter.observe(original.officialBefore,::frame,SystemClock::elapsedRealtime,{delay(1000L)}){r->
                     // This is an observation of displayed text, not evidence of the server's business date.
                     if(live()&&latest()==original){
+                        onSeen(r.observed)
                         val at=System.currentTimeMillis()
                         Evidence.write(svc,"visible_daily_counter_"+run+".json",JSONObject().put("type","already_visible_unbound_v1")
                             .put("observedAt",at).put("observedAtJst",TokyoDate.time(at)).put("routineDay",date).put("routineRun",run)
