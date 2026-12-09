@@ -10,6 +10,36 @@ object OfficialAdQuota {
         sameDate && !stopped && counter!=null && counter in 0 until DAILY_AD_LIMIT &&
         (previousCounter==null || counter>=previousCounter) && rows.size<DAILY_AD_LIMIT &&
         rows.all{it.terminal && it.completed && it.rewardConfirmed && it.state==AdState.REWARD_CONFIRMED}
+    fun hasBoundLoadingTimeout(attempt:AdAttempt):Boolean {
+        if(!attempt.terminal || attempt.state!=AdState.UNCONFIRMED || attempt.completed ||
+            attempt.rewardConfirmed || attempt.adDepartureObserved || attempt.dispatchPhase!="DISPATCHED" ||
+            attempt.failureReason !in setOf("ad_timeout_95s",AdSignals.NATIVE_LOADING_TIMEOUT) ||
+            attempt.officialBefore !in 0 until DAILY_AD_LIMIT ||
+            attempt.startedAt<=0 || attempt.dispatchArmedAt<attempt.startedAt ||
+            attempt.dispatchCompletedAt<attempt.dispatchArmedAt || attempt.finishedAt<attempt.dispatchCompletedAt)
+            return false
+        return runCatching {
+            val binding=JSONObject(attempt.officialBinding)
+            binding.getString("source")=="ANA_native_daily_counter_v1" &&
+                binding.getString("date")==attempt.date && binding.getString("runId")==attempt.runId &&
+                binding.getInt("index")==attempt.index && binding.getLong("startedAt")==attempt.startedAt &&
+                binding.getInt("officialBefore")==attempt.officialBefore
+        }.getOrDefault(false)
+    }
+
+    /** ANA has already passed these unresolved positions. No per-attempt receipt is inferred. */
+    fun isPastUnresolvedPositions(rows:List<AdAttempt>,reviewed:Set<String>,date:String,observed:Int):Boolean {
+        if(observed !in 1..DAILY_AD_LIMIT || rows.any{it.date!=date})return false
+        val unresolved=rows.filterNot{OfficialLoadFailurePolicy.resolved(it,reviewed)}
+        return unresolved.isNotEmpty() && unresolved.all{hasBoundLoadingTimeout(it)&&it.officialBefore<observed}
+    }
+
+    fun canReservePastUnresolvedPositions(rows:List<AdAttempt>,reviewed:Set<String>,date:String,today:String,
+                                        previous:Int?,observed:Int,stopped:Boolean):Boolean =
+        date==today && !stopped && observed<DAILY_AD_LIMIT && previous!=null && observed>=previous &&
+            rows.size<OfficialLoadFailurePolicy.startCap(reviewed.size) &&
+            isPastUnresolvedPositions(rows,reviewed,date,observed)
+
     fun isComplete(counter:Int?)=counter==DAILY_AD_LIMIT
 }
 
@@ -129,10 +159,16 @@ object OfficialAdStore {
         check(sp(c).edit().putString("load_reviews_"+date,list.toString()).commit()){"load_review_write_failed"}
         return true
     }
-    @Synchronized fun reserve(c:Context,date:String,run:String,before:Int):AdAttempt?{
+    @Synchronized fun reserve(c:Context,date:String,run:String,before:Int,freshAdvancedCounter:Int?=null):AdAttempt?{
         val rows=attempts(c,date)
-        if(!OfficialAdQuota.canReserve(before,counter(c,date),TokyoDate.of()==date,AutoAccessibilityService.stopRequested,rows)&&
-            !OfficialLoadFailurePolicy.canReserve(before,counter(c,date),TokyoDate.of()==date,AutoAccessibilityService.stopRequested,rows,reviewKeys(c,date,rows)))return null
+        val reviewed=reviewKeys(c,date,rows)
+        val saved=counter(c,date)
+        val today=TokyoDate.of()
+        val stopped=AutoAccessibilityService.stopRequested
+        if(!OfficialAdQuota.canReserve(before,saved,today==date,stopped,rows) &&
+            !OfficialLoadFailurePolicy.canReserve(before,saved,today==date,stopped,rows,reviewed) &&
+            !(freshAdvancedCounter==before &&
+                OfficialAdQuota.canReservePastUnresolvedPositions(rows,reviewed,date,today,saved,before,stopped)))return null
         val index=DailyAdStore.attempts(c,date).size+rows.size+1
         val started=System.currentTimeMillis()
         // Daily ads have no mission id: bind the observed native counter and original attempt in the same FULL write.
