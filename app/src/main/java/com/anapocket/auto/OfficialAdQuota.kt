@@ -10,10 +10,13 @@ object OfficialAdQuota {
         sameDate && !stopped && counter!=null && counter in 0 until DAILY_AD_LIMIT &&
         (previousCounter==null || counter>=previousCounter) && rows.size<DAILY_AD_LIMIT &&
         rows.all{it.terminal && it.completed && it.rewardConfirmed && it.state==AdState.REWARD_CONFIRMED}
-    fun hasBoundLoadingTimeout(attempt:AdAttempt):Boolean {
+    fun hasBoundUnattributedPosition(attempt:AdAttempt):Boolean {
+        val loadingTimeout=attempt.failureReason in setOf("ad_timeout_95s",AdSignals.NATIVE_LOADING_TIMEOUT) &&
+            !attempt.adDepartureObserved && !attempt.rewardConfirmed
+        val sharedCounterJump=attempt.failureReason=="counter_jump_ambiguous" && attempt.adDepartureObserved &&
+            attempt.officialAfter > attempt.officialBefore+1
         if(!attempt.terminal || attempt.state!=AdState.UNCONFIRMED || attempt.completed ||
-            attempt.rewardConfirmed || attempt.adDepartureObserved || attempt.dispatchPhase!="DISPATCHED" ||
-            attempt.failureReason !in setOf("ad_timeout_95s",AdSignals.NATIVE_LOADING_TIMEOUT) ||
+            attempt.dispatchPhase!="DISPATCHED" || !(loadingTimeout || sharedCounterJump) ||
             attempt.officialBefore !in 0 until DAILY_AD_LIMIT ||
             attempt.startedAt<=0 || attempt.dispatchArmedAt<attempt.startedAt ||
             attempt.dispatchCompletedAt<attempt.dispatchArmedAt || attempt.finishedAt<attempt.dispatchCompletedAt)
@@ -31,7 +34,9 @@ object OfficialAdQuota {
     fun isPastUnresolvedPositions(rows:List<AdAttempt>,reviewed:Set<String>,date:String,observed:Int):Boolean {
         if(observed !in 1..DAILY_AD_LIMIT || rows.any{it.date!=date})return false
         val unresolved=rows.filterNot{OfficialLoadFailurePolicy.resolved(it,reviewed)}
-        return unresolved.isNotEmpty() && unresolved.all{hasBoundLoadingTimeout(it)&&it.officialBefore<observed}
+        return unresolved.isNotEmpty() && unresolved.all{
+            hasBoundUnattributedPosition(it) && it.officialBefore<observed && it.officialAfter<=observed
+        }
     }
 
     fun canReservePastUnresolvedPositions(rows:List<AdAttempt>,reviewed:Set<String>,date:String,today:String,
@@ -39,6 +44,10 @@ object OfficialAdQuota {
         date==today && !stopped && observed<DAILY_AD_LIMIT && previous!=null && observed>=previous &&
             rows.size<OfficialLoadFailurePolicy.startCap(reviewed.size) &&
             isPastUnresolvedPositions(rows,reviewed,date,observed)
+
+    /** A counter observed between attempts may only be rebased after a native refresh confirms the advance. */
+    fun mayRebaseIdlePosition(expected:Int,seen:Int,fresh:Int?) =
+        expected in 0 until DAILY_AD_LIMIT && seen>expected && fresh!=null && fresh in seen..DAILY_AD_LIMIT
 
     fun isComplete(counter:Int?)=counter==DAILY_AD_LIMIT
 }

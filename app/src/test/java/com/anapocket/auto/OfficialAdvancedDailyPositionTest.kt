@@ -31,6 +31,23 @@ class OfficialAdvancedDailyPositionTest {
         assertTrue(OfficialAdQuota.isComplete(25))
     }
 
+    @Test fun anotherDevicesAdvanceIsRebasedOnlyAfterRefresh() {
+        assertTrue(OfficialAdQuota.mayRebaseIdlePosition(10,11,11))
+        assertTrue(OfficialAdQuota.mayRebaseIdlePosition(10,12,25))
+        assertFalse(OfficialAdQuota.mayRebaseIdlePosition(10,11,10))
+        assertFalse(OfficialAdQuota.mayRebaseIdlePosition(10,11,null))
+        assertFalse(OfficialAdQuota.mayRebaseIdlePosition(10,10,11))
+    }
+
+    @Test fun anAmbiguousJumpAfterAViewingDoesNotBecomeAnIndividualReceipt() {
+        val jump=original.copy(adDepartureObserved=true,rewardConfirmed=true,officialAfter=2,
+            failureReason="counter_jump_ambiguous")
+        assertFalse(OfficialAdQuota.isPastUnresolvedPositions(listOf(jump),emptySet(),day,1))
+        assertTrue(OfficialAdQuota.canReservePastUnresolvedPositions(listOf(jump),emptySet(),day,day,0,2,false))
+        assertEquals(AdState.UNCONFIRMED,jump.state)
+        assertFalse(jump.completed)
+    }
+
     @Test fun noDispatchForMissingBindingLiveAdOtherDayStopOrExhaustedBudget() {
         val invalid=listOf(original.copy(officialBinding=""),original.copy(adDepartureObserved=true),
             original.copy(finishedAt=0),original.copy(rewardConfirmed=true),original.copy(dispatchPhase="ARMED"),

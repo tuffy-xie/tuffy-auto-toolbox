@@ -761,7 +761,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 reviewBlankStall(runId,date)
                 val reviewed=OfficialAdStore.reviewedKeys(svc,date)
                 val unresolved=old.filterNot{OfficialLoadFailurePolicy.resolved(it,reviewed)}
-                val advancedCounter=if(unresolved.isNotEmpty() && unresolved.all{OfficialAdQuota.hasBoundLoadingTimeout(it)})
+                var advancedCounter=if(unresolved.isNotEmpty() && unresolved.all{OfficialAdQuota.hasBoundUnattributedPosition(it)})
                     inspectAdvancedCounter(runId,date)?.takeIf{observed->
                         OfficialAdQuota.isPastUnresolvedPositions(old,reviewed,date,observed) &&
                             observed >= (OfficialAdStore.counter(svc,date) ?: 0)
@@ -816,7 +816,14 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     while (!limit && !AutoAccessibilityService.stopRequested) {
                         if (TokyoDate.of() != date) { detail = "jst_date_changed_reschedule_next_run"; break }
                         val l = labels()
-                        if (AdSignals.limit(l)) { limit = true; detail = "official_limit"; break }
+                        if (AdSignals.limit(l)) {
+                            val cap=stableCounter()
+                            if(OfficialAdQuota.isComplete(cap)){
+                                OfficialAdStore.observe(svc,date,cap!!,runId,"stable_native_daily_quota_cap")
+                                limit=true;detail="official_limit"
+                            }else blockedReason="official_limit_counter_unverified"
+                            break
+                        }
                         if (AdSignals.error(l)) { blockedReason = "official_error_dialog"; DailyAdStore.halt(svc, date, blockedReason); break }
                         if (blocked()) { blockedReason = "accessibility_or_keyguard"; break }
                         val rows = OfficialAdStore.attempts(svc, date)
@@ -827,6 +834,17 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                             OfficialAdStore.observe(svc, date, before!!, runId, "reviewed_uncounted_receipt_counted_late_before_next_start")
                             Logger.i("ADLATECOUNT", "run=$runId baseline=$expectedCounter->$before prior uncounted receipt counted late; original unconfirmed kept")
                             expectedCounter = before
+                        }
+                        if(before!=null && before>expectedCounter){
+                            val window=advancedCounterWindow(date)
+                            val fresh=window?.let{refreshOfficialEntry(runId){advancedCounterWindow(date)==it}}
+                            if(OfficialAdQuota.mayRebaseIdlePosition(expectedCounter,before,fresh)){
+                                OfficialAdStore.observe(svc,date,fresh!!,runId,"fresh_native_shared_counter_advance_between_viewings")
+                                Logger.i("ADBASELINE","run=$runId shared_counter_advance=$expectedCounter->$fresh receipt_attributed=false")
+                                expectedCounter=fresh
+                                if(OfficialAdQuota.isComplete(fresh)){limit=true;detail="official_limit"}
+                                continue
+                            }
                         }
                         if (before != expectedCounter) { blockedReason = "official_baseline_changed_before_start"; break }
                         val watch = watchNode()
@@ -887,6 +905,18 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                             if(receipt.state==AdState.FAILED&&receipt.reason=="official_error_dialog"&&reviewKnownLoadFailure(runId,date)){
                                 expectedCounter=OfficialAdStore.counter(svc,date)?:expectedCounter
                                 continue
+                            }
+                            if(receipt.reason=="counter_jump_ambiguous" && !AutoAccessibilityService.stopRequested){
+                                val window=advancedCounterWindow(date)
+                                val fresh=window?.let{refreshOfficialEntry(runId){advancedCounterWindow(date)==it}}
+                                val currentRows=OfficialAdStore.attempts(svc,date)
+                                if(fresh!=null && OfficialAdQuota.isPastUnresolvedPositions(currentRows,reviewed,date,fresh)){
+                                    OfficialAdStore.observe(svc,date,fresh,runId,"fresh_native_shared_counter_advance_original_receipt_unattributed")
+                                    Logger.i("ADBASELINE","run=$runId shared_counter_advance_after_viewing=$before->$fresh original_attempt_preserved=true")
+                                    expectedCounter=fresh;advancedCounter=fresh
+                                    if(OfficialAdQuota.isComplete(fresh)){limit=true;detail="official_limit"} else detail=""
+                                    continue
+                                }
                             }
                             DailyAdStore.halt(svc, date, detail)
                             val afterUnknown=stableCounter()

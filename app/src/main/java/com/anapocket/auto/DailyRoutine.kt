@@ -213,7 +213,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     })
                 DailyAdStore.saveResult(svc,r)
                 val own=DailyAdStore.allAttempts(svc,date).filter{it.runId==child}
-                val ok=OfficialLoadFailurePolicy.routineAllowed(r.limitReached,r.blockedReason,own,OfficialAdStore.reviewedKeys(svc,date))
+                val officialLimit=r.limitReached&&OfficialAdQuota.isComplete(OfficialAdStore.counter(svc,date))
+                val ok=officialLimit||OfficialLoadFailurePolicy.routineAllowed(r.limitReached,r.blockedReason,own,OfficialAdStore.reviewedKeys(svc,date))
                 return RoutineStepResult(if(!ok)"BLOCKED" else if(r.limitReached)"LIMIT_REACHED" else "DONE" ,
                     "官方 "+(OfficialAdStore.counter(svc,date)?.toString()?:"未核对")+"/25 · 本机确认 "+r.completed+" · 待核对 "+r.unconfirmed+(if(ok)"" else "；"+TelegramText.reason(r.blockedReason.ifBlank{r.detail})),ok,
                     blockedReason=r.blockedReason.takeUnless { ok }.orEmpty())
