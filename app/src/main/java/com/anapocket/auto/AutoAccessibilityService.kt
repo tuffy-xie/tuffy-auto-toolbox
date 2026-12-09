@@ -65,7 +65,7 @@ class AutoAccessibilityService : AccessibilityService() {
 
         fun triggerRoutine(reason:String):Boolean { val s=instance?:return false; s.startDailyRoutine(reason); return true }
 
-        fun triggerTomorrow(reason:String):Boolean { val s=instance?:return false; return s.startTomorrowReserve(reason) }
+        fun triggerTomorrow(reason:String,canStart:()->Boolean={true}):Boolean { val s=instance?:return false; return s.startTomorrowReserve(reason,canStart) }
 
         fun triggerDailyAds(reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): Boolean {
             val s = instance ?: return false
@@ -196,9 +196,14 @@ class AutoAccessibilityService : AccessibilityService() {
      * H14 R5 evening pass: reserve tomorrow's cards. Never touches today's rows; stops itself at 23:30 and is cancelled at 23:35,
      * so the 00:03 run always finds the phone free. Returns false when something else holds the phone.
      */
-    @Synchronized fun startTomorrowReserve(reason:String):Boolean{
+    @Synchronized fun startTomorrowReserve(reason:String,canStart:()->Boolean={true}):Boolean{
+        if(!canStart())return false
         if(isRunning){Logger.w("TOMORROW","busy, ignored $reason");return false}
-        val run="TM"+java.util.UUID.randomUUID().toString();currentRun=ActiveRun(run);stopRequested=false;stopReason="";isRunning=true
+        val run="TM"+java.util.UUID.randomUUID().toString()
+        if(CheckinRuntime.activeApp!=null)return false
+        val idle=CheckinRuntime.ownership.reserveIdleTomorrow(run)?:return false
+        if(!canStart()||CheckinRuntime.activeApp!=null||isRunning){CheckinRuntime.ownership.release(idle);return false}
+        currentRun=ActiveRun(run);stopRequested=false;stopReason="";isRunning=true
         val untilStop=((TomorrowWindowPolicy.STOP_MINUTE+5-TomorrowClock.nowMinute()).coerceAtLeast(1))*60_000L
         val deadlineCancel=java.util.concurrent.atomic.AtomicBoolean(false)
         val main=scope.launch{

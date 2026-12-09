@@ -7,6 +7,14 @@ import kotlinx.coroutines.launch
 
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        val enteredAt=android.os.SystemClock.elapsedRealtime()
+        if(intent?.getBooleanExtra("routineRetry",false)!=true&&intent?.getBooleanExtra("tomorrowReserve",false)==true){
+            val pending=goAsync();val app=context.applicationContext;val id=intent.getStringExtra("tmSlotId")
+            TomorrowReceiveReceipt.start(enteredAt,{pending.finish()},{
+                Scheduler.dispatchTomorrow(app,"alarm",id,enteredAt)
+            })
+            return
+        }
         val pending = goAsync()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launchAlarm {
             try {
@@ -14,9 +22,6 @@ class AlarmReceiver : BroadcastReceiver() {
                 if(intent?.getBooleanExtra("routineRetry",false)==true){
                     Logger.i("ALARM","routine retry fired")
                     RoutineRetry.fire(context,intent.getStringExtra("retryDay"),intent.getStringExtra("retrySourceRun"),intent.getStringExtra("regularRetryEpoch"))
-                }else if(intent?.getBooleanExtra("tomorrowReserve",false)==true){
-                    Logger.i("ALARM","tomorrow reserve fired")
-                    Scheduler.dispatchTomorrow(context,"alarm")
                 }else if(intent?.getBooleanExtra("readinessSelftest",false)==true){
                     Logger.i("ALARM","readiness selftest fired")
                     val svc=AutoAccessibilityService.instance

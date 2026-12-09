@@ -45,7 +45,8 @@ object CheckinRuntime {
         // P0 only touches the small RAM arbiter. It never acquires the ordinary controller/config lock.
         ana=ownership.owner()?.takeIf{it.app=="ANA"}?:ownership.acquire("ANA",AutoAccessibilityService.currentRunId,SystemClock.elapsedRealtime(),Long.MAX_VALUE,false)
         val acquired=System.currentTimeMillis();val victim=activeApp?.name
-        preempt(ctx,"ANA_preempted")
+        // TM already reserved an empty lease. Never stop/cancel an ordinary job from this admission.
+        if(!(ana?.run==AutoAccessibilityService.currentRunId&&ana?.run?.startsWith("TM")==true))preempt(ctx,"ANA_preempted")
         scope.launch{runCatching{CheckinStore(ctx,CheckinApp.RAKUTEN).dir("priority_audit").resolve("ana_"+acquired+".json").writeText(org.json.JSONObject().put("event","ANA_UI_OWNERSHIP_ACQUIRED").put("actualAcquiredAt",acquired).put("preemptedApp",victim).put("businessDate",CheckinClock.date(acquired)).put("source","real_runtime_ownership_hook").toString(2))}}
     }
     fun onAnaFinished(ctx:Context){

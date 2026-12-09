@@ -13,6 +13,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.launch
 
 /**
  * 每日调度：AlarmManager 精确闹钟为主，WorkManager 周期任务兜底。
@@ -27,56 +28,99 @@ object Scheduler {
 
     private fun am(ctx: Context) = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
-    fun schedule(ctx: Context) {
+    internal fun scheduleDailyBootstrap(ctx:Context){
         runCatching{AnaProcessRecovery.resumePending(ctx)}
-        val st = Prefs.loadBlocking(ctx)
-        schedule(ctx, st.hour, st.minute)
-        runCatching { scheduleTomorrow(ctx, st) }.onFailure { Logger.e("SCHED", "tomorrow alarm failed: ${it.message}", it) }
+        val st=Prefs.loadBlocking(ctx)
+        schedule(ctx,st.hour,st.minute)
     }
-
-    private const val REQ_TOMORROW = 1006
-
-    /** H14 R5: the evening pass's next slot (start, then 22:30); cancelled when the mode has no tomorrow part. */
-    fun scheduleTomorrow(ctx: Context, st: AppSettings = Prefs.loadBlocking(ctx), atOverride: Long? = null) {
-        val pi = pending(ctx, REQ_TOMORROW, Intent(ctx, AlarmReceiver::class.java).putExtra("tomorrowReserve", true))
-        val alm = am(ctx)
-        if (!st.enabled || !st.mode.tomorrow) { alm.cancel(pi); Logger.i("SCHED", "tomorrow alarm off mode=${st.mode} enabled=${st.enabled}"); return }
-        val at = atOverride ?: TomorrowAlarm.nextAt(System.currentTimeMillis(), TomorrowWindowPolicy.start(st.tomorrowHour, st.tomorrowMinute))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alm.canScheduleExactAlarms()) alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
-        else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
-        Logger.i("SCHED", "tomorrow alarm -> ${fmt(at)}")
-    }
-
-    /** Gate for the evening pass. Today's work always wins; a deferred pass looks again in 15 minutes while there is room. */
-    @Synchronized
-    fun dispatchTomorrow(ctx: Context, reason: String) {
-        val selection=Prefs.retrySettingsBlocking(ctx);val st=selection.settings; val nowMs = System.currentTimeMillis(); val now = TomorrowClock.nowMinute(nowMs); val date = TokyoDate.of(nowMs)
-        val start = TomorrowWindowPolicy.start(st.tomorrowHour, st.tomorrowMinute)
-        // Review P2: a complete 19:00 pass skips only its own rechecks; the 22:30 slot always looks for cards added later.
-        // Codex review B12: the file is read only while the answer matters (before 22:30).
-        if (now < TomorrowWindowPolicy.RESCAN_MINUTE && TomorrowReserveLog.complete(ctx, date)) { Logger.i("TOMORROW", "skip already_complete $date before rescan"); scheduleTomorrow(ctx, st); return }
-        val dispatched = ctx.getSharedPreferences("ana_ad_schedule", Context.MODE_PRIVATE).getString("dispatched_date", "") == date
-        val settled = TomorrowGate.todaySettled(dispatched, runCatching { RoutineStore.read(ctx, date)?.optString("state") }.getOrNull())
-        // Review P1-3: a check-in that is running OR still pending today keeps the phone.
-        val checkin = CheckinRuntime.activeApp != null || runCatching { CheckinRuntime.hasPending(ctx) }.getOrDefault(true)
-        val r = TomorrowGate.decide(st.mode, st.enabled, now, start, AutoAccessibilityService.isConnected(), AutoAccessibilityService.isRunning,
-            checkin, RoutineRetry.pendingToday(ctx,selection), settled, AccountSafetyStore.pending(ctx) != null)
-        when (r) {
-            is TomorrowGateResult.Start -> {
-                val started = AutoAccessibilityService.triggerTomorrow(reason)
-                Logger.i("TOMORROW", "gate start reason=$reason started=$started")
-                if (started) scheduleTomorrow(ctx, st) else recheckTomorrow(ctx, st, now, "start_refused")
-            }
-            is TomorrowGateResult.Defer -> recheckTomorrow(ctx, st, now, r.reason)
-            is TomorrowGateResult.Skip -> { Logger.i("TOMORROW", "gate skip ${r.reason}"); scheduleTomorrow(ctx, st) }
+    fun schedule(ctx: Context, afterBoot:Boolean=false) {
+        val enteredAt=android.os.SystemClock.elapsedRealtime()
+        val app=ctx.applicationContext
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()){
+            // Only reconcile the existing TM alarm off-main; do not let a slow unrelated bootstrap consume its budget.
+            tmBackground.launch{scheduleTomorrow(app,afterBoot=afterBoot,enteredAt=enteredAt)}
+            scheduleDailyBootstrap(ctx)
+        }else{
+            scheduleDailyBootstrap(ctx)
+            scheduleTomorrow(app,afterBoot=afterBoot,enteredAt=enteredAt)
         }
     }
 
-    private fun recheckTomorrow(ctx: Context, st: AppSettings, now: Int, why: String) {
-        if (TomorrowWindowPolicy.hasRoom(now + TomorrowWindowPolicy.RECHECK_MINUTES)) {
-            Logger.i("TOMORROW", "gate defer $why recheck_in=${TomorrowWindowPolicy.RECHECK_MINUTES}min")
-            scheduleTomorrow(ctx, st, System.currentTimeMillis() + TomorrowWindowPolicy.RECHECK_MINUTES * 60_000L)
-        } else { Logger.i("TOMORROW", "gate defer $why no_room_left; left to 00:03"); scheduleTomorrow(ctx, st) }
+    private val tmBackground=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+kotlinx.coroutines.Dispatchers.IO)
+    private val tmLane=TomorrowDispatchLane(android.os.SystemClock::elapsedRealtime)
+    private var tmSlots:TomorrowSlot?=null
+    // All writes/dispatches of 1006 use only its bounded lane, never the global daily Scheduler monitor.
+    private fun tmSlots(ctx:Context):TomorrowSlot{
+        tmSlots?.let{return it}
+        val app=ctx.applicationContext
+        return TomorrowSlot(app.getSharedPreferences("ana_tm_alarm_receipt_v1",Context.MODE_PRIVATE),System::currentTimeMillis,
+            {Prefs.tomorrowSelectionForAlarm(app,tmLane.remaining())},{at,id->
+                val alm=am(app)
+                val exact=Build.VERSION.SDK_INT>=Build.VERSION_CODES.S&&alm.canScheduleExactAlarms()
+                check(tmLane.remaining()>0L){"tm_arm_budget_expired"}
+                val pi=pending(app,TomorrowSlot.REQUEST,Intent(app,AlarmReceiver::class.java).putExtra("tomorrowReserve",true).putExtra("tmSlotId",id))
+                check(tmLane.remaining()>0L){"tm_arm_budget_expired"}
+                if(exact)alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi)
+                else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi)
+                Logger.i("SCHED","tomorrow alarm -> "+fmt(at))
+            },{
+                check(tmLane.remaining()>0L){"tm_cancel_budget_expired"}
+                val pi=pending(app,TomorrowSlot.REQUEST,Intent(app,AlarmReceiver::class.java).putExtra("tomorrowReserve",true))
+                check(tmLane.remaining()>0L){"tm_cancel_budget_expired"}
+                am(app).cancel(pi)
+            },withinBudget={tmLane.remaining()>0L}).also{tmSlots=it}
+    }
+    private fun tmOperation(ctx:Context,context:String,enteredAt:Long,received:String?=null,detail:()->String={""},op:()->String){
+        var warning=false
+        fun refused(s:String):String{warning=true;return s}
+        TomorrowWakeEvidence.capture(decide={
+            try{tmLane.run({
+                if(received!=null)TomorrowSlot.noteUnadmittedDelivery(ctx.getSharedPreferences("ana_tm_alarm_receipt_v1",Context.MODE_PRIVATE),
+                    received,System.currentTimeMillis())
+            },op,enteredAt)}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:InterruptedException){Thread.currentThread().interrupt();refused("interrupted_no_dispatch")}
+            catch(e:java.io.IOException){refused("io_unverified")}
+            catch(e:org.json.JSONException){refused("slot_unreadable")}
+            catch(e:ClassCastException){refused("slot_type_unreadable")}
+            catch(e:SecurityException){refused("permission_unverified")}
+            catch(e:IllegalArgumentException){refused("slot_or_alarm_unavailable")}
+            catch(e:IllegalStateException){refused("storage_or_alarm_unavailable")}
+        },detail=detail,prepareLocal={Logger.init(ctx)},emit={line->
+            if(warning)Logger.w("TOMORROW",context+" "+line) else Logger.i("TOMORROW",context+" "+line)
+        })
+    }
+    /** A stale callback's configuration is never used to overwrite the authoritative current alarm. */
+    fun scheduleTomorrow(ctx:Context,@Suppress("UNUSED_PARAMETER") st:AppSettings?=null,afterBoot:Boolean=false,enteredAt:Long=android.os.SystemClock.elapsedRealtime()){
+        tmOperation(ctx,"refresh",enteredAt){tmSlots(ctx).refresh(afterBoot)}
+    }
+    fun dispatchTomorrow(ctx: Context, reason: String,id:String?=null,enteredAt:Long=android.os.SystemClock.elapsedRealtime()) {
+        var trace="gate=not_entered"
+        tmOperation(ctx,"delivery",enteredAt,id,detail={trace}){tmSlots(ctx).delivery(id,{selection->
+            val st=selection.settings;val ms=System.currentTimeMillis();val now=TomorrowClock.nowMinute(ms);val date=TokyoDate.of(ms)
+            val start=TomorrowWindowPolicy.start(st.tomorrowHour,st.tomorrowMinute)
+            if(now<TomorrowWindowPolicy.RESCAN_MINUTE&&TomorrowReserveLog.complete(ctx,date))TomorrowGateResult.Skip("already_complete")
+            else{
+                val dispatched=ctx.getSharedPreferences("ana_ad_schedule",Context.MODE_PRIVATE).getString("dispatched_date","")==date
+                val settled=TomorrowGate.todaySettled(dispatched,runCatching{RoutineStore.read(ctx,date)?.optString("state")}.getOrNull())
+                val retry=RoutineRetry.pendingToday(ctx,selection);val safety=AccountSafetyStore.pending(ctx)!=null
+                // Pending check-in is the LAST storage read; a check-in acquiring its UI lease thereafter is rejected
+                // atomically at startTomorrowReserve. An RT/AD/CH already running keeps its normal service admission.
+                val checkin=runCatching{CheckinRuntime.hasPending(ctx)}.getOrDefault(true)||CheckinRuntime.activeApp!=null
+                TomorrowGate.decide(st.mode,st.enabled,now,start,AutoAccessibilityService.isConnected(),AutoAccessibilityService.isRunning,
+                    checkin,retry,settled,safety)
+            }.also{decision->
+                trace=when(decision){
+                    is TomorrowGateResult.Defer->"gate=defer/"+decision.reason
+                    is TomorrowGateResult.Skip->"gate=skip/"+decision.reason
+                    TomorrowGateResult.Start->"gate=eligible"
+                }
+                when(decision){
+                is TomorrowGateResult.Defer->Logger.i("TOMORROW","gate defer "+decision.reason+if(TomorrowWindowPolicy.hasRoom(now+TomorrowWindowPolicy.RECHECK_MINUTES))" recheck_in="+TomorrowWindowPolicy.RECHECK_MINUTES+"min" else " no_room_left; left to 00:03")
+                is TomorrowGateResult.Skip->Logger.i("TOMORROW","gate skip "+decision.reason)
+                TomorrowGateResult.Start->Unit
+            }}
+        },{AutoAccessibilityService.triggerTomorrow(reason){tmLane.remaining()>0L}.also{trace="gate=start/admitted="+it;Logger.i("TOMORROW","gate start reason=$reason started=$it")}})}
     }
 
     fun schedule(ctx: Context, hour: Int, minute: Int) {

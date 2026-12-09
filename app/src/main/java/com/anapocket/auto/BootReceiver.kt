@@ -6,8 +6,16 @@ import android.content.Intent
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        Logger.init(context)
-        Logger.i("BOOT", "action=${intent?.action}")
-        Scheduler.schedule(context)
+        val enteredAt=android.os.SystemClock.elapsedRealtime()
+        val receipt=goAsync();val app=context.applicationContext;val action=intent?.action
+        BootReceiptProtection.start({receipt.finish()},{budget,release,work->
+            TomorrowReceiveReceipt.startBounded(enteredAt,budget,release,work)
+        },daily={
+            try{Logger.init(app);Logger.i("BOOT","action="+action);Scheduler.scheduleDailyBootstrap(app)}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){Logger.w("BOOT","reschedule_unverified "+e.javaClass.simpleName)}
+        },tm={
+            Scheduler.scheduleTomorrow(app,afterBoot=TomorrowSlot.freshBoot(action),enteredAt=enteredAt)
+        })
     }
 }

@@ -170,10 +170,30 @@ object Prefs {
     }
 
     private val RETRY_EPOCH=stringPreferencesKey("regular_retry_selection_epoch")
+    private val TM_EPOCH=stringPreferencesKey("tomorrow_alarm_configuration_epoch")
     internal suspend fun retrySettings(store:DataStore<Preferences>):RetrySettings=
-        store.data.first().let{RetrySettings(AppSettings.fromJson(it[KEY]),it[RETRY_EPOCH]?:RetrySettings.INITIAL)}
+        store.data.first().let{RetrySettings(AppSettings.fromJson(it[KEY]),it[RETRY_EPOCH]?:RetrySettings.INITIAL,it[TM_EPOCH]?:TomorrowSlot.INITIAL)}
     internal fun retrySettingsBlocking(ctx:Context)=runBlocking{retrySettings(ctx.settingStore)}
 
+    // Never let the historical permissive JSON decoder synthesize a disabled reservation from unreadable data.
+    // Even if the surrounding DataStore is healthy, a corrupt scheduling key must not cancel a valid OS alarm.
+    internal fun strictTomorrowSelection(raw:String?,regular:String?,tm:String?):RetrySettings? {
+        if(raw==null)return null // no authoritative reservation configuration; do not cancel an existing OS slot
+        val o=try{JSONObject(raw)}catch(e:org.json.JSONException){return null}
+        val enabled=o.opt("enabled") as? Boolean?:return null
+        val mode=(o.opt("anaMode") as? String)?.let{v->AnaMode.entries.firstOrNull{it.name==v}}?:return null
+        fun integer(k:String,range:IntRange):Int?{
+            val v=o.opt(k);if(v !is Int&&v !is Long)return null
+            val n=(v as Number).toLong();return n.takeIf{it in range.first.toLong()..range.last.toLong()}?.toInt()
+        }
+        val h=integer("tomorrowHour",0..23)?:return null;val m=integer("tomorrowMinute",0..59)?:return null
+        val s=AppSettings.fromJson(raw)
+        if(s.enabled!=enabled||s.mode!=mode||s.tomorrowHour!=h||s.tomorrowMinute!=m)return null
+        return RetrySettings(s,regular?:RetrySettings.INITIAL,tm?:TomorrowSlot.INITIAL)
+    }
+    internal fun tomorrowSelectionForAlarm(ctx:Context,remainingMs:Long)=runBlocking{
+        kotlinx.coroutines.withTimeoutOrNull(remainingMs.coerceIn(0L,1500L)){ctx.settingStore.data.first().let{strictTomorrowSelection(it[KEY],it[RETRY_EPOCH],it[TM_EPOCH])}}
+    }
     // Bound the new authoritative read on an already-delivered BroadcastReceiver; unrelated OS I/O remains unchanged.
     internal suspend fun timedSelection(store:DataStore<Preferences>,limitMs:Long)=
         kotlinx.coroutines.withTimeoutOrNull(limitMs){retrySettings(store)}
@@ -190,11 +210,16 @@ object Prefs {
                 if(expectedSchedule!=null)check(ScheduleSelectionWrites.key(saved)==expectedSchedule){"schedule_changed_reload"}
                 val previous=RegularRetrySelection.selected(saved)
                 check(previous==expected){"selection_changed_reload"}
+                if(TomorrowSlot.config(saved)!=TomorrowSlot.config(s))values[TM_EPOCH]=java.util.UUID.randomUUID().toString()
                 if(previous!=selected)values[RETRY_EPOCH]=java.util.UUID.randomUUID().toString()
                 values[KEY]=s.toJson() // same durable transaction as the invalidation, both directions
             }}finally{TravelSelection.mutex.unlock()}
         }
-        if(expected!=selected)fence.change{persist()} else persist()
+        // Register the existing regular-retry transition before *any* suspend/read; its historical admission priority is unchanged.
+        // Writers always take regular -> tomorrow -> TravelSelection; no receiver waits on these writers.
+        val tmChanges=expectedSchedule?.let{it.enabled!=s.enabled||it.mode!=s.mode||it.tmHour!=s.tomorrowHour||it.tmMinute!=s.tomorrowMinute}?:true
+        suspend fun tomorrow(){if(tmChanges)TomorrowSlot.configFence.change{persist()} else persist()}
+        if(expected!=selected)fence.change{tomorrow()} else tomorrow()
     }
     suspend fun save(ctx:Context,s:AppSettings)=save(ctx,s,null,null)
     internal suspend fun save(ctx: Context, s: AppSettings, expected:Boolean?, expectedSchedule:ScheduleSelectionWrites.Key?=null) {

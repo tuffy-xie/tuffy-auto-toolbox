@@ -34,6 +34,11 @@ class UiOwnership {
         if(app!="ANA"&&protected)return null
         return Token(app,run,++generation,expires).also{current=it}
     }
+    /** TM is not the daily priority owner: it can only claim an empty lease; it must never replace a check-in. */
+    @Synchronized fun reserveIdleTomorrow(run:String):Token?{
+        if(!run.startsWith("TM")||current!=null)return null
+        return Token("ANA",run,++generation,Long.MAX_VALUE).also{current=it}
+    }
     @Synchronized fun valid(t:Token,now:Long)=current==t&&now<t.expires
     @Synchronized fun release(t:Token):Boolean { if(current!=t)return false;current=null;generation++;return true }
     @Synchronized fun revokeOrdinary():Token? {
