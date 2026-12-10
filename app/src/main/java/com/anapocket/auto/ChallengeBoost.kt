@@ -1199,6 +1199,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     }
     /** Codex review rounds 4–5: set aside on the ledger, or held in this process because the set-aside write failed. */
     private fun heldAside(row:JSONObject)=resumeAbandoned(row)||ResumeSetAsideMemory.has(row.optString("date"),row.optString("key"))
+
+    private fun eligibleForSharedResume(row:JSONObject) =
+        !heldAside(row) || ChallengeRecoveryPolicy.setAsideForSharedPrompt(row)
     /** The latest ledger copy of [ad] (same attempt), or null. */
     private fun ledgerAd(date:String,row:JSONObject,ad:JSONObject):JSONObject?{
         val latest=ChallengeStore.find(svc,date,row.getString("key"))?.optJSONArray("ads")?.optJSONObject(ad.getInt("index")-1)
@@ -1905,7 +1908,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val ads=row.optJSONArray("ads")
             val ad=ads?.optJSONObject(ads.length()-1)
             cat!=null&&TravelSelection.enabled(svc,cat)&&row.optString("date")==date&&
-                row.optBoolean("joined")&&!heldAside(row)&&row.optInt("boost",-1) in 0..4&&ad!=null&&
+                row.optBoolean("joined")&&eligibleForSharedResume(row)&&row.optInt("boost",-1) in 0..4&&ad!=null&&
                 OfficialChallengeBinding.participation(row,ad)!=null
         }
         // Even a single candidate is not proof: ask ANA to reopen its own session, then match the stable official IDs.
@@ -2122,10 +2125,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 .filterNot{ResumeSetAsideMemory.has(date,it.optString("key"))}
             ui.refreshCache()
             val openToday = if (officialResumePrompt() == null) emptyList() else openResumeRows(date)
-            val shouldResolveOwner = openToday.size > 1 ||
-                (openToday.size == 1 && UnassignedResumeBudget.used(svc,date,openToday.single()) > 0)
+            val shouldResolveOwner = openToday.size > 1 || openToday.singleOrNull()?.let {
+                UnassignedResumeBudget.used(svc,date,it) > 0 || ChallengeRecoveryPolicy.setAsideForSharedPrompt(it)
+            } == true
             if (shouldResolveOwner) {
-                val candidates = recoverablePending.filter { it.optBoolean("joined") && it.optInt("boost") in 0..4 }
+                val deferred = openToday.filter(ChallengeRecoveryPolicy::setAsideForSharedPrompt)
+                val candidates = (recoverablePending + deferred).distinctBy { it.getString("key") }.filter {
+                    eligibleForSharedResume(it) && it.optBoolean("joined") && it.optInt("boost") in 0..4
+                }
                 val row = openUnassignedResume(runId,date,candidates) { openResumeRows(date) + candidates }
                     ?: error("shared_resume_prompt_owner_unproven")
                 boost(runId,date,row,adBudget,engine)

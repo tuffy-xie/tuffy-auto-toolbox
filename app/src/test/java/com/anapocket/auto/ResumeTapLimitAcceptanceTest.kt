@@ -124,6 +124,27 @@ class ResumeTapLimitAcceptanceTest {
     private fun failedAd()=JSONObject().put("index",1).put("state","UNCONFIRMED").put("reason","ad_timeout_95s")
         .put("confirmed",false).put("initialJoin",false).put("officialPromptResumeRequests",5)
 
+    @Test fun sharedResolverCanReconsiderOnlyTheOriginalUnsettledBoostDeferredForAmbiguity(){
+        val attempt = failedAd().put("runId", "CH_original").put("startedAt", 42).put("dispatchPhase", "DISPATCHED")
+            .put("officialPromptResumeRequests", 0).put("resumeAbandoned", true).put("adDepartureObserved", true)
+            .put("resumeAbandonReason", "prompt_may_belong_to_another_open_interruption")
+        val original = row("WALK|1km", attempt)
+        val competing = row("MOV_ANY|20km", failedAd().put("state", "FAILED").put("reason", "official_error_dialog"))
+        assertTrue(ChallengeRecoveryPolicy.otherOpen(listOf(original, competing), original.getString("key")))
+        assertTrue(ChallengeRecoveryPolicy.setAsideForSharedPrompt(original))
+
+        fun changed(field: String, value: Any) =
+            row("WALK|1km", JSONObject(attempt.toString()).put(field, value))
+        for (reason in listOf("tap_limit_reached", "restart_failed", "prompt_absent")) {
+            assertFalse(ChallengeRecoveryPolicy.setAsideForSharedPrompt(changed("resumeAbandonReason", reason)))
+        }
+        for (field in listOf("initialJoin", "confirmed", "officialNoGain", "resumeCloseTapped", "resumeCloseIntent")) {
+            assertFalse(ChallengeRecoveryPolicy.setAsideForSharedPrompt(changed(field, true)))
+        }
+        assertFalse(ChallengeRecoveryPolicy.setAsideForSharedPrompt(changed("resumeAbandoned", false)))
+        assertFalse(ChallengeRecoveryPolicy.setAsideForSharedPrompt(changed("adDepartureObserved", false)))
+    }
+
     @Test fun atTheLimitOnlyThatCardIsLeftPendingAndIndependentTasksGoOn(){
         val held=failedAd()
         val other=failedAd().put("officialPromptResumeRequests",1)

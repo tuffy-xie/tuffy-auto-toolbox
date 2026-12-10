@@ -67,9 +67,9 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 AnaProcessRecovery.routineProgress(svc,RoutineStore.read(svc,date))
                 Logger.i("ROUTINE","run=$run stage=$stage state="+result.state+" "+result.detail)
             }
-            private suspend fun startupWithChallengeResume(allowLogin:Boolean):StartupResult {
+            private suspend fun startupWithChallengeResume(allowLogin:Boolean, gateRun:String=run, launch:Boolean=true):StartupResult {
                 val flow=StartupFlow(svc)
-                val result=flow.prepare(run,allowLoginSubmission=allowLogin)
+                val result=flow.prepare(gateRun,launch=launch,allowLoginSubmission=allowLogin)
                 if(result.reason!=StartupAdSequence.CHALLENGE_RESUME)return result
                 Logger.i("ROUTINE","run=$run startup_challenge_resume_pending")
                 val resumed=try {
@@ -80,7 +80,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 }
                 if(!resumed)return result.copy(reason="startup_challenge_resume_unconfirmed")
                 // Once per routine. The login row (if an ad was already sent) is retained and never replayed.
-                return flow.prepare(run+"_after_challenge_resume",launch=false,allowLoginSubmission=allowLogin)
+                return flow.prepare(gateRun+"_after_challenge_resume",launch=false,allowLoginSubmission=allowLogin)
             }
             override suspend fun startup():RoutineStepResult{
                 if(!challengesOnly)try{
@@ -203,7 +203,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     OfficialAdStore.counter(svc,date),!OfficialAdStore.allResolved(svc,date)))
                     return RoutineStepResult("ALREADY_DONE","同日官方25/25已确认，未重新进入每日广告")
                 if(OfficialAdStore.attempts(svc,date).none{!it.terminal||it.state==AdState.UNCONFIRMED}){
-                    val gate=StartupFlow(svc).prepare(run+"_before_ads",launch=false)
+                    val gate=startupWithChallengeResume(allowLogin=true,gateRun=run+"_before_ads",launch=false)
                     if(!gate.ok)return RoutineStepResult("BLOCKED",gate.reason,false)
                 }
                 val child=sweepLinks.ad("AD"+java.util.UUID.randomUUID().toString())

@@ -163,6 +163,18 @@ object ChallengeRecoveryPolicy {
         if(date!=null&&last.optBoolean("initialJoin")&&PendingInitialJoinStore.isolated(row,date))return false
         return true
     }
+    /** A refusal to guess the owner did not stop ANA's session. Only the shared resolver may reconsider it. */
+    fun setAsideForSharedPrompt(row: org.json.JSONObject): Boolean {
+        val ads = row.optJSONArray("ads") ?: return false
+        val ad = ads.optJSONObject(ads.length() - 1) ?: return false
+        return ad.optBoolean("resumeAbandoned") &&
+            ad.optString("resumeAbandonReason") == "prompt_may_belong_to_another_open_interruption" &&
+            !ad.optBoolean("initialJoin") && !ad.optBoolean("confirmed") && !ad.optBoolean("officialNoGain") &&
+            ad.optBoolean("adDepartureObserved") && !ad.optBoolean("resumeCloseTapped") &&
+            !ResumeQuota.closeIntent(row) && !ResumeQuota.ended(row) &&
+            ResumeQuota.attempt(row) == ResumeQuota.attemptOf(ad)
+    }
+
     fun otherOpen(rows:List<org.json.JSONObject>,key:String,date:String?=null,maxPhase:(org.json.JSONObject)->String? ={null})=
         rows.any{it.optString("key")!=key&&openInterruption(it,date,maxPhase)}
     /**
