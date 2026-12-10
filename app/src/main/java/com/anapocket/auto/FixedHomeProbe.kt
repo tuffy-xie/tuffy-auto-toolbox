@@ -28,7 +28,7 @@ internal object FixedHomeProbe {
         return FixedHomeGate.obstruction(kind,w.isActive||w.isFocused,true,overlap,visible)
     }
     fun observe(s:AutoAccessibilityService):FixedHomeGate.Result=try{read(s)}
-        catch(e:CancellationException){throw e}catch(e:Exception){FixedHomeGate.Result(FixedHomeGate.Why.TREE_UNVERIFIED)}
+        catch(e:CancellationException){throw e}catch(e:Exception){FixedHomeGate.Result(FixedHomeGate.Why.PROBE_API_UNAVAILABLE)}
     /** No binder, database, settings load or window traversal in the last test before the system launch. */
     fun edge(s:AutoAccessibilityService,r:FixedHomeGate.Result):FixedHomeGate.Why?{
         val k=r.key?:return FixedHomeGate.Why.CHANGED
@@ -60,17 +60,20 @@ internal object FixedHomeProbe {
         if(wins.any{it.id!=id&&it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD})return no(FixedHomeGate.Why.INPUT_METHOD)
         if(wins.any{it.id!=id&&it.type==AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY})return no(FixedHomeGate.Why.ACCESSIBILITY_OVERLAY)
         if(event==null||event.first!=component)return result()
-        val seq=s.fixedEventSeq.get();if(!root.refresh())return no(FixedHomeGate.Why.TREE_UNVERIFIED)
-        val ids=hashSetOf<String>();val spaces=mutableListOf<Rect>();var count=0
-        fun scan(n:AccessibilityNodeInfo,depth:Int):Boolean {
-            if(++count>1600||depth>45||n.windowId!=id)return false
-            if(!n.isVisibleToUser)return true
-            if(n.packageName?.toString()!=pkg||n.isEditable)return false
-            n.viewIdResourceName?.let{rid->ids+=rid;if(rid==pkg+":id/workspace"){val r=Rect();n.getBoundsInScreen(r);if(!r.isEmpty)spaces+=r}}
-            for(i in 0 until n.childCount)if(!scan(n.getChild(i)?:return false,depth+1))return false
-            return true
+        val seq=s.fixedEventSeq.get();if(!root.refresh())return no(FixedHomeGate.Why.TREE_REFRESH_FAILED)
+        val ids=hashSetOf<String>();val spaces=mutableListOf<Rect>()
+        val scan=object:FixedHomeTreeScan.Node<AccessibilityNodeInfo>{
+            override fun ownWindow(n:AccessibilityNodeInfo)=n.windowId==id
+            override fun visible(n:AccessibilityNodeInfo)=n.isVisibleToUser
+            override fun ownPackage(n:AccessibilityNodeInfo)=n.packageName?.toString()==pkg
+            override fun editable(n:AccessibilityNodeInfo)=n.isEditable
+            override fun inspectIdAndBounds(n:AccessibilityNodeInfo){
+                n.viewIdResourceName?.let{rid->ids+=rid;if(rid==pkg+":id/workspace"){val r=Rect();n.getBoundsInScreen(r);if(!r.isEmpty)spaces+=r}}
+            }
+            override fun size(n:AccessibilityNodeInfo)=n.childCount
+            override fun child(n:AccessibilityNodeInfo,i:Int)=n.getChild(i)
         }
-        if(!scan(root,0))return no(FixedHomeGate.Why.TREE_UNVERIFIED)
+        FixedHomeTreeScan.walk(root,scan)?.let{return no(it)}
         val shape=result(ids);if(shape.key==null)return shape
         val workspace=spaces.singleOrNull()?:return no(FixedHomeGate.Why.WORKSPACE_MISSING)
         fun clear(v:List<AccessibilityWindowInfo>):FixedHomeGate.Why?{

@@ -49,6 +49,33 @@ class TomorrowSlotTest {
         x.clock=next.first;run(next.second,true);run(next.second,true);assertEquals(1,x.started);assertEquals(ms(16,37),x.pi!!.first)
         assertFalse(DayFirstGrid.newUnitRoom(22*60+23));assertTrue(DayFirstGrid.newUnitRoom(22*60+22))
     }
+    @Test fun atReal1800OneShotAllBusinessBranchesRecordReasonAndLeave2000Untouched() {
+        val results=listOf(TomorrowGateResult.Skip("today_not_confirmed:ads=CONFIRMED,login=CONFIRMED,travel=UNCONFIRMED"),
+            TomorrowGateResult.Skip("verified_tomorrow_complete"),TomorrowGateResult.Skip("tomorrow_source_unreadable"),
+            TomorrowGateResult.Defer("another_run_active"),TomorrowGateResult.Start)
+        for((i,decision) in results.withIndex()){
+            val x=Fixture("real1800-"+i,true);x.clock=ms(17,30);assertEquals("armed",x.manager.refresh());val os=x.pi!!
+            assertEquals(ms(18,0),os.first);assertTrue(DayFirstGrid.secondaryIdentity(os.second));val lines=mutableListOf<String>()
+            val trace=TomorrowGateTrace{lines+=it};var seen=0;var sends=0
+            fun receive(id:String)=x.manager.delivery(id,{trace.evaluate{seen++;decision}},{sends++;trace.admitted(true);true},{},protectNext=true)
+            x.clock=os.first-1;assertEquals("early_restored_same_slot",receive(os.second));assertEquals("gate=not_entered",trace.detail)
+            x.clock=os.first+75;assertEquals("nominal_armed",receive(os.second));assertEquals(ms(20,0),x.pi!!.first)
+            val finalized=trace.detail
+            when(decision){
+                is TomorrowGateResult.Skip->{assertEquals("gate=skip/"+decision.reason,finalized);assertEquals(listOf("gate skip "+decision.reason),lines)}
+                is TomorrowGateResult.Defer->{assertEquals("gate=defer/"+decision.reason,finalized);assertEquals(listOf("gate defer "+decision.reason+" next=fixed_schedule"),lines)}
+                TomorrowGateResult.Start->assertEquals("gate=start/admitted=true",finalized)
+            }
+            assertEquals(if(decision===TomorrowGateResult.Start)2 else 1,seen)
+            assertEquals(if(decision===TomorrowGateResult.Start)1 else 0,sends)
+            val next=x.pi!!;assertEquals("stale_or_early",receive(os.second));assertEquals(next,x.pi);assertEquals(finalized,trace.detail)
+        }
+    }
+    @Test fun gateThatThrowsIsNotReportedAsNeverEnteredOrAsSuccessful() {
+        val t=TomorrowGateTrace { fail("no completed decision to emit") }
+        assertThrows(kotlinx.coroutines.CancellationException::class.java){t.evaluate{throw kotlinx.coroutines.CancellationException("stop")}}
+        assertEquals("gate=evaluating",t.detail)
+    }
     @Test fun rollbackOffNonceNeverAwaitsAnAlreadyCancelledAlarm(){
         for((h,m) in listOf(11 to 59,12 to 1,17 to 25)){
             val x=Fixture("off-"+h,true);x.manager.refresh();val old=x.pi!!;val p=FileSharedPreferences(x.f)

@@ -103,16 +103,16 @@ object Scheduler {
         tmOperation(ctx,"refresh",enteredAt){tmSlots(ctx).refresh(afterBoot)}
     }
     fun dispatchTomorrow(ctx: Context, reason: String,id:String?=null,enteredAt:Long=android.os.SystemClock.elapsedRealtime()) {
-        var trace="gate=not_entered"
+        val gateTrace=TomorrowGateTrace { line->Logger.i("TOMORROW",line) }
         var dayReviewOrigin:DayReviewFacts.Origin?=null
         var dayProof:DayFirstReservation.Ticket?=null
         var arrival:DayFirstGrid.Arrival?=null
-        tmOperation(ctx,"delivery",enteredAt,id,detail={trace}){tmSlots(ctx).delivery(id,{selection->
+        tmOperation(ctx,"delivery",enteredAt,id,detail={gateTrace.detail}){tmSlots(ctx).delivery(id,{selection->gateTrace.evaluate {
             val st=selection.settings;val ms=System.currentTimeMillis();val now=TomorrowClock.nowMinute(ms);val date=TokyoDate.of(ms)
             val start=TomorrowWindowPolicy.start(st.tomorrowHour,st.tomorrowMinute)
             val proof=DayFirstReservation.read(ctx,date,selection);dayProof=proof.ticket
             if(proof.ticket==null)TomorrowGateResult.Skip(proof.reason) // consume just this old OS delivery, no +15 min retry for incomplete today
-            else if(try{FixedSweepEvidence.tomorrow(ctx,date,st).complete}catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}catch(e:Exception){return@delivery TomorrowGateResult.Skip("tomorrow_source_unreadable")})TomorrowGateResult.Skip("verified_tomorrow_complete")
+            else if(try{FixedSweepEvidence.tomorrow(ctx,date,st).complete}catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}catch(e:Exception){return@evaluate TomorrowGateResult.Skip("tomorrow_source_unreadable")})TomorrowGateResult.Skip("verified_tomorrow_complete")
             else{
                 val settled=proof.ticket!=null // formal three-part receipt, not a merely ended RT
                 val retry=RoutineRetry.pendingToday(ctx,selection);val safety=AccountSafetyStore.pending(ctx)!=null
@@ -121,18 +121,8 @@ object Scheduler {
                 val checkin=runCatching{CheckinRuntime.hasPending(ctx)}.getOrDefault(true)||CheckinRuntime.activeApp!=null
                 TomorrowGate.decide(st.mode,st.enabled,now,start,AutoAccessibilityService.isConnected(),AutoAccessibilityService.isRunning,
                     checkin,retry,settled,safety)
-            }.also{decision->
-                trace=when(decision){
-                    is TomorrowGateResult.Defer->"gate=defer/"+decision.reason
-                    is TomorrowGateResult.Skip->"gate=skip/"+decision.reason
-                    TomorrowGateResult.Start->"gate=eligible"
-                }
-                when(decision){
-                is TomorrowGateResult.Defer->Logger.i("TOMORROW","gate defer "+decision.reason+if(TomorrowWindowPolicy.hasRoom(now+TomorrowWindowPolicy.RECHECK_MINUTES))" recheck_in="+TomorrowWindowPolicy.RECHECK_MINUTES+"min" else " no_room_left; left to 00:03")
-                is TomorrowGateResult.Skip->Logger.i("TOMORROW","gate skip "+decision.reason)
-                TomorrowGateResult.Start->Unit
-            }}
-        },{AutoAccessibilityService.triggerTomorrow(reason,dayReviewOrigin,dayProof,arrival){tmLane.remaining()>0L}.also{trace="gate=start/admitted="+it;Logger.i("TOMORROW","gate start reason=$reason started=$it")}},{dayReviewOrigin=it},protectNext=true,arrival={arrival=it})}
+            }
+        }},{AutoAccessibilityService.triggerTomorrow(reason,dayReviewOrigin,dayProof,arrival){tmLane.remaining()>0L}.also{gateTrace.admitted(it);Logger.i("TOMORROW","gate start reason=$reason started=$it")}},{dayReviewOrigin=it},protectNext=true,arrival={arrival=it})}
     }
 
     fun schedule(ctx: Context, hour: Int, minute: Int) {
