@@ -983,10 +983,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     /** ANA decides which session to reopen. Only the stable native panel can select the row to continue. */
     private suspend fun openUnassignedResume(
         runId: String, date: String, candidates: List<JSONObject>, restartedAfterAd: Boolean = false,
+        diagnostic: ResumeGuardEvidence.Route? = null,
         possibleOwners: () -> List<JSONObject>
     ): JSONObject? {
+        fun report(e:ResumeGuardEvidence) {
+            if(diagnostic!=null)Logger.i("CHBOOST","run=$runId "+e.log(diagnostic))
+        }
+        fun stopped(reason:ResumeGuardEvidence.Reason):JSONObject? {report(ResumeGuardEvidence(reason));return null}
         val day = TokyoDate.of()
-        val owner = CheckinRuntime.ownership.owner() ?: return null
+        val owner = CheckinRuntime.ownership.owner() ?: return stopped(ResumeGuardEvidence.Reason.NO_LEASE)
         fun safe() = ReserveDay.live(date) && TokyoDate.of() == day && !reserveResumeClosed(date) &&
             !AutoAccessibilityService.stopRequested && !blocked() && AccountSafetyStore.pending(svc) == null &&
             owner.app == "ANA" && owner.run == AutoAccessibilityService.currentRunId &&
@@ -1003,37 +1008,55 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val current = ChallengeStore.find(svc, date, row.getString("key")) ?: return null
             return current.takeIf { ResumeQuota.attempt(it) == ResumeQuota.attempt(row) && matches(it, shown) }
         }
-        if (candidates.isEmpty() || !safe() || !AccountSafety.authorize(svc, "official_boost_resume")) return null
+        if(candidates.isEmpty())return stopped(ResumeGuardEvidence.Reason.NO_ELIGIBLE_CANDIDATE)
+        if(!safe())return stopped(ResumeGuardEvidence.Reason.SAFETY_OR_SCOPE)
+        if(!AccountSafety.authorize(svc, "official_boost_resume"))return stopped(ResumeGuardEvidence.Reason.ACCOUNT_SAFETY)
         val before = possibleOwners()
         if (!restartedAfterAd && before.any { ResumeQuota.counted(it) > 0 || UnassignedResumeBudget.used(svc, day, it) > 0 }) {
-            if (!restartAnaForResume(runId, date)) return null
+            // Do not restart for an already-ineligible owner. Final atomic charge still rechecks all owners.
+            val refused=ResumeGuardEvidence.beforeExistingRestart(diagnostic,
+                {UnassignedResumeBudget.existingOwnerRefusal(svc,day,before)},
+                {restartAnaForResume(runId,date,diagnostic)})
+            if(refused!=null){
+                if(refused.reason!=ResumeGuardEvidence.Reason.EXISTING_RESTART_UNVERIFIED)report(refused.copy(beforeRestart=true))
+                return null
+            }
         }
         // An ANA window appears before its server-backed resume question, including after a verified Recents restart.
         val button = awaitResumePrompt(15) ?: run {
             Logger.i("CHBOOST", "run=$runId unassigned_resume_prompt_wait_expired")
-            return null
+            return stopped(ResumeGuardEvidence.Reason.NATIVE_BUTTON_UNVERIFIED)
         }
+        var refused=ResumeGuardEvidence(ResumeGuardEvidence.Reason.DISPATCH_GATE_NOT_REACHED)
+        val observeCharge:((ResumeGuardEvidence)->Unit)?=if(diagnostic==null)null else { e->refused=e }
         val sent = tapSent(button) {
-            safe() && officialResumePrompt()?.windowId == button.windowId &&
-                UnassignedResumeBudget.charge(svc, day, possibleOwners()) { safe() } && safe()
+            when {
+                !safe()->{refused=ResumeGuardEvidence(ResumeGuardEvidence.Reason.SAFETY_OR_SCOPE);false}
+                officialResumePrompt()?.windowId != button.windowId->{refused=ResumeGuardEvidence(ResumeGuardEvidence.Reason.NATIVE_BUTTON_CHANGED);false}
+                !UnassignedResumeBudget.charge(svc,day,possibleOwners(),observeCharge){safe()}->false
+                !safe()->{refused=ResumeGuardEvidence(ResumeGuardEvidence.Reason.SAFETY_OR_SCOPE);false}
+                else->{refused=ResumeGuardEvidence(ResumeGuardEvidence.Reason.DISPATCH_NOT_CONFIRMED);true}
+            }
         }
-        if (!sent) return null
+        if(!sent){report(refused);return null}
         Logger.i("CHBOOST", "run=$runId relaxed_resume_tap unassigned=true")
         repeat(12) {
             delay(600)
-            if (!safe()) return null
+            if (!safe()) return stopped(ResumeGuardEvidence.Reason.SAFETY_OR_SCOPE)
             val shown = ui.officialChallengeIdentity() ?: return@repeat
             val row = readRow(shown) ?: return@repeat
-            val ad = last(row) ?: return null
-            if (ResumeQuota.attempt(row) != ResumeQuota.attemptOf(ad)) return null
+            val ad = last(row) ?: return stopped(ResumeGuardEvidence.Reason.BINDING_MISSING)
+            if (ResumeQuota.attempt(row) != ResumeQuota.attemptOf(ad)) return stopped(ResumeGuardEvidence.Reason.IDENTITY_OR_PROGRESS_MISMATCH)
             val ads = row.getJSONArray("ads")
             val confirmed = JoinedChallengeResumePolicy.confirmedOffer(row, ad)
             val table = ad.optJSONArray("boostSteps") ?: confirmed?.let { ads.optJSONObject(0)?.optJSONArray("initialBoostSteps") }
-            if (table == null || table.length() != 5) return null
+            if (table == null || table.length() != 5) return stopped(ResumeGuardEvidence.Reason.BINDING_MISSING)
             val steps = (0 until table.length()).map { table.getInt(it) }
             if (confirmed == null) {
-                if (ad.optBoolean("confirmed") || ad.optBoolean("initialJoin") || ad.optBoolean("officialNoGain")) return null
+                if (ad.optBoolean("confirmed") || ad.optBoolean("initialJoin") || ad.optBoolean("officialNoGain"))
+                    return stopped(ResumeGuardEvidence.Reason.IDENTITY_OR_PROGRESS_MISMATCH)
                 return row.takeIf { awaitResumedBoost(runId, date, row, ad, steps, readOnly = true) }
+                    ?: stopped(ResumeGuardEvidence.Reason.OFFICIAL_PANEL_UNPROVEN)
             }
             fun stableOffer() = JoinedChallengeResumePolicy.matches(true, ad.getInt("index"), ads.length(),
                 row.getInt("boost"), row.getInt("offeredReward"), steps, labels())
@@ -1042,7 +1065,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if (safe() && ui.officialChallengeIdentity() == shown && stableOffer()) return row
         }
         Logger.i("CHBOOST", "run=$runId unassigned_resume_panel_not_proven")
-        return null
+        return stopped(ResumeGuardEvidence.Reason.OFFICIAL_PANEL_UNPROVEN)
     }
     /** Codex B18j round 2 (1)+(2): a reservation's tap is refused when today may own the prompt or the 23:23 cutoff passed. */
     // Codex B18k (P1-1): ownership first, the clock last, right before the count / the gesture.
@@ -1227,21 +1250,30 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         ui.refreshCache();return officialResumePrompt()
     }
     /** The same Recents removal and reopen used by the other ANA restarts; nothing is claimed or inferred. */
-    private suspend fun restartAnaForResume(runId:String,date:String):Boolean {
+    private suspend fun restartAnaForResume(runId:String,date:String,diagnostic:ResumeGuardEvidence.Route?=null):Boolean {
+        fun fail(reason:ResumeGuardEvidence.Reason):Boolean {
+            if(diagnostic!=null)Logger.i("CHBOOST","run=$runId "+ResumeGuardEvidence(reason).log(diagnostic))
+            return false
+        }
         val owner=CheckinRuntime.ownership.owner()
         fun live()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&owner!=null&&owner.app=="ANA"&&
             owner.run==AutoAccessibilityService.currentRunId&&CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&
             AccountSafety.authorize(svc,"relaxed_resume_restart")
-        if(!live())return false
+        if(!live())return fail(ResumeGuardEvidence.Reason.RESTART_NOT_LIVE_BEFORE_CLEANUP)
         evidence(runId,"relaxed_resume_restart_before")
         val cleanup=ManagedAppCleanup.run(svc,pkg,{live()},{block->live()&&owner!=null&&
             CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){if(live())block()}})
-        if(!cleanup.optBoolean("recentTaskRemoved")){evidence(runId,"relaxed_resume_restart_removal_not_confirmed");return false}
+        if(!cleanup.optBoolean("recentTaskRemoved")){
+            evidence(runId,"relaxed_resume_restart_removal_not_confirmed")
+            return fail(ResumeGuardEvidence.Reason.RESTART_REMOVAL_UNPROVEN)
+        }
         navigationEpoch++
         delay(1500)
-        if(!live()||!ui.launchApp(pkg))return false
+        if(!live())return fail(ResumeGuardEvidence.Reason.RESTART_NOT_LIVE_AFTER_REMOVAL)
+        if(!ui.launchApp(pkg))return fail(ResumeGuardEvidence.Reason.RESTART_RELAUNCH_REFUSED_AFTER_REMOVAL)
         repeat(50){delay(400);ui.refreshCache();if(ui.currentPackage()==pkg&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return true}
-        evidence(runId,"relaxed_resume_relaunch_not_observed");return false
+        evidence(runId,"relaxed_resume_relaunch_not_observed")
+        return fail(ResumeGuardEvidence.Reason.RESTART_RELAUNCH_UNPROVEN_AFTER_REMOVAL)
     }
     /**
      * Sets this card aside for today. At the tap limit ([restart]) ANA is reopened once more and its own close button is
@@ -1896,13 +1928,17 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
 
     /** Routes a captured native interrupted-Boost prompt before the main routine can advance past STARTUP. */
     suspend fun resumeAtRoutineStartup(runId:String,date:String):Boolean {
+        fun stop(e:ResumeGuardEvidence):Boolean {Logger.i("CHBOOST","run=$runId "+e.log(ResumeGuardEvidence.Route.STARTUP));return false}
+        fun stop(reason:ResumeGuardEvidence.Reason)=stop(ResumeGuardEvidence(reason))
         if(ReserveDay.active!=null || AutoAccessibilityService.activeRoutineDay()!=date ||
-            TokyoDate.of()!=date || blocked() || LimitedVideoHold.active(svc,date))return false
+            TokyoDate.of()!=date || blocked() || LimitedVideoHold.active(svc,date))return stop(ResumeGuardEvidence.Reason.SAFETY_OR_SCOPE)
         ui.refreshCache()
-        if(officialResumePrompt()==null)return false
+        if(officialResumePrompt()==null)return stop(ResumeGuardEvidence.Reason.NATIVE_BUTTON_UNVERIFIED)
         val owners=openResumeRows(date)
-        if(owners.any { !ChallengeRecoveryPolicy.mayTapResume(ResumeQuota.counted(it)+UnassignedResumeBudget.used(svc,date,it)) })
-            return false
+        for(owner in owners){
+            val local=ResumeQuota.counted(owner);val anonymous=UnassignedResumeBudget.used(svc,date,owner)
+            if(!ChallengeRecoveryPolicy.mayTapResume(local+anonymous))return stop(ResumeGuardEvidence.rejectedBudget(local,anonymous))
+        }
         val candidates=owners.filter { row ->
             val cat=Cat.ofName(row.optString("cat"))
             val ads=row.optJSONArray("ads")
@@ -1913,20 +1949,20 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         // Even a single candidate is not proof: ask ANA to reopen its own session, then match the stable official IDs.
         // All possible owners participate in the existing durable five-tap account; never replay a login ad here.
-        val row=openUnassignedResume(runId,date,candidates) { openResumeRows(date)+candidates } ?: return false
+        val row=openUnassignedResume(runId,date,candidates,diagnostic=ResumeGuardEvidence.Route.STARTUP) { openResumeRows(date)+candidates } ?: return false
         if(ReserveDay.active!=null || AutoAccessibilityService.activeRoutineDay()!=date ||
-            TokyoDate.of()!=date || blocked() || LimitedVideoHold.active(svc,date))return false
-        val official=ui.officialChallengeIdentity() ?: return false
-        val ads=row.optJSONArray("ads") ?: return false
-        val ad=ads.optJSONObject(ads.length()-1) ?: return false
+            TokyoDate.of()!=date || blocked() || LimitedVideoHold.active(svc,date))return stop(ResumeGuardEvidence.Reason.SAFETY_OR_SCOPE)
+        val official=ui.officialChallengeIdentity() ?: return stop(ResumeGuardEvidence.Reason.OFFICIAL_IDENTITY_UNAVAILABLE)
+        val ads=row.optJSONArray("ads") ?: return stop(ResumeGuardEvidence.Reason.BINDING_MISSING)
+        val ad=ads.optJSONObject(ads.length()-1) ?: return stop(ResumeGuardEvidence.Reason.BINDING_MISSING)
         if(OfficialChallengeBinding.participation(row,ad)?.sameParticipation(official)!=true ||
-            official.boostCount!=row.optInt("boost"))return false
+            official.boostCount!=row.optInt("boost"))return stop(ResumeGuardEvidence.Reason.IDENTITY_OR_PROGRESS_MISMATCH)
         Logger.i("CHBOOST","run=$runId startup_resume_identity_verified")
         try {
             boost(runId,date,row,6,AutomationEngine(svc,Prefs.loadBlocking(svc)),startupHandover=ReserveDay.handedOver(row,date))
         } finally { active=null;activeRow=null }
-        val current=ChallengeStore.find(svc,date,row.getString("key")) ?: return false
-        if(current.optInt("boost")!=5)return false
+        val current=ChallengeStore.find(svc,date,row.getString("key")) ?: return stop(ResumeGuardEvidence.Reason.RESULT_MISSING)
+        if(current.optInt("boost")!=5)return stop(ResumeGuardEvidence.Reason.RESULT_NOT_CONFIRMED)
         Logger.i("CHBOOST","run=$runId startup_resume_boost_max_confirmed")
         return true
     }
@@ -2133,7 +2169,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 val candidates = (recoverablePending + deferred).distinctBy { it.getString("key") }.filter {
                     eligibleForSharedResume(it) && it.optBoolean("joined") && it.optInt("boost") in 0..4
                 }
-                val row = openUnassignedResume(runId,date,candidates) { openResumeRows(date) + candidates }
+                val row = openUnassignedResume(runId,date,candidates,diagnostic=ResumeGuardEvidence.Route.SHARED_CHALLENGES) { openResumeRows(date) + candidates }
                     ?: error("shared_resume_prompt_owner_unproven")
                 boost(runId,date,row,adBudget,engine)
             } else if (recoverablePending.isNotEmpty()) {
