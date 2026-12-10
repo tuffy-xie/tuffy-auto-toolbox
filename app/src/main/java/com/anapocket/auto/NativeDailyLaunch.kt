@@ -21,14 +21,18 @@ class EventRiskScope(private val lock:Any,private val allowed:()->Boolean) {
 /** Exact Launcher events have their own ephemeral channel: never overwrite the historical SDK Activity stamp. */
 internal class NativeHomeEvents {
     @Volatile private var window:Int?=null
+    private var epoch=0L
     @Synchronized fun observe(pkg:String,component:String,id:Int) {
+        val old=window
         window=when {
             pkg!="com.miui.home"||id<0->null
             component=="com.miui.home.launcher.Launcher"->id
             window==id&&component in setOf("android.view.View","android.widget.FrameLayout")->id
             else->null
         }
+        if(window!=old)epoch++
     }
+    @Synchronized fun stampFor(id:Int):Pair<String,Long>?=activityFor(id)?.let{it to epoch}
     fun activityFor(id:Int):String?=if(id>=0&&window==id)"com.miui.home.launcher.Launcher" else null
 }
 

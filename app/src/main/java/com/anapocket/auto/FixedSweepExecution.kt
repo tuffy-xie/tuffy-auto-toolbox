@@ -79,7 +79,7 @@ internal object FixedSweepExecution {
             it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD||it.type==AccessibilityWindowInfo.TYPE_APPLICATION&&it.layer>=w.layer)}
     }
     suspend fun run(svc:AutoAccessibilityService,run:String,slot:FixedSweepPlan.Slot,rail:FixedSweepPlan.Rail,s:RetrySettings,
-                    f:FixedSweepEvidence.Facts,alive:()->Boolean):String{
+                    f:FixedSweepEvidence.Facts,alive:()->Boolean,quickOwned:()->Boolean):String{
         val target=if(rail==FixedSweepPlan.Rail.TODAY)slot.day else TomorrowReservePolicy.target(slot.day)
         fun log(result:String)=Logger.i("FIXED_SWEEP","rail=$rail day="+slot.day+" target="+target+" due="+slot.at+" run=$run result="+result)
         if(!alive()||!current(svc,slot,rail,s))return "scope_changed"
@@ -101,9 +101,15 @@ internal object FixedSweepExecution {
             return if(FixedPlainJoin.finishPrior(svc,engine,slot.day,prior,alive))"plain_original_confirmed_list_restored" else "plain_original_join_confirmed_foreground_preserved_not_resumed"
         }
         if(ManualTomorrow.navigationFrame(svc)==null){
-            if(!trustedLauncher(svc))return "other_or_untrusted_foreground"
-            delay(300)
-            if(!alive()||!current(svc,slot,rail,s)||!trustedLauncher(svc)||!ManualTomorrow.launchNormally(svc))return "home_or_launch_unverified"
+            val gate=FixedHomeGate.enter(object:FixedHomeGate.Port{
+                override fun current()=alive()&&FixedSweepExecution.current(svc,slot,rail,s)
+                override fun quick()=quickOwned()
+                override fun edge(result:FixedHomeGate.Result)=FixedHomeProbe.edge(svc,result)
+                override fun observe()=FixedHomeProbe.observe(svc)
+                override suspend fun pause(){delay(300)}
+                override fun open(probe:()->FixedHomeGate.Result?,last:(FixedHomeGate.Result)->Boolean)=ManualTomorrow.launchFixedFromHome(svc,alive,probe,last)
+            })
+            if(gate!=FixedHomeGate.Why.READY)return "other_or_untrusted_foreground:"+gate.name.lowercase()
             val observed=withTimeoutOrNull(8_000){while(alive()&&ManualTomorrow.landing(svc)==null)delay(250);ManualTomorrow.landing(svc)}
             if(observed==null)return "native_launch_not_verified"
         }

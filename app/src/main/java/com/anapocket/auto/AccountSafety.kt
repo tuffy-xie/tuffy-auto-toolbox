@@ -11,6 +11,7 @@ import org.json.JSONObject
 
 /** This latch is deliberately independent of day counters and survives reboot/date rollover. */
 object AccountSafetyStore {
+    @Volatile internal var changeSerial:Long=0L;private set
     private fun sp(c:Context)=c.getSharedPreferences("ana_account_safety_v1",Context.MODE_PRIVATE)
     @Synchronized fun pending(c:Context):JSONObject? = try{sp(c).getString("pending",null)?.let{JSONObject(it)}}catch(e:Exception){JSONObject().put("id","storage_error").put("kind",RiskKind.STORAGE_ERROR.name).put("title",RiskKind.STORAGE_ERROR.title)}
     /** Safety-latch generation only, not an ANA account identifier; a reviewed risk invalidates old launch tickets. */
@@ -23,6 +24,7 @@ object AccountSafetyStore {
         pending(c)?.let{return it to false}
         val row=JSONObject().put("id",java.util.UUID.randomUUID().toString()).put("kind",kind.name).put("title",kind.title)
             .put("runId",run).put("module",module).put("deviceTime",TokyoDate.time()).put("at",System.currentTimeMillis()).put("state","HUMAN_REQUIRED")
+        changeSerial++
         check(sp(c).edit().putString("pending",row.toString()).commit()){"safety_latch_write_failed"};return row to true
     }
     @Synchronized fun acknowledge(c:Context,id:String,cleanNative:Boolean,detected:RiskKind?):Boolean{
@@ -30,6 +32,7 @@ object AccountSafetyStore {
         if(!AccountRiskPolicy.mayAcknowledge(id,row.optString("id"),cleanNative,detected)||id=="storage_error")return false
         val history=JSONArray(sp(c).getString("history","[]"));history.put(row.put("reviewedAt",System.currentTimeMillis()).put("state","MANUALLY_REVIEWED"))
         val keep=JSONArray();for(i in (history.length()-30).coerceAtLeast(0) until history.length())keep.put(history.getJSONObject(i))
+        changeSerial++
         check(sp(c).edit().remove("pending").putString("history",keep.toString()).commit()){"safety_ack_write_failed"};return true
     }
 }

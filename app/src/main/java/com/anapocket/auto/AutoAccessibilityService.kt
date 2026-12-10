@@ -280,17 +280,18 @@ class AutoAccessibilityService : AccessibilityService() {
         Logger.i("FIXED_SWEEP","admitted rail=$rail day="+slot.day+" due="+slot.at+" admittedAt="+wall+" run=$run")
         val job=scope.launch{
             var fgs=false
-            fun live()=Prefs.fixedLive(revision)&&kotlin.math.abs((System.currentTimeMillis()-wall)-(android.os.SystemClock.elapsedRealtime()-begin))<2_000&&instance===me&&isRunning&&currentRunId==run&&!stopRequested&&
+            fun quickOwned()=Prefs.fixedLive(revision)&&kotlin.math.abs((System.currentTimeMillis()-wall)-(android.os.SystemClock.elapsedRealtime()-begin))<2_000&&instance===me&&isRunning&&currentRunId==run&&!stopRequested&&
                 CheckinRuntime.ownership.valid(t,android.os.SystemClock.elapsedRealtime())&&CheckinRuntime.activeApp==null&&
-                AccountSafetyStore.safeEpoch(me)==safe&&TokyoDate.of()==slot.day&&
+                TokyoDate.of()==slot.day&&
                 (rail!=FixedSweepPlan.Rail.TOMORROW||TomorrowClock.nowMinute()<FixedSweepPlan.TM_CUTOFF)&&
                 android.os.SystemClock.elapsedRealtime()-begin in 0 until FixedSweepExecution.JOB_MS
+            fun live()=quickOwned()&&AccountSafetyStore.safeEpoch(me)==safe
             try{
                 val result=kotlinx.coroutines.withTimeoutOrNull(FixedSweepExecution.JOB_MS){
                     if(!live()||!FixedSweepExecution.current(me,slot,rail,selection))return@withTimeoutOrNull "scope_changed"
                     if(!FixedSweepTrace.put(me,slot.at,rail.name,"admitted",run=run))return@withTimeoutOrNull "trace_unverified"
                     fgs=true;if(!FixedSweepService.ensure(me,run,::live))return@withTimeoutOrNull "foreground_denied"
-                    FixedSweepExecution.run(me,run,slot,rail,selection,f,::live)
+                    FixedSweepExecution.run(me,run,slot,rail,selection,f,::live,::quickOwned)
                 }?:"timebox_expired"
                 FixedSweepWake.watchEnd(me,run,live()&&(result.startsWith("inventory_observed")||result.startsWith("plain_native_join_confirmed_list_restored")||result=="plain_original_confirmed_list_restored"))
                 FixedSweepTrace.put(me,slot.at,rail.name,"terminal",result,run)

@@ -78,6 +78,17 @@ internal object ManualTomorrow {
         i.flags=Intent.FLAG_ACTIVITY_NEW_TASK
         return try{c.startActivity(i);true}catch(e:android.content.ActivityNotFoundException){false}catch(e:SecurityException){false}
     }
+    internal fun launchFixedFromHome(c:Context,authorized:()->Boolean,probe:()->FixedHomeGate.Result?,last:(FixedHomeGate.Result)->Boolean):Boolean{
+        val i=c.packageManager.getLaunchIntentForPackage(StartupPolicy.ANA)?:return false
+        if(i.component?.packageName!=StartupPolicy.ANA)return false
+        i.flags=Intent.FLAG_ACTIVITY_NEW_TASK
+        val safety=AccountSafetyStore.changeSerial
+        if(!authorized()||AccountSafetyStore.changeSerial!=safety)return false
+        return FixedHomeCommit.run(ReliableLedger,AccountSafetyStore,probe,
+            {v->AccountSafetyStore.changeSerial==safety&&last(v)}){
+            try{c.startActivity(i);true}catch(e:android.content.ActivityNotFoundException){false}catch(e:SecurityException){false}
+        }
+    }
     /** No stored labels or identifiers. Only a single fully focused, non-SDK/native window can be considered. */
     fun landing(svc:AutoAccessibilityService):Int?=nativeShape(svc,false)
     fun quickWindow(svc:AutoAccessibilityService,w:Int):Boolean=AutoAccessibilityService.instance===svc&&awake(svc)&&
