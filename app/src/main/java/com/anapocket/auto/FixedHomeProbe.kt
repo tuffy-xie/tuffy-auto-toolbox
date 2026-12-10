@@ -32,6 +32,7 @@ internal object FixedHomeProbe {
     /** No binder, database, settings load or window traversal in the last test before the system launch. */
     fun edge(s:AutoAccessibilityService,r:FixedHomeGate.Result):FixedHomeGate.Why?{
         val k=r.key?:return FixedHomeGate.Why.CHANGED
+        if(k.widget!=null&&(k.widgetSystem==null||s.nativeHomeEvents.systemContradiction(k.window)))return FixedHomeGate.Why.CHANGED
         val original=if(k.system!=null)!s.nativeHomeEvents.systemContradiction(k.window)&&s.nativeHomeEvents.stampFor(k.window)==null
             else if(k.legacy)AutoAccessibilityService.foregroundStamp==Triple(k.component,k.pkg,k.window)
             else s.nativeHomeEvents.stampFor(k.window)==(k.component to k.epoch)
@@ -65,7 +66,7 @@ internal object FixedHomeProbe {
         val static=event==null
         if(static&&(legacy||pkg!="com.miui.home"||component!="com.miui.home.launcher.Launcher"))return result()
         if(static&&s.nativeHomeEvents.systemContradiction(id))return no(FixedHomeGate.Why.STATIC_HOME_EVENT_CONFLICT)
-        val seq=s.fixedEventSeq.get()
+        val seq=s.fixedEventSeq.get();val openedAt=SystemClock.elapsedRealtime()
         fun defaultWindows():Boolean{
             val all=s.windowsOnAllDisplays
             if(all.size()!=1||all.keyAt(0)!=android.view.Display.DEFAULT_DISPLAY)return false
@@ -74,13 +75,15 @@ internal object FixedHomeProbe {
         }
         if(static&&!defaultWindows())return no(FixedHomeGate.Why.STATIC_HOME_SOURCE_UNVERIFIED)
         if(!root.refresh())return no(FixedHomeGate.Why.TREE_REFRESH_FAILED)
-        val ids=hashSetOf<String>();val spaces=mutableListOf<Rect>()
+        val ids=hashSetOf<String>();val spaces=mutableListOf<Rect>();var visibleHosts=0;var focusedNode=false
         val scan=object:FixedHomeTreeScan.Node<AccessibilityNodeInfo>{
             override fun ownWindow(n:AccessibilityNodeInfo)=n.windowId==id
             override fun visible(n:AccessibilityNodeInfo)=n.isVisibleToUser
             override fun ownPackage(n:AccessibilityNodeInfo)=n.packageName?.toString()==pkg
             override fun editable(n:AccessibilityNodeInfo)=n.isEditable
             override fun inspectIdAndBounds(n:AccessibilityNodeInfo){
+                if(n.className?.toString()=="android.appwidget.AppWidgetHostView")visibleHosts++
+                if(n.isFocused||n.isAccessibilityFocused)focusedNode=true
                 n.viewIdResourceName?.let{rid->ids+=rid;if(rid==pkg+":id/workspace"){val r=Rect();n.getBoundsInScreen(r);if(!r.isEmpty)spaces+=r}}
             }
             override fun size(n:AccessibilityNodeInfo)=n.childCount
@@ -89,7 +92,17 @@ internal object FixedHomeProbe {
         val foreign:((AccessibilityNodeInfo,List<AccessibilityNodeInfo>)->Unit)?=
             if(pkg=="com.miui.home"&&home.packageName==pkg&&component=="com.miui.home.launcher.Launcher")
                 {node,parents->FixedHomeForeignNote.note(s,node,parents,id)} else null
-        FixedHomeTreeScan.walk(root,scan,foreign)?.let{return no(it)}
+        var hosted:HostedWorkspaceView.Shape?=null
+        val certify:((AccessibilityNodeInfo,List<AccessibilityNodeInfo>)->FixedHomeGate.Why?)?=if(foreign==null)null else { node,parents->
+            if(hosted!=null)FixedHomeGate.Why.WIDGET_SECOND_BRANCH
+            else{
+                val h=HostedWorkspaceView.inspect(node,parents,id,HostedWorkspaceView.native)
+                if(h.shape!=null){hosted=h.shape;null}
+                else FixedHomeGate.Why.valueOf("WIDGET_"+h.why.name)
+            }
+        }
+        FixedHomeTreeScan.walk(root,scan,certify,foreign)?.let{return no(it)}
+        HostedWorkspaceView.scene(hosted!=null,visibleHosts,focusedNode)?.let{return no(it)}
         // No package-only fallback. Reject drawer/recents/folder and missing workspace before starting any system dump.
         if(static&&ids.any{it.contains("recents",true)||it.contains("overview",true)||it.contains("folder_content",true)||it.contains("all_apps",true)})return no(FixedHomeGate.Why.RECENTS_FOLDER_OR_DRAWER)
         if(!static){val original=result(ids);if(original.key==null)return original}
@@ -106,16 +119,21 @@ internal object FixedHomeProbe {
             return null
         }
         clear(wins)?.let{return no(it)};clear(s.windows)?.let{return no(it)}
-        val verdict=if(static)StaticHomeSystem.read(s,pkg,component) else null
+        val mustUseSystem=static||hosted!=null
+        if(hosted!=null&&(!defaultWindows()||s.nativeHomeEvents.systemContradiction(id)))return no(FixedHomeGate.Why.STATIC_HOME_SOURCE_UNVERIFIED)
+        val verdict=if(mustUseSystem)StaticHomeSystem.read(s,pkg,component) else null
         val sys=verdict?.sample
         if(verdict!=null&&sys==null)return no(verdict.reason)
-        if(static&&(!defaultWindows()||s.fixedEventSeq.get()!=seq||s.nativeHomeEvents.systemContradiction(id)))return no(FixedHomeGate.Why.CHANGED)
-        if(static)clear(s.windows)?.let{return no(it)}
-        val shape=result(ids,sys=sys,epoch=seq);if(shape.key==null)return shape
-        val at=sys?.since?:SystemClock.elapsedRealtime()
+        if(mustUseSystem&&(!defaultWindows()||s.fixedEventSeq.get()!=seq||s.nativeHomeEvents.systemContradiction(id)))return no(FixedHomeGate.Why.CHANGED)
+        if(mustUseSystem)clear(s.windows)?.let{return no(it)}
+        val shape=result(ids,sys=if(static)sys else null,epoch=seq);if(shape.key==null)return shape
+        if(hosted!=null&&(sys==null||workspace!=Rect(hosted!!.workspace.l,hosted!!.workspace.t,hosted!!.workspace.r,hosted!!.workspace.b)))
+            return no(FixedHomeGate.Why.WIDGET_GEOMETRY_UNPROVEN)
+        val at=if(hosted!=null)openedAt else sys?.since?:SystemClock.elapsedRealtime()
         val r=s.rootInActiveWindow
         if(r?.windowId!=id||r.packageName?.toString()!=pkg||!pm.isInteractive||km.isKeyguardLocked)return no(FixedHomeGate.Why.CHANGED)
-        val witnessed=shape.copy(edge=FixedHomeGate.Edge(seq,at))
+        val bound=FixedHomeGate.bindHosted(shape,hosted,sys?.proof);if(bound.key==null)return bound
+        val witnessed=bound.copy(edge=FixedHomeGate.Edge(seq,at))
         edge(s,witnessed)?.let{return no(it)}
         return witnessed
     }

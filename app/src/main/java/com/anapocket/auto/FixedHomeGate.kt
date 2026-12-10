@@ -6,8 +6,11 @@ internal object FixedHomeGate {
         SYSTEM_TRANSITION,ANA_NOT_NEUTRAL,FOCUS_NOT_UNIQUE,INPUT_METHOD,ACCESSIBILITY_OVERLAY,OTHER_APP_ABOVE,
         SYSTEM_BLOCKS_WORKSPACE,OVERLAP_UNKNOWN,HOME_EVENT_MISSING,HOME_COMPONENT_MISMATCH,WORKSPACE_MISSING,
         RECENTS_FOLDER_OR_DRAWER,TREE_UNVERIFIED,TREE_REFRESH_FAILED,TREE_CHILD_MISSING,TREE_WINDOW_CHANGED,TREE_FOREIGN_VISIBLE,TREE_EDITABLE_VISIBLE,
-        TREE_NODE_LIMIT,TREE_DEPTH_LIMIT,PROBE_API_UNAVAILABLE,CHANGED,SAMPLE_EXPIRED,OWNER_LOST,LAUNCH_REFUSED,STATIC_HOME_SOURCE_UNVERIFIED,STATIC_HOME_EVENT_CONFLICT,STATIC_HOME_PERMISSION_OR_PROFILE,STATIC_HOME_OS_TIMEOUT,STATIC_HOME_WM_INCOMPLETE,STATIC_HOME_ATM_INCOMPLETE,STATIC_HOME_OS_MISMATCH}
-    data class Key(val window:Int,val epoch:Long,val pkg:String,val component:String,val legacy:Boolean=false,val system:StaticHomeAuthority.Match?=null)
+        TREE_NODE_LIMIT,TREE_DEPTH_LIMIT,PROBE_API_UNAVAILABLE,CHANGED,SAMPLE_EXPIRED,OWNER_LOST,LAUNCH_REFUSED,STATIC_HOME_SOURCE_UNVERIFIED,STATIC_HOME_EVENT_CONFLICT,STATIC_HOME_PERMISSION_OR_PROFILE,STATIC_HOME_OS_TIMEOUT,STATIC_HOME_WM_INCOMPLETE,STATIC_HOME_ATM_INCOMPLETE,STATIC_HOME_OS_MISMATCH,
+        WIDGET_SCOPE_UNKNOWN,WIDGET_ANCESTOR_UNPROVEN,WIDGET_ANCESTOR_INTERACTIVE,WIDGET_HOST_INTERACTIVE,WIDGET_GEOMETRY_UNPROVEN,WIDGET_SOURCE_CHANGED,
+        WIDGET_CHILD_INTERACTIVE,WIDGET_UNKNOWN_ACTION,WIDGET_CLASS_UNPROVEN,WIDGET_TREE_INCOMPLETE,WIDGET_OVER_BUDGET,WIDGET_SECOND_BRANCH}
+    data class Key(val window:Int,val epoch:Long,val pkg:String,val component:String,val legacy:Boolean=false,val system:StaticHomeAuthority.Match?=null,
+        val widget:HostedWorkspaceView.Shape?=null,val widgetSystem:StaticHomeAuthority.Match?=null)
     data class Edge(val seq:Long,val at:Long)
     data class Result(val why:Why,val key:Key?=null,val edge:Edge?=null)
     data class Facts(val window:Int,val root:String,val defaultPkg:String?,val defaultClass:String?,val nativeEvent:String?,
@@ -32,7 +35,15 @@ internal object FixedHomeGate {
         }else if(!NativeDailyLaunch.launcherHome(f.root,dp,activity,f.ids))return Result(Why.WORKSPACE_MISSING)
         return Result(Why.READY,Key(f.window,f.epoch,dp,dc,f.legacy,sys))
     }
-    fun source(r:Result):String?=r.key?.let{if(it.system!=null)"system_focused_home" else "exact_home_event"}
+    fun bindHosted(base:Result,h:HostedWorkspaceView.Shape?,os:StaticHomeAuthority.Match?):Result{
+        if(h==null||base.key==null)return base
+        val k=base.key
+        if(os==null||h.window!=k.window||k.legacy||k.pkg!="com.miui.home"||k.component!="com.miui.home.launcher.Launcher"||
+            os.activity.pkg!=k.pkg||os.activity.cls!=k.component||k.system!=null&&k.system!=os)
+            return Result(Why.STATIC_HOME_SOURCE_UNVERIFIED)
+        return base.copy(key=k.copy(widget=h,widgetSystem=os))
+    }
+    fun source(r:Result):String?=r.key?.let{if(it.widget!=null)"hosted_workspace_system_pair" else if(it.system!=null)"system_focused_home" else "exact_home_event"}
     fun screen(interactive:Boolean,locked:Boolean,secure:Boolean):Why?=when{
         !interactive->Why.SCREEN_OFF;locked&&secure->Why.CREDENTIAL_LOCK;locked->Why.KEYGUARD;else->null}
     enum class Layer{SYSTEM,APP,IME,A11Y,OTHER}
