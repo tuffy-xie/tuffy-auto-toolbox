@@ -75,7 +75,7 @@ class UnlockActivity:Activity(){
         val km=getSystemService(KEYGUARD_SERVICE) as KeyguardManager
         if(km.isKeyguardSecure||km.isDeviceSecure){DeviceReady.callback="secure_lock_rejected";finish();return}
         current=this
-        if(Build.VERSION.SDK_INT>=27){setShowWhenLocked(true);setTurnScreenOn(true)}
+        if(Build.VERSION.SDK_INT>=27)OrdinaryAndroidEntry.showForOrdinaryWake(this)
         @Suppress("DEPRECATION")
         window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(TextView(this).apply{text="Tuffy正在准备任务…";textSize=20f;gravity=android.view.Gravity.CENTER})
@@ -84,7 +84,7 @@ class UnlockActivity:Activity(){
     override fun onWindowFocusChanged(focus:Boolean){super.onWindowFocusChanged(focus);if(focus&&!requested){requested=true
         val km=getSystemService(KEYGUARD_SERVICE) as KeyguardManager
         if(km.isKeyguardSecure||km.isDeviceSecure){DeviceReady.callback="secure_lock_rejected";finish();return}
-        if(Build.VERSION.SDK_INT>=26)km.requestDismissKeyguard(this,object:KeyguardManager.KeyguardDismissCallback(){override fun onDismissSucceeded(){DeviceReady.callback="dismiss_succeeded"};override fun onDismissCancelled(){DeviceReady.callback="dismiss_cancelled"};override fun onDismissError(){DeviceReady.callback="dismiss_error"}})
+        if(Build.VERSION.SDK_INT>=26)OrdinaryAndroidEntry.askSystemToDismiss(this,km,object:KeyguardManager.KeyguardDismissCallback(){override fun onDismissSucceeded(){DeviceReady.callback="dismiss_succeeded"};override fun onDismissCancelled(){DeviceReady.callback="dismiss_cancelled"};override fun onDismissError(){DeviceReady.callback="dismiss_error"}})
     }}
     override fun onDestroy(){if(current===this)current=null;super.onDestroy()}
 }

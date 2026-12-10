@@ -80,15 +80,18 @@ internal object ManualTomorrow {
         return try{c.startActivity(i);true}catch(e:android.content.ActivityNotFoundException){false}catch(e:SecurityException){false}
     }
     internal fun launchFixedFromHome(c:Context,authorized:()->Boolean,probe:()->FixedHomeGate.Result?,last:(FixedHomeGate.Result)->Boolean):Boolean{
-        val i=c.packageManager.getLaunchIntentForPackage(StartupPolicy.ANA)?:return false
-        if(i.component?.packageName!=StartupPolicy.ANA)return false
-        i.flags=Intent.FLAG_ACTIVITY_NEW_TASK
+        val i=OrdinaryAndroidEntry.anaIntent(c,OrdinaryAndroidEntry.Launch.VERIFIED_FIXED)?:return false
         val safety=AccountSafetyStore.changeSerial
         if(!authorized()||AccountSafetyStore.changeSerial!=safety)return false
-        return FixedHomeCommit.run(ReliableLedger,AccountSafetyStore,probe,
-            {v->AccountSafetyStore.changeSerial==safety&&last(v)}){
-            try{c.startActivity(i);true}catch(e:android.content.ActivityNotFoundException){false}catch(e:SecurityException){false}
+        val run=AutoAccessibilityService.currentRunId
+        var source:String?=null
+        val sent=FixedHomeCommit.run(ReliableLedger,AccountSafetyStore,probe,
+            {v->(AccountSafetyStore.changeSerial==safety&&last(v)).also{ok->if(ok)source=FixedHomeGate.source(v)}}){
+            try{OrdinaryAndroidEntry.send(c,i);true}catch(e:android.content.ActivityNotFoundException){false}catch(e:SecurityException){false}
         }
+        // Only the physical request, not a foreground/scan/card receipt. Keep all logging out of STOP/account locks.
+        if(sent)runCatching{Logger.i("FIXED_HOME","run="+run+" phase=official_ana_launch_requested source="+source)}
+        return sent
     }
     /** No stored labels or identifiers. Only a single fully focused, non-SDK/native window can be considered. */
     fun landing(svc:AutoAccessibilityService):Int?=nativeShape(svc,false)

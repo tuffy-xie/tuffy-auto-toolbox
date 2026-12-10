@@ -22,8 +22,18 @@ class EventRiskScope(private val lock:Any,private val allowed:()->Boolean) {
 internal class NativeHomeEvents {
     @Volatile private var window:Int?=null
     private var epoch=0L
+    // A real disqualifying state on this same MIUI window is never an absence of evidence.
+    // Older unrelated windows/apps do not poison a new window. No positive system result is stored here.
+    private val conflicts=hashSetOf<Int>()
+    private var conflictOverflow=false
+    private fun conflict(id:Int){if(id<0||id in conflicts)return;if(conflicts.size>=32){conflictOverflow=true;return};conflicts.add(id)}
+    @Synchronized fun systemContradiction(id:Int)=id>=0&&(conflictOverflow||id in conflicts)
     @Synchronized fun observe(pkg:String,component:String,id:Int) {
         val old=window
+        if(pkg=="com.miui.home"&&id>=0){
+            if(component=="com.miui.home.launcher.Launcher")conflicts.remove(id)
+            else if(component.isNotBlank()&&!component.startsWith("android.view.")&&!component.startsWith("android.widget."))conflict(id)
+        }else if(id>=0&&id==window)conflict(id)
         window=when {
             pkg!="com.miui.home"||id<0->null
             component=="com.miui.home.launcher.Launcher"->id

@@ -784,9 +784,14 @@ class Ui(private val svc: AutoAccessibilityService) {
     fun launchApp(pkg: String): Boolean {
         if(manualNativeInput!=null)return false
         return try {
-            val i = svc.packageManager.getLaunchIntentForPackage(pkg) ?: return false
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            svc.startActivity(i)
+            if(pkg==StartupPolicy.ANA){
+                val i=OrdinaryAndroidEntry.anaIntent(svc,OrdinaryAndroidEntry.Launch.ORIGINAL_DAILY)?:return false
+                OrdinaryAndroidEntry.send(svc,i)
+            }else{
+                val i=svc.packageManager.getLaunchIntentForPackage(pkg)?:return false
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                svc.startActivity(i)
+            }
             true
         } catch (t: Throwable) {
             Logger.e("UI", "launchApp failed: ${t.message}", t)

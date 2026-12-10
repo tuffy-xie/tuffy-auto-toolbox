@@ -6,19 +6,22 @@ internal object FixedHomeGate {
         SYSTEM_TRANSITION,ANA_NOT_NEUTRAL,FOCUS_NOT_UNIQUE,INPUT_METHOD,ACCESSIBILITY_OVERLAY,OTHER_APP_ABOVE,
         SYSTEM_BLOCKS_WORKSPACE,OVERLAP_UNKNOWN,HOME_EVENT_MISSING,HOME_COMPONENT_MISMATCH,WORKSPACE_MISSING,
         RECENTS_FOLDER_OR_DRAWER,TREE_UNVERIFIED,TREE_REFRESH_FAILED,TREE_CHILD_MISSING,TREE_WINDOW_CHANGED,TREE_FOREIGN_VISIBLE,TREE_EDITABLE_VISIBLE,
-        TREE_NODE_LIMIT,TREE_DEPTH_LIMIT,PROBE_API_UNAVAILABLE,CHANGED,SAMPLE_EXPIRED,OWNER_LOST,LAUNCH_REFUSED}
-    data class Key(val window:Int,val epoch:Long,val pkg:String,val component:String,val legacy:Boolean=false)
+        TREE_NODE_LIMIT,TREE_DEPTH_LIMIT,PROBE_API_UNAVAILABLE,CHANGED,SAMPLE_EXPIRED,OWNER_LOST,LAUNCH_REFUSED,STATIC_HOME_SOURCE_UNVERIFIED,STATIC_HOME_EVENT_CONFLICT,STATIC_HOME_PERMISSION_OR_PROFILE,STATIC_HOME_OS_TIMEOUT,STATIC_HOME_WM_INCOMPLETE,STATIC_HOME_ATM_INCOMPLETE,STATIC_HOME_OS_MISMATCH}
+    data class Key(val window:Int,val epoch:Long,val pkg:String,val component:String,val legacy:Boolean=false,val system:StaticHomeAuthority.Match?=null)
     data class Edge(val seq:Long,val at:Long)
     data class Result(val why:Why,val key:Key?=null,val edge:Edge?=null)
     data class Facts(val window:Int,val root:String,val defaultPkg:String?,val defaultClass:String?,val nativeEvent:String?,
-                     val epoch:Long,val ids:Set<String>,val exclusive:Boolean,val obstruction:Why?,val legacy:Boolean=false)
+                     val epoch:Long,val ids:Set<String>,val exclusive:Boolean,val obstruction:Why?,val legacy:Boolean=false,val system:StaticHomeAuthority.Match?=null)
     fun classify(f:Facts):Result{
         val dp=f.defaultPkg;val dc=f.defaultClass
         if(dp.isNullOrEmpty()||dc.isNullOrEmpty())return Result(Why.DEFAULT_HOME_UNKNOWN)
         if(f.root!=dp)return Result(when(f.root){StartupPolicy.ANA->Why.ANA_NOT_NEUTRAL;"android","com.android.systemui"->Why.SYSTEM_TRANSITION;else->Why.EXTERNAL_FOREGROUND})
         if(f.window<0||!f.exclusive)return Result(Why.FOCUS_NOT_UNIQUE)
         f.obstruction?.let{return Result(it)}
-        val activity=f.nativeEvent?:return Result(Why.HOME_EVENT_MISSING)
+        val sys=f.system
+        if(sys!=null&&(f.nativeEvent!=null||f.legacy||dp!="com.miui.home"||dc!="com.miui.home.launcher.Launcher"||
+           sys.activity.pkg!=dp||sys.activity.cls!=dc))return Result(Why.HOME_COMPONENT_MISMATCH)
+        val activity=f.nativeEvent?:sys?.activity?.cls?:return Result(Why.HOME_EVENT_MISSING)
         if(activity!=dc)return Result(Why.HOME_COMPONENT_MISMATCH)
         // Reuse only the neutral real HOME fact, not the old advertisement relaunch ticket or its state machine.
         if(f.ids.any{val r=it.lowercase();r.contains("recents")||r.contains("overview")||r.contains("folder_content")||r.contains("all_apps")})
@@ -27,8 +30,9 @@ internal object FixedHomeGate {
             // An existing D4-positive other launcher still needs its exact global activity+window AND demonstrably neutral workspace.
             if(f.root=="com.miui.home"||f.root+":id/workspace" !in f.ids)return Result(Why.WORKSPACE_MISSING)
         }else if(!NativeDailyLaunch.launcherHome(f.root,dp,activity,f.ids))return Result(Why.WORKSPACE_MISSING)
-        return Result(Why.READY,Key(f.window,f.epoch,dp,dc,f.legacy))
+        return Result(Why.READY,Key(f.window,f.epoch,dp,dc,f.legacy,sys))
     }
+    fun source(r:Result):String?=r.key?.let{if(it.system!=null)"system_focused_home" else "exact_home_event"}
     fun screen(interactive:Boolean,locked:Boolean,secure:Boolean):Why?=when{
         !interactive->Why.SCREEN_OFF;locked&&secure->Why.CREDENTIAL_LOCK;locked->Why.KEYGUARD;else->null}
     enum class Layer{SYSTEM,APP,IME,A11Y,OTHER}

@@ -32,7 +32,8 @@ internal object FixedHomeProbe {
     /** No binder, database, settings load or window traversal in the last test before the system launch. */
     fun edge(s:AutoAccessibilityService,r:FixedHomeGate.Result):FixedHomeGate.Why?{
         val k=r.key?:return FixedHomeGate.Why.CHANGED
-        val original=if(k.legacy)AutoAccessibilityService.foregroundStamp==Triple(k.component,k.pkg,k.window)
+        val original=if(k.system!=null)!s.nativeHomeEvents.systemContradiction(k.window)&&s.nativeHomeEvents.stampFor(k.window)==null
+            else if(k.legacy)AutoAccessibilityService.foregroundStamp==Triple(k.component,k.pkg,k.window)
             else s.nativeHomeEvents.stampFor(k.window)==(k.component to k.epoch)
         return FixedHomeGate.finalEdge(r.edge,s.fixedEventSeq.get(),SystemClock.elapsedRealtime(),original&&AutoAccessibilityService.instance===s)
     }
@@ -51,16 +52,28 @@ internal object FixedHomeProbe {
         fun source():Pair<String,Long>?=if(!legacy)s.nativeHomeEvents.stampFor(id) else
             AutoAccessibilityService.foregroundStamp.takeIf{it==Triple(component,pkg,id)}?.let{component to s.fixedEventSeq.get()}
         val event=source()
-        fun result(ids:Set<String> = emptySet(),exclusive:Boolean=true,obs:FixedHomeGate.Why?=null)=FixedHomeGate.classify(
-            FixedHomeGate.Facts(id,pkg,home.packageName,component,event?.first,event?.second?:-1,ids,exclusive,obs,legacy))
+        fun result(ids:Set<String> = emptySet(),exclusive:Boolean=true,obs:FixedHomeGate.Why?=null,
+            sys:StaticHomeSystem.Sample?=null,epoch:Long=-1)=FixedHomeGate.classify(
+            FixedHomeGate.Facts(id,pkg,home.packageName,component,event?.first,event?.second?:epoch,ids,exclusive,obs,legacy,sys?.proof))
         if(pkg!=home.packageName)return result()
         val wins=s.windows;val w=wins.singleOrNull{it.id==id&&it.isActive&&it.isFocused&&it.type==AccessibilityWindowInfo.TYPE_APPLICATION}
             ?:return no(FixedHomeGate.Why.FOCUS_NOT_UNIQUE)
         if(wins.any{it.id!=id&&(it.isFocused||it.isActive)})return no(FixedHomeGate.Why.FOCUS_NOT_UNIQUE)
         if(wins.any{it.id!=id&&it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD})return no(FixedHomeGate.Why.INPUT_METHOD)
         if(wins.any{it.id!=id&&it.type==AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY})return no(FixedHomeGate.Why.ACCESSIBILITY_OVERLAY)
-        if(event==null||event.first!=component)return result()
-        val seq=s.fixedEventSeq.get();if(!root.refresh())return no(FixedHomeGate.Why.TREE_REFRESH_FAILED)
+        if(event!=null&&event.first!=component)return result()
+        val static=event==null
+        if(static&&(legacy||pkg!="com.miui.home"||component!="com.miui.home.launcher.Launcher"))return result()
+        if(static&&s.nativeHomeEvents.systemContradiction(id))return no(FixedHomeGate.Why.STATIC_HOME_EVENT_CONFLICT)
+        val seq=s.fixedEventSeq.get()
+        fun defaultWindows():Boolean{
+            val all=s.windowsOnAllDisplays
+            if(all.size()!=1||all.keyAt(0)!=android.view.Display.DEFAULT_DISPLAY)return false
+            val active=all.valueAt(0).filter{it.isActive||it.isFocused}
+            return active.size==1&&active[0].id==id&&active[0].isActive&&active[0].isFocused&&active[0].type==AccessibilityWindowInfo.TYPE_APPLICATION
+        }
+        if(static&&!defaultWindows())return no(FixedHomeGate.Why.STATIC_HOME_SOURCE_UNVERIFIED)
+        if(!root.refresh())return no(FixedHomeGate.Why.TREE_REFRESH_FAILED)
         val ids=hashSetOf<String>();val spaces=mutableListOf<Rect>()
         val scan=object:FixedHomeTreeScan.Node<AccessibilityNodeInfo>{
             override fun ownWindow(n:AccessibilityNodeInfo)=n.windowId==id
@@ -74,7 +87,9 @@ internal object FixedHomeProbe {
             override fun child(n:AccessibilityNodeInfo,i:Int)=n.getChild(i)
         }
         FixedHomeTreeScan.walk(root,scan)?.let{return no(it)}
-        val shape=result(ids);if(shape.key==null)return shape
+        // No package-only fallback. Reject drawer/recents/folder and missing workspace before starting any system dump.
+        if(static&&ids.any{it.contains("recents",true)||it.contains("overview",true)||it.contains("folder_content",true)||it.contains("all_apps",true)})return no(FixedHomeGate.Why.RECENTS_FOLDER_OR_DRAWER)
+        if(!static){val original=result(ids);if(original.key==null)return original}
         val workspace=spaces.singleOrNull()?:return no(FixedHomeGate.Why.WORKSPACE_MISSING)
         fun clear(v:List<AccessibilityWindowInfo>):FixedHomeGate.Why?{
             val active=v.singleOrNull{it.id==id&&it.isActive&&it.isFocused&&it.type==AccessibilityWindowInfo.TYPE_APPLICATION}
@@ -88,7 +103,13 @@ internal object FixedHomeProbe {
             return null
         }
         clear(wins)?.let{return no(it)};clear(s.windows)?.let{return no(it)}
-        val at=SystemClock.elapsedRealtime()
+        val verdict=if(static)StaticHomeSystem.read(s,pkg,component) else null
+        val sys=verdict?.sample
+        if(verdict!=null&&sys==null)return no(verdict.reason)
+        if(static&&(!defaultWindows()||s.fixedEventSeq.get()!=seq||s.nativeHomeEvents.systemContradiction(id)))return no(FixedHomeGate.Why.CHANGED)
+        if(static)clear(s.windows)?.let{return no(it)}
+        val shape=result(ids,sys=sys,epoch=seq);if(shape.key==null)return shape
+        val at=sys?.since?:SystemClock.elapsedRealtime()
         val r=s.rootInActiveWindow
         if(r?.windowId!=id||r.packageName?.toString()!=pkg||!pm.isInteractive||km.isKeyguardLocked)return no(FixedHomeGate.Why.CHANGED)
         val witnessed=shape.copy(edge=FixedHomeGate.Edge(seq,at))

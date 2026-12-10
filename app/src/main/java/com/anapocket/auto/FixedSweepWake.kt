@@ -187,7 +187,7 @@ internal object FixedSweepWake{
                     if(seq==s.fixedEventSeq.get()&&seq==firstSeq){
                         if(native!=null&&native==firstWindow&&valid()){note(id,"two_current_samples=ANA");return@withTimeoutOrNull true}
                         if(home!=null&&lastHome!=null&&home.why==FixedHomeGate.Why.READY&&home.key!=null&&lastHome?.why==FixedHomeGate.Why.READY&&home.key==lastHome?.key&&
-                            FixedHomeProbe.edge(s,home)==null&&valid()){note(id,"two_current_samples=HOME");return@withTimeoutOrNull true}
+                            FixedHomeProbe.edge(s,home)==null&&valid()){note(id,"two_current_samples=HOME source="+FixedHomeGate.source(home));return@withTimeoutOrNull true}
                     }
                     firstWindow=native;lastHome=home;firstSeq=seq;delay(180)
                 }
@@ -217,7 +217,7 @@ internal object FixedSweepWake{
             else->return // onWindowFocus may precede our own expected screen-on; the broadcast retries this gate exactly once
         }
         Logger.i("FIXED_SLEEP","episode="+id.take(8)+" issued=platform_ordinary_keyguard")
-        (a.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).requestDismissKeyguard(a,object:KeyguardManager.KeyguardDismissCallback(){
+        OrdinaryAndroidEntry.askSystemToDismiss(a,km,object:KeyguardManager.KeyguardDismissCallback(){
             override fun onDismissSucceeded(){synchronized(this@FixedSweepWake){if(session===q&&current===a&&q.live()&&nonsecure(a)&&q.episode.callback(true)){q.dismissed=true;note(id,"callback=ordinary_dismissed")} else a.finish()}}
             override fun onDismissCancelled(){note(id,"callback=cancelled");close(id)}
             override fun onDismissError(){note(id,"callback=error");close(id)}
@@ -231,7 +231,7 @@ class FixedSweepWakeActivity:Activity(){
         if(!FixedSweepWake.attach(this,id)){finish();return}
         Handler(Looper.getMainLooper()).postDelayed({if(!isFinishing)finish()},10_000)
     }
-    internal fun displayNow(){setShowWhenLocked(true);setTurnScreenOn(true);window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)}
+    internal fun displayNow(){OrdinaryAndroidEntry.showForOrdinaryWake(this);window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)}
     override fun onDestroy(){FixedSweepWake.gone(this,id);super.onDestroy()}
     override fun onUserInteraction(){super.onUserInteraction();FixedSweepWake.activityInput(this,id)}
     override fun onWindowFocusChanged(focus:Boolean){super.onWindowFocusChanged(focus)
