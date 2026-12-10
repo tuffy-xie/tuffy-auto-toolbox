@@ -27,6 +27,14 @@ object AdCloseIcon {
         val w = width / 2; val h = height / 2; val left = (width - w) / 2; val top = (height - h) / 2
         return isWhiteCross(w, h, IntArray(w * h) { i -> pixels[(top + i / w) * width + left + i % w] })
     }
+    /** Fyber wraps its native corner X in two frames with the same visible bounds. */
+    fun isFyberNativeCloseWrapper(activity: String, wrapperClass: String, frameId: String?, imageId: String?,
+                                  boundsMatch: Boolean, rightCorner: Boolean): Boolean =
+        activity == "com.fyber.inneractive.sdk.activities.InneractiveFullscreenAdActivity" &&
+            wrapperClass == "android.widget.FrameLayout" &&
+            frameId == "us.ana_pocket.ANAPocket:id/ia_fl_close_button" &&
+            imageId == "us.ana_pocket.ANAPocket:id/ia_iv_close_button" && boundsMatch && rightCorner
+
     /** Exact path exposed by Fyber's actual enabled HTML close button; never executes SVG content. */
     fun isCloseSvg(svg: String): Boolean {
         if (svg.length > 4096) return false

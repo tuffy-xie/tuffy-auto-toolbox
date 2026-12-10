@@ -16,6 +16,19 @@ class AdCloseIconTest {
     @Test fun actualFyberNativeSecondCloseIsWhiteCross() {
         assertTrue(AdCloseIcon.isWhiteCross(41, 41, fixture("fyber-native-close", 41)))
     }
+    @Test fun fyberCornerWrapMatchesOnlyItsOwnAlignedNativeChildren() {
+        val activity = "com.fyber.inneractive.sdk.activities.InneractiveFullscreenAdActivity"
+        val frame = "us.ana_pocket.ANAPocket:id/ia_fl_close_button"
+        val icon = "us.ana_pocket.ANAPocket:id/ia_iv_close_button"
+        fun matches(sdk: String = activity, child: String = icon, aligned: Boolean = true, corner: Boolean = true) =
+            AdCloseIcon.isFyberNativeCloseWrapper(sdk, "android.widget.FrameLayout", frame, child, aligned, corner)
+        assertTrue(matches())
+        assertFalse(matches(child = "close_button_svg"))
+        assertFalse(matches(sdk = "com.google.android.gms.ads.AdActivity"))
+        assertFalse(matches(aligned = false))
+        assertFalse(matches(corner = false))
+    }
+
     @Test fun actualFyberSvgCloseIsRecognizedWithoutColorAssumptions() {
         val close = checkNotNull(javaClass.getResourceAsStream("/fyber-close.svg")).reader().use { it.readText() }
         val rating = checkNotNull(javaClass.getResourceAsStream("/fyber-rating.svg")).reader().use { it.readText() }

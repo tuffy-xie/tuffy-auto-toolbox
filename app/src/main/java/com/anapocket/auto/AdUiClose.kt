@@ -467,8 +467,9 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         val googleIds=if(google)activeNodes.filter{it.isVisibleToUser}.mapNotNull{it.viewIdResourceName}.toSet() else emptySet()
         fun labelledClose(n:android.view.accessibility.AccessibilityNodeInfo):Boolean {
             if(!n.isVisibleToUser||!n.isEnabled||!AdSignals.closeLabel(ui.label(n))||GoogleNativeClosePolicy.scrollPrompt(ui.label(n))||!unitySafe(n))return false
-            if(!google)return true
             val b=android.graphics.Rect();n.getBoundsInScreen(b)
+            if(b.isEmpty)return false
+            if(!google)return true
             return !GoogleDismissPolicy.creativeClose(true,googleIds,n.viewIdResourceName,b.top,svc.resources.displayMetrics.heightPixels)
         }
         // SDK stages precede generic HTML Close labels; an advance never confirms a reward.
@@ -554,10 +555,24 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         if (!pangle && !fyber && !knownFullscreen) return unityStoreSkip(allowUnityRightPlayableAdvance)
         val density = svc.resources.displayMetrics.density
         val applovin = AppLovinClosePolicy.isActivity(AutoAccessibilityService.foregroundActivity)
+        fun fyberNativeCloseWrapper(node: android.view.accessibility.AccessibilityNodeInfo, bounds: android.graphics.Rect): Boolean {
+            if (node.viewIdResourceName != "$pkg:id/ia_clickable_close_button" || node.childCount != 1) return false
+            val frame = node.getChild(0)?.takeIf { it.isVisibleToUser && it.childCount == 1 } ?: return false
+            val icon = frame.getChild(0)?.takeIf { it.isVisibleToUser } ?: return false
+            val childBounds = android.graphics.Rect()
+            frame.getBoundsInScreen(childBounds)
+            if (childBounds != bounds) return false
+            icon.getBoundsInScreen(childBounds)
+            val m = svc.resources.displayMetrics
+            return AdCloseIcon.isFyberNativeCloseWrapper(AutoAccessibilityService.foregroundActivity,
+                node.className.toString(), frame.viewIdResourceName, icon.viewIdResourceName,
+                childBounds == bounds && icon.windowId == node.windowId,
+                bounds.top < m.heightPixels * .18 && bounds.right > m.widthPixels * .8)
+        }
         val candidates = ui.foregroundNodes().filter {
             val r = android.graphics.Rect(); it.getBoundsInScreen(r)
             it.isVisibleToUser && it.isEnabled && ui.label(it).isBlank() &&
-                (it.childCount == 0 || AppLovinClosePolicy.wrapper(AutoAccessibilityService.foregroundActivity,it.className?.toString().orEmpty(),ui.label(it),it.isClickable,it.childCount,r.left,r.top,svc.resources.displayMetrics.widthPixels,svc.resources.displayMetrics.heightPixels)) &&
+                (it.childCount == 0 || fyber && fyberNativeCloseWrapper(it, r) || AppLovinClosePolicy.wrapper(AutoAccessibilityService.foregroundActivity,it.className?.toString().orEmpty(),ui.label(it),it.isClickable,it.childCount,r.left,r.top,svc.resources.displayMetrics.widthPixels,svc.resources.displayMetrics.heightPixels)) &&
                 (if (fyber) it.isClickable && it.viewIdResourceName == "$pkg:id/ia_clickable_close_button" &&
                     r.width() / density in 12f..64f && r.height() / density in 12f..64f
                 else if (pangle) it.className?.toString() in setOf("android.widget.Image", "android.widget.ImageView") &&
