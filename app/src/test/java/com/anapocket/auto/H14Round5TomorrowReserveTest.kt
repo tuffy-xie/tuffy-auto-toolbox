@@ -105,6 +105,23 @@ class H14Round5TomorrowReserveTest {
         assertFalse(ManualTomorrowPolicy.terminal(raw){throw IllegalStateException("unreadable")}.complete)
     }
 
+    @Test fun originalGridActuallyUsesTheControllerOnceButKnownRefusalAndLockedClassNeverSubmit()=runBlocking{
+        val a=card(Cat.WALK,walk500);val key=TomorrowReservePolicy.identity(a)
+        suspend fun runCase(tag:String,lock:Boolean,ok:Boolean,out:ReserveOutcome):Pair<FakePort,TomorrowReserveStore>{
+            val st=store(tag);val f=FakePort(mapOf(Cat.WALK to listOf(a)),(if(lock)setOf(Cat.WALK)else emptySet()).toMutableSet(),details(a),outcome=out)
+            val p=object:TomorrowPort by f {override suspend fun gridInitialAvailable(c:TomorrowCard,card:ChallengeCard)=ok}
+            TomorrowReserveRunner(p,st,settings(AnaMode.BOTH,Cat.WALK),today,"TM_test",onlyOpenCategories=true,grid=true).run()
+            return f to st
+        }
+        val (yes,s)=runCase("gok",false,true,ReserveOutcome("RESERVED","official",5,true))
+        assertEquals(1,yes.joins.size);assertEquals("RESERVED",s.cardState(target,key))
+        val (denied,s2)=runCase("gd",false,false,ReserveOutcome("RESERVED","unused",5,true))
+        assertTrue(denied.joins.isEmpty());assertNull(s2.cardState(target,key))
+        val (locked,s3)=runCase("glock",true,true,ReserveOutcome("RESERVED","unused",5,true))
+        assertTrue(locked.unlocks.isEmpty());assertTrue(locked.joins.isEmpty());assertNull(s3.cardState(target,key))
+        val (_,s4)=runCase("gnosend",false,true,ReserveOutcome("GRID_NO_SUBMIT","guard"))
+        assertNull(s4.cardState(target,key))
+    }
     @Test fun modeDefaultsToTodayOnlyAndRoundTrips() {
         assertEquals(AnaMode.TODAY, AppSettings().mode)
         assertEquals(AnaMode.TODAY, AppSettings.fromJson("""{"enabled":true,"hour":0,"minute":3}""").mode)  // configs saved before R5

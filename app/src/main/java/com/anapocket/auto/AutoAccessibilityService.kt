@@ -65,8 +65,8 @@ class AutoAccessibilityService : AccessibilityService() {
 
         fun triggerRoutine(reason:String):Boolean { val s=instance?:return false; s.startDailyRoutine(reason); return true }
 
-        internal fun triggerTomorrow(reason:String,origin:DayReviewFacts.Origin?=null,canStart:()->Boolean={true}):Boolean {
-            val s=instance?:return false;return s.startTomorrowReserve(reason,canStart,origin)
+        internal fun triggerTomorrow(reason:String,origin:DayReviewFacts.Origin?=null,dayProof:DayFirstReservation.Ticket?=null,arrival:DayFirstGrid.Arrival?=null,canStart:()->Boolean={true}):Boolean {
+            val s=instance?:return false;return s.startTomorrowReserve(reason,canStart,origin,dayProof,arrival)
         }
 
         fun triggerDailyAds(reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): Boolean {
@@ -126,9 +126,16 @@ class AutoAccessibilityService : AccessibilityService() {
         }
     }
 
+    @Volatile internal var observedGridRun:String?=null;private set
+    @Volatile internal var gridNativeEntered:String?=null;private set
+    @Volatile internal var gridExternalLoss:String?=null;private set
     internal val fixedEventSeq=java.util.concurrent.atomic.AtomicLong()
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if(event!=null&&isRunning&&currentRunId.startsWith("FX"))fixedEventSeq.incrementAndGet()
+        if(event!=null&&isRunning&&(currentRunId.startsWith("FX")||observedGridRun==currentRunId))fixedEventSeq.incrementAndGet()
+        if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED&&gridNativeEntered!=null&&gridNativeEntered==observedGridRun&&
+            event.packageName?.toString()!=StartupPolicy.ANA)gridExternalLoss=gridNativeEntered
+        if(event!=null&&(event.eventType==AccessibilityEvent.TYPE_VIEW_CLICKED||event.eventType==AccessibilityEvent.TYPE_VIEW_SCROLLED||
+            event.eventType==AccessibilityEvent.TYPE_VIEW_FOCUSED&&(event.packageName?.toString()=="com.android.systemui"||event.source?.isEditable==true)))FixedSweepWake.clicked(this)
         if(event!=null)FixedPlainScene.event(this,event)
         if(event!=null)FixedSweepWake.changed(this,event.packageName?.toString().orEmpty())
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
@@ -264,7 +271,9 @@ class AutoAccessibilityService : AccessibilityService() {
         return true
     }
 
-    @Synchronized internal fun startFixedSweep(slot:FixedSweepPlan.Slot,rail:FixedSweepPlan.Rail,selection:RetrySettings,f:FixedSweepEvidence.Facts,revision:Long,entered:Long):Boolean{
+    @Synchronized internal fun startFixedSweep(slot:FixedSweepPlan.Slot,rail:FixedSweepPlan.Rail,selection:RetrySettings,f:FixedSweepEvidence.Facts,revision:Long,entered:Long,dayProof:DayFirstReservation.Ticket?=null):Boolean{
+        fun dayGate()=rail!=FixedSweepPlan.Rail.TOMORROW||DayFirstReservation.current(dayProof)
+        if(!dayGate())return false
         val me=this
         if(instance!==me||isRunning||CheckinRuntime.activeApp!=null||
             !FixedSweepPlan.valid(slot,FixedSweepScheduler.config(selection),System.currentTimeMillis()))return false
@@ -272,7 +281,7 @@ class AutoAccessibilityService : AccessibilityService() {
         if(AccountSafetyStore.pending(me)!=null||!Prefs.fixedLive(revision)||android.os.SystemClock.elapsedRealtime()-entered !in 0..5_500)return false
         val run="FX"+java.util.UUID.randomUUID()
         val t=CheckinRuntime.ownership.reserveIdleFixed(run)?:return false
-        if(instance!==me||isRunning||CheckinRuntime.activeApp!=null||AccountSafetyStore.safeEpoch(me)!=safe){
+        if(!dayGate()||instance!==me||isRunning||CheckinRuntime.activeApp!=null||AccountSafetyStore.safeEpoch(me)!=safe){
             CheckinRuntime.ownership.release(t);return false
         }
         val begin=android.os.SystemClock.elapsedRealtime();val wall=System.currentTimeMillis()
@@ -289,6 +298,7 @@ class AutoAccessibilityService : AccessibilityService() {
             try{
                 val result=kotlinx.coroutines.withTimeoutOrNull(FixedSweepExecution.JOB_MS){
                     if(!live()||!FixedSweepExecution.current(me,slot,rail,selection))return@withTimeoutOrNull "scope_changed"
+                    if(rail==FixedSweepPlan.Rail.TOMORROW&&!kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){DayFirstReservation.again(me,dayProof)})return@withTimeoutOrNull "today_evidence_changed_after_lease_no_input"
                     if(!FixedSweepTrace.put(me,slot.at,rail.name,"admitted",run=run))return@withTimeoutOrNull "trace_unverified"
                     fgs=true;if(!FixedSweepService.ensure(me,run,::live))return@withTimeoutOrNull "foreground_denied"
                     FixedSweepExecution.run(me,run,slot,rail,selection,f,::live,::quickOwned)
@@ -325,42 +335,59 @@ class AutoAccessibilityService : AccessibilityService() {
      * H14 R5 evening pass: reserve tomorrow's cards. Never touches today's rows; stops itself at 23:30 and is cancelled at 23:35,
      * so the 00:03 run always finds the phone free. Returns false when something else holds the phone.
      */
-    @Synchronized internal fun startTomorrowReserve(reason:String,canStart:()->Boolean={true},origin:DayReviewFacts.Origin?=null):Boolean{
+    @Synchronized internal fun startTomorrowReserve(reason:String,canStart:()->Boolean={true},origin:DayReviewFacts.Origin?=null,dayProof:DayFirstReservation.Ticket?=null,arrival:DayFirstGrid.Arrival?=null):Boolean{
+        if(arrival==null||dayProof==null||arrival.day!=dayProof.day||DayFirstGrid.arrival(arrival.at,System.currentTimeMillis(),dayProof.start)!=arrival||!DayFirstReservation.current(dayProof))return false
+        val secondary=!arrival.primary
         if(!canStart())return false
         if(isRunning){Logger.w("TOMORROW","busy, ignored $reason");return false}
         val run="TM"+java.util.UUID.randomUUID().toString()
         if(CheckinRuntime.activeApp!=null)return false
         val idle=CheckinRuntime.ownership.reserveIdleTomorrow(run)?:return false
-        if(!canStart()||CheckinRuntime.activeApp!=null||isRunning){CheckinRuntime.ownership.release(idle);return false}
+        if(!canStart()||CheckinRuntime.activeApp!=null||isRunning||!DayFirstReservation.current(dayProof)){CheckinRuntime.ownership.release(idle);return false}
         currentRun=ActiveRun(run);stopRequested=false;stopReason="";isRunning=true
+        if(secondary){observedGridRun=run;gridNativeEntered=null;gridExternalLoss=null}
         val untilStop=((TomorrowWindowPolicy.STOP_MINUTE+5-TomorrowClock.nowMinute()).coerceAtLeast(1))*60_000L
         val deadlineCancel=java.util.concurrent.atomic.AtomicBoolean(false)
         var terminal:DayReviewFacts.End?=null
-        var normallyExited=false
+        var normallyExited=false;var business=false
         val main=scope.launch{
             val overlay=OverlayKeeper(this@AutoAccessibilityService)
             @Suppress("DEPRECATION") val wake=(getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK,"tuffy:tomorrow")
             try{
-                wake.acquire(untilStop)
+                if(!kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){DayFirstReservation.again(this@AutoAccessibilityService,dayProof)}||
+                    instance!==this@AutoAccessibilityService||currentRunId!=run||stopRequested||!CheckinRuntime.ownership.valid(idle,android.os.SystemClock.elapsedRealtime())){
+                    Logger.i("TOMORROW","run=$run today_evidence_changed_after_lease_no_input");return@launch
+                }
+                fun ongoing()=instance===this@AutoAccessibilityService&&currentRunId==run&&!stopRequested&&CheckinRuntime.activeApp==null&&
+                    CheckinRuntime.ownership.valid(idle,android.os.SystemClock.elapsedRealtime())&&DayFirstReservation.current(dayProof,entry=false)
+                fun owner()=ongoing()&&DayFirstReservation.current(dayProof)&&DayFirstGrid.arrival(arrival.at,System.currentTimeMillis(),dayProof.start)==arrival
+                if(!owner())return@launch
+                // On secondary slots the screen may only be prepared by the proven fixed-sweep path, never a generic wake or swipe.
+                if(!secondary)wake.acquire(untilStop)
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"预约明日任务")){"foreground_execution_unavailable"}
-                overlay.show()
-                Logger.i("TOMORROW","START run=$run reason=$reason")
-                val ready=DeviceReady.ensure(this@AutoAccessibilityService,run);check(ready.ready){"device_not_ready:"+ready.reason}
-                check(AccountSafety.authorize(this@AutoAccessibilityService,"tomorrow_start")){"account_safety_blocked"}
-                val s=TomorrowReserveStep.run(this@AutoAccessibilityService,run,if(origin==null)null else { e->terminal=e })
+                val me=this@AutoAccessibilityService
+                val scene=if(secondary)GridOriginalFront.prepare(me,run,::owner) else null
+                if(secondary&&scene==null){Logger.i("TOMORROW","run=$run fixed_native_unverified_no_business");return@launch}
+                if(!secondary){overlay.show();val ready=DeviceReady.ensure(me,run);check(ready.ready){"device_not_ready:"+ready.reason}}
+                check(AccountSafety.authorize(me,"tomorrow_start")){"account_safety_blocked"}
+                if(!DayFirstReservation.again(me,dayProof)||!owner()||(secondary&&!GridOriginalFront.edge(me,scene,::owner))){
+                    Logger.i("TOMORROW","run=$run last_preflight_refused_no_business");return@launch}
+                val s=if(secondary)TomorrowReserveStep.runGrid(me,run,scene!!,::owner,::ongoing){business=true;gridNativeEntered=run;Logger.i("TOMORROW","START run=$run origin=fixed_1006")}
+                    else {business=true;Logger.i("TOMORROW","START run=$run reason=$reason");TomorrowReserveStep.run(me,run,if(origin==null)null else { e->terminal=e })}
                 lastSummary=s.line();RunStore.appendHistory(this@AutoAccessibilityService,run,s.line())
-                TaskExit.finish(this@AutoAccessibilityService,run,s.complete)
+                if(!secondary)TaskExit.finish(this@AutoAccessibilityService,run,s.complete)
                 normallyExited=true
             }catch(e:kotlinx.coroutines.CancellationException){Logger.w("TOMORROW","run=$run cancelled reason="+stopReason.ifBlank{"lifecycle"})
                 // R5b review 4: the 23:35 cancel locks (scene kept, bounded) while this pass still owns the UI, i.e. before
                 // the finally below releases ANA's ownership to a check-in.
-                if(deadlineCancel.get()&&currentRunId==run)kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
+                if(!secondary&&deadlineCancel.get()&&currentRunId==run)kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
                     runCatching{kotlinx.coroutines.withTimeoutOrNull(60_000L){TaskExit.finish(this@AutoAccessibilityService,run,false)}}}
                 throw e}
             catch(e:Exception){Logger.e("TOMORROW","run=$run "+e.message,e);runCatching{FaultStore.capture(this@AutoAccessibilityService,run,"tomorrow",e.message.orEmpty())}
                 // R5b review 2: an aborted pass still ends locked with its scene kept (the unfinished branch of TaskExit).
-                runCatching{TaskExit.finish(this@AutoAccessibilityService,run,false)}}
+                if(!secondary)runCatching{TaskExit.finish(this@AutoAccessibilityService,run,false)}}
             finally{
+                if(observedGridRun==run){observedGridRun=null;gridNativeEntered=null;gridExternalLoss=null}
                 overlay.hide();if(wake.isHeld)wake.release()
                 val regularEnd=normallyExited&&currentRunId==run&&!stopRequested&&stopReason.isBlank()&&isConnected()
                 if(currentRunId==run){isRunning=false;stopRequested=false;RunForegroundService.stop(this@AutoAccessibilityService)}

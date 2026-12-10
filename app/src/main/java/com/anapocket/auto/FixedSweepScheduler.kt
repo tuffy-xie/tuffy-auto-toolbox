@@ -51,8 +51,8 @@ internal object FixedSweepScheduler{
     fun config(s:RetrySettings):FixedSweepPlan.Config{
         val a=s.settings
         return FixedSweepPlan.Config(FixedSweepPlan.Anchor(a.hour*60+a.minute,a.enabled&&a.mode.today),
-            FixedSweepPlan.Anchor(a.tomorrowHour*60+a.tomorrowMinute,a.enabled&&a.mode.tomorrow),
-            DayReviewFacts.sha(DayReviewFacts.scope(a)+"|"+s.epoch+"|"+s.tomorrowEpoch+"|"+s.reviewEpoch+"|"+s.fixedEpoch+"|"+a.adEnabled))
+            FixedSweepPlan.Anchor(a.tomorrowHour*60+a.tomorrowMinute,false),
+            DayReviewFacts.sha(DayFirstGrid.PREFIX+DayReviewFacts.scope(a)+"|"+s.epoch+"|"+s.tomorrowEpoch+"|"+s.reviewEpoch+"|"+s.fixedEpoch+"|"+a.adEnabled))
     }
     private fun book(ctx:Context):FixedSweepBook{
         val f=AtomicFile(File(ctx.noBackupFilesDir,"fixed_sweep_slots_v1.json"))

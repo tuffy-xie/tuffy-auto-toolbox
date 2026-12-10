@@ -69,6 +69,10 @@ object ChallengeStore {
     private fun sp(ctx: Context) = ctx.getSharedPreferences("challenge_boost_v1", Context.MODE_PRIVATE)
     @Synchronized fun rows(ctx:Context,date:String):JSONArray=ReliableLedger.challenges(ctx,date)
     @Synchronized fun save(ctx:Context,date:String,row:JSONObject)=ReliableLedger.saveChallenge(ctx,date,row)
+    /** Match original rows/save (ChallengeStore -> ReliableLedger); keep slow native reads outside all three monitors. */
+    internal fun scopedCommit(guard:()->Boolean,write:()->Unit):Boolean=synchronized(this){synchronized(ReliableLedger){synchronized(AccountSafetyStore){
+        if(!guard())false else {write();true}
+    }}}
     fun find(ctx:Context,date:String,key:String):JSONObject?=ReliableLedger.challenge(ctx,date,key)
     fun summary(ctx: Context, date: String = TokyoDate.of(), a:JSONArray=rows(ctx,date)): String {
         return "任务日 $date（手机 JST）\n" + if (a.length() == 0) "尚未执行挑战接取" else (0 until a.length()).joinToString("\n") {
@@ -429,11 +433,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         closeDriver.beginFlow(recovering?.optBoolean("storeSheetObserved") ?: false)
         // R5b review 4/5: a reservation re-verifies its key completely (23:23, ANA's ids, the page, the one control) BEFORE
         // any attempt is written; when that fails nothing is recorded, so the card stays free for its own day.
+        // Capture before slow identity confirmation and BOTH durable action-fence writes. Do not reset on a repaint.
+        val gridBeforeWrite=if(ReserveDay.active?.gridQuick!=null)svc.fixedEventSeq.get() else null
         val freshKey=if(recovering==null&&ReserveDay.reserving(date))reserveFreshKey(runId,date,row,a,initial,previous,rewardBefore)?:run{
             Logger.i("CHBOOST","run=$runId reserve_key_not_reverified_nothing_written initial=$initial");return false} else null
         if (recovering == null) {
             val cat=Cat.ofName(row.optString("cat"))?:error("category_missing")
-            val accepted=TravelSelection.reserve(svc,cat){check(ads.length()<startLimit(row)){"per_task_ad_limit"};ads.put(a);row.put("state","AD_OPENING");ChallengeStore.save(svc,date,row);true}
+            val accepted=TravelSelection.reserve(svc,cat){if(ReserveDay.active?.gridQuick?.invoke()==false)return@reserve false
+                check(ads.length()<startLimit(row)){"per_task_ad_limit"};ads.put(a);row.put("state","AD_OPENING");ChallengeStore.save(svc,date,row);true}
             if(accepted!=true){TravelSelection.audit(svc,date,runId,cat);return false}
         }
         else {
@@ -453,13 +460,17 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val evidenceAttempt = row.getString("cat")+"_"+a.getInt("index")
         val incident = FaultStore.recoveryId(a.getString("runId"),"challenge",evidenceAttempt)
         var savedCloseScene = false
+        val ownedGrid=ReserveDay.active?.takeIf{it.gridContinue!=null}
+        fun stillOriginal()=ownedGrid==null||ReserveDay.active===ownedGrid&&ownedGrid.gridContinue?.invoke()==true&&
+            svc.rootInActiveWindow?.let{it.packageName?.toString()==pkg&&GridOriginalFront.clear(svc,it.windowId)}==true
         val port = object : AdInteractionPort {
             override fun now() = android.os.SystemClock.elapsedRealtime()
-            override fun stopped() = AutoAccessibilityService.stopRequested || !ReserveDay.live(date)
+            override fun stopped() = AutoAccessibilityService.stopRequested || !ReserveDay.live(date)||!stillOriginal()
             override fun stopReason() = if (!ReserveDay.live(date)) (if(ReserveDay.reserving(date))"tomorrow_reserve_window_closed" else "phone_jst_date_changed") else "user_stopped"
             override suspend fun frame(): AdFrame {
                 if(!AccountSafety.authorize(svc,"challenge_ad"))return AdFrame(ui.currentPackage()==pkg,false,manualRequired=true)
-                closeDriver.restoreAdAfterStore()
+                if(!stillOriginal())return AdFrame(false,false,blocked=true)
+                if(ownedGrid==null)closeDriver.restoreAdAfterStore()
                 val ls = labels()
                 val next = ChallengeSignals.nextBoost(ls)
                 val offered = ChallengeSignals.offeredReward(ls)
@@ -495,7 +506,18 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             }
             override suspend fun close(): Boolean {
                 val n = closeNode ?: return false
-                if (ChallengeSignals.dialog(labels())) return false
+                if (ChallengeSignals.dialog(labels())||!stillOriginal()) return false
+                if(ownedGrid!=null){
+                    // A secondary slot never enters a store, taps canvas/coordinates, sends Back, or restores an app.
+                    val seq=svc.fixedEventSeq.get();val at=android.os.SystemClock.elapsedRealtime()
+                    val name=ui.label(n).trim()
+                    if(name !in setOf("閉じる","広告を閉じる","Close ad","Close")||!n.refresh()||!n.isClickable||
+                        !n.isVisibleToUser||!n.isEnabled||ui.label(n).trim()!=name||!stillOriginal())return false
+                    return synchronized(ReliableLedger){synchronized(AccountSafetyStore){
+                        ReserveDay.active===ownedGrid&&ownedGrid.gridContinue?.invoke()==true&&svc.fixedEventSeq.get()==seq&&
+                            android.os.SystemClock.elapsedRealtime()-at in 0..500L&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    }}
+                }
                 val rightAdvance=closeDriver.observedUnityRightStoreAdvance
                 val rightEnd=closeDriver.observedUnityRightEndCross
                 if (rightAdvance || rightEnd || !savedCloseScene && System.currentTimeMillis() - a.getLong("startedAt") >= 95_000L) {
@@ -517,10 +539,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 return sent
             }
             override suspend fun receiptObserved(frame:AdFrame,before:Int) {
-                check(frame.anaForeground&&frame.receipt&&frame.watched==before+1&&ReserveDay.live(date)){"receipt_identity_not_verified"}
+                check(stillOriginal()&&frame.anaForeground&&frame.receipt&&frame.watched==before+1&&ReserveDay.live(date)){"receipt_identity_not_verified"}
                 val current=ChallengeStore.find(svc,date,row.getString("key"))?:error("receipt_identity_missing")
                 val persisted=current.getJSONArray("ads").getJSONObject(current.getJSONArray("ads").length()-1)
                 check(persisted.getString("runId")==a.getString("runId")&&persisted.getInt("index")==a.getInt("index")&&persisted.getLong("startedAt")==a.getLong("startedAt")){"receipt_attempt_changed"}
+                val gridReceiptSeq=svc.fixedEventSeq.get()
                 var official=ui.officialChallengeIdentity()
                 if(official==null){
                     // SDK exit can replace the native Window while the bounded diagnostic is read.
@@ -538,16 +561,24 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             // R5b review B3: for a reservation the 5th needs ANA's own max copy, not just a missing next ordinal.
                             (!(ReserveDay.reserving(date)||ReserveDay.handedOver(row,date))||MaxBoostDialogPolicy.hasCopy(freshLabels))))){"official_receipt_progress_changed_during_identity_read"}
                 // R5b review 3: the identity read may cross 23:30; nothing is written for a reservation outside its window.
-                check(ReserveDay.live(date)){"receipt_after_reserve_window"}
-                a.put("officialReceiptIdentity",JSONObject().put("missionId",official!!.missionId).put("participationId",official.participationId)
-                    .put("observedAt",System.currentTimeMillis()).put("source",OfficialChallengeBinding.SOURCE))
-                a.put("previousFailure",a.optString("reason")).put("confirmed",true).put("state",AdState.REWARD_CONFIRMED.name)
-                    .put("receiptObservedAt",System.currentTimeMillis()).put("finishedAt",System.currentTimeMillis())
-                    .put("afterSerial",before+1).put("offeredAfter",if(initial)a.getInt("expectedJoinReward") else expectedReward).put("reason","")
-                row.put("joined",true).put("boost",if(initial)0 else previous).put("state","JOINED")
-                    .put("offeredReward",a.getInt("offeredAfter")).put("rewardMeaning","offered_on_real_challenge_completion_not_account_credit")
-                row.remove("error")
-                ChallengeStore.save(svc,date,row) // Single FULL transaction: task and original ad confirmation commit together.
+                check(ReserveDay.live(date)&&stillOriginal()){"receipt_after_reserve_window"}
+                val recognized=checkNotNull(official);val stamp=System.currentTimeMillis()
+                fun mark(dst:JSONObject,act:JSONObject){
+                    act.put("officialReceiptIdentity",JSONObject().put("missionId",recognized.missionId).put("participationId",recognized.participationId)
+                        .put("observedAt",stamp).put("source",OfficialChallengeBinding.SOURCE))
+                    act.put("previousFailure",act.optString("reason")).put("confirmed",true).put("state",AdState.REWARD_CONFIRMED.name)
+                        .put("receiptObservedAt",stamp).put("finishedAt",stamp).put("afterSerial",before+1)
+                        .put("offeredAfter",if(initial)act.getInt("expectedJoinReward") else expectedReward).put("reason","")
+                    dst.put("joined",true).put("boost",if(initial)0 else previous).put("state","JOINED")
+                        .put("offeredReward",act.getInt("offeredAfter")).put("rewardMeaning","offered_on_real_challenge_completion_not_account_credit")
+                    dst.remove("error")
+                }
+                if(ownedGrid==null){mark(row,a);ChallengeStore.save(svc,date,row)}
+                else{
+                    val copy=JSONObject(row.toString());val copyAd=copy.getJSONArray("ads").getJSONObject(a.getInt("index")-1);mark(copy,copyAd)
+                    check(ChallengeStore.scopedCommit({ReserveDay.active===ownedGrid&&ownedGrid.gridContinue?.invoke()==true&&svc.fixedEventSeq.get()==gridReceiptSeq},
+                        {ChallengeStore.save(svc,date,copy);mark(row,a)})){"original_grid_receipt_changed"}
+                }
             }
             override suspend fun dismissReceipt() {} // preserve official Boost panel for the next verified action
             override suspend fun state(state: AdState) {
@@ -566,6 +597,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // known, otherwise the node-tree digest, so AppLovin playables get their frozen proof inside this attempt.
             override suspend fun stallProgressKey()=(if(closeDriver.isStallReviewSurface())closeDriver.stallProgressKey() else null)?:closeDriver.stallTreeKey()
             override suspend fun stallBack(animated:Boolean):Boolean {
+                if(ownedGrid!=null)return false
                 // 12/06 (user): the reservation pass uses today's approved single Back too (R5b review 2's refusal removed after
                 // a playable stuck the whole evening); every guard below is unchanged and the result is never a receipt.
                 ui.refreshCache()
@@ -617,7 +649,31 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 ChallengeStore.save(svc,date,row)
             },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&
                 // R5b review 2/5: a reservation taps the control it re-verified just before writing, after cheap checks only.
-                (if(ReserveDay.reserving(date))freshKey?.let{k->reserveTapKey(date,row,initial,previous,rewardBefore,k.windowId)?.let{tap(it)}}==true
+                (if(ReserveDay.reserving(date))freshKey?.let{k->
+                    val fast=ReserveDay.active?.gridQuick
+                    if(fast==null)reserveTapKey(date,row,initial,previous,rewardBefore,k.windowId)?.let{tap(it)}
+                    else {
+                        val seq=svc.fixedEventSeq.get()
+                        val currentIdentity=ui.officialChallengeIdentity()
+                        val expected=a.optJSONObject("officialBinding")
+                        val idOk=currentIdentity!=null&&expected!=null&&currentIdentity.missionId==expected.optLong("missionId")&&
+                            (if(initial)currentIdentity.participationId==null else (currentIdentity.participationId?:0L)>0L&&currentIdentity.participationId==expected.optLong("participationId"))
+                        val clock=android.os.SystemClock.elapsedRealtime()
+                        val exact=if(idOk&&seq==gridBeforeWrite&&seq==svc.fixedEventSeq.get()&&fast()&&GridOriginalFront.clear(svc,k.windowId))reserveTapKey(date,row,initial,previous,rewardBefore,k.windowId) else null
+                        if(exact==null||!exact.refresh()||!exact.isClickable||!exact.isVisibleToUser||!exact.isEnabled||
+                            svc.fixedEventSeq.get()!=seq||android.os.SystemClock.elapsedRealtime()-clock !in 0..500L){
+                            a.put("dispatchPhase","NOT_DISPATCHED").put("gridNoInputProof",FixedOriginalRecheck.ZERO);ChallengeStore.save(svc,date,row);false
+                        }else{
+                            var entered=false
+                            val sent=synchronized(ReliableLedger){synchronized(AccountSafetyStore){
+                                if(!fast()||svc.fixedEventSeq.get()!=seq||android.os.SystemClock.elapsedRealtime()-clock !in 0..500L)false
+                                else{entered=true;exact.performAction(AccessibilityNodeInfo.ACTION_CLICK)}
+                            }}
+                            if(!entered){a.put("dispatchPhase","NOT_DISPATCHED").put("gridNoInputProof",FixedOriginalRecheck.ZERO);ChallengeStore.save(svc,date,row)}
+                            sent
+                        }
+                    }
+                }==true
                  else tap(button))})
         }else !dispatchRequired
         val result = try{if(!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&dispatched)

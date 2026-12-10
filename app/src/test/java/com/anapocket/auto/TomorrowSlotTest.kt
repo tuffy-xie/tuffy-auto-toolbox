@@ -15,7 +15,7 @@ class TomorrowSlotTest {
     @get:Rule val tmp=TemporaryFolder()
     private fun ms(h:Int,m:Int,offset:Long=0)=LocalDate.of(2026,12,9).plusDays(offset).atTime(h,m).atZone(ZoneId.of("Asia/Tokyo")).toInstant().toEpochMilli()
     private val base=AppSettings(enabled=true,anaMode=AnaMode.BOTH.name,tomorrowHour=12,tomorrowMinute=0)
-    private inner class Fixture(file:String){
+    private inner class Fixture(file:String,val grid:Boolean=false){
         val f=File(tmp.root,file);var clock=ms(11,0);var sel:RetrySettings?=RetrySettings(base,"daily")
         var pi:Pair<Long,String>?=null;val arms=mutableListOf<Pair<Long,String>>()
         var hasBudget=true;var unavailable=false;var failArm=false;var writes=0;var failCommitAt=0
@@ -34,10 +34,32 @@ class TomorrowSlotTest {
             }
             return TomorrowSlot(guarded,{clock},{whenRead();if(unavailable)null else sel},{due,id->
                 if(failArm)throw SecurityException("not scheduled");pi=due to id;arms+=due to id
-            },{pi=null},{"ticket-"+(++sequence)},{hasBudget})
+            },{pi=null},{"ticket-"+(++sequence)},{hasBudget},dayFirstGrid=grid)
         }
         var manager=port()
         fun wake(id:String?=pi?.second)=manager.delivery(id,{gates++;choice},{started++;true})
+    }
+    @Test fun authenticatedGridKeepsTheFutureAnchorAcrossMissingFlagsDuplicateAndRestart(){
+        val x=Fixture("df",true);x.sel=RetrySettings(base.copy(tomorrowMinute=37),"daily","changed-from-default")
+        x.manager.refresh();val main=x.pi!!;assertEquals(ms(12,37),main.first);assertTrue(DayFirstGrid.correctIdentity(main.second,true))
+        fun run(id:String,flag:Boolean):String=x.manager.delivery(id,{if(flag)TomorrowGateResult.Start else TomorrowGateResult.Skip("today_incomplete")},
+            {x.started++;true},{},protectNext=true)
+        x.clock=main.first;run(main.second,false);val next=x.pi!!;assertEquals(0,x.started);assertEquals(ms(14,37),next.first)
+        assertTrue(DayFirstGrid.secondaryIdentity(next.second));x.manager=x.port();x.manager.refresh();assertEquals(next,x.pi)
+        x.clock=next.first;run(next.second,true);run(next.second,true);assertEquals(1,x.started);assertEquals(ms(16,37),x.pi!!.first)
+        assertFalse(DayFirstGrid.newUnitRoom(22*60+23));assertTrue(DayFirstGrid.newUnitRoom(22*60+22))
+    }
+    @Test fun rollbackOffNonceNeverAwaitsAnAlreadyCancelledAlarm(){
+        for((h,m) in listOf(11 to 59,12 to 1,17 to 25)){
+            val x=Fixture("off-"+h,true);x.manager.refresh();val old=x.pi!!;val p=FileSharedPreferences(x.f)
+            val row=org.json.JSONObject(p.getString("plan","").orEmpty());p.edit().putString("plan",row.put("phase","OFF").toString()).commit()
+            x.pi=null;x.clock=ms(h,m);x.manager=x.port();assertEquals("armed",x.manager.refresh());assertNotEquals(old.second,x.pi!!.second)
+            assertEquals(DayFirstGrid.next(x.clock,720),x.pi!!.first);assertEquals("stale_or_early",x.wake(old.second));assertEquals(0,x.started)
+        }
+    }
+    @Test fun yesterdayDeliveredTodayDoesNotScheduleTheObsolete2230(){
+        val x=Fixture("df-old-day",true);x.manager.refresh();val old=x.pi!!
+        x.clock=ms(13,0,1);x.wake(old.second);assertEquals(0,x.started);assertEquals(ms(14,0,1),x.pi!!.first)
     }
     @Test fun noonAndEveningActualDeliveryKeepTheSame1006TicketAcrossRestoresAndDuplicates(){
         assertEquals(1006,TomorrowSlot.REQUEST)

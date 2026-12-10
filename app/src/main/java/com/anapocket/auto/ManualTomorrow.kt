@@ -52,6 +52,7 @@ internal object ManualTomorrow {
             else if(owner?.run!=ownedRun||AutoAccessibilityService.currentRunId!=ownedRun||AutoAccessibilityService.stopRequested)return no("本次设备使用权已失效")
             val st=Prefs.tomorrowSelectionForAlarm(c,1200)?:return no("设置未核实")
             val now=System.currentTimeMillis();val day=TokyoDate.of(now);val s=st.settings
+            if(DayFirstReservation.read(c,day,st,entry=!afterClaim).ticket==null)return no("今日正式进度或预约时段未核实")
             val start=TomorrowWindowPolicy.start(s.tomorrowHour,s.tomorrowMinute)
             if(!s.enabled||!s.mode.tomorrow||TomorrowClock.nowMinute(now)<start)return no("未到已配置的明日预约时段或未启用")
             val due=Scheduler.existingTomorrowDueForManual(c,st)?:return no("原预约闹钟未核实，不挤占")

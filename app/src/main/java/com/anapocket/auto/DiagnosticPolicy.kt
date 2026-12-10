@@ -100,6 +100,7 @@ object DebugExitPolicy {
 /** A notification can wake a locked phone shortly after the system lock action. */
 class LockScreenConfirmation(private val stableMillis:Long=2500L) {
     private var since:Long?=null
+    fun stableObservedAt(now:Long):Long=since?.let{(now-it).coerceAtLeast(0L)}?:0L
     fun observe(now:Long,screenOff:Boolean,keyguardLocked:Boolean):Boolean {
         if(!TaskExitPolicy.lockConfirmed(screenOff,keyguardLocked)){since=null;return false}
         if(since==null||now<since!!)since=now

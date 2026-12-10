@@ -77,9 +77,9 @@ class CrossDayIsolationTest {
      * reservation pass (only travel inputs) → the 23:23 / 23:30 stops → the next 00:03 main run of the target day.
      */
     @Test fun syntheticReservePassTenMinutesLaterThenTheNext0003MainRun() {
-        val now0 = jst(6, 22, 20); val start = TomorrowWindowPolicy.start(22, 30)
-        val t1 = jst(6, 22, 30)
-        assertEquals(t1, TomorrowAlarm.nextAt(now0, start)); assertEquals(d, dayOf(t1))
+        val now0 = jst(6, 21, 50); val start = TomorrowWindowPolicy.start(12, 0)
+        val t1 = jst(6, 22, 0)
+        assertEquals(t1, DayFirstGrid.next(now0, start)); assertEquals(d, dayOf(t1))
         // Today's work wins: the pass starts only after today's run settled and nothing of today is queued or running.
         fun gate(state: String?, retry: Boolean = false, checkinBusy: Boolean = false, running: Boolean = false) =
             TomorrowGate.decide(AnaMode.BOTH, true, minute(t1), start, true, running, checkinBusy, retry, TomorrowGate.todaySettled(true, state), false)
@@ -108,7 +108,8 @@ class CrossDayIsolationTest {
             assertFalse(ReserveDay.live(pass, d1, d, minute(jst(6, 23, 30)), "TM_2230"))
             assertFalse(ReserveDay.live(pass, d1, d1, minute(jst(7, 0, 3)), "TM_2230"))
             assertTrue(ReserveDay.live(pass, d, d, minute(t1), "TM_2230"))           // today's own ledger keeps the old rule
-            assertTrue(ReserveDay.mayDispatch(minute(t1))); assertFalse(ReserveDay.mayDispatch(minute(jst(6, 23, 23))))
+            assertTrue(ReserveDay.mayDispatch(minute(t1))); assertFalse(ReserveDay.mayDispatch(minute(jst(6, 22, 23))))
+            assertFalse(ReserveDay.mayDispatch(minute(jst(6, 22, 30))));assertFalse(ReserveDay.mayDispatch(minute(jst(6, 23, 23))))
             runner(second, "tomorrow", "TM_2230")
         } finally { ReserveDay.end(pass) }
         assertNull(ReserveDay.active)

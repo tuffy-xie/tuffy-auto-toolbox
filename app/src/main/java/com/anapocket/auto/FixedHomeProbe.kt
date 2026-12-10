@@ -19,7 +19,7 @@ internal object FixedHomeProbe {
         if(Build.VERSION.SDK_INT>=30){val z=Region();w.getRegionInScreen(z);if(z.isEmpty)false else z.op(r,Region.Op.INTERSECT)}
         else{val z=Rect();w.getBoundsInScreen(z);if(z.isEmpty)null else Rect.intersects(z,r)}
     }catch(e:RuntimeException){null}
-    private fun area(w:AccessibilityWindowInfo,r:Rect):FixedHomeGate.Why?{
+    internal fun area(w:AccessibilityWindowInfo,r:Rect):FixedHomeGate.Why?{
         val kind=when(w.type){AccessibilityWindowInfo.TYPE_APPLICATION->FixedHomeGate.Layer.APP
             AccessibilityWindowInfo.TYPE_SYSTEM->FixedHomeGate.Layer.SYSTEM;AccessibilityWindowInfo.TYPE_INPUT_METHOD->FixedHomeGate.Layer.IME
             AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY->FixedHomeGate.Layer.A11Y;else->FixedHomeGate.Layer.OTHER}

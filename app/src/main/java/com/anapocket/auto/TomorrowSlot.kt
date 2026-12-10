@@ -8,7 +8,7 @@ import org.json.JSONObject
 internal class TomorrowSlot(
     private val p:SharedPreferences, private val now:()->Long, private val current:()->RetrySettings?,
     private val arm:(Long,String)->Unit, private val cancel:()->Unit,
-    private val nonce:()->String={java.util.UUID.randomUUID().toString()}, private val withinBudget:()->Boolean={true}
+    private val nonce:()->String={java.util.UUID.randomUUID().toString()}, private val withinBudget:()->Boolean={true},private val dayFirstGrid:Boolean=false
 ) {
     companion object {
         const val INITIAL="tm-initial"
@@ -46,13 +46,16 @@ internal class TomorrowSlot(
         if(!edit.commit())return false
         uncertain=false;return true
     }
-    private fun eligible(s:RetrySettings)=s.settings.enabled&&s.settings.mode.tomorrow
+    private fun eligible(s:RetrySettings)=s.settings.enabled&&s.settings.mode.tomorrow&&(!dayFirstGrid||DayFirstGrid.minutes(start(s)).isNotEmpty())
+    private fun cfg(s:RetrySettings)=(if(dayFirstGrid)DayFirstGrid.PREFIX else "")+config(s.settings)
+    private fun nextDue(at:Long,s:RetrySettings)=if(dayFirstGrid)DayFirstGrid.next(at,start(s)) else TomorrowAlarm.nextAt(at,start(s))
     private fun start(s:RetrySettings)=TomorrowWindowPolicy.start(s.settings.tomorrowHour,s.settings.tomorrowMinute)
     private fun latest(s:RetrySettings)=withinBudget()&&current()?.let{withinBudget()&&it.tomorrowEpoch==s.tomorrowEpoch&&config(it.settings)==config(s.settings)}==true
     private fun valid(t:Slot,s:RetrySettings,time:Long):Boolean{
-        if(!t.match(s)||!eligible(s)||t.id.isBlank()||t.created<=0L||time<t.created||t.at<=t.created||
+        if(t.epoch!=s.tomorrowEpoch||t.cfg!=cfg(s)||!eligible(s)||t.id.isBlank()||t.created<=0L||time<t.created||t.at<=t.created||
            TokyoDate.of(t.at)!=t.date)return false
-        if(!t.retry)return t.at==TomorrowAlarm.nextAt(t.created,start(s))
+        if(!t.retry)return t.at==nextDue(t.created,s)&&(!dayFirstGrid||DayFirstGrid.correctIdentity(t.id,TomorrowClock.nowMinute(t.at)==start(s)))
+        if(dayFirstGrid)return false
         return TokyoDate.of(t.created)==t.date&&t.at-t.created==TomorrowWindowPolicy.RECHECK_MINUTES*60_000L&&
             TomorrowClock.nowMinute(t.created)>=start(s)&&TomorrowWindowPolicy.hasRoom(TomorrowClock.nowMinute(t.at))
     }
@@ -70,7 +73,7 @@ internal class TomorrowSlot(
         arm(t.at,t.id)
         return if(write(t.copy(phase=Phase.ARMED)))"armed" else "ack_unverified"
     }
-    private fun planned(s:RetrySettings,t:Long,at:Long,retry:Boolean)=Slot(nonce(),s.tomorrowEpoch,config(s.settings),TokyoDate.of(at),t,at,retry,Phase.PREPARED)
+    private fun planned(s:RetrySettings,t:Long,at:Long,retry:Boolean)=Slot(if(dayFirstGrid)DayFirstGrid.identity(TomorrowClock.nowMinute(at)==start(s),nonce())else nonce(),s.tomorrowEpoch,cfg(s),TokyoDate.of(at),t,at,retry,Phase.PREPARED)
     /** Ordinary reconnect does not overwrite a shortly overdue, already armed OS wake awaiting delivery.
      * On boot AlarmManager has lost the wake. Never backdate it or create an immediate catch-up. */
     fun refresh(boot:Boolean=false):String{
@@ -80,7 +83,7 @@ internal class TomorrowSlot(
             // A true boot reset the OS slot. Only one fallback, strictly in the future at this new sample.
             // A second crossing, budget/storage failure or changed settings does not spin or dispatch work.
             val next=now()
-            return "boot_next_nominal_"+put(s,planned(s,next,TomorrowAlarm.nextAt(next,start(s)),false))
+            return "boot_next_nominal_"+put(s,planned(s,next,nextDue(next,s),false))
         }
         return r
     }
@@ -103,20 +106,20 @@ internal class TomorrowSlot(
             }
             if(!boot&&!uncertain&&old.phase==Phase.ARMED&&TokyoDate.of(time)==old.date&&
                 TomorrowWindowPolicy.hasRoom(TomorrowClock.nowMinute(time))){
-                val fixed=TomorrowAlarm.nextAt(time,start(s))
+                val fixed=nextDue(time,s)
                 // Only an already OVERDUE slot yields. Never replace a future 22:39 ticket with 22:30.
                 // At 22:30 itself no future 22:30 can be armed; leave a genuine in-flight delivery alone.
                 val protect=TokyoDate.of(fixed)==old.date&&TomorrowClock.nowMinute(fixed)==TomorrowWindowPolicy.RESCAN_MINUTE&&
                     fixed>time&&fixed-time<=TomorrowWindowPolicy.RECHECK_MINUTES*60_000L
-                if(!protect)return "awaiting_already_due_os_delivery"
+                if(!protect&&(!dayFirstGrid||time-old.at<=DayFirstGrid.GRACE))return "awaiting_already_due_os_delivery"
             }
         }
-        return put(s,planned(s,time,TomorrowAlarm.nextAt(time,start(s)),false))
+        return put(s,planned(s,time,nextDue(time,s),false))
     }
     /** Legacy untagged delivery is accepted only before any modern ticket and in an actual nominal minute.
      * Standalone stale/early receipts never mutate or displace another ticket. */
     fun delivery(id:String?,gate:(RetrySettings)->TomorrowGateResult,launch:()->Boolean):String=delivery(id,gate,launch,{})
-    fun delivery(id:String?,gate:(RetrySettings)->TomorrowGateResult,launch:()->Boolean,origin:(DayReviewFacts.Origin?)->Unit):String{
+    fun delivery(id:String?,gate:(RetrySettings)->TomorrowGateResult,launch:()->Boolean,origin:(DayReviewFacts.Origin?)->Unit,protectNext:Boolean=false,arrival:(DayFirstGrid.Arrival?)->Unit={}):String{
         val time=now();val old=read()
         if(uncertain)return "untrusted_or_disabled"
         if(old!=null&&(id!=old.id||old.phase!=Phase.ARMED))return "stale_or_early"
@@ -125,9 +128,11 @@ internal class TomorrowSlot(
         val s=current()?:return "settings_unavailable"
         if(!eligible(s))return "untrusted_or_disabled"
         val t=if(old==null){
+            if(dayFirstGrid)return "legacy_untagged_no_dispatch_"+refreshAs(s,false)
             if(id!=null||s.tomorrowEpoch!=INITIAL||TomorrowClock.nowMinute(time) !in TomorrowWindowPolicy.slots(start(s)))return "unbound_legacy"
             planned(s,time,time,false)
         }else{
+            if(dayFirstGrid&&old.id==id&&!valid(old,s,time))return "obsolete_original_no_dispatch_"+refreshAs(s,false)
             if(id==null||old.id!=id||old.phase!=Phase.ARMED||!valid(old,s,time))return "stale_or_early"
             if(time<old.at){
                 if(!latest(s)||now()>=old.at)return "slot_changed_during_early_check"
@@ -136,12 +141,18 @@ internal class TomorrowSlot(
             }
             if(TokyoDate.of(time)!=old.date){
                 // The consumed wake still owns the exact stored slot; restore only the next ordinary appointment.
-                return "old_day_"+put(s,planned(s,time,TomorrowAlarm.nextAt(time,start(s)),false))
+                return "old_day_"+put(s,planned(s,time,nextDue(time,s),false))
             }
             old
         }
+        val source=if(dayFirstGrid)DayFirstGrid.arrival(t.at,time,start(s)) else null
+        if(dayFirstGrid&&source==null)return "late_or_cutoff_no_dispatch_"+refreshAs(s,false)
+        arrival(source)
         if(!latest(s)||!write(t.copy(phase=Phase.CLAIMED)))return "claim_unverified"
         if(!latest(s)||TokyoDate.of(now())!=t.date)return "stale_after_claim"
+        // Protect the next ordinary 1006 before slow official reads; no new alarm identity or deferred execution time.
+        val secured=if(protectNext)put(s,planned(s,time,nextDue(time,s),false)) else null
+        if(secured!=null&&secured!="armed")return "future_nominal_"+secured
         var decision=gate(s)
         var started=false
         if(decision===TomorrowGateResult.Start){
@@ -164,8 +175,8 @@ internal class TomorrowSlot(
         if(!latest(s))return "stale_after_gate"
         val checked=now();val due=checked+TomorrowWindowPolicy.RECHECK_MINUTES*60_000L
         val deferred=decision is TomorrowGateResult.Defer||decision===TomorrowGateResult.Start&&!started
-        if(deferred&&checked>=time&&TokyoDate.of(checked)==t.date&&TokyoDate.of(due)==t.date&&TomorrowWindowPolicy.hasRoom(TomorrowClock.nowMinute(due)))
+        if(deferred&&!dayFirstGrid&&checked>=time&&TokyoDate.of(checked)==t.date&&TokyoDate.of(due)==t.date&&TomorrowWindowPolicy.hasRoom(TomorrowClock.nowMinute(due)))
             return "recheck_"+put(s,planned(s,checked,due,true))
-        return "nominal_"+put(s,planned(s,checked,TomorrowAlarm.nextAt(checked,start(s)),false))
+        return if(secured=="armed")"nominal_armed" else "nominal_"+put(s,planned(s,checked,nextDue(checked,s),false))
     }
 }

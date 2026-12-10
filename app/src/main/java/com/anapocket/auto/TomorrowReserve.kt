@@ -206,6 +206,7 @@ interface TomorrowPort {
      */
     suspend fun reserveAndBoost(card: TomorrowCard, regular: ChallengeCard): ReserveOutcome
     suspend fun manualUnitEligible():Boolean=false
+    suspend fun gridInitialAvailable(c:TomorrowCard,card:ChallengeCard):Boolean=false
     suspend fun close()
     fun log(line: String)
     /**
@@ -237,7 +238,7 @@ data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List
 }
 
 class TomorrowReserveRunner(private val port: TomorrowPort, private val store: TomorrowReserveStore, private val settings: AppSettings,
-                            private val today: String, private val run: String, private val maxReserves: Int = 40, private val onlyOpenCategories:Boolean=false) {
+                            private val today: String, private val run: String, private val maxReserves: Int = 40, private val onlyOpenCategories:Boolean=false,private val grid:Boolean=false) {
     suspend fun run(): TomorrowSummary {
         val target = TomorrowReservePolicy.target(today)
         val mode = AnaMode.of(settings.anaMode)
@@ -352,10 +353,14 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                     d.kind == TomorrowKind.RESERVE -> {
                         if(onlyOpenCategories&&!port.manualUnitEligible()){record("DEFERRED","manual_authority_changed");stoppedEarly=true;pageResult="STOPPED";break}
                         if (port.stopped()) { record("DEFERRED", "stopped_before_tap"); port.close(); stoppedEarly = true; pageResult = "STOPPED"; break }
-                        if (!store.submit(target, id, run)) { record("UNCONFIRMED", "submit_refused"); pageResult = "PARTIAL" }
+                        if (grid&&!port.gridInitialAvailable(c,listed.card!!)){record("DEFERRED","fixed_origin_not_proven_no_submit");pageResult="PARTIAL"}
+                        else if (!grid&&!store.submit(target, id, run)) { record("UNCONFIRMED", "submit_refused"); pageResult = "PARTIAL" }
                         else {
                             reserves++
                             val o = port.reserveAndBoost(c, listed.card!!)
+                            if(grid&&o.result=="GRID_NO_SUBMIT"){
+                                record("DEFERRED",o.reason);pageResult="PARTIAL";stoppedEarly=true;break
+                            }
                             // R5b review 2: 5/5 whose final dialog was not closed back on the 明日 page is not settled.
                             val state = when (o.result) { "RESERVED" -> if (o.pageTrusted) "RESERVED" else "UNROUTED"; "PARTIAL" -> "PARTIAL"; else -> "UNCONFIRMED" }
                             store.card(target, id, run, state, o.reason + ":boost=" + o.boost)

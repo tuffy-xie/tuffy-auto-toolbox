@@ -16,13 +16,13 @@ import org.json.JSONObject
  * With no pass active every check below is exactly the old "phone JST day == ledger day" rule.
  */
 object ReserveDay {
-    data class Pass(val runDay: String, val target: String, val run: String,val manualUnit:(suspend ()->Boolean)?=null)
+    data class Pass(val runDay: String, val target: String, val run: String,val manualUnit:(suspend ()->Boolean)?=null,val gridQuick:(()->Boolean)?=null,val gridContinue:(()->Boolean)?=null)
 
     @Volatile var active: Pass? = null; private set
 
-    fun begin(runDay: String, run: String, manualUnit:(suspend ()->Boolean)?=null): Pass = synchronized(this) {
+    fun begin(runDay: String, run: String, manualUnit:(suspend ()->Boolean)?=null,gridQuick:(()->Boolean)?=null,gridContinue:(()->Boolean)?=null): Pass = synchronized(this) {
         check(active == null) { "reserve_pass_already_active" }
-        Pass(runDay, TomorrowReservePolicy.target(runDay), run,manualUnit).also { active = it }
+        Pass(runDay, TomorrowReservePolicy.target(runDay), run,manualUnit,gridQuick,gridContinue).also { active = it }
     }
     suspend fun beforeNewUnit(target:String):Boolean{
         val p=active?:return true
@@ -40,7 +40,7 @@ object ReserveDay {
     fun live(ledgerDate: String): Boolean = live(active, ledgerDate, TokyoDate.of(), TomorrowClock.nowMinute(), AutoAccessibilityService.currentRunId)
     /** Last minute a reservation / Boost ad may start: 7 min before 23:30 (300 s observation cap plus the receipt read). */
     const val LAST_DISPATCH_MINUTE = TomorrowWindowPolicy.STOP_MINUTE - 7
-    fun mayDispatch(minute: Int) = minute < LAST_DISPATCH_MINUTE
+    fun mayDispatch(minute: Int) = active?.gridQuick?.let{DayFirstGrid.newUnitRoom(minute)&&it()}?: (if(active!=null)DayFirstGrid.newUnitRoom(minute) else minute < LAST_DISPATCH_MINUTE)
     /** The ledger day the running flow works on: the target during a pass, else today. */
     fun ledgerDay(): String = active?.target ?: TokyoDate.of()
     /** True only while a pass is active and [ledgerDate] is its target. */
@@ -92,7 +92,7 @@ object ReserveDay {
      * the tap only the cheap checks remain, with one more minute of margin (an ad started by 23:23:59 still has its 300 s
      * cap before 23:30), so a written-but-untapped reservation needs the page to change within milliseconds.
      */
-    fun mayTap(minute: Int) = minute < LAST_DISPATCH_MINUTE + 1
+    fun mayTap(minute: Int) = active?.gridQuick?.let{DayFirstGrid.newUnitRoom(minute)&&it()}?: (if(active!=null)DayFirstGrid.newUnitRoom(minute) else minute < LAST_DISPATCH_MINUTE + 1)
     /** A handed-over reservation still mid-Boost could own an anonymous 「再開する」 prompt: it keeps counting there. */
     /** R5b review 6: also a 5/5 one whose final dialog close was never verified ([maxRouted] false): a restarted ANA has
      *  shown an anonymous 「再開する」 after 5/5 on the real device. */

@@ -33,7 +33,7 @@ android {
         targetSdk 34
         testInstrumentationRunner "com.anapocket.auto.AdTestInstrumentation"
         versionCode 44
-        versionName "22.0.14-R47-FXHomeF1"
+        versionName "22.0.14-R47-DayGrid1"
     }
 
     signingConfigs {

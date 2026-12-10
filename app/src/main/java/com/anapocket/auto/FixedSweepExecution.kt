@@ -26,7 +26,7 @@ internal object FixedSweepExecution {
         }
         // Leave normal start windows time to fire. Primary remains independent if its alarm came in late.
         if(s.mode.today&&near(s.hour,s.minute,CheckinClock.START_GRACE_MS))return true
-        if(s.mode.tomorrow&&(near(s.tomorrowHour,s.tomorrowMinute,5*60_000L)||near(22,30,5*60_000L)))return true
+        // 1006 must prove the day complete; a pending today never yields merely because the clock is at the reservation anchor.
         return CheckinApp.entries.any{val cfg=CheckinStore(c,it).config();cfg.enabled&&near(cfg.hour,cfg.minute,5*60_000L)}
     }
     fun current(c:Context,slot:FixedSweepPlan.Slot,rail:FixedSweepPlan.Rail,selected:RetrySettings):Boolean {
@@ -38,6 +38,7 @@ internal object FixedSweepExecution {
         val svc=AutoAccessibilityService.instance
         val rails=FixedSweepPlan.liveRails(slot,now()).toMutableList()
         fun event(r:FixedSweepPlan.Rail,result:String){FixedSweepTrace.put(c,slot.at,r.name,if(result=="official_complete")"terminal" else "blocked",result);Logger.i("FIXED_SWEEP","rail=$r due="+slot.at+" day="+slot.day+" result="+result)}
+        if(rails.remove(FixedSweepPlan.Rail.TOMORROW))event(FixedSweepPlan.Rail.TOMORROW,"superseded_by_original_1006_no_start")
         if(rails.isEmpty()){Logger.i("FIXED_SWEEP","due="+slot.at+" cutoff_no_start");return}
         if(svc==null||AutoAccessibilityService.isRunning||CheckinRuntime.ownership.owner()!=null||CheckinRuntime.activeApp!=null){
             rails.forEach{event(it,if(svc==null)"service_absent" else "busy_skip")};return
@@ -48,6 +49,13 @@ internal object FixedSweepExecution {
         }
         if(protected(c,s.settings,now())||AccountSafetyStore.safeEpoch(c)==null){rails.forEach{event(it,"protected_skip")};return}
         val rev=Prefs.fixedRevision.get()
+        var dayProof:DayFirstReservation.Ticket?=null
+        if(FixedSweepPlan.Rail.TOMORROW in rails){
+            val check=DayFirstReservation.read(c,slot.day,s)
+            dayProof=check.ticket
+            if(dayProof==null){rails.remove(FixedSweepPlan.Rail.TOMORROW);event(FixedSweepPlan.Rail.TOMORROW,check.reason)}
+            if(rails.isEmpty())return
+        }
         val facts=rails.mapNotNull{r->
             try {r to if(r==FixedSweepPlan.Rail.TODAY)FixedSweepEvidence.today(c,slot.day,s.settings)
                   else FixedSweepEvidence.tomorrow(c,slot.day,s.settings)}
@@ -62,7 +70,7 @@ internal object FixedSweepExecution {
         if(mono()-entered !in 0..5_500||!FixedSweepPlan.valid(slot,FixedSweepScheduler.config(s),now())){
             event(winner,"budget_or_delivery_expired");return
         }
-        if(!Prefs.fixedLive(rev)||!current(c,slot,winner,s)||!svc.startFixedSweep(slot,winner,s,facts.getValue(winner),rev,entered))event(winner,"admission_refused_no_start")
+        if(!Prefs.fixedLive(rev)||!current(c,slot,winner,s)||!svc.startFixedSweep(slot,winner,s,facts.getValue(winner),rev,entered,dayProof))event(winner,"admission_refused_no_start")
     }
 
     /** Native installer/launcher identity, not merely a package that sometimes hosts Recents. */
@@ -83,7 +91,7 @@ internal object FixedSweepExecution {
         val target=if(rail==FixedSweepPlan.Rail.TODAY)slot.day else TomorrowReservePolicy.target(slot.day)
         fun log(result:String)=Logger.i("FIXED_SWEEP","rail=$rail day="+slot.day+" target="+target+" due="+slot.at+" run=$run result="+result)
         if(!alive()||!current(svc,slot,rail,s))return "scope_changed"
-        FixedSweepWake.wake(svc,alive)?.let{return it}
+        FixedSweepWake.wake(svc,alive,quickOwned)?.let{return it}
         // If the original unknown daily ad already shows the official quota, read only. Its total never grants replay.
         if(rail==FixedSweepPlan.Rail.TODAY&&!f.adsDone&&ManualTomorrow.navigationFrame(svc)==null){
             var shown:Int?=null;VisibleCounterDiagnostic.collect(svc,slot.day,run,alive){shown=it}

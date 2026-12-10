@@ -8,21 +8,23 @@ import java.util.TimeZone
 
 /** The device side of [TomorrowPort]: AutomationEngine's list, detail and free-join helpers, plus the 23:30 stop. */
 class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoAccessibilityService, private val day: String, private val run: String,
-                         private val pass: ReserveDay.Pass,private val manualLive:(()->Boolean)?=null) : TomorrowPort {
+                         private val pass: ReserveDay.Pass,private val manualLive:(()->Boolean)?=null,private val grid:Boolean=false) : TomorrowPort {
     private val controller = ChallengeTaskController(ctx)
     private var ownOpened:TomorrowCard?=null
     private var manualCategory:Cat?=null
     private var manualUnsafe=false
-    private val manualFault=if(manualLive==null)null else ManualTomorrowFaultFence()
-    private suspend fun <T> nav(block:suspend ()->T):T=if(manualLive==null)block() else
-        e.manualNative({!stopped()&&ManualTomorrow.navigationFrame(ctx)!=null},block)
+    private val narrow=manualLive!=null||grid
+    private val manualFault=if(!narrow)null else ManualTomorrowFaultFence()
+    private fun neutral()=if(grid)GridOriginalFront.shape(ctx)!=null else ManualTomorrow.navigationFrame(ctx)!=null
+    private suspend fun <T> nav(block:suspend ()->T):T=if(!narrow)block() else
+        e.manualNative({!stopped()&&neutral()},block)
     /** R5b review 3: some navigation step failed with an exception; the pass then never tidies up to 今日 afterwards. */
     @Volatile var failed = false; private set
     /**
      * Also the run identity (review P1-6): a pass that is no longer the service's current run never records or taps.
      * R5b review 3: from 23:23 ([ReserveDay.mayDispatch]) nothing new is started either (no unlock video, no submit).
      */
-    override fun stopped() = manualFault?.stopped==true || manualUnsafe || manualLive?.invoke()==false || AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected() ||
+    override fun stopped() = grid&&(ctx.gridExternalLoss==run||pass.gridQuick?.invoke()!=true)||manualFault?.stopped==true || manualUnsafe || manualLive?.invoke()==false || AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected() ||
         AutoAccessibilityService.currentRunId != run || AccountSafetyStore.pending(ctx) != null ||
         TokyoDate.of() != day || TomorrowClock.nowMinute() >= TomorrowWindowPolicy.STOP_MINUTE || !ReserveDay.mayDispatch(TomorrowClock.nowMinute())
     private suspend fun <T> guarded(tag: String, fallback: T, block: suspend () -> T): T {
@@ -45,10 +47,10 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
      */
     override suspend fun prepare(cat: Cat): Boolean {
         // Codex B18i-2: a blocked page that this restart recovers is not a failure; any earlier failure is kept.
-        if(manualLive!=null){
-            if(stopped())return false
-            return guarded("manual native prepare",false){nav{e.prepareTomorrowCategory(cat){
-                !stopped()&&ManualTomorrow.navigationFrame(ctx)!=null}}}.also{if(it)manualCategory=cat else manualUnsafe=true}
+        if(narrow){
+            if(stopped()||!neutral())return false
+            return guarded("scoped native prepare",false){nav{e.prepareTomorrowCategory(cat){
+                !stopped()&&neutral()}}}.also{if(it)manualCategory=cat else manualUnsafe=true}
         }
         val failedBefore = failed
         var ok = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
@@ -144,25 +146,52 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     }
     override suspend fun locked() = guarded("locked", null) { e.tomorrowLocked() }
     override suspend fun lockedAfterScan(cat: Cat) = guarded("locked after scan $cat", null) { nav{e.tomorrowLockedAfterScan(cat)} }
-    override suspend fun unlock(beforeTap: () -> Boolean) = if(manualLive!=null)UnlockTap.REFUSED_BEFORE_TAP else guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
+    override suspend fun unlock(beforeTap: () -> Boolean) = if(narrow)UnlockTap.REFUSED_BEFORE_TAP else guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
     override suspend fun scan(cat: Cat): List<TomorrowCard>? = guarded<List<TomorrowCard>?>("scan $cat", null) { nav{e.scanTomorrowCards(cat)} }
     override suspend fun open(card: TomorrowCard) = guarded("open", false) { ownOpened=null;nav{e.openTomorrowCard(card)}.also{if(it)ownOpened=card} }
     override suspend fun detail() = guarded("detail", TomorrowDetail(null, null, false, null, 0, false, "")) { e.tomorrowDetail() }
-    override suspend fun manualUnitEligible()=manualLive!=null&&!stopped()&&ReserveDay.beforeNewUnit(pass.target)&&!stopped()
+    override suspend fun manualUnitEligible()=narrow&&!stopped()&&ReserveDay.beforeNewUnit(pass.target)&&!stopped()&&(!grid||GridOriginalFront.page(ctx))
+    override suspend fun gridInitialAvailable(c:TomorrowCard,card:ChallengeCard):Boolean {
+        if(!grid||!manualUnitEligible()||c!=ownOpened||c.page!=manualCategory)return false
+        val prior=FixedSweepEvidence.travelRow(ctx,pass.target,card.key)
+        if(prior!=null){
+            val mission=FixedOriginalRecheck.prior(prior,pass,card,c)?:return false
+            val w=ManualTomorrow.nativeShape(ctx,true)?:return false;val seq=ctx.fixedEventSeq.get();val probe=Ui(ctx)
+            val a=probe.officialChallengeIdentity();kotlinx.coroutines.delay(250);val b=probe.officialChallengeIdentity()
+            val same=manualUnitEligible()&&ctx.fixedEventSeq.get()==seq&&ManualTomorrow.nativeShape(ctx,true)==w&&
+                GridOriginalFront.clear(ctx,w)&&e.tomorrowDetail().let{d->d.title?.trim()==c.title.trim()&&TomorrowReservePolicy.day(d.period)==pass.target}
+            Logger.i("TOMORROW","grid_original_read_only "+FixedOriginalRecheck.classify(mission,a,b,same))
+            return false // no new ad or local credit, no mutation/erasure of the old original
+        }
+        val ui=Ui(ctx)
+        val frame=ManualTomorrow.nativeShape(ctx,true)?:return false
+        val d=e.tomorrowDetail()
+        return !FixedTomorrowAudit.unreadableReservation(ui.foregroundNodes().filter{it.windowId==frame&&it.isVisibleToUser}.map{ui.label(it)},d.reservedDay)&&
+            TomorrowReservePolicy.detail(c,d,pass.target).kind==TomorrowKind.RESERVE&&
+            GridOriginalFront.clear(ctx,frame)&&manualUnitEligible()
+    }
     override suspend fun reserveAndBoost(card: TomorrowCard, regular: ChallengeCard): ReserveOutcome {
-        if (stopped()) return ReserveOutcome("UNCONFIRMED", "stopped_before_dispatch")
+        if (stopped()||grid&&!gridInitialAvailable(card,regular)) return ReserveOutcome(if(grid)"GRID_NO_SUBMIT" else "UNCONFIRMED", "stopped_before_dispatch")
         val child = "CH" + java.util.UUID.randomUUID()
         val (row, why) = try { controller.reserveCard(e, child, pass, regular, openedListCard=ownOpened?.takeIf{it==card}) to "done" } catch (t: Exception) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             Logger.w("TOMORROW", "reserve ${regular.key} stopped: " + t.message)
             ChallengeStore.find(ctx, pass.target, regular.key) to ("error:" + (t.message ?: t.javaClass.simpleName)).take(160)
         }
+        if(grid){
+            val initial=row?.takeIf{it.optString("reserveRun")==run&&it.optString("runId")==child}?.optJSONArray("ads")?.let{a->
+                (0 until a.length()).mapNotNull{a.optJSONObject(it)}.filter{it.opt("initialJoin")==true}.singleOrNull()}
+            if(initial==null||initial.optString("dispatchPhase") in setOf("RESERVED","NOT_DISPATCHED"))
+                return ReserveOutcome("GRID_NO_SUBMIT","no_dispatched_initial_from_this_run")
+            // ARMED and no positive post-action evidence remains unknown. Its original durable row forbids another tap.
+            if(initial.optString("dispatchPhase")!="DISPATCHED")return ReserveOutcome("UNCONFIRMED","original_dispatch_outcome_unknown")
+        }
         return TomorrowReserveOutcomePolicy.of(row, why, row?.let { MaxBoostCompletionStore.fromRow(it, pass.target) }
             ?.let { MaxBoostCompletionStore.read(ctx, it)?.optString("phase") })
     }
     override suspend fun close() = guarded("close", Unit) {
-        if(manualLive==null)e.closeLimitedDetail() else{
-            if(stopped()||!e.manualCloseExpected(ownOpened,manualCategory))manualUnsafe=true
+        if(!narrow)e.closeLimitedDetail() else{
+            if(stopped()||grid&&!GridOriginalFront.page(ctx)||!e.manualCloseExpected(ownOpened,manualCategory){!stopped()&&(!grid||GridOriginalFront.page(ctx))})manualUnsafe=true
             ownOpened=null
         }
     }
@@ -193,7 +222,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     }
 
     override suspend fun recoverUntrusted(card: TomorrowCard): Boolean {
-        if(manualLive!=null)return false // no manual restart or replay
+        if(narrow)return false // no restart or replay from a fixed or manual extra slot
         val (row, ad) = latestReservationAd() ?: return false
         if (row.optString("key") != Cards.fromTitle(card.title)?.key) return false
         return recoverReservationAd(row, ad)
@@ -390,34 +419,11 @@ object TomorrowReserveStep {
         }
     }
     /** Clear the exact outstanding reservation panel before it blocks all of today's stages. */
+    /** The daily RT/AD owner must never turn into tomorrow's business. Do not launch, dismiss, resume or record a card. */
     suspend fun resumeBeforeDaily(svc:AutoAccessibilityService,settings:AppSettings,day:String,run:String):Boolean {
-        val minute=TomorrowClock.nowMinute()
-        val owner=CheckinRuntime.ownership.owner() ?: return false
-        if(!settings.mode.tomorrow||!settings.enabled||minute<TomorrowWindowPolicy.start(settings.tomorrowHour,settings.tomorrowMinute)||
-            !ReserveDay.mayDispatch(minute)||ReserveDay.active!=null||TokyoDate.of()!=day||AutoAccessibilityService.currentRunId!=run||
-            AutoAccessibilityService.stopRequested||owner.app!="ANA"||owner.run!=run||
-            !CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())||
-            !AccountSafety.authorize(svc,"visible_reservation_preflight")||!hasInterruptedReservation(svc,day))return false
-        val ui=Ui(svc)
-        if(ui.currentPackage()!=StartupPolicy.ANA){
-            if(!ui.launchApp(StartupPolicy.ANA))return false
-        }
-        // The activity can resume before its original dialog is published to accessibility.
-        val visible=kotlinx.coroutines.withTimeoutOrNull(10_000L) {
-            while(!AutoAccessibilityService.stopRequested&&TokyoDate.of()==day&&AutoAccessibilityService.currentRunId==run&&
-                ReserveDay.mayDispatch(TomorrowClock.nowMinute())){
-                ui.refreshCache()
-                if(ui.currentPackage()==StartupPolicy.ANA&&ui.foregroundNodes().any{
-                        it.isVisibleToUser&&it.isEnabled&&it.viewIdResourceName=="${StartupPolicy.ANA}:id/button_see_ad"
-                    })return@withTimeoutOrNull true
-                kotlinx.coroutines.delay(400)
-            }
-            false
-        }==true
-        if(!visible)return false
-        val pass=ReserveDay.begin(day,run)
-        return try { resumeVisible(svc,AutomationEngine(svc,settings),pass) }
-        finally { ReserveDay.end(pass) }
+        if(settings.mode.tomorrow&&TokyoDate.of()==day&&AutoAccessibilityService.currentRunId==run&&hasInterruptedReservation(svc,day))
+            Logger.i("TOMORROW","daily_lease_preserved previous_reservation_not_resumed no_navigation")
+        return false
     }
     suspend fun resumeVisible(svc:AutoAccessibilityService,engine:AutomationEngine,pass:ReserveDay.Pass):Boolean {
         val runId="CH"+java.util.UUID.randomUUID()
@@ -435,19 +441,33 @@ object TomorrowReserveStep {
         execute(svc,run,onPartial,null,null)
     internal suspend fun runManual(svc:AutoAccessibilityService,run:String,source:ManualTomorrowPolicy.Snapshot,live:()->Boolean):TomorrowSummary=
         execute(svc,run,null,source,live)
-    private suspend fun execute(svc: AutoAccessibilityService, run: String,onPartial:((DayReviewFacts.End)->Unit)?,manual:ManualTomorrowPolicy.Snapshot?,manualLive:(()->Boolean)?): TomorrowSummary {
+    internal suspend fun runGrid(svc:AutoAccessibilityService,run:String,scene:GridOriginalFront.Scene,owner:()->Boolean,ongoing:()->Boolean,onBegin:()->Unit):TomorrowSummary=
+        execute(svc,run,null,null,null,GridOriginalFront.Ticket(scene,owner,ongoing,onBegin))
+    private suspend fun execute(svc: AutoAccessibilityService, run: String,onPartial:((DayReviewFacts.End)->Unit)?,manual:ManualTomorrowPolicy.Snapshot?,manualLive:(()->Boolean)?,grid:GridOriginalFront.Ticket?=null): TomorrowSummary {
         val settings = Prefs.loadBlocking(svc); val day = TokyoDate.of()
+        // A caller cannot bypass admission by jumping straight into the original controller.
+        val dayProof=checkNotNull(DayFirstReservation.read(svc,day).ticket){"today_unconfirmed_or_outside_window"}
         val engine = AutomationEngine(svc, settings)
         // R5b: [ReserveDay] lets the challenge flow record under the target day while every action is gated by today and 23:30.
         if(manual!=null)check(manualLive?.invoke()==true&&day==manual.src.day&&TomorrowReservePolicy.target(day)==manual.src.target&&
             DayReviewFacts.sha(DayReviewFacts.scope(settings))==manual.scope){"manual_source_or_settings_changed"}
-        val perUnit:(suspend ()->Boolean)?=if(manual==null)null else suspend{
+        if(grid!=null)check(GridOriginalFront.enter(svc,grid.scene,grid.entry)){"grid_source_changed_before_native_entry"}
+        val gridContinue:(()->Boolean)?=if(grid==null)null else ({
+            svc.observedGridRun==run&&svc.gridExternalLoss!=run&&AutoAccessibilityService.currentRunId==run&&!AutoAccessibilityService.stopRequested&&
+                CheckinRuntime.activeApp==null&&CheckinRuntime.ownership.owner()?.run==run&&DayFirstReservation.current(dayProof,entry=false)&&
+                AccountSafetyStore.changeSerial==grid.scene.safety&&grid.ongoing()})
+        val gridQuick:(()->Boolean)?=gridContinue?.let{alive->{alive()&&DayFirstGrid.newUnitRoom(TomorrowClock.nowMinute())}}
+        val perUnit:(suspend ()->Boolean)?=if(grid!=null)suspend{
+            AutoAccessibilityService.currentRunId==run&&!AutoAccessibilityService.stopRequested&&CheckinRuntime.activeApp==null&&
+                CheckinRuntime.ownership.owner()?.run==run&&TokyoDate.of()==day&&TomorrowClock.nowMinute()<FixedSweepPlan.TM_CUTOFF&&
+                DayFirstReservation.again(svc,dayProof)&&gridQuick?.invoke()==true
+        }else if(manual==null)null else suspend{
             manualLive?.invoke()==true&&kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
                 ManualTomorrow.read(svc,svc,run,afterClaim=true).context==manual
             }&&manualLive?.invoke()==true
         }
-        val pass = ReserveDay.begin(day, run,perUnit)
-        val port = EngineTomorrowPort(engine, svc, day, run, pass,manualLive)
+        val pass = ReserveDay.begin(day, run,perUnit,gridQuick,gridContinue)
+        val port = EngineTomorrowPort(engine, svc, day, run, pass,manualLive,grid!=null)
         var begun = false
         val ranSummary = try {
             // Codex review B12: the day is marked as this run's (not complete) before any work; a pass that could not mark it
@@ -456,8 +476,9 @@ object TomorrowReserveStep {
             check(AutoAccessibilityService.currentRunId == run) { "tomorrow_run_not_current" }
             begun = if(manual==null)TomorrowReserveLog.begin(svc, day, pass.target, run) else manualLive?.invoke()==true
             check(begun) { "tomorrow_log_begin_failed" }
+            grid?.onBegin?.invoke()
             check(!MaxBoostCoordinator.visible(svc)) { "max_boost_dialog_open_before_tomorrow_pass" }
-            TomorrowReserveRunner(port, TomorrowReserveStore.of(svc), settings, day, run,onlyOpenCategories=manual!=null).run()
+            TomorrowReserveRunner(port, TomorrowReserveStore.of(svc), settings, day, run,onlyOpenCategories=manual!=null||grid!=null,grid=grid!=null).run()
         } finally {
             ReserveDay.end(pass)
         }
@@ -471,7 +492,7 @@ object TomorrowReserveStep {
         // Review P1-6 + R5b review 2/3: only a pass that ended normally (no early stop, no exception, no swallowed navigation
         // failure), is still the current run, on ANA's own page and with no safety hold, tidies up; an unfinished pass keeps
         // its scene for the lock-only exit.
-        if (manual==null && summary.ran && !summary.stoppedEarly && !port.failed && AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort) {
+        if (manual==null && grid==null && summary.ran && !summary.stoppedEarly && !port.failed && AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort) {
             // Codex review B10: a way back to 「今日」 that failed, threw or timed out is reported (never swallowed as done).
             val back = runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
                 .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; false } == true

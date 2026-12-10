@@ -61,7 +61,9 @@ object Scheduler {
                 check(tmLane.remaining()>0L){"tm_arm_budget_expired"}
                 val pi=pending(app,TomorrowSlot.REQUEST,Intent(app,AlarmReceiver::class.java).putExtra("tomorrowReserve",true).putExtra("tmSlotId",id))
                 check(tmLane.remaining()>0L){"tm_arm_budget_expired"}
-                if(exact)alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi)
+                if(DayFirstGrid.secondaryIdentity(id)){
+                    if(exact)alm.setExact(AlarmManager.RTC_WAKEUP,at,pi) else alm.set(AlarmManager.RTC_WAKEUP,at,pi)
+                }else if(exact)alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi)
                 else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi)
                 Logger.i("SCHED","tomorrow alarm -> "+fmt(at))
             },{
@@ -69,7 +71,7 @@ object Scheduler {
                 val pi=pending(app,TomorrowSlot.REQUEST,Intent(app,AlarmReceiver::class.java).putExtra("tomorrowReserve",true))
                 check(tmLane.remaining()>0L){"tm_cancel_budget_expired"}
                 am(app).cancel(pi)
-            },withinBudget={tmLane.remaining()>0L}).also{tmSlots=it}
+            },withinBudget={tmLane.remaining()>0L},dayFirstGrid=true).also{tmSlots=it}
     }
     private fun tmOperation(ctx:Context,context:String,enteredAt:Long,received:String?=null,detail:()->String={""},op:()->String){
         var warning=false
@@ -103,13 +105,16 @@ object Scheduler {
     fun dispatchTomorrow(ctx: Context, reason: String,id:String?=null,enteredAt:Long=android.os.SystemClock.elapsedRealtime()) {
         var trace="gate=not_entered"
         var dayReviewOrigin:DayReviewFacts.Origin?=null
+        var dayProof:DayFirstReservation.Ticket?=null
+        var arrival:DayFirstGrid.Arrival?=null
         tmOperation(ctx,"delivery",enteredAt,id,detail={trace}){tmSlots(ctx).delivery(id,{selection->
             val st=selection.settings;val ms=System.currentTimeMillis();val now=TomorrowClock.nowMinute(ms);val date=TokyoDate.of(ms)
             val start=TomorrowWindowPolicy.start(st.tomorrowHour,st.tomorrowMinute)
-            if(now<TomorrowWindowPolicy.RESCAN_MINUTE&&TomorrowReserveLog.complete(ctx,date))TomorrowGateResult.Skip("already_complete")
+            val proof=DayFirstReservation.read(ctx,date,selection);dayProof=proof.ticket
+            if(proof.ticket==null)TomorrowGateResult.Skip(proof.reason) // consume just this old OS delivery, no +15 min retry for incomplete today
+            else if(try{FixedSweepEvidence.tomorrow(ctx,date,st).complete}catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}catch(e:Exception){return@delivery TomorrowGateResult.Skip("tomorrow_source_unreadable")})TomorrowGateResult.Skip("verified_tomorrow_complete")
             else{
-                val dispatched=ctx.getSharedPreferences("ana_ad_schedule",Context.MODE_PRIVATE).getString("dispatched_date","")==date
-                val settled=TomorrowGate.todaySettled(dispatched,runCatching{RoutineStore.read(ctx,date)?.optString("state")}.getOrNull())
+                val settled=proof.ticket!=null // formal three-part receipt, not a merely ended RT
                 val retry=RoutineRetry.pendingToday(ctx,selection);val safety=AccountSafetyStore.pending(ctx)!=null
                 // Pending check-in is the LAST storage read; a check-in acquiring its UI lease thereafter is rejected
                 // atomically at startTomorrowReserve. An RT/AD/CH already running keeps its normal service admission.
@@ -127,7 +132,7 @@ object Scheduler {
                 is TomorrowGateResult.Skip->Logger.i("TOMORROW","gate skip "+decision.reason)
                 TomorrowGateResult.Start->Unit
             }}
-        },{AutoAccessibilityService.triggerTomorrow(reason,dayReviewOrigin){tmLane.remaining()>0L}.also{trace="gate=start/admitted="+it;Logger.i("TOMORROW","gate start reason=$reason started=$it")}},{dayReviewOrigin=it})}
+        },{AutoAccessibilityService.triggerTomorrow(reason,dayReviewOrigin,dayProof,arrival){tmLane.remaining()>0L}.also{trace="gate=start/admitted="+it;Logger.i("TOMORROW","gate start reason=$reason started=$it")}},{dayReviewOrigin=it},protectNext=true,arrival={arrival=it})}
     }
 
     fun schedule(ctx: Context, hour: Int, minute: Int) {

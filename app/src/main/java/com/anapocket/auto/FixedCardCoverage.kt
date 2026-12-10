@@ -16,7 +16,7 @@ internal object FixedCardCoverage{
     /** Crosswalk only the same opened ordinary daily card. Preserve the list's entire period fingerprint;
      * start/end must both be the target single calendar day, never erase a time or longer interval. */
     fun linkedListKey(pass:ReserveDay.Pass,card:ChallengeCard,opened:TomorrowCard?,sheetDate:String?,labels:List<String>):String?{
-        if(opened==null||pass.manualUnit!=null||TomorrowReservePolicy.target(pass.runDay)!=pass.target||opened.page!=card.cat||
+        if(opened==null||pass.manualUnit!=null&&pass.gridQuick==null||TomorrowReservePolicy.target(pass.runDay)!=pass.target||opened.page!=card.cat||
             Dist.normalize(opened.title).trim()!=Dist.normalize(card.title).trim()||Cards.fromTitle(opened.title)?.key!=card.key||
             !ReserveDay.listPeriod(opened.period,pass.target)||!ReserveDay.detailDate(sheetDate,labels,pass.target,pass))return null
         return key(pass.target,opened.page,card,opened.period)

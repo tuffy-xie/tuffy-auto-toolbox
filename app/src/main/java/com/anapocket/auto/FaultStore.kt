@@ -201,7 +201,9 @@ object TaskExit {
         while(!confirmed&&tries<2){
             if(!mayLock())break
             tries++;proof.put("lockRequestedAt",System.currentTimeMillis()).put("lockAttempts",tries);save()
-            val fixedWake=runCatching{FixedSweepWake.before(svc,run)}.getOrNull()
+            val observationId=java.util.UUID.randomUUID().toString().take(8)
+            proof.put("ordinaryLockEpisode",observationId)
+            val fixedWake=runCatching{FixedSweepWake.before(svc,run,observationId)}.getOrNull()
             if(!mayLock())break
             val accepted=android.os.Build.VERSION.SDK_INT>=28&&svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
             proof.put("lockActionAccepted",accepted)
@@ -211,9 +213,12 @@ object TaskExit {
             while(!confirmed&&android.os.SystemClock.elapsedRealtime()<verifyUntil){
                 if(!mayLock()){proof.put("lockSkipped","state_changed_during_verification");save();return null}
                 delay(250)
-                confirmed=stable.observe(android.os.SystemClock.elapsedRealtime(),!pm.isInteractive,km.isKeyguardLocked)
+                val sample=android.os.SystemClock.elapsedRealtime()
+                confirmed=stable.observe(sample,!pm.isInteractive,km.isKeyguardLocked)
+                proof.put("ordinaryLockStableMs",stable.stableObservedAt(sample))
             }
             FixedSweepWake.after(fixedWake,accepted,confirmed)
+            Logger.i("FIXED_SLEEP","episode="+observationId+" osAccepted="+accepted+" stableMs="+proof.optLong("ordinaryLockStableMs",0)+" sourceEligible="+(fixedWake!=null))
         }
         proof.put("screenOff",!pm.isInteractive).put("keyguardLocked",km.isKeyguardLocked).put("lockConfirmed",confirmed).put("finishedAt",System.currentTimeMillis());save()
         Logger.i("EXIT","run=$run lockConfirmed=$confirmed attempts=$tries screenOff="+!pm.isInteractive+" keyguard="+km.isKeyguardLocked)

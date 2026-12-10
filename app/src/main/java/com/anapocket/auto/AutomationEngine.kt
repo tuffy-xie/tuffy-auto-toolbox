@@ -51,12 +51,13 @@ class AutomationEngine(
         return ManualTomorrowPolicy.returnedList(cat,tomorrowPage,selected,dateControls().singleOrNull()?.let{ui.label(it)},ManualTomorrow.quickWindow(svc,window))
     }
     /** Never Back or press a generic close. A prior open refusal proves no particular sheet belongs to us. */
-    internal suspend fun manualCloseExpected(card:TomorrowCard?,cat:Cat?):Boolean{
+    internal suspend fun manualCloseExpected(card:TomorrowCard?,cat:Cat?,extra:()->Boolean={true}):Boolean{
+        if(!extra())return false
         val nodes=limitedSheetNodes()
         if(nodes.isEmpty())return manualReturnedCategory(cat)
         val expected=card?:return false
         val expectedWindow=ManualTomorrow.nativeShape(svc,true)?:return false
-        fun sheet()=ManualTomorrow.nativeShape(svc,true)==expectedWindow&&tomorrowDetail().let{it.title?.trim()==expected.title.trim()&&
+        fun sheet()=extra()&&ManualTomorrow.nativeShape(svc,true)==expectedWindow&&tomorrowDetail().let{it.title?.trim()==expected.title.trim()&&
             TomorrowReservePolicy.day(it.period)==TomorrowReservePolicy.day(expected.period)}
         if(!sheet())return false
         val close=nodes.singleOrNull{it.isVisibleToUser&&it.isEnabled&&it.isClickable&&it.viewIdResourceName=="$pkg:id/close"}?:return false
