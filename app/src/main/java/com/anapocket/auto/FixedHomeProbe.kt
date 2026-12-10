@@ -86,7 +86,10 @@ internal object FixedHomeProbe {
             override fun size(n:AccessibilityNodeInfo)=n.childCount
             override fun child(n:AccessibilityNodeInfo,i:Int)=n.getChild(i)
         }
-        FixedHomeTreeScan.walk(root,scan)?.let{return no(it)}
+        val foreign:((AccessibilityNodeInfo,List<AccessibilityNodeInfo>)->Unit)?=
+            if(pkg=="com.miui.home"&&home.packageName==pkg&&component=="com.miui.home.launcher.Launcher")
+                {node,parents->FixedHomeForeignNote.note(s,node,parents,id)} else null
+        FixedHomeTreeScan.walk(root,scan,foreign)?.let{return no(it)}
         // No package-only fallback. Reject drawer/recents/folder and missing workspace before starting any system dump.
         if(static&&ids.any{it.contains("recents",true)||it.contains("overview",true)||it.contains("folder_content",true)||it.contains("all_apps",true)})return no(FixedHomeGate.Why.RECENTS_FOLDER_OR_DRAWER)
         if(!static){val original=result(ids);if(original.key==null)return original}

@@ -11,20 +11,25 @@ internal object FixedHomeTreeScan {
         fun size(n:N):Int
         fun child(n:N,i:Int):N?
     }
-    fun <N:Any> walk(root:N,p:Node<N>):FixedHomeGate.Why?{
-        var count=0
+    fun <N:Any> walk(root:N,p:Node<N>,onForeign:((N,List<N>)->Unit)?=null):FixedHomeGate.Why?{
+        var count=0;val path=if(onForeign!=null)mutableListOf<N>() else null
         fun scan(n:N,depth:Int):FixedHomeGate.Why?{
             if(++count>1600)return FixedHomeGate.Why.TREE_NODE_LIMIT
             if(depth>45)return FixedHomeGate.Why.TREE_DEPTH_LIMIT
             if(!p.ownWindow(n))return FixedHomeGate.Why.TREE_WINDOW_CHANGED
             if(!p.visible(n))return null
-            if(!p.ownPackage(n))return FixedHomeGate.Why.TREE_FOREIGN_VISIBLE
+            if(!p.ownPackage(n)){
+                if(onForeign!=null&&path!=null)try{onForeign(n,path)}catch(_:RuntimeException){/* observation can never release a rejected node */}
+                return FixedHomeGate.Why.TREE_FOREIGN_VISIBLE
+            }
             if(p.editable(n))return FixedHomeGate.Why.TREE_EDITABLE_VISIBLE
             p.inspectIdAndBounds(n)
+            path?.add(n)
             for(i in 0 until p.size(n)){
                 val child=p.child(n,i)?:return FixedHomeGate.Why.TREE_CHILD_MISSING
                 scan(child,depth+1)?.let{return it}
             }
+            path?.removeAt(path.lastIndex)
             return null
         }
         return scan(root,0)
