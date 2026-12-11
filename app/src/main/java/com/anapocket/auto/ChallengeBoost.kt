@@ -1109,6 +1109,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         !latest.has("officialReceiptIdentity")&&!latest.has("nativeRecoveryStartedAt")&&!latest.has("nativeRecoveryStage")&&
                         (shared==null||shared.acceptsReceipt(current,latest,panel.identity.copy(boostCount=previous),previous))&&live()
                 }
+                val recoveryTask=TaskRecoveryJournal.challengeTask(row,a,currentTaskOpen)
+                val recoveryEdge=Cat.ofName(row.optString("cat"))?.let{cat->
+                    TaskRecoveryJournal.ChallengeEdge(cat,row.optString("key"),a.optString("runId"),a.optInt("index"),a.optLong("startedAt"))
+                }
+                val recoveryOwner=TaskRecoveryJournal.Owner(watchOwner,watchReserve?.runDay?:date,date,watchReserve)
+                var priorWatchFrontier:CurrentOfficialResume.OwnedWatchFrontier?=null
                 fun stillUnknown():Boolean {
                     // This is also the final ChallengeStore -> ReliableLedger -> account lock's predicate.
                     // Read the official-ad journal under that monitor without taking OfficialAdStore's inverse lock.
@@ -1127,14 +1133,23 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             queue?.retireUnchanged(it)!=true&&!NativeResumeEpisode.noInputInFlight(it,watchController)}})return false
                     val current=ChallengeStore.find(svc,date,panel.key)?:return false
                     val latest=lastMatchedAd(current)?:return false
-                    return currentExact(current,latest)
+                    if(!currentExact(current,latest))return false
+                    if(!initial){
+                        val proven=recoveryEdge?.let{TaskRecoveryJournal.physicalWatchFrontier(recoveryOwner,it,current,previous)}
+                            ?:return false
+                        if(priorWatchFrontier?.let{it!=proven}==true)return false
+                        // Keep the immutable already-dispatched ordinal before the physical removal.
+                        // Its no-repeat value must not expire if the later diagnostic linkage expires.
+                        priorWatchFrontier=proven
+                    }
+                    return true
                 }
                 val sameQuiet=quietDigest?.takeIf{quietSdk==restartSdk&&
                     OpaqueRecoveryPolicy.freshStallReview(OpaqueRecoveryPolicy.STALL_QUIET_MS,quietAt,System.currentTimeMillis())}
                 var ownRecovery:TaskRecoveryJournal.Ack?=null
                 if(panel!=null&&StalledAdRestart.recoverOwnedChallengeWatch(svc,date,watchController,panel.key,a,watchOwner,restartSdk,
                         sameQuiet,::live,::stillUnknown,{mayRemoveScene(restartSdk)},{force->measureStallScene(restartSdk,force)},watchReserve,
-                        TaskRecoveryJournal.challengeTask(row,a,currentTaskOpen)){
+                        recoveryTask){
                             ownRecovery=it
                             currentRecoveryIncident=it
                         }){
@@ -1165,12 +1180,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             val original=if(ack!=null&&exact!=null&&exact.matches(row,a)&&TaskRecoveryJournal.hasLiveNormalReopen(svc,ack))
                                 ReliableLedger.existingDayReviewRow(svc,date,exact.key)?.takeIf(exact::matchesTerminal)
                             else null
-                            val frontier=if(original!=null&&ack!=null)TaskRecoveryJournal.ownedWatchFrontier(svc,ack,original,previous) else null
                             val physical=if(watchReserve==null&&ingress!=null&&ack!=null&&exact!=null&&exact.category in ingress&&original!=null)
                                 ClosedForHandback(ack,original.toString()) else null
                             active=null;activeRow=null
                             val refreshedEngine=AutomationEngine(svc,Prefs.loadBlocking(svc))
-                            resumeFromKnownError(date,row,a,refreshedEngine,frontier){
+                            resumeFromKnownError(date,row,a,refreshedEngine,priorWatchFrontier){
                                 if(physical!=null)closedForHandback=physical
                             }
                         }

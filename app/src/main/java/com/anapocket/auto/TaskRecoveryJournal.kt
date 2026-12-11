@@ -244,11 +244,9 @@ internal object TaskRecoveryJournal {
         val state=liveRecovery?:return false
         return state.ack===ack&&owned(svc,ack.scope)&&System.currentTimeMillis()-state.reopenedAt in 0..60_000L
     }
-    fun ownedWatchFrontier(svc:AutoAccessibilityService,ack:Ack,original:JSONObject,ordinal:Int):CurrentOfficialResume.OwnedWatchFrontier? {
-        if(!hasLiveNormalReopen(svc,ack))return null
-        return physicalWatchFrontier(ack.scope,ack.key,ack.challenge?:return null,original,ordinal)
-    }
-    internal fun physicalWatchFrontier(owner:Owner,incident:String,edge:ChallengeEdge,original:JSONObject,
+    /** Derive only from the same currently owned terminal watch read at the pre-removal edge.
+     * Its negative anti-replay fact has no dependency on future diagnostic incident attachment. */
+    internal fun physicalWatchFrontier(owner:Owner,edge:ChallengeEdge,original:JSONObject,
         ordinal:Int):CurrentOfficialResume.OwnedWatchFrontier? {
         if(owner.token.app!="ANA"||ordinal !in 1..5||!edge.matchesTerminal(original)||
             original.optString("date")!=owner.target||original.optInt("boost")!=ordinal-1)return null
@@ -259,7 +257,7 @@ internal object TaskRecoveryJournal {
             binding.optString("controllerRun")!=owner.token.run||binding.optInt("boostBefore",-1)!=ordinal-1)return null
         val exact=OfficialChallengeBinding.participation(original,ad)?:return null
         return CurrentOfficialResume.OwnedWatchFrontier(owner.day,owner.target,owner.token.run,edge.category,
-            exact.missionId,exact.participationId?:return null,ordinal,incident)
+            exact.missionId,exact.participationId?:return null,ordinal,ResumeQuota.attemptOf(ad))
     }
     /** Arm linkage at the real resumed native prompt before its next action; no attachment from later title resemblance. */
     fun attachCurrent(svc:AutoAccessibilityService,scope:CurrentOfficialResume.Scope,token:String,prompt:NativeResumeHandler.Scene):Ack?=readSafely{

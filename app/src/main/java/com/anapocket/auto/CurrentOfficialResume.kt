@@ -34,11 +34,11 @@ internal object CurrentOfficialResume {
     }
     /** A previously dispatched physical watch in this current recovery, not an old audit/receipt. */
     data class OwnedWatchFrontier internal constructor(val source:String,val target:String,val owner:String,
-        val category:Cat,val mission:Long,val participant:Long,val ordinal:Int,val incident:String) {
+        val category:Cat,val mission:Long,val participant:Long,val ordinal:Int,val attempt:String) {
         fun validFor(scope:Scope)=source==scope.day&&target==scope.target&&owner==scope.owner&&
-            mission>0&&participant>0&&ordinal in 1..5&&incident.isNotBlank()
+            mission>0&&participant>0&&ordinal in 1..5&&attempt.isNotBlank()
         internal fun json()=JSONObject().put("day",target).put("category",category.name).put("mission",mission)
-            .put("participant",participant).put("ordinal",ordinal).put("incident",incident)
+            .put("participant",participant).put("ordinal",ordinal).put("attempt",attempt)
     }
     data class Ticket(val token:String,val scope:Scope,val prompt:Prompt,val openedAt:Long,
         val actualCardBefore:Card?=null,val ownedWatchFrontier:OwnedWatchFrontier?=null){

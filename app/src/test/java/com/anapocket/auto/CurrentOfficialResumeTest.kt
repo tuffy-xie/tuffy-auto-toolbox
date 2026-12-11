@@ -719,7 +719,6 @@ class CurrentOfficialResumeTest {
         val worker="CH5159bd31-2d72-4d9c-b5e8-fd6dbd5683a0"
         val key="CAR|owned exact C"
         val edge=TaskRecoveryJournal.ChallengeEdge(Cat.CAR,key,worker,4,3_000L)
-        val incident="808a05a4-e677-44b1-839c-d78bcfe41030"
         val nativeC=proof.copy(mission=66L,participant=88L)
         val binding=OfficialChallengeBinding.reserve(OfficialChallengeIdentity(66L,88L,2),day,key,worker,4,3_000L,
             scope.owner,2,150,false,2_900L)
@@ -728,16 +727,20 @@ class CurrentOfficialResumeTest {
             .put("adDepartureObserved",true).put("officialBinding",binding)
         val raw=JSONObject().put("key",key).put("cat","CAR").put("date",day).put("boost",2)
             .put("state","UNCONFIRMED").put("ads",org.json.JSONArray().put(ad)).toString()
-        fun capture(record:String,ordinal:Int=3)=TaskRecoveryJournal.physicalWatchFrontier(owner,incident,edge,JSONObject(record),ordinal)
-        val frontier=capture(raw)!!
+        fun capture(record:String?,ordinal:Int=3)=record?.let{TaskRecoveryJournal.physicalWatchFrontier(owner,edge,JSONObject(it),ordinal)}
+        val frontier=capture(raw)!! // same exact readable terminal row at the original pre-removal fence
+        assertEquals("$worker|4|3000",frontier.attempt)
         assertNull(capture(raw,2))
         val notSent=JSONObject(raw)
         notSent.getJSONArray("ads").getJSONObject(0).put("dispatchPhase","NOT_DISPATCHED")
         assertNull(capture(notSent.toString()))
         val otherOwner=owner.copy(token=owner.token.copy(run="different RT"))
-        assertNull(TaskRecoveryJournal.physicalWatchFrontier(otherOwner,incident,edge,JSONObject(raw),3))
-        suspend fun run(first:CurrentOfficialResume.Offer):Pair<CurrentOfficialResume.Outcome,List<String>>{
-            val t=ticket().copy(openedAt=4_000L,ownedWatchFrontier=frontier)
+        assertNull(TaskRecoveryJournal.physicalWatchFrontier(otherOwner,edge,JSONObject(raw),3))
+        suspend fun run(first:CurrentOfficialResume.Offer,afterLaunchMs:Long=0L,
+            laterRead:String?=raw):Pair<CurrentOfficialResume.Outcome,List<String>>{
+            // Diagnostic association would be unavailable: the actual WATCH witness must not be re-minted here.
+            if(afterLaunchMs>60_000L)assertNull(capture(laterRead))
+            val t=ticket().copy(openedAt=4_000L+afterLaunchMs,ownedWatchFrontier=frontier)
             var state=JSONObject()
             var pane=first
             var maximized=false
@@ -776,7 +779,7 @@ class CurrentOfficialResumeTest {
                     return true
                 }
                 override fun rememberRouted(at:CurrentOfficialResume.ListReturn):Boolean {
-                    state=CurrentOfficialResume.routeState(state,t,at,5_000L)!!
+                    state=CurrentOfficialResume.routeState(state,t,at,t.openedAt+1_000L)!!
                     return true
                 }
             })
@@ -788,10 +791,12 @@ class CurrentOfficialResumeTest {
         val held=CurrentOfficialResume.Outcome.HELD to listOf("native-RESUME")
         val routed=CurrentOfficialResume.Outcome.ROUTED
         assertEquals(held,run(offer(2,nativeC)))
-        assertEquals(held,run(offer(2,nativeC.copy(mission=null,participant=null))))
-        assertEquals(routed to listOf("native-RESUME","WATCH-4","WATCH-5","MAX-5"),run(offer(3,nativeC)))
+        assertEquals(held,run(offer(2,nativeC),61_001L,null))
+        assertEquals(held,run(offer(2,nativeC.copy(mission=null,participant=null)),61_001L,null))
+        assertEquals(routed to listOf("native-RESUME","WATCH-4","WATCH-5","MAX-5"),
+            run(offer(3,nativeC),61_001L,null))
         assertEquals(routed to listOf("native-RESUME","WATCH-3","WATCH-4","WATCH-5","MAX-5"),
-            run(offer(2,nativeC.copy(mission=67L,participant=99L))))
+            run(offer(2,nativeC.copy(mission=67L,participant=99L)),61_001L,null))
         assertEquals(routed to listOf("native-RESUME","MAX-5"),run(offer(5,nativeC)))
     }
 
