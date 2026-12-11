@@ -472,9 +472,10 @@ object StalledAdRestart {
         delay(1500L)
         fun sameRecents():Boolean=verifiedRemoval?.invoke()==true
         var launched=false
+        var launchEdge=Long.MAX_VALUE
         if(originalSdk==null){launched=live()&&ui.launchApp(PKG)}
         else if(StalledAdRestartPolicy.mayLaunchAfterRemoval(cleanup.optBoolean("recentTaskRemoved"),live(),sameRecents())){
-            action{if(sameRecents())launched=ui.launchApp(PKG)}
+            action{if(sameRecents()){launchEdge=SystemClock.uptimeMillis();launched=ui.launchApp(PKG)}}
         }
         if(launched)for(i in 0 until 50){
             if(originalSdk!=null&&!live())break
@@ -483,7 +484,7 @@ object StalledAdRestart {
                 (originalSdk==null||live()&&MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)&&
                     svc.rootInActiveWindow?.let{GridOriginalFront.clear(svc,it.windowId)}==true)){
                 mark(svc,b,"RELAUNCHED_REVIEW_REQUIRED")
-                if(originalSdk!=null)privateIncident?.let{TaskRecoveryJournal.normalReopenObserved(svc,it)}
+                if(originalSdk!=null)privateIncident?.let{TaskRecoveryJournal.normalReopenObserved(svc,it,launchEdge)}
                 FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
                 Logger.i("ADRESTART","run=$run relaunched; official review still required");return true
             }

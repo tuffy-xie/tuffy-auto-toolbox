@@ -88,6 +88,13 @@ object TomorrowReservePolicy {
     fun day(label: String?): String? = label?.let { dateRe.find(Dist.normalize(it)) }?.let { m ->
         runCatching { LocalDate.of(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt()).toString() }.getOrNull() }
     fun target(today: String): String = LocalDate.parse(today).plusDays(1).toString()
+    /** Only a completed, explicitly unlocked native scan supplies these rows. No stalled/unknown title is absence. */
+    internal fun noEligibleInTypedNonemptyList(cards:List<TomorrowCard>,cat:Cat,target:String,settings:AppSettings):Boolean=
+        cards.isNotEmpty()&&cards.all{c->c.page==cat&&when(list(c,target,settings).kind){
+            TomorrowKind.WRONG_DAY,TomorrowKind.OVER_LIMIT->true
+            TomorrowKind.NOT_REGULAR->Cards.NON_DAILY.containsMatchIn(c.title)
+            else->false
+        }}
     fun identity(c: TomorrowCard) = Dist.normalize(c.title).trim() + "|" + (day(c.period) ?: "?")
 
     /** The tab is still covered by ANA's lock layer. */
@@ -336,6 +343,9 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 }
                 if (!onlyOpenCategories && store.tabState(target, cat) == null) store.tab(target, cat, run, "OBSERVED_UNLOCKED")
             }
+            if(!onlyOpenCategories&&carriedUnread.isEmpty()&&
+                TomorrowReservePolicy.noEligibleInTypedNonemptyList(cards,cat,target,settings)&&port.lockedAfterScan(cat)==false)
+                incidentEmpty.add(cat)
             var pageResult = "DONE"
             // Codex review B8 (4): a locked-read candidate with an unread period that the new list does not show again with a
             // valid period (same title) is listed as PERIOD_UNREAD; the page is not done.

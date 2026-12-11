@@ -23,14 +23,15 @@ internal object TaskRecoveryJournal {
             .put("participant",participant?.takeIf{it>0}?:JSONObject.NULL)
     }
     data class ClosingTask(val worker:String?=null,val index:Int?=null,val started:Long?=null,val subject:Subject?=null,
-        val cardKey:String?=null,val lastAction:Action?=null) {
+        val cardKey:String?=null,val lastAction:Action?=null,val exactOpenId:String?=null) {
         fun json()=JSONObject().put("worker",worker?.takeIf{UnifiedSweepFacts.id(it,"CH")||UnifiedSweepFacts.id(it,"AD")}?:JSONObject.NULL)
             .put("index",index?.takeIf{it>0}?:JSONObject.NULL).put("started",started?.takeIf{it>0}?:JSONObject.NULL)
             .put("subject",subject?.json()?:JSONObject.NULL).put("cardKey",cardKey?.take(240)?:JSONObject.NULL)
-            .put("lastAction",lastAction?.name?:JSONObject.NULL)
+            .put("lastAction",lastAction?.name?:JSONObject.NULL).put("exactOpenId",exactOpenId?:JSONObject.NULL)
     }
     /** Receipt of a successful FULL SQLite transaction and positive re-read; held only by its own recovery port. */
-    class Ack internal constructor(internal val key:String,internal val scope:Owner,internal val original:Surface)
+    class Ack internal constructor(internal val key:String,internal val scope:Owner,internal val original:Surface,
+        internal val originalActivityOpen:String?)
     data class Owner(val token:UiOwnership.Token,val day:String,val target:String,val pass:ReserveDay.Pass?)
     data class Surface(val window:Int,val generation:Long,val activity:String,val risk:Long,val provider:Boolean)
     data class Opening(val id:String,val scope:Owner,val worker:String,val planned:Subject)
@@ -43,6 +44,24 @@ internal object TaskRecoveryJournal {
     fun liveOpenedForResume(svc:AutoAccessibilityService,scope:CurrentOfficialResume.Scope):CurrentOfficialResume.Card? =
         liveOpen?.takeIf{owned(svc,it.opened.scope)&&it.opened.scope.token.run==scope.owner&&
             it.opened.scope.day==scope.day&&it.card.validFor(scope)}?.card
+    fun exactOpening(svc:AutoAccessibilityService,target:String,category:Cat,title:String,meters:Int):Opening? {
+        val found=liveOpen?:return null
+        if(!owned(svc,found.opened.scope)||found.card.day!=target||found.card.cat!=category||
+            found.card.meters!=meters||!Cards.sameListTitle(found.card.title,title))return null
+        return found.opened
+    }
+    fun nativeScopeBeforeResume(svc:AutoAccessibilityService,scope:CurrentOfficialResume.Scope):CurrentOfficialResume.Card? {
+        val current=liveOpen?:return null
+        val link=liveRecovery?:return null
+        if(!owned(svc,current.opened.scope)||current.opened.scope.token.run!=scope.owner||
+            current.opened.scope.day!=scope.day||current.opened.scope.target!=scope.target||
+            !current.card.validFor(scope)||link.ack.scope!=current.opened.scope||link.ack.originalActivityOpen!=current.opened.id||
+            !hasLiveNormalReopen(svc,link.ack))return null
+        val event=svc.activityEvent?:return null
+        if(event.pkg!=StartupPolicy.ANA||!MaxBoostDialogPolicy.nativeHost(event.component)||
+            (event!=link.nativeEvent&&(event.sequence!=link.nativeEvent.sequence+1||event.atUptime<=link.nativeEvent.atUptime)))return null
+        return current.card
+    }
     suspend fun bindGenuineOpen(svc:AutoAccessibilityService,t:Opening,live:()->Boolean) {
         if(!owned(svc,t.scope)||!live())return
         val pin=surface(svc,t.scope)?:return
@@ -69,15 +88,16 @@ internal object TaskRecoveryJournal {
 
     /** Called only by the managed executor after individually verified removal, actual launch and observed ANA.
      * Evidence prepared before Recents does not enter this state by itself. */
-    fun normalReopenObserved(svc:AutoAccessibilityService,ack:Ack):Boolean=readSafely{
+    fun normalReopenObserved(svc:AutoAccessibilityService,ack:Ack,launchEdgeUptime:Long):Boolean=readSafely{
         val pin=surface(svc,ack.scope)?:return@readSafely false
         val event=svc.activityEvent?:return@readSafely false
-        if(pin.provider||event.pkg!=StartupPolicy.ANA||event.component!=pin.activity||event.window!=pin.window)return@readSafely false
+        if(pin.provider||event.pkg!=StartupPolicy.ANA||event.component!=pin.activity||event.window!=pin.window||
+            launchEdgeUptime<=0L||event.atUptime<=launchEdgeUptime)return@readSafely false
         val now=System.currentTimeMillis()
         val updated=ReliableLedger.mutate(svc,AREA,ack.scope.day,ack.key){old->
             if(old==null||old.optString("state")!="PROTECTED_PENDING"||old.has("normalReopenAt")||
                 !sameSurface(svc,ack.scope,pin)||svc.activityEvent!=event)null else old.put("normalReopenAt",now)
-                .put("nativeReopenWindow",pin.window).put("nativeReopenEvent",event.sequence)
+                .put("nativeLaunchEdgeUptime",launchEdgeUptime).put("nativeReopenWindow",pin.window).put("nativeReopenEvent",event.sequence)
                 .put("observationSession",svc.resumeObservationSession)
         }?:return@readSafely false
         if(ReliableLedger.readForDisplay(svc,AREA,ack.scope.day,ack.key)!=updated.toString()||
@@ -148,6 +168,24 @@ internal object TaskRecoveryJournal {
         true
     }==true
 
+    suspend fun adoptAfterMeasuredReturn(svc:AutoAccessibilityService,engine:AutomationEngine,
+        limits:Map<Cat,Int>,live:()->Boolean):Boolean {
+        val scope=owner(svc)?:return false
+        if(!live()||limits.isEmpty())return false
+        val previous=CurrentOfficialResumeStore.read(svc)?.optJSONObject("active")?:return false
+        val typed=CurrentOfficialResume.Scope(scope.day,scope.target,scope.token.run,
+            if(scope.pass==null)CurrentOfficialResume.Rail.TODAY else CurrentOfficialResume.Rail.TOMORROW,true,limits)
+        if(previous.optString("phase")!=CurrentOfficialResume.Phase.ROUTED.name||
+            previous.optString("linkedIncident").isBlank()||previous.optString("queueKey")!=typed.queueKey()||
+            previous.optString("owner")==scope.token.run)return false
+        val cat=Cat.ofName(previous.optString("listCategory"))?:return false
+        val measured=engine.observeSharedCategoryStamp(cat,scope.target,{live()&&owned(svc,scope)},scope.pass)?:return false
+        val list=CurrentOfficialResume.ListReturn(measured.window,measured.day,measured.category,measured.position)
+        if(list.position!=previous.optString("listPosition")||!live())return false
+        return CurrentOfficialResumeStore.adoptQueue(svc,typed,previous.optString("token"),list){
+            live()&&owned(svc,scope)&&FocusedOwnedWindow.window(svc,StartupPolicy.ANA)==list.id
+        }
+    }
     /** The selected next actual original action was accepted and its own provider departure was observed. */
     fun nextAccepted(svc:AutoAccessibilityService,row:JSONObject,ad:JSONObject){
         val scope=owner(svc)?:return
@@ -157,7 +195,8 @@ internal object TaskRecoveryJournal {
         val meter=row.optInt("meters")
         val category=Cat.ofName(row.optString("cat"))?:return
         val sent=ad.optLong("dispatchCompletedAt")
-        if(StalledAdRestart.watchSdk(svc)==null||!ad.optBoolean("initialJoin")||
+        if(StalledAdRestart.watchSdk(svc)==null||
+            !ad.optBoolean("initialJoin")&&(!row.optBoolean("joined")||proof.optLong("participationId")<=0)||
             ad.optString("dispatchPhase")!="DISPATCHED"||!ad.optBoolean("adDepartureObserved")||
             !OfficialChallengeBinding.valid(row,ad)||proof.optString("controllerRun")!=scope.token.run||
             row.optString("date")!=scope.target||mission<=0||title.isBlank()||meter<=0||sent<=0)return
@@ -176,7 +215,8 @@ internal object TaskRecoveryJournal {
         return when(outcome){
             Return.Next.ELIGIBLE_IN_SAME_QUEUE->{
                 if(next.optString("kind")!="ACCEPTED_NEXT_OFFICIAL_INPUT"||next.optLong("acceptedAt") !in listAt..now||
-                    next.optString("run").isBlank()||next.optInt("index")<=0||next.optLong("startedAt")<=0||
+                    next.optString("run").isBlank()||next.optInt("index")<=0||
+                    next.optLong("startedAt") !in listAt..next.optLong("acceptedAt")||
                     next.optLong("mission")<=0||next.optInt("meters")<=0||
                     Cat.ofName(next.optString("category"))==null||next.optString("title").isBlank())false
                 else !(current.optLong("mission")>0&&current.optLong("mission")==next.optLong("mission")||
@@ -193,8 +233,15 @@ internal object TaskRecoveryJournal {
         val key=active.optString("linkedIncident")
         val session=active.optString("token")
         val listed=active.optLong("routedAt")
-        if(key.isBlank()||session.isBlank()||listed<=0||!owned(svc,scope)||active.optString("sourceDay")!=scope.day||
+        val queueFrom=when(scope.token.run){
+            active.optString("owner")->listed
+            active.optString("adoptedBy")->active.optLong("adoptedAt")
+            else->return@readSafely false
+        }
+        if(key.isBlank()||session.isBlank()||listed<=0||queueFrom<listed||!owned(svc,scope)||active.optString("sourceDay")!=scope.day||
             active.optString("targetDay")!=scope.target||active.optString("phase")!=CurrentOfficialResume.Phase.ROUTED.name)return@readSafely false
+        if(outcome==Return.Next.ELIGIBLE_IN_SAME_QUEUE&&
+            (active.optJSONObject("limits")?.optInt(next.optString("category"),0)?:0)<next.optInt("meters",Int.MAX_VALUE))return@readSafely false
         val now=System.currentTimeMillis()
         val done=ReliableLedger.mutate(svc,AREA,scope.day,key){fault->
             if(fault==null)return@mutate null
@@ -202,7 +249,7 @@ internal object TaskRecoveryJournal {
             if(!owned(svc,scope)||fault.optString("currentSession")!=session||fault.optLong("verifiedMaxAndListAt")!=listed||
                 fault.optString("verifiedListDay")!=scope.target||fault.optString("verifiedListCategory")!=active.optString("listCategory")||
                 fault.optString("verifiedListPosition")!=active.optString("listPosition"))return@mutate null
-            if(!nextWitnessValid(outcome,next,listed,current,now))return@mutate null
+            if(!nextWitnessValid(outcome,next,queueFrom,current,now))return@mutate null
             val old=fault.optJSONObject("task")?.optJSONObject("subject")?:fault.optJSONObject("lastOpened")
             val matched=old!=null&&current.optLong("mission")>0&&current.optLong("participant")>0&&
                 old.optLong("mission")==current.optLong("mission")&&old.optLong("participant")==current.optLong("participant")
@@ -323,12 +370,16 @@ internal object TaskRecoveryJournal {
         val pin=surface(svc,scope)?:return@readSafely null
         val now=System.currentTimeMillis()
         val shown=evidence(svc,scope,pin)?.first
-        val previousPointer=ReliableLedger.readForDisplay(svc,AREA,scope.day,OPEN)?.let(::JSONObject)
-        val openId=previousPointer?.takeIf{it.optString("controller")==scope.token.run}?.optString("id")?.takeIf{it.isNotBlank()}
+        val openId=task?.exactOpenId?.takeIf{it.isNotBlank()}
         val prior=openId?.let{ReliableLedger.readForDisplay(svc,AREA,scope.day,it)?.let(::JSONObject)}?.takeIf{
-            it.optString("state")=="OPENED"&&it.optString("targetDay")==scope.target&&
-                (task?.worker==null||it.optString("worker")==task.worker)&&
-                (task?.started==null||it.optLong("openedAt") in 1..task.started)
+            val observed=it.optJSONObject("actual")
+            val exact=task?.subject
+            observed!=null&&exact!=null&&exact.category?.name==observed.optString("category")&&
+                exact.meters==observed.optInt("meters")&&exact.title?.let{title->Cards.sameListTitle(title,observed.optString("title"))}==true&&
+                exact.mission?.let{mid->mid==observed.optLong("mission")}!=false&&
+                it.optString("state")=="OPENED"&&it.optString("sourceDay")==scope.day&&it.optString("targetDay")==scope.target&&
+                it.optString("controller")==scope.token.run&&
+                (task?.started?.let{began->it.optLong("openedAt") in 1..began}?:true)
         }
         val near=peers(svc,scope,pin,shown?.category?:task?.subject?.category)
         if(!sameSurface(svc,scope,pin)||!live())return@readSafely null
@@ -353,11 +404,11 @@ internal object TaskRecoveryJournal {
         if(ReliableLedger.readForDisplay(svc,AREA,scope.day,key)!=next.toString()||!sameSurface(svc,scope,pin)||!live())
             return@readSafely null
         Logger.i("RECOVERY","private_task_snapshot_committed incident=$key reason=${reason.name} action=${action.name}")
-        Ack(key,scope,pin)
+        Ack(key,scope,pin,openId?.takeIf{prior!=null})
     }
-    fun challengeTask(row:JSONObject,ad:JSONObject)=ClosingTask(
+    fun challengeTask(row:JSONObject,ad:JSONObject,exactOpen:Opening?=null)=ClosingTask(
         worker=ad.optString("runId"),index=ad.optInt("index"),started=ad.optLong("startedAt"),cardKey=row.optString("key"),
-        lastAction=if(ad.optString("dispatchPhase")=="DISPATCHED")Action.WATCH_PROVIDER else null,
+        lastAction=if(ad.optString("dispatchPhase")=="DISPATCHED")Action.WATCH_PROVIDER else null,exactOpenId=exactOpen?.id,
         subject=Subject(row.optString("title"),row.optInt("meters"),category=Cat.ofName(row.optString("cat")),
             count=row.optInt("boost",-1),points=row.optInt("offeredReward",-1),
             mission=ad.optJSONObject("officialBinding")?.optLong("missionId"),

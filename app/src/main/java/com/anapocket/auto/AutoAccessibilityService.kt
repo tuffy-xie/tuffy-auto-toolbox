@@ -24,13 +24,17 @@ class AutoAccessibilityService : AccessibilityService() {
 
         private val eventRunLock=Any()
         private data class ActiveRun(val id:String,val routineDay:String?=null,val nativeFence:RoutineExitFence?=null,val explicitManualLease:Boolean=false,
-            val explicitNativeHandoff:Boolean=false,val nativeChallengeDay:String?=null,val nativeChallengeLimits:Map<Cat,Int>?=null)
+            val explicitNativeHandoff:Boolean=false,val nativeChallengeDay:String?=null,val nativeChallengeLimits:Map<Cat,Int>?=null,
+            val admitsGeneralNativeResume:Boolean=false)
         @Volatile private var currentRun=ActiveRun("")
             set(value){synchronized(eventRunLock){field=value}}
         val currentRunId: String get()=currentRun.id
         fun activeRoutineDay():String?=currentRun.routineDay.takeIf{isRunning}
         internal fun nativeTodayScopeDay():String?=currentRun.let{if(isRunning)it.routineDay?:it.nativeChallengeDay else null}
         internal fun nativeDirectLimits():Map<Cat,Int>?=currentRun.nativeChallengeLimits.takeIf{isRunning}
+        internal fun admitsGeneralNativeResume(day:String):Boolean=currentRun.let{
+            isRunning&&it.routineDay==day&&(it.admitsGeneralNativeResume||it.explicitNativeHandoff)
+        }
 
         @Volatile
         var stopRequested: Boolean = false
@@ -219,7 +223,7 @@ class AutoAccessibilityService : AccessibilityService() {
     }
     /** Second native observation before this point had no business rights. This is the real existing idle-TM lease. */
     @Synchronized internal fun startManualTomorrow(v:ManualTomorrowPolicy.Visit,window:Int):Boolean{
-        if(NativeResumeEpisode.hasPending(this))return false
+        if(!CurrentResumeUiConflict.possibleIndependent(this,TokyoDate.of()))return false
         val me=this;val snap=v.snapshot
         if(window!=v.window||v.service!==me||instance!==me||isRunning||CheckinRuntime.activeApp!=null||!ManualTomorrow.awake(me)||
             !ManualTomorrowPolicy.timely(v.started,android.os.SystemClock.elapsedRealtime())||AccountSafetyStore.pending(me)!=null)return false
@@ -553,7 +557,7 @@ class AutoAccessibilityService : AccessibilityService() {
             CheckinRuntime.ownership.release(nativeHandoffLease)
             return IndependentRetryCollision.Admission.OTHER_BUSY
         }
-        fun publish(){currentRun=ActiveRun(run,runDay,exitFence);stopRequested=false;stopReason="";isRunning=true}
+        fun publish(){currentRun=ActiveRun(run,runDay,exitFence,admitsGeneralNativeResume=!mode.challengesOnly);stopRequested=false;stopReason="";isRunning=true}
         if(nativeHandoffLease!=null){
             currentRun=ActiveRun(run,runDay,exitFence,explicitManualLease=true,explicitNativeHandoff=true)
             stopRequested=false;stopReason="";isRunning=true

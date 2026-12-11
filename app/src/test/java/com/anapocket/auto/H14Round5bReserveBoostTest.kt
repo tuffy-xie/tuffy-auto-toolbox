@@ -247,13 +247,17 @@ class H14Round5bReserveBoostTest {
         assertFalse(restart.contains("ACTION_CLICK")); assertFalse(p.contains("tap(")); assertFalse(p.contains("GLOBAL_ACTION_BACK"))
         // 22:40 + user rule: the resume question goes through today's official 再開 loop for this pass's own reservation, never やめる.
         val resume = p.substringBefore("val w1 = promptWindow()")
-        assertTrue(resume.contains("controller.resumeReservedInterrupted(")); assertTrue(resume.contains("inspectedResumeWindows[prompt.windowId]"))
+        assertTrue(resume.contains("controller.resumeCurrentOfficial(")); assertTrue(resume.contains("inspectedResumeWindows[prompt.windowId]"))
+        assertTrue(resume.contains("NativeResumeHandler.Entry.TOMORROW,pass"))
+        assertTrue(resume.contains("if(narrow)return false"))
         assertFalse(resume.contains("ACTION_CLICK")); assertFalse(resume.contains("\"やめる\""))
         assertTrue(p.contains("return resumed() == true"))
         val ch = File("src/main/java/com/anapocket/auto/ChallengeBoost.kt").readText()
-            .substringAfter("suspend fun resumeReservedInterrupted(").substringBefore("suspend fun run(")
-        assertTrue(ch.contains("resumeOfficialInterruptedBoost(runId,date,row,last)")); assertTrue(ch.contains("open.singleOrNull()"))
-        assertTrue(ch.contains("r.optString(\"reserveRunDay\")==pass.runDay")); assertTrue(ch.contains("ReserveDay.mayDispatch(TomorrowClock.nowMinute())"))
+            .substringAfter("internal suspend fun resumeCurrentOfficial(").substringBefore("suspend fun resumeAtRoutineStartup(")
+        assertTrue(ch.contains("TaskRecoveryJournal.nativeScopeBeforeResume(svc,scope)"))
+        assertTrue(ch.contains("ReserveDay.active===pass&&ReserveDay.mayTap(TomorrowClock.nowMinute())"))
+        assertTrue(ch.contains("if(reserve)CurrentOfficialResume.Rail.TOMORROW"))
+        assertTrue(ch.contains("!it.longDistance"))
     }
     @Test fun theReservationPassNoLongerRefusesTheApprovedSingleBack() {
         val src = File("src/main/java/com/anapocket/auto/ChallengeBoost.kt").readText()

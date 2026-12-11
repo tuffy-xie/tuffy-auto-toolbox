@@ -64,6 +64,30 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
                 !stopped()&&neutral()}}}.also{if(it)manualCategory=cat else manualUnsafe=true}
         }
         val failedBefore = failed
+        val ui=Ui(ctx)
+        suspend fun resumed(): Boolean? {
+            if (stopped()) return null
+            ui.refreshCache()
+            val prompt = ui.foregroundNodes().singleOrNull {
+                it.isVisibleToUser && it.viewIdResourceName == "android:id/message" && ui.label(it).trim() == RESUME_MESSAGE
+            } ?: return null
+            val resumeTries=(inspectedResumeWindows[prompt.windowId]?:0)+1
+            // Window IDs can survive unrelated events. This is telemetry, not the once-only action fence.
+            inspectedResumeWindows[prompt.windowId]=resumeTries
+            failed = true
+            if(narrow)return false // not ordinary input authority even if the exact same native dialog is visible
+            restartedAfterAd = false
+            val outcome=controller.resumeCurrentOfficial(day,e,NativeResumeHandler.Entry.TOMORROW,pass){!stopped()}
+            Logger.i("TOMORROW","run=$run current_native_resume outcome="+outcome.name+" old_ledger_unchanged=true")
+            if(outcome==CurrentOfficialResume.Outcome.HELD)throw NativeResumeEpisode.PendingOutcome()
+            if(outcome!=CurrentOfficialResume.Outcome.ROUTED||stopped())return false
+            kotlinx.coroutines.delay(1500)
+            val again = guarded("prepare $cat after_resume", false) { e.prepareTomorrowCategory(cat) }
+            if (again) failed = failedBefore
+            return again
+        }
+        // A real current modal needs its own scoped authority before any generic category navigation.
+        resumed()?.let{return it}
         var ok = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
         if (!ok && !stopped() && guarded("prior reservation ad", false) { recoverPriorReservationAd() }) {
             ok = guarded("prepare $cat after prior ad restart", false) { e.prepareTomorrowCategory(cat) }
@@ -73,9 +97,14 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             ok = guarded("prepare $cat after visible reservation", false) { e.prepareTomorrowCategory(cat) }
             if (ok) failed = failedBefore
         }
-        if (ok) restartedAfterAd = false
-        if (ok || stopped()) return ok
-        val ui = Ui(ctx)
+        if (ok) {
+            restartedAfterAd=false
+            val selected=Prefs.loadBlocking(ctx)
+            val limits=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,selected).filterNot{it.longDistance}
+                .associateWith{selected.kmOf(it)*1000}
+            TaskRecoveryJournal.adoptAfterMeasuredReturn(ctx,e,limits){!stopped()}
+        }
+        if(ok||stopped())return ok
         // Codex B18i: package, window id, text and the button all come from one and the same active root.
         fun promptWindow(): Int? { val r = ctx.rootInActiveWindow ?: return null
             if (r.packageName?.toString() != StartupPolicy.ANA) return null
@@ -94,27 +123,6 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         // blocked every page. User rule (resume-prompt-relaxed): answer 再開する, never やめる (a reservation not resumed tonight
         // can no longer be boosted tomorrow). Today's official loop does the taps (five at most, ANA restarted between them) and
         // the card is boosted on to 5/5; then the page is prepared once more.
-        suspend fun resumed(): Boolean? {
-            if (stopped()) return null
-            ui.refreshCache()
-            val prompt = ui.foregroundNodes().singleOrNull {
-                it.isVisibleToUser && it.viewIdResourceName == "android:id/message" && ui.label(it).trim() == RESUME_MESSAGE
-            } ?: return null
-            val resumeTries = (inspectedResumeWindows[prompt.windowId] ?: 0) + 1
-            if (resumeTries > 2) return false
-            inspectedResumeWindows[prompt.windowId] = resumeTries
-            failed = true
-            if(narrow)return false // not ordinary input authority even if the exact same native dialog is visible
-            restartedAfterAd = false
-            val outcome=controller.resumeCurrentOfficial(day,e,NativeResumeHandler.Entry.TOMORROW,pass){!stopped()}
-            Logger.i("TOMORROW","run=$run current_native_resume outcome="+outcome.name+" old_ledger_unchanged=true")
-            if(outcome==CurrentOfficialResume.Outcome.HELD)throw NativeResumeEpisode.PendingOutcome()
-            if(outcome!=CurrentOfficialResume.Outcome.ROUTED||stopped())return false
-            kotlinx.coroutines.delay(1500)
-            val again = guarded("prepare $cat after_resume", false) { e.prepareTomorrowCategory(cat) }
-            if (again) failed = failedBefore
-            return again
-        }
         resumed()?.let { return it }
         if (promptRestarts >= 1) return false
         val w1 = promptWindow() ?: return false

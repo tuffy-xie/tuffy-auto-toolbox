@@ -14,7 +14,12 @@ internal object CurrentOfficialResume {
     class RoutedCurrentWork:IllegalStateException("official_current_routed_legacy_result_unchanged")
     data class Scope(val day:String,val target:String,val owner:String,val rail:Rail,val permitted:Boolean,
         val limits:Map<Cat,Int>?=null) {
-        fun allowedCard(cat:Cat,meters:Int)=meters>0&&(limits==null||limits[cat]?.let{meters<=it}==true)
+        fun allowedCard(cat:Cat,meters:Int)=meters>0&&(rail!=Rail.TOMORROW||!cat.longDistance)&&
+            (limits==null||limits[cat]?.let{meters<=it}==true)
+        fun permitsInitialNative(generalToday:Boolean,verifiedCurrentCard:Card?)=valid()&&
+            (rail==Rail.TODAY&&generalToday||verifiedCurrentCard?.validFor(this)==true)
+        fun queueKey():String=rail.name+"|"+day+"|"+target+"|"+
+            limits.orEmpty().entries.sortedBy{it.key.name}.joinToString(","){it.key.name+":"+it.value}
         fun valid():Boolean{
             if(!permitted||owner.isBlank())return false
             val source=runCatching{LocalDate.parse(day)}.getOrNull()?:return false
@@ -139,6 +144,7 @@ internal object CurrentOfficialResume {
         if(prior?.optString("token")==ticket.token||state.optJSONObject("history")?.has(ticket.token)==true)return null
         return state.put("active",JSONObject().put("token",ticket.token).put("sourceDay",ticket.scope.day)
             .put("targetDay",ticket.scope.target).put("owner",ticket.scope.owner).put("rail",ticket.scope.rail.name)
+            .put("queueKey",ticket.scope.queueKey()).put("limits",JSONObject().also{j->ticket.scope.limits.orEmpty().forEach{(cat,m)->j.put(cat.name,m)}})
             .put("window",ticket.prompt.window).put("activity",ticket.prompt.activity)
             .put("generation",ticket.prompt.generation).put("openedAt",ticket.openedAt).put("phase",Phase.PREPARED.name)
             .put("accepted",false).put("futureOrdinals",JSONArray())
@@ -175,22 +181,34 @@ internal object CurrentOfficialResume {
         val active=old.optJSONObject("active")?:return null
         if(!baseline.valid(ticket.scope)||active.has("offer"))return null
         val previous=old.optJSONObject("history")?.optJSONObject(active.optString("replaces"))
-        val savedActions=previous?.optJSONObject("nativeActions")
-        val previousCount=previous?.optJSONObject("offer")?.optInt("count",-1)?:-1
-        val oldWatch=if(previousCount in 0..4)savedActions?.optJSONObject("WATCH_"+previousCount) else null
-        val attempted=oldWatch?.takeIf{it.optString("phase") in setOf("EDGE","ACCEPTED","UNCERTAIN")}?.let{previousCount+1}
-        if(attempted!=null){
-            val oldCard=previous?.optJSONObject("offer")?.optJSONObject("card")?:return null
-            val measured=baseline.card
-            val mayBeSame=oldCard.optString("day")==measured.day&&oldCard.optString("cat")==measured.cat.name&&
-                oldCard.optInt("meters")==measured.meters&&Cards.sameListTitle(oldCard.optString("title"),measured.title)&&
-                (measured.mission==null||oldCard.optLong("mission")<=0||measured.mission==oldCard.optLong("mission"))&&
-                (measured.participant==null||oldCard.optLong("participant")<=0||measured.participant==oldCard.optLong("participant"))
-            // A distinct native resume action isn't permission to replay the original watch. If this appears
-            // to be the same resumed card, accept only a genuinely later official progress/offer position.
-            if(mayBeSame&&baseline.count<attempted)return null
-        }
+        val replaced=previous
+        if(replaced?.optJSONObject("firstProvider")?.has("endedUnknown")==true&&replaced.optJSONObject("offer")==null)return null
+        if(!safeNewOrdinal(old,ticket,baseline))return null
         return change(old,ticket,Phase.SENT){it.put("offer",offerJson(baseline))}
+    }
+    /** An exact current case keeps its physical unknown ordinal across unrelated current sessions. This is
+     * never a global historical-owner gate: known distinct current M/P is positive evidence of another card. */
+    internal fun safeNewOrdinal(old:JSONObject,ticket:Ticket,baseline:Offer):Boolean {
+        val saved=old.optJSONObject("history")?:return true
+        val actual=baseline.card
+        if(baseline.max)return true // no new watching will be authorized
+        fun same(a:JSONObject):Boolean {
+            if(a.optString("day")!=actual.day)return false
+            val m=a.optLong("mission");val u=a.optLong("participant")
+            if(actual.mission!=null&&m>0&&actual.mission!=m||actual.participant!=null&&u>0&&actual.participant!=u)return false
+            if(m>0&&u>0&&m==actual.mission&&u==actual.participant)return true
+            // A same-scope, same named actual native card whose previously known IDs became unavailable
+            // cannot turn loss of identity into a new watching permission. Do not consider unknown titles.
+            return a.optString("cat")==actual.cat.name&&a.optInt("meters")==actual.meters&&
+                a.optString("title").isNotBlank()&&Cards.sameListTitle(a.optString("title"),actual.title)
+        }
+        return saved.keys().asSequence().mapNotNull{saved.optJSONObject(it)}.filter{past->
+            past.optString("targetDay")==ticket.scope.target&&past.optJSONObject("offer")?.optJSONObject("card")?.let(::same)==true
+        }.none{past->
+            val count=past.optJSONObject("offer")?.optInt("count",-1)?:-1
+            val accepted=if(count in 0..4)past.optJSONObject("nativeActions")?.optJSONObject("WATCH_"+count) else null
+            accepted?.optString("phase") in setOf("EDGE","ACCEPTED","UNCERTAIN")&&baseline.count<count+1
+        }
     }
     internal fun receiptState(old:JSONObject,ticket:Ticket,prior:Offer,after:Offer):JSONObject? {
         val active=old.optJSONObject("active")?:return null
@@ -261,6 +279,17 @@ internal object CurrentOfficialResume {
             .put("listDay",list.day).put("listCategory",list.cat.name).put("listPosition",list.position).put("listWindow",list.id)}
     }
 
+    internal fun adoptMeasuredQueue(old:JSONObject?,scope:Scope,expectedToken:String,list:ListReturn,at:Long):JSONObject? {
+        val active=old?.optJSONObject("active")?:return null
+        if(active.optString("phase")!=Phase.ROUTED.name||active.optString("token")!=expectedToken||
+            active.optString("linkedIncident").isBlank()||active.optString("queueKey")!=scope.queueKey()||
+            active.optString("sourceDay")!=scope.day||active.optString("targetDay")!=scope.target||
+            active.optString("listDay")!=list.day||active.optString("listCategory")!=list.cat.name||
+            active.optString("listPosition")!=list.position||list.id<0||at<active.optLong("routedAt"))return null
+        val amended=JSONObject(old.toString())
+        amended.getJSONObject("active").put("adoptedBy",scope.owner).put("adoptedAt",at).put("adoptedListWindow",list.id)
+        return amended
+    }
     /** One business continuation adapter. Implementations must use the existing protected watch and native MAX/list
      * coordinator. A provider return or old row never substitutes for newly observed receipt/card/list evidence. */
     interface Port {
@@ -338,6 +367,9 @@ internal object CurrentOfficialResumeStore {
     fun prepare(c:android.content.Context,t:CurrentOfficialResume.Ticket,departure:CurrentOfficialResume.Departure?,
         live:()->Boolean,renewed:CurrentOfficialResume.NativeRenewal?=null)=
         update(c,live){CurrentOfficialResume.prepareState(it,t,departure,renewed)}
+    fun adoptQueue(c:android.content.Context,scope:CurrentOfficialResume.Scope,expected:String,
+        list:CurrentOfficialResume.ListReturn,live:()->Boolean)=
+        update(c,live){CurrentOfficialResume.adoptMeasuredQueue(it,scope,expected,list,System.currentTimeMillis())}
     fun retireOrphan(c:android.content.Context,expected:String,owner:String,live:()->Boolean)=
         update(c,live){CurrentOfficialResume.retireOrphanPrepared(it,expected,owner)}
     fun rememberNeutral(c:android.content.Context,expected:String,owner:String,neutral:CurrentOfficialResume.Neutral,live:()->Boolean)=

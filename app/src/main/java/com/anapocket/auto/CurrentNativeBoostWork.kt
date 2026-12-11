@@ -207,13 +207,18 @@ internal class CurrentNativeBoostWork(
                         owner,current,null,alive,::sameAttempt,::stillUnclosable,::progress,pass,
                         TaskRecoveryJournal.ClosingTask(index=ordinal,started=at,lastAction=if(priorEntered!=null)TaskRecoveryJournal.Action.CLOSE_PROVIDER
                             else if(ordinal==null)TaskRecoveryJournal.Action.OFFICIAL_RESUME else TaskRecoveryJournal.Action.WATCH_PROVIDER,
+                            exactOpenId=card?.let{TaskRecoveryJournal.exactOpening(svc,it.day,it.cat,it.title,it.meters)?.id},
                             subject=card?.let{
                             TaskRecoveryJournal.Subject(it.title,it.meters,category=it.cat,count=before?.count,
                                 points=before?.points,mission=it.mission,participant=it.participant)
                         }),{incident=it})
                     val exact=incident
                     if(recovered&&exact!=null&&TaskRecoveryJournal.hasLiveNormalReopen(svc,exact)&&
-                        CurrentOfficialResumeStore.recoveredWatch(svc,ticket,before,exact.key,alive))reviewedReopen=exact
+                        CurrentOfficialResumeStore.recoveredWatch(svc,ticket,before,exact.key,alive)){
+                        // The first already-shown provider's ordinal is unknown; physical removal is useful but
+                        // it proves neither no credit nor the right to send another native action into that episode.
+                        if(before!=null)reviewedReopen=exact
+                    }
                 }
             }
             return null

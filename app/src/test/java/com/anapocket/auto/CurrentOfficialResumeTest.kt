@@ -221,8 +221,40 @@ class CurrentOfficialResumeTest {
         val event=CurrentOfficialResume.NativeRenewal("observed-runtime",13,121,next.prompt.window,next.prompt.activity)
         assertNull(CurrentOfficialResume.prepareState(parked,next,null))
         assertNull(CurrentOfficialResume.prepareState(parked,next,null,event.copy(sequence=12)))
+        assertNull(CurrentOfficialResume.prepareState(parked,next,null,event.copy(sequence=13,atUptime=118)))
         assertNull(CurrentOfficialResume.prepareState(parked,next,null,event.copy(observationSession="old-runtime")))
         assertNotNull(CurrentOfficialResume.prepareState(parked,next,null,event))
+    }
+
+    @Test fun unrelatedInterveningRoutedCardCannotResetTheExactOldCardOrdinal(){
+        val t=ticket()
+        val a=proof.copy(mission=11L,participant=12L)
+        val b=proof.copy(mission=31L,participant=32L)
+        val staleA=JSONObject().put("targetDay",day)
+            .put("offer",JSONObject().put("card",a.json()).put("count",2))
+            .put("nativeActions",JSONObject().put("WATCH_2",JSONObject().put("phase","ACCEPTED").put("endedUnknown","ad_timeout_95s")))
+        val routedB=JSONObject().put("targetDay",day).put("offer",JSONObject().put("card",b.json()).put("count",5))
+        val history=JSONObject().put("history",JSONObject().put("A-stale",staleA).put("B-routed",routedB))
+        assertFalse(CurrentOfficialResume.safeNewOrdinal(history,t,offer(2,a)))
+        assertTrue(CurrentOfficialResume.safeNewOrdinal(history,t,offer(3,a)))
+        assertTrue(CurrentOfficialResume.safeNewOrdinal(history,t,offer(2,b)))
+        assertFalse(CurrentOfficialResume.safeNewOrdinal(history,t,offer(2,proof)))
+        assertEquals("ACCEPTED",staleA.getJSONObject("nativeActions").getJSONObject("WATCH_2").getString("phase"))
+    }
+
+    @Test fun narrowNativeOfferNeedsIndependentInScopeEvidenceBeforeAnyProviderCanStart(){
+        val lane=scope.copy(limits=mapOf(Cat.CAR to 12000))
+        assertTrue(lane.permitsInitialNative(true,null))
+        assertFalse(lane.permitsInitialNative(false,null))
+        assertTrue(lane.permitsInitialNative(false,proof))
+        assertFalse(lane.permitsInitialNative(false,proof.copy(meters=13000)))
+        val next="2026-12-12"
+        val tomorrow=lane.copy(target=next,rail=CurrentOfficialResume.Rail.TOMORROW)
+        assertFalse(tomorrow.permitsInitialNative(true,null))
+        assertFalse(tomorrow.permitsInitialNative(false,proof))
+        assertTrue(tomorrow.permitsInitialNative(false,proof.copy(day=next)))
+        assertFalse(tomorrow.copy(limits=mapOf(Cat.FLIGHT to 800000)).permitsInitialNative(
+            false,proof.copy(day=next,cat=Cat.FLIGHT)))
     }
 
     @Test fun actualDurableEdgeProtocolDoesNotEmitOnFailedSaveOrMovedWindow(){

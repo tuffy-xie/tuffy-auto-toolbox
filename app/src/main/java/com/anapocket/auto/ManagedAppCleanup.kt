@@ -59,6 +59,7 @@ object ManagedAppCleanup {
                 ?:return out.put("removalStage","RECOVERY_SNAPSHOT_NOT_COMMITTED")
         }else null
         if(incident!=null)rememberIncident?.invoke(incident)
+        val verifyNativeRecents=strictAdRecovery||incident!=null
         var recentsEntered=false
         fun act(block:()->Unit):Boolean {
             fun liveInput()=safe()&&(incident==null||(if(recentsEntered)TaskRecoveryJournal.sameOwnerAfterPhysical(svc,incident)&&
@@ -101,7 +102,7 @@ object ManagedAppCleanup {
             repeat(ManagedCleanupPolicy.RECENTS_POLLS){
                 if(!safe())return null
                 ui.refreshCache()
-                if(strictAdRecovery){
+                if(verifyNativeRecents){
                     val frame=scopedRecents()
                     if(frame!=null){originalRecents=frame;return frame.observed}
                 }else{
@@ -128,16 +129,16 @@ object ManagedAppCleanup {
                 val strict=originalRecents
                 fun name(n:android.view.accessibility.AccessibilityNodeInfo)=n.contentDescription?.toString().orEmpty()
                 fun ana(label:String)=ManagedCleanupPolicy.cardLabel(label,aliases)
-                val preCards=if(strictAdRecovery)strict?.let(NativeRecentsSurface::nativeCardLabels) else null
-                if(strictAdRecovery&&(strict==null||preCards?.count(::ana)!=1||
+                val preCards=if(verifyNativeRecents)strict?.let(NativeRecentsSurface::nativeCardLabels) else null
+                if(verifyNativeRecents&&(strict==null||preCards?.count(::ana)!=1||
                         nodes.count{ana(name(it))}!=1))return@withTimeoutOrNull
-                val cards=nodes.filter{it.isClickable&&(!strictAdRecovery||it.isEnabled&&strict?.contains(it)==true)&&
+                val cards=nodes.filter{it.isClickable&&(!verifyNativeRecents||it.isEnabled&&strict?.contains(it)==true)&&
                     ManagedCleanupPolicy.card(name(it),aliases)}
                 stage="CARDS_"+cards.size
                 if(cards.size!=1)return@withTimeoutOrNull
                 val card=cards.single();val b=Rect();card.getBoundsInScreen(b);val width=svc.resources.displayMetrics.widthPixels
                 fun sameCard():Boolean {
-                    if(!strictAdRecovery)return true
+                    if(!verifyNativeRecents)return true
                     val view=scopedRecents()?:return false
                     if(view.window!=card.windowId||!card.refresh()||!card.isVisibleToUser||!card.isEnabled||!card.isClickable)return false
                     val fresh=view.observed.singleOrNull{ManagedCleanupPolicy.cardLabel(name(it),aliases)}
@@ -150,17 +151,17 @@ object ManagedAppCleanup {
                     stage="CARD_NOT_CENTERED"
                     val direction=if(b.centerX()>width/2)-1 else 1
                     if(strictAdRecovery)return@withTimeoutOrNull // only an already fully visible exact card
-                    if(safe())swipe(b.centerX().coerceIn(width/5,width*4/5),b.centerY(),(b.centerX()+direction*width*.52).toInt().coerceIn(width/8,width*7/8),b.centerY(),350)
+                    if(safe())swipe(b.centerX().coerceIn(width/5,width*4/5),b.centerY(),(b.centerX()+direction*width*.52).toInt().coerceIn(width/8,width*7/8),b.centerY(),350,::sameCard)
                     delay(700)
                 }else{
                     if(!safe()||!card.refresh()||!ManagedCleanupPolicy.card(card.contentDescription?.toString().orEmpty(),aliases)){stage="CARD_CHANGED";return@withTimeoutOrNull}
                     stage="SWIPED"
                     val swiped=swipe(b.centerX(),b.centerY(),b.centerX(),(b.top-b.height()/4).coerceAtLeast(80),500,::sameCard)
-                    if(strictAdRecovery&&!swiped){stage="SWIPE_NOT_CONFIRMED";return@withTimeoutOrNull}
+                    if(verifyNativeRecents&&!swiped){stage="SWIPE_NOT_CONFIRMED";return@withTimeoutOrNull}
                     var absence=0
                     repeat(ManagedCleanupPolicy.REMOVAL_CHECKS){
                         delay(450);if(!safe())return@withTimeoutOrNull;ui.refreshCache()
-                        val gone=if(strictAdRecovery)scopedRecents()?.let{after->
+                        val gone=if(verifyNativeRecents)scopedRecents()?.let{after->
                             after.window==card.windowId&&NativeRecentsSurface.sameObservedRemoval(preCards,
                                 NativeRecentsSurface.nativeCardLabels(after),::ana)
                         }==true else{
@@ -169,9 +170,9 @@ object ManagedAppCleanup {
                                 after.none{ManagedCleanupPolicy.card(name(it),aliases)}
                         }
                         absence=if(gone)absence+1 else 0
-                        if(absence>=(if(strictAdRecovery)2 else 1)){
+                        if(absence>=(if(verifyNativeRecents)2 else 1)){
                             stage="REMOVED";out.put("recentTaskRemoved",true).put("closeState","RECENT_TASK_REMOVED")
-                            if(strictAdRecovery){
+                            if(verifyNativeRecents){
                                  out.put("recentsWindow",card.windowId)
                                  rememberRemoval?.invoke{
                                      ui.refreshCache()

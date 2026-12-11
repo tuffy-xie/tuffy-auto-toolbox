@@ -67,17 +67,25 @@ internal object CurrentResumeUiConflict {
         val prior=CurrentOfficialResumeStore.pending(svc)
         // Do not add an unlocked/foreground precondition to real scheduling when there is no input conflict.
         if(prior==null&&!NativeResumeEpisode.activeLegacyInput(svc))return true
-        if(!live(svc,day,owner))return false
         if(prior!=null&&prior.optString("phase")==CurrentOfficialResume.Phase.PREPARED.name&&prior.optString("owner")!=owner.run)
-            CurrentOfficialResumeStore.retireOrphan(svc,prior.optString("token"),owner.run){live(svc,day,owner)}
+            CurrentOfficialResumeStore.retireOrphan(svc,prior.optString("token"),owner.run){
+                AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==owner.run&&TokyoDate.of()==day&&
+                    !AutoAccessibilityService.stopRequested&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())
+            }
         val saved=CurrentOfficialResumeStore.pending(svc)
         if(saved==null&&!NativeResumeEpisode.activeLegacyInput(svc))return true
+        if(!live(svc,day,owner))return false
         if(saved?.optString("owner")==owner.run)return false
         val a=neutral(svc,day)?:return false
         delay(350L)
         if(!live(svc,day,owner)||neutral(svc,day)!=a)return false
-        if(saved!=null&&!CurrentOfficialResumeStore.rememberNeutral(svc,saved.optString("token"),owner.run,a){live(svc,day,owner)})
-            return false
+        // An already queued WINDOW_STATE event must be older than this actual second neutral observation,
+        // even if the stale Home Activity's event source timestamp was earlier.
+        val second=a.copy(atUptime=SystemClock.uptimeMillis())
+        if(saved!=null&&!CurrentOfficialResumeStore.rememberNeutral(svc,saved.optString("token"),owner.run,second){
+                live(svc,day,owner)&&svc.activityEvent?.sequence==a.sequence&&
+                    FocusedOwnedWindow.window(svc,StartupPolicy.ANA)==a.window
+            })return false
         return live(svc,day,owner)
     }
     fun qualifiedNewPrompt(svc:AutoAccessibilityService,scene:NativeResumeHandler.Scene):CurrentOfficialResume.NativeRenewal? {

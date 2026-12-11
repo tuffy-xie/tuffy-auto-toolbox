@@ -99,6 +99,7 @@ object ChallengeStore {
 
 class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private var currentRecoveryIncident:TaskRecoveryJournal.Ack?=null
+    private var currentTaskOpen:TaskRecoveryJournal.Opening?=null
     private fun startLimit(row: JSONObject): Int {
         val a = row.getJSONArray("ads")
         val verifiedFailures = (0 until a.length()).count { a.getJSONObject(it).optBoolean("officialNoGain") }
@@ -804,7 +805,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 if (state == AdState.AD_PLAYING) a.put("adDepartureObserved", true)
                 if(!a.optBoolean("confirmed"))a.put("state", state.name)
                 ChallengeStore.save(svc, date, row)
-                if(state==AdState.AD_PLAYING&&initial&&recovering==null)TaskRecoveryJournal.nextAccepted(svc,row,a)
+                if(state==AdState.AD_PLAYING&&recovering==null)TaskRecoveryJournal.nextAccepted(svc,row,a)
                 if (state == AdState.AD_CLOSE_AVAILABLE && closeDriver.recentlyRevealed) {
                     Logger.i("CHBOOST", "run=$runId ephemeral_close_available_after_single_tap")
                 } else evidence(runId, "${row.getString("cat")}_${a.getInt("index")}_${state.name}")
@@ -847,7 +848,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 evidence(runId,"${row.getString("cat")}_${a.getInt("index")}_stall_single_back",
                     (if(animated)"animated AppLovin playable, 65s played, no ad close/store/receipt in the deciding frame" else "verified no progress 30s")+"; one system Back; returning is never a receipt")
                 val sent=TaskRecoveryJournal.back(svc,ui,TaskRecoveryJournal.Reason.STALLED_WATCH_BACK,
-                    TaskRecoveryJournal.challengeTask(row,a)){!stopped()&&!blocked()&&stillOriginal()}
+                    TaskRecoveryJournal.challengeTask(row,a,currentTaskOpen)){!stopped()&&!blocked()&&stillOriginal()}
                 FaultStore.recoveryEvent(runId,incident,"single_back",if(sent)"sent" else "not_sent")
                 return sent
             }
@@ -987,7 +988,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     OpaqueRecoveryPolicy.freshStallReview(OpaqueRecoveryPolicy.STALL_QUIET_MS,quietAt,System.currentTimeMillis())}
                 if(panel!=null&&StalledAdRestart.recoverOwnedChallengeWatch(svc,date,watchController,panel.key,a,watchOwner,restartSdk,
                         sameQuiet,::live,::stillUnknown,{mayRemoveScene(restartSdk)},{force->measureStallScene(restartSdk,force)},watchReserve,
-                        TaskRecoveryJournal.challengeTask(row,a)){currentRecoveryIncident=it}){
+                        TaskRecoveryJournal.challengeTask(row,a,currentTaskOpen)){currentRecoveryIncident=it}){
                     navigationEpoch++
                     // No resume click, no new viewing, no native navigation on return. Only the same ad's positive receipt.
                     repeat(8){
@@ -1116,7 +1117,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         ad.put("blankGoogleBackRequested",true).put("blankGoogleBackAt",System.currentTimeMillis()).put("blankGoogleBackRunId",runId)
         ChallengeStore.save(svc,date,row)
         check(TaskRecoveryJournal.back(svc,ui,TaskRecoveryJournal.Reason.ERROR_BACK,
-            TaskRecoveryJournal.challengeTask(row,ad),::safe)){"blank_google_recovery_snapshot_or_back_not_verified"}
+            TaskRecoveryJournal.challengeTask(row,ad,currentTaskOpen),::safe)){"blank_google_recovery_snapshot_or_back_not_verified"}
         // Returning is never completion. Only the same bound official ordinal AND reward can confirm it.
         val until=android.os.SystemClock.elapsedRealtime()+45_000
         while(android.os.SystemClock.elapsedRealtime()<until){
@@ -1230,13 +1231,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             }
         },foregroundOnly=true,originalBeforeRecents=::exactOriginal,strictAdRecovery=true,
             rememberRemoval={stillRemoved=it},recoveryReason=TaskRecoveryJournal.Reason.OPAQUE_REOPEN,
-            recoveryTask=TaskRecoveryJournal.challengeTask(row,ad),rememberIncident={incident=it})
+            recoveryTask=TaskRecoveryJournal.challengeTask(row,ad,currentTaskOpen),rememberIncident={incident=it})
         if(!cleanup.optBoolean("recentTaskRemoved")||stillRemoved?.invoke()!=true||incident==null)return false
         currentRecoveryIncident=incident
         evidence(runId,"opaque_recovery_ana_task_removed")
         // Only positive removal can witness the later genuine official prompt; an old unknown viewing remains unknown.
         ad.put("nativeRecoveryRemovedAt", System.currentTimeMillis()); ChallengeStore.save(svc, date, row)
         navigationEpoch++
+        val launchEdge=android.os.SystemClock.uptimeMillis()
         check(safe()&&stillRemoved?.invoke()==true&&ui.launchApp(pkg)) { "ana_relaunch_failed" }
         var resume: AccessibilityNodeInfo? = null
         for (i in 0 until 35) {
@@ -1250,7 +1252,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         val button = resume ?: error("official_interrupted_boost_prompt_missing")
         evidence(runId, "opaque_recovery_official_resume_prompt", "button=" + (button.viewIdResourceName ?: ""))
-        currentRecoveryIncident?.let{TaskRecoveryJournal.normalReopenObserved(svc,it)}
+        currentRecoveryIncident?.let{TaskRecoveryJournal.normalReopenObserved(svc,it,launchEdge)}
         resumeFromKnownError(date,row,ad,AutomationEngine(svc,Prefs.loadBlocking(svc)))
     }
 
@@ -2446,6 +2448,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         check(labels().any { AnaCalendarDate.same(it, date) }) { "detail_date_mismatch" }
         val join = byId("button_join_boost")?.takeIf{it.isVisibleToUser&&it.isEnabled}
             ?: error("observed_video_join_button_missing")
+        currentTaskOpen=card.meters?.let{TaskRecoveryJournal.exactOpening(svc,date,card.cat,card.title,it)}
         val row = rejoinRow ?: JSONObject().put("key", card.key).put("date", date).put("cat", card.cat.name).put("title", card.title)
             .put("meters", card.meters).put("runId", runId).put("joined", false).put("boost", 0).put("state", "READY").put("ads", JSONArray())
         val joined=watch(runId,date,row,join,true)
@@ -2486,6 +2489,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         check(byId("text_attended")==null){"detail_already_joined_or_reserved"}
         check(joinKeyMatches(date)){"video_reserve_key_not_verified"}
         val join=byId("button_join_boost")?.takeIf{it.isVisibleToUser&&it.isEnabled}?:error("observed_video_reserve_button_missing")
+        currentTaskOpen=card.meters?.let{TaskRecoveryJournal.exactOpening(svc,date,card.cat,card.title,it)}
         val row=JSONObject().put("key",card.key).put("date",date).put("cat",card.cat.name).put("title",card.title)
             .put("meters",card.meters).put("runId",runId).put("joined",false).put("boost",0).put("state","READY").put("ads",JSONArray())
             .put("reserveSource",ReserveDay.SOURCE).put("reserveRunDay",pass.runDay).put("reserveRun",pass.run)
@@ -2717,8 +2721,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val chosen=Prefs.loadBlocking(svc)
         val limits=if(!reserve)AutoAccessibilityService.nativeDirectLimits() else null
         val allowed=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,chosen)
-            .filter{limits==null||it in limits}.associateWith{c->minOf(chosen.kmOf(c)*1000,limits?.get(c)?:Int.MAX_VALUE)}
+            .filter{(!reserve||!it.longDistance)&&(limits==null||it in limits)}
+            .associateWith{c->minOf(chosen.kmOf(c)*1000,limits?.get(c)?:Int.MAX_VALUE)}
         if(allowed.isEmpty())return CurrentOfficialResume.Outcome.NOT_SENT
+        val scope=CurrentOfficialResume.Scope(date,target,owner.run,
+            if(reserve)CurrentOfficialResume.Rail.TOMORROW else CurrentOfficialResume.Rail.TODAY,true,allowed)
+        fun nativePermission()=scope.permitsInitialNative(!reserve&&AutoAccessibilityService.admitsGeneralNativeResume(date),
+            TaskRecoveryJournal.nativeScopeBeforeResume(svc,scope))
         fun canWatch()=mayProceed()&&!blocked()&&!AutoAccessibilityService.stopRequested&&
             (if(reserve)ReserveDay.active===pass&&ReserveDay.mayTap(TomorrowClock.nowMinute()) else
                 ReserveDay.active==null&&AutoAccessibilityService.nativeTodayScopeDay()==date)&&
@@ -2728,15 +2737,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             !LimitedVideoHold.active(svc,date)&&!RewardClaimPolicy.nativeRetained(svc,date)&&
             (if(reserve)ReserveDay.active===pass&&ReserveDay.live(target) else
                 ReserveDay.active==null&&AutoAccessibilityService.nativeTodayScopeDay()==date)
-        fun validInput()=live()&&canWatch()&&!NativeResumeEpisode.activeLegacyInput(svc)&&
+        fun validInput()=live()&&canWatch()&&nativePermission()&&!NativeResumeEpisode.activeLegacyInput(svc)&&
             !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
             OfficialAdStore.attempts(svc,date,readOnly=true).none{!it.terminal}
-        fun inLedgerEdge()=!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
+        fun inLedgerEdge()=nativePermission()&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
             (if(Thread.holdsLock(ReliableLedger))OfficialAdStore.attemptsInLedger(svc,date,readOnly=true)
                 else OfficialAdStore.attempts(svc,date,readOnly=true)).none{!it.terminal}
         if(!validInput())return CurrentOfficialResume.Outcome.NOT_SENT
-        val scope=CurrentOfficialResume.Scope(date,target,owner.run,
-            if(reserve)CurrentOfficialResume.Rail.TOMORROW else CurrentOfficialResume.Rail.TODAY,true,allowed)
         val native=NativeResumeHandler.Scope(entry,::live)
         val worker=CurrentNativeBoostWork(svc,ui,engine,::canWatch)
         val audit=NativeResumeEpisode.historicalAudit(svc)+alsoAudit
@@ -2930,6 +2937,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 if(resumeCurrentOfficial(date,engine,NativeResumeHandler.Entry.ORDINARY_ROUTINE)!=CurrentOfficialResume.Outcome.ROUTED)
                     return NativeResumeEpisode.hold()
             }
+            TaskRecoveryJournal.adoptAfterMeasuredReturn(svc,engine,TravelSelectionPolicy.queue(categories,settings)
+                .associateWith{settings.kmOf(it)*1000},::live)
             try{MaxBoostCoordinator.recover(svc,engine,runId,date,allowLogin)}catch(t:MaxBoostCompletionFailure){
                 // Codex review A5: Max refused the final 「再開する」 by quota or ownership (never a sixth tap, never another
                 // card's prompt). The official recovery below, which restarts between taps and closes at the limit, takes
@@ -3364,7 +3373,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     // Codex review B8 (1): cleared only while the column's scan row is still this run's (never a later run's).
                     if(columnPass&&!committed){if(ChallengeScanStore.owns(svc,date,cat,runId))ChallengeStore.setCoverage(svc,date,cat,0);pendingLines.add(cat.name+" · 栏目完成未能落定（停止或跨日），待核实")}
                     val columnPassed=columnPass&&committed
-                    if(columnPassed&&eligible==0&&status==ChallengeScanStatus.NO_ELIGIBLE_TASK)
+                    if(complete&&committed&&allCards&&eligible==0&&result.verdict==ColumnSweepPolicy.Verdict.PASS)
                         independentlyEmpty.add(cat)
                     Logger.i("CHSWEEP","run=$runId category=$cat column_result=${if(columnPassed)"PASS" else "NOT_PASS("+(result.verdict?.name?:"NOT_FINISHED")+(if(carriedHere.isEmpty())"" else "+CARRIED_PENDING")+(if(openFinal.isEmpty())"" else "+JOURNAL_OPEN")+(if(snap.live)"" else "+STOPPED")+(if(!committed)"+UNCOMMITTED" else "")+")"} carried=${carriedHere.size} open=${openFinal.size}")
                     if(allCards&&result.verdict==null)pendingLines.add(cat.name+" · 栏目复查未完成（中途停止）")
