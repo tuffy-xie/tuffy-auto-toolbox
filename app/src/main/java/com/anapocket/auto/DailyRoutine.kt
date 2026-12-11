@@ -247,6 +247,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     val result=startup()
                     settled["STARTUP"]=result
                     progress("STARTUP",result)
+                    if(NativeResumeEpisode.held(result))return settled
                 }
                 if(limitedPageUnopened&&live()&&settled["STARTUP"]?.continueRun!=false){
                     // No category opened on the first pass, so no card was submitted by that pass.
@@ -287,7 +288,10 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         val result:RoutineOutcome
         try{
             val handoff=legacyApproval?.let{ChallengeTaskController(svc).resumeHistoricalNative(date,it)}
-            if((handoff!=null&&handoff!=NativeResumeEpisode.LegacyHandoff.RESOLVED)||NativeResumeEpisode.retainsHold(svc,run,date)){
+            var lateProgress=NativeResumeEpisode.LateProgress.NONE
+            if((handoff!=null&&handoff!=NativeResumeEpisode.LegacyHandoff.RESOLVED)||
+                NativeResumeEpisode.retainsHold(svc,run,date){lateProgress=it}){
+
                 exitFence.retainedNativePreflight()
                 val owner=CheckinRuntime.ownership.owner()
                 fun observing()=owner!=null&&owner.app=="ANA"&&owner.run==run&&
@@ -300,6 +304,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 val stillNative=native!=null&&NativeResumeHandler.read(svc,inspect)==native
                 val base=NativeResumeEpisode.hold()
                 val detail=when{
+                    lateProgress==NativeResumeEpisode.LateProgress.OWNED_NEXT_CHECK->"已核实同一任务的迟到官方结果并进入下一次核对，尚未证实整张卡收尾"
+                    lateProgress==NativeResumeEpisode.LateProgress.OFFICIAL_RECEIPT->"已核实同一任务的迟到官方结果，尚不具备继续条件，未开始下一次"
                     handoff==NativeResumeEpisode.LegacyHandoff.NOT_SENT->"未发送：没有取得当前 ANA 原生操作条件；旧记录保留"
                      handoff==NativeResumeEpisode.LegacyHandoff.PENDING->"本次原生请求尚未证实续接收尾；旧记录保留"
                     stillNative->"ANA 原生再開提示已只读核对；旧会话未自动重发"

@@ -942,6 +942,9 @@ class AutomationEngine(
             if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
             val x=close.identifyClose()
             if(x!=null){
+                if(close.dispatchCommonMBridgeClose(x){!stop&&AutoAccessibilityService.isConnected()&&left}!=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE){
+                    delay(2000);continue
+                }
                 val cr=close.controlBounds(x)
                 if(close.observedTapOnly&&cr!=null&&cr.width()>0&&cr.height()>0)ui.tap(cr.centerX(),cr.centerY()) else ui.click(x)
                 delay(2000)
@@ -1076,6 +1079,12 @@ class AutomationEngine(
             // R5b review 2: no canvas probe touch on the unlock video either; only a visible close control is used.
             val x=close.identifyClose()
             if(x!=null){
+                val common=close.dispatchCommonMBridgeClose(x){!stop&&AutoAccessibilityService.isConnected()&&
+                    watch.adLikeSeen&&ReserveDay.active?.let{ReserveDay.live(it.target)}==true}
+                if(common!=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE){
+                    watch.candidate(false,null){common==MBridgePlaybackPolicy.CommonClose.SENT}
+                    delay(2000);continue
+                }
                 val r=close.controlBounds(x)
                 val target=r?.let{bounds->TomorrowUnlockClose.Checked(bounds.width(),bounds.height()){
                     ui.tap(bounds.centerX(),bounds.centerY())

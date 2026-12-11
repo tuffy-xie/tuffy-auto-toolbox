@@ -590,6 +590,9 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
                 var x=close.identifyClose()
                 if(x==null&&close.revealIfNeeded())x=close.identifyClose()
                 if(x!=null){
+                    if(close.dispatchCommonMBridgeClose(x){left&&!stopped(date)}!=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE){
+                        lastClose=SystemClock.elapsedRealtime();delay(2000);continue
+                    }
                     val r=close.controlBounds(x)
                     Logger.i("REWARD","run=$run close bounds=$r")
                     if(close.observedTapOnly&&r!=null&&r.width()>0&&r.height()>0)ui.tap(r.centerX(),r.centerY()) else ui.click(x)

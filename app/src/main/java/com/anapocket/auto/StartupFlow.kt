@@ -388,7 +388,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
     }
 
     private suspend fun session(run:String,date:String,row:JSONObject?):StartupAdOutcome {
-        close.beginFlow();var closeNode:AccessibilityNodeInfo?=null
+        close.beginFlow();var closeNode:AccessibilityNodeInfo?=null;var thisSessionSawAd=false
         val port=object:StartupAdPort{
             override fun now()=SystemClock.elapsedRealtime()
             override fun stopped()=blocked()
@@ -423,6 +423,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                 LoginBonusStore.save(svc,date,row)
             }
             override suspend fun observedAd(){
+                thisSessionSawAd=true
                 if(row!=null){row.put("adDepartureObserved",true).put("state","AD_PLAYING").put("adActivity",AutoAccessibilityService.foregroundActivity);LoginBonusStore.save(svc,date,row)}
                 // Which SDK window the login video really was; the text dump alone could not tell on 11/13 and 11/14.
                 Logger.i("STARTAD","run=$run "+(if(row==null)"startup" else "login")+" ad_observed activity="+AutoAccessibilityService.foregroundActivity+" pkg="+ui.currentPackage())
@@ -431,6 +432,8 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             }
             override suspend fun close(){
                 val n=closeNode?:return
+                if(close.dispatchCommonMBridgeClose(n){thisSessionSawAd&&!blocked()&&sameDate()}
+                        !=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE)return
                 val b=close.controlBounds(n)?:return
                 proof(run,if(row==null)"startup_sdk_close" else "login_ad_close_available","actual_observed_close;not_completion")
                 Logger.i("STARTAD","run=$run "+(if(row==null)"startup" else "login")+" close activity="+AutoAccessibilityService.foregroundActivity+" bounds=$b store="+close.observedStoreOverlay)

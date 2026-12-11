@@ -21,24 +21,18 @@ object MBridgePlaybackPolicy {
         (id==null||id.substringAfterLast('/')=="mbridge_video_common_alertview_cancel_button")
     fun playableControl(id:String?,nodeClass:String,clickable:Boolean,left:Int,top:Int,width:Int,height:Int,
         screenWidth:Int,screenHeight:Int,density:Float,labels:List<String>):Boolean =
-        // "close" is the end-card X (Nov 9, 630,78-690,140), a blank TextView beside the left-hand "privacyIcon".
-        id in setOf("m-playable-skip","m-playable-close","close")&&nodeClass=="android.widget.TextView"&&clickable&&
+        id in setOf("m-playable-skip","m-playable-close")&&nodeClass=="android.widget.TextView"&&clickable&&
             !mustWait(labels)&&density>0&&width/density in 12f..64f&&height/density in 12f..64f&&
             left>=screenWidth*.6&&top>=0&&top<screenHeight*.2&&left+width<=screenWidth&&top+height<=screenHeight
 
-    /**
-     * 11/16 WALK_4: the video layer's "close" (640,20) stays in the tree under the end card's "close" (630,78), so two
-     * nodes qualified and singleOrNull() returned nothing for 88 s. Several matches are accepted only when every one
-     * is the same "close" id; tree order is drawing order, so the last one is the topmost, visible end-card X.
-     */
-    fun pick(ids:List<String?>):Int? = when {
-        ids.size==1 -> 0
-        ids.size>1&&ids.all{it=="close"} -> ids.lastIndex
-        else -> null
-    }
-
     internal const val REWARDED_PLAYER="com.mbridge.msdk.reward.player.MBRewardVideoActivity"
     internal const val WEB_CLOSE_ID="close"
+
+    /** Host markers cover a temporarily stale event class, without granting dispatch authority. */
+    internal fun ownsBareWebSubtype(pkg:String?,activity:String,ids:Set<String>):Boolean =
+        pkg==StartupPolicy.ANA&&WEB_CLOSE_ID in ids&&
+            (activity==REWARDED_PLAYER||
+                ids.containsAll(setOf("$pkg:id/mbridge_reward_root_container","$pkg:id/mbridge_windwv_content_rl")))
 
     internal val WEB_TEMPLATE_IDS=setOf("privacyIcon","btnFeedback","portraitV","portraitVInfoWrap","adLogo")
     internal data class WebEndCardHeader<T:Any>(val info:T,val templateIds:Set<String>)
@@ -109,6 +103,8 @@ object MBridgePlaybackPolicy {
             !AdSignals.error(labels)&&!AdSignals.limit(labels)&&id==WEB_CLOSE_ID&&
             nodeClass=="android.widget.TextView"&&label.isBlank()&&enabled&&clickable&&actionClick
 
+    internal enum class CommonClose { NOT_THIS_TYPE, REFUSED, UNCERTAIN, SENT }
+
     /** Consumed only at the real synchronous input edge, including an uncertain platform result. */
     internal class EndCardAction {
         var entered=false
@@ -117,6 +113,14 @@ object MBridgePlaybackPolicy {
             if(entered||!live())return false
             entered=true
             return true
+        }
+        fun dispatch(ownsSubtype:Boolean,admitted:()->Boolean,stillExact:()->Boolean,
+            semantic:(()->Boolean)->Boolean):CommonClose {
+            if(!ownsSubtype)return CommonClose.NOT_THIS_TYPE
+            if(entered||!admitted())return CommonClose.REFUSED
+            val sent=semantic{enter(stillExact)}
+            if(!entered)return CommonClose.REFUSED
+            return if(sent)CommonClose.SENT else CommonClose.UNCERTAIN
         }
     }
 

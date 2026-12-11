@@ -33,11 +33,14 @@ internal object DayReceiptFacts {
         "new_reserved_ad_own_receipt_plus_prior_reviewed_late_count",
         "own_durable_receipt_fresh_plus_two_prior_reviewed_uncounted_late_count"
     )
+    private fun sameDayNativeCounterContext(day:String,o:JSONObject?,count:Int?):Boolean =
+        o!=null&&count!=null&&o.opt("watched")==count&&o.optString("date")==day&&
+            UnifiedSweepFacts.id(o.optString("runId"),"AD")&&o.optLong("checkedAt")>0&&
+            TokyoDate.of(o.getLong("checkedAt"))==day
+
     fun counter(day:String,o:JSONObject?):Counter {
         val count=observed(o)
-        if(o==null||count==null||o.opt("watched")!=count||o.optString("date")!=day||
-            !UnifiedSweepFacts.id(o.optString("runId"),"AD")||o.optLong("checkedAt")<=0||
-            TokyoDate.of(o.getLong("checkedAt"))!=day)return Counter(count,CountSource.UNPROVEN)
+        if(!sameDayNativeCounterContext(day,o,count)||o==null)return Counter(count,CountSource.UNPROVEN)
         val source=when(o.optString("source")){
             in nativeSources->CountSource.OFFICIAL_NATIVE
             in sharedQuotaSources->CountSource.OFFICIAL_SHARED_QUOTA
@@ -45,6 +48,12 @@ internal object DayReceiptFacts {
         }
         return Counter(count,source)
     }
+    /** Equal current raw observation cannot erase a prior real same-day cap, or create a cap by itself. */
+    internal fun keepProvenCap(day:String,prior:JSONObject?,fresh:JSONObject):Boolean =
+        prior!=null&&counter(day,prior).complete&&observed(fresh)==DAILY_AD_LIMIT&&
+            sameDayNativeCounterContext(day,fresh,DAILY_AD_LIMIT)&&
+            counter(day,fresh).source==CountSource.UNPROVEN&&fresh.optLong("checkedAt")>=prior.optLong("checkedAt")
+
     fun counter(c:Context,day:String)=counter(day,OfficialAdStore.observation(c,day))
     fun login(day:String,row:JSONObject?,state:String=row?.optString("state").orEmpty()):LoginSource {
         if(row==null||state.isBlank())return LoginSource.MISSING

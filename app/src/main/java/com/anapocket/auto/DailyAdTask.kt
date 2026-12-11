@@ -510,6 +510,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
     suspend fun closeObservedOnly(runId: String): Boolean {
         if (AutoAccessibilityService.isRunning || blocked()) return false
         val n = identifyClose() ?: return false
+        if(closeDriver.dispatchCommonMBridgeClose(n){false}!=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE)return false
         evidence(runId, "close_only_before", "existing_ad_cleanup_no_ledger_change")
         val r = closeDriver.controlBounds(n) ?: return false
         Logger.i("ADCLOSE", "probe=" + runId + " store=" + observedStoreOverlay + " label=" + ui.label(n) + " bounds=" + r)
@@ -567,6 +568,10 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             }
             override suspend fun close(): Boolean {
                 val n = observedClose ?: return false
+                when(val common=closeDriver.dispatchCommonMBridgeClose(n){!stopped()&&!blocked()&&!entry()&&!AdSignals.receipt(labels())}){
+                    MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE->Unit
+                    else->return common==MBridgePlaybackPolicy.CommonClose.SENT
+                }
                 val rightAdvance=closeDriver.observedUnityRightStoreAdvance
                 val rightEnd=closeDriver.observedUnityRightEndCross
                 if (rightAdvance || rightEnd || !savedCloseScene && System.currentTimeMillis()-attempt.startedAt>=95_000L) {

@@ -20,6 +20,11 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     private var flowOwner:UiOwnership.Token?=null
     private var flowRun=""
     private var flowDate=""
+    private data class MBridgeSemanticClose(val node:android.view.accessibility.AccessibilityNodeInfo,
+        val window:Int,val generation:Long,val risk:Long)
+    private var observedMBridgeSemanticClose:MBridgeSemanticClose?=null
+    private var commonMBridgeSeen=false
+    private var commonMBridgeEdge=MBridgePlaybackPolicy.EndCardAction()
     val returnedViaPangleLauncher: Boolean get() = pangleReplay.returnedViaLauncher
     private var opaqueSince = 0L
     private var revealCount = 0
@@ -149,8 +154,9 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         lastReveal = -100_000L; canvasControlBounds = null; canvasControlProof = "";stallSample=null;scrollToCloseSwipes=0;unityStoreSkips=0;unityStoreSeenAt=0L
         unityStoreCandidate=null;rightStoreAdvance=null;rightStoreSent=null;rightStoreSheetSeen=false;rightStoreEndCross=null
         observedUnityRightPlayable=false
+        commonMBridgeSeen=false;observedMBridgeSemanticClose=null;commonMBridgeEdge=MBridgePlaybackPolicy.EndCardAction()
     }
-    fun releaseVisualCache(){canvasControlBounds=null;flowOwner=null;stallSample=null}
+    fun releaseVisualCache(){canvasControlBounds=null;flowOwner=null;stallSample=null;observedMBridgeSemanticClose=null}
     /** Called only after the existing segment timeout; normal identification never calls this. */
     suspend fun stallProgressKey():String? {
         fun unavailable(reason:String):String? {Logger.w("ADSTALL","run="+AutoAccessibilityService.currentRunId+" probe_unavailable="+reason+"; original UNKNOWN kept");return null}
@@ -220,7 +226,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
     /** One tap reveals hidden player controls. It never creates a completion/reward receipt. */
     suspend fun revealIfNeeded(): Boolean {
-        if (AutoAccessibilityService.stopRequested || !isOpaquePlayable()) return false
+        if (AutoAccessibilityService.stopRequested || commonMBridgeOwnsWatch() || !isOpaquePlayable()) return false
         val now = android.os.SystemClock.elapsedRealtime()
         if (opaqueSince == 0L) { opaqueSince = now; return false }
         if (!ControlRevealPolicy.canReveal(now - opaqueSince, revealCount, now - lastReveal, false)) return false
@@ -283,6 +289,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         return canvas
     }
     suspend fun restoreAdAfterStore() {
+        if(commonMBridgeOwnsWatch())return // same watched end-card has no Store/Back fallback
         ui.refreshCache()
         val now=android.os.SystemClock.elapsedRealtime()
         val token=flowOwner
@@ -377,7 +384,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
     var observedAdvanceControl=false
         private set
-    private fun protectedMBridgeWebClose(node:android.view.accessibility.AccessibilityNodeInfo,
+    private fun exactMBridgeWebClose(node:android.view.accessibility.AccessibilityNodeInfo,
         activity:String,root:android.view.accessibility.AccessibilityNodeInfo,
         visible:List<android.view.accessibility.AccessibilityNodeInfo>,labels:List<String>):Boolean {
         if(activity!=MBridgePlaybackPolicy.REWARDED_PLAYER||node.viewIdResourceName!=MBridgePlaybackPolicy.WEB_CLOSE_ID)return false
@@ -399,10 +406,67 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             headerOk)
     }
 
+    /** Known web-close subtype in the exact reward activity; suspect twins or a malformed header are still owned
+     * by this recognizer and cannot fall through to a geometry/Store/canvas/stall-Back retry. */
+    internal fun commonMBridgeOwnsWatch():Boolean {
+        if(!commonMBridgeSeen&&ui.currentPackage()==pkg){
+            val ids=ui.foregroundNodes().filter{it.isVisibleToUser}.mapNotNull{it.viewIdResourceName}.toSet()
+            commonMBridgeSeen=MBridgePlaybackPolicy.ownsBareWebSubtype(pkg,AutoAccessibilityService.foregroundActivity,ids)
+        }
+        return commonMBridgeSeen
+    }
+
+    private fun readCommonMBridgeEndCard():MBridgeSemanticClose? {
+        ui.refreshCache()
+        val activity=AutoAccessibilityService.foregroundActivity
+        val generation=DetailEvents.generation()
+        val risk=AccountSafetyStore.changeSerial
+        val root=ui.root()?:return null
+        if(activity!=MBridgePlaybackPolicy.REWARDED_PLAYER||!GridOriginalFront.clear(svc,root.windowId))return null
+        val active=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==root.windowId}
+        val labels=active.map{ui.label(it)}
+        if(GoogleNativeClosePolicy.scrollToClose(activity,labels)||UnityClosePolicy.privacyOverlay(labels))return null
+        val n=active.singleOrNull{it.viewIdResourceName==MBridgePlaybackPolicy.WEB_CLOSE_ID}?:return null
+        return MBridgeSemanticClose(n,root.windowId,generation,risk).takeIf{
+            exactMBridgeWebClose(n,activity,root,active,labels)&&DetailEvents.generation()==generation&&
+                AccountSafetyStore.changeSerial==risk&&AutoAccessibilityService.foregroundActivity==activity&&GridOriginalFront.clear(svc,root.windowId)
+        }
+    }
+
+    private fun observeCommonMBridge(allowed:Boolean):android.view.accessibility.AccessibilityNodeInfo? {
+        observedMBridgeSemanticClose=null
+        if(!allowed||commonMBridgeEdge.entered)return null
+        return readCommonMBridgeEndCard()?.also{observedMBridgeSemanticClose=it}?.node
+    }
+
+    private fun ownedFlow():Boolean {
+        val owner=flowOwner?:return false
+        return AutoAccessibilityService.instance===svc&&AutoAccessibilityService.isRunning&&
+            !AutoAccessibilityService.stopRequested&&AutoAccessibilityService.currentRunId==flowRun&&
+            TokyoDate.of()==flowDate&&owner.app=="ANA"&&owner.run==flowRun&&
+            CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&AccountSafetyStore.pending(svc)==null
+    }
+
+    /** Exactly one semantic action on the certified node; the consumer still owns its receipt/return. */
+    internal fun dispatchCommonMBridgeClose(n:android.view.accessibility.AccessibilityNodeInfo,callerLive:()->Boolean):MBridgePlaybackPolicy.CommonClose {
+        val observed=observedMBridgeSemanticClose
+        if(observed?.node!=n)return if(commonMBridgeSeen)MBridgePlaybackPolicy.CommonClose.REFUSED else MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE
+        fun live()=callerLive()&&ownedFlow()&&
+            AccountSafetyStore.changeSerial==observed.risk&&DetailEvents.generation()==observed.generation&&
+            AutoAccessibilityService.foregroundActivity==MBridgePlaybackPolicy.REWARDED_PLAYER&&GridOriginalFront.clear(svc,observed.window)
+        val verdict=commonMBridgeEdge.dispatch(true,{live()&&AccountSafety.authorize(svc,"mbridge_end_card_close")},
+            {live()&&readCommonMBridgeEndCard()==observed&&live()}){edge->ui.clickExactSemanticSent(n,edge)}
+        if(verdict in setOf(MBridgePlaybackPolicy.CommonClose.SENT,MBridgePlaybackPolicy.CommonClose.UNCERTAIN))
+            Logger.i("ADCLOSE","run=$flowRun sdk=mbridge_common_end_card close=$verdict receipt_unverified")
+        return verdict
+    }
+
     /** Protected original: strictly observe a supported existing close, without invoking the general driver. */
     internal fun observeProtectedClose(allowMBridgeWebEndCard:Boolean=false):android.view.accessibility.AccessibilityNodeInfo? {
         verifiedFyberCorner=null;rightStoreAdvance=null;rightStoreEndCross=null;observedAdvanceControl=false
         observedStoreOverlay=false;observedTapOnly=false;canvasControlBounds=null
+        observedMBridgeSemanticClose=null
+        if(commonMBridgeOwnsWatch())return observeCommonMBridge(allowMBridgeWebEndCard)
         val root=ui.root()?:return null
         val activity=AutoAccessibilityService.foregroundActivity
         if(!GridOriginalFront.clear(svc,root.windowId)||isNativeChallengeReceipt())return null
@@ -432,7 +496,6 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
                         inner.windowId==root.windowId&&innerBounds==r,r.top<sdk.heightPixels*.18&&r.right>sdk.widthPixels*.8)
                 }==true
             mbridgeClose||oguryClose||fyberRealClose||
-                allowMBridgeWebEndCard&&protectedMBridgeWebClose(n,activity,root,active,labels)||
                 GoogleNativeClosePolicy.matches(activity,type,name,n.isVisibleToUser,n.isEnabled,n.isClickable)
         }
     }
@@ -442,11 +505,16 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         rightStoreAdvance=null;rightStoreEndCross=null
         observedAdvanceControl=false
         canvasControlBounds = null
+        observedMBridgeSemanticClose=null
         if(isNativeChallengeReceipt())return null
+        val commonMBridge=commonMBridgeOwnsWatch()
         val activeNodes = ui.foregroundNodes()
         val activeLabels = activeNodes.filter { it.isVisibleToUser }.map { ui.label(it) }
         if(mbridgeSurface()&&MBridgePlaybackPolicy.mustWait(activeLabels)){
-            if(!AutoAccessibilityService.stopRequested&&MBridgePlaybackPolicy.mayContinue(activeLabels,playbackContinueRequests)){
+            // Genuine native warning is a different control. Keep the already-allowed ordinary Continue only
+            // on the current owned watch and before any shared X edge; protected callers never reach this branch.
+            if((!commonMBridge||!commonMBridgeEdge.entered&&ownedFlow())&&!AutoAccessibilityService.stopRequested&&
+                MBridgePlaybackPolicy.mayContinue(activeLabels,playbackContinueRequests)){
                 val resume=activeNodes.filter{it.isVisibleToUser&&it.isEnabled&&
                     MBridgePlaybackPolicy.continueControl(it.viewIdResourceName,it.className?.toString().orEmpty(),ui.label(it),it.isClickable)}.singleOrNull()
                 if(resume!=null&&AccountSafety.authorize(svc,"mbridge_same_ad_continue")){
@@ -458,6 +526,10 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
                 }
             }
             return null // A visible X is not permission to forfeit a still-counting reward.
+        }
+        if(commonMBridge){
+            observedStoreOverlay=false;observedTapOnly=false
+            return observeCommonMBridge(allowed=true)
         }
         observedStoreOverlay = AdSignals.playSheet(ui.currentPackage(), activeLabels)
         pangleReplay.observeSheet(observedStoreOverlay)
@@ -526,6 +598,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         }
         val googleIds=if(google)activeNodes.filter{it.isVisibleToUser}.mapNotNull{it.viewIdResourceName}.toSet() else emptySet()
         fun labelledClose(n:android.view.accessibility.AccessibilityNodeInfo):Boolean {
+            if(mbridgeSurface()&&n.viewIdResourceName==MBridgePlaybackPolicy.WEB_CLOSE_ID)return false
             if(!n.isVisibleToUser||!n.isEnabled||!AdSignals.closeLabel(ui.label(n))||GoogleNativeClosePolicy.scrollPrompt(ui.label(n))||!unitySafe(n))return false
             val b=android.graphics.Rect();n.getBoundsInScreen(b)
             if(b.isEmpty)return false
@@ -559,7 +632,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             val playable=activeNodes.filter{n->val r=android.graphics.Rect();n.getBoundsInScreen(r)
                 n.isVisibleToUser&&n.isEnabled&&MBridgePlaybackPolicy.playableControl(n.viewIdResourceName,n.className.toString(),
                     n.isClickable,r.left,r.top,r.width(),r.height(),m.widthPixels,m.heightPixels,m.density,activeLabels)}
-            MBridgePlaybackPolicy.pick(playable.map{it.viewIdResourceName})?.let{playable[it]}?.let{observedTapOnly=true
+            playable.singleOrNull()?.let{observedTapOnly=true
                 Logger.i("ADCLOSE","sdk=mbridge observedPlayableControl="+it.viewIdResourceName+" candidates="+playable.size);return it}
             val endCloseIds = setOf("mbridge_full_iv_close", "mbridge_full_rl_close", "mbridge_interstitial_iv_close",
                 "mbridge_iv_close", "mbridge_iv_vastclose", "mbridge_order_view_iv_close", "mbridge_vec_iv_close", "mbridge_windwv_close")

@@ -52,8 +52,12 @@ class RoutineSequence(private val port:RoutinePort) {
             results[stage]=result;port.progress(stage,result)
             if(NativeResumeEpisode.held(result)){halted=result;break}
             if(!port.connected())return RoutineOutcome("BLOCKED","accessibility_disconnected",results)
-            if(stage=="ADS"&&result.continueRun&&!port.stopped()&&port.sameDate())
-                results.putAll(port.afterAds(results["CHALLENGES"]))
+            if(stage=="ADS"&&result.continueRun&&!port.stopped()&&port.sameDate()){
+                val reviewed=port.afterAds(results["CHALLENGES"])
+                results.putAll(reviewed)
+                val retained=reviewed.values.firstOrNull{NativeResumeEpisode.held(it)}
+                if(retained!=null){halted=retained;break}
+            }
             if(!result.continueRun){if(port.stopped())return RoutineOutcome("STOPPED",result.detail,results);halted=result}
         }
         halted?.let{return RoutineOutcome(if(port.stopped())"STOPPED" else "BLOCKED",it.detail,results)}

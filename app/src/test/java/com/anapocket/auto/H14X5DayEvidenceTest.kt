@@ -12,6 +12,23 @@ import java.io.File
  * - a simulated run keeps its frozen day through finish / stop / defer (source guards: the Android paths have no JVM harness).
  */
 class H14X5DayEvidenceTest {
+    @Test fun sameDayEqualRawCapDoesNotReplaceOrGenerateOfficialProof(){
+        val day="2026-12-11"
+        val at=java.time.OffsetDateTime.parse("2026-12-11T12:00:00+09:00").toInstant().toEpochMilli()
+        fun row(n:Int,source:String,whenAt:Long=at)=org.json.JSONObject().put("date",day).put("watched",n)
+            .put("runId","AD11111111-1111-1111-1111-111111111111").put("checkedAt",whenAt).put("source",source)
+        val proven=row(25,"stable_native_daily_quota_cap")
+        val raw=row(25,"recorded_receipt_review_counter_only_no_reward_inferred",at+10)
+        assertTrue(DayReceiptFacts.keepProvenCap(day,proven,raw))
+        assertFalse(DayReceiptFacts.counter(day,raw).complete)
+        assertFalse(DayReceiptFacts.keepProvenCap(day,null,raw))
+        assertFalse(DayReceiptFacts.keepProvenCap(day,raw,raw))
+        assertFalse(DayReceiptFacts.keepProvenCap(day,proven,row(24,"raw",at+10)))
+        assertFalse(DayReceiptFacts.keepProvenCap(day,proven,row(25,"raw",at-10)))
+        assertFalse(DayReceiptFacts.keepProvenCap(day,proven,row(25,"raw",at+86_400_000L)))
+        assertFalse(DayReceiptFacts.keepProvenCap(day,proven,JSONObject(proven.toString())))
+    }
+
     private val d0 = "2026-12-05"; private val d1 = "2026-12-06"; private val d2 = "2026-12-07"
 
     private fun row(cat: String, title: String, state: String, boost: Int, joined: Boolean = true, runDay: String? = null) = JSONObject()

@@ -97,6 +97,67 @@ class NativeResumeEpisodeTest {
         assertFalse(NativeResumeEpisode.priorRunReallyFinished(JSONArray().put(historical.put("detail","reconciled unknown")),first))
     }
 
+    @Test fun protectedLateReceiptUpdatesOnlyTheOneNewTailAfterExactOriginalNoGain(){
+        val m=NativeResumeEpisode.Match("CAR|original","CH11111111-1111-1111-1111-111111111111",4,500,42,43,2,150,200,List(5){50})
+        val currentRun="CH22222222-2222-2222-2222-222222222222"
+        val controller="RT33333333-3333-3333-3333-333333333333"
+        val steps=JSONArray(m.steps)
+        val old=JSONObject().put("runId",m.run).put("index",4).put("startedAt",m.started).put("finishedAt",1010)
+            .put("offeredBefore",150).put("expectedOfferedAfter",200).put("dispatchPhase","DISPATCHED").put("state","FAILED")
+            .put("officialNoGain",true).put("confirmed",false).put("officialPromptOutcome","NO_GAIN")
+            .put("nativeResumeNoGainEpisode",first.token).put("reason","official_resumed_session_confirms_boost_not_applied")
+            .put("officialBinding",OfficialChallengeBinding.reserve(m.identity,first.day,m.key,m.run,4,500,controller,2,150,false,490))
+        val tail=JSONObject().put("runId",currentRun).put("index",5).put("startedAt",1020).put("finishedAt",1300)
+            .put("dispatchCompletedAt",1030).put("adDepartureObserved",true).put("offeredBefore",150).put("expectedOfferedAfter",200)
+            .put("dispatchPhase","DISPATCHED").put("state","UNCONFIRMED").put("confirmed",false).put("reason","ad_timeout_95s")
+            .put("boostSteps",steps).put("officialBinding",OfficialChallengeBinding.reserve(m.identity,first.day,m.key,currentRun,5,
+                1020,controller,2,150,false,1019).put("anaVersionCode",616))
+        val row=JSONObject().put("date",first.day).put("key",m.key).put("cat","CAR").put("joined",true).put("boost",2)
+            .put("offeredReward",150).put("state","UNCONFIRMED").put("ads",JSONArray().put(JSONObject()).put(JSONObject())
+                .put(JSONObject()).put(old).put(tail))
+        assertNull(NativeResumeEpisode.protectedLateTail(first.copy(token="other"),m,row))
+        val pending=checkNotNull(NativeResumeEpisode.protectedLateTail(first,m,row))
+        assertFalse(pending.proved)
+        val end=JSONObject().put("runId",controller).put("date",first.day).put("startedAt",1310).put("finishedAt",1310)
+            .put("state","BLOCKED").put("detail",NativeResumeEpisode.HOLD)
+        assertTrue(NativeResumeEpisode.protectedTailControllerFinished(JSONArray().put(end),first,pending))
+        assertFalse(NativeResumeEpisode.protectedTailControllerFinished(JSONArray().put(end).put(end),first,pending))
+        assertFalse(NativeResumeEpisode.protectedTailControllerFinished(JSONArray().put(JSONObject(end.toString()).also{it.remove("finishedAt")}),first,pending))
+        assertNull(NativeResumeEpisode.lateReceiptState(first,m,pending,row,NativeResumeEpisode.MatchedOutcome.STABLE_OFFER_NO_GAIN,1400))
+        val offered=listOf("4回目のブーストをしますか？","現在のチャレンジ達成後の報酬：","200pt")+List(5){"+50"}
+        val kind=checkNotNull(pending.panel.classify(m.identity.copy(boostCount=3),offered))
+        assertNull(pending.panel.classify(m.identity.copy(boostCount=2),offered))
+        assertNull(pending.panel.classify(m.identity.copy(participationId=99,boostCount=3),offered))
+        val withoutDeparture=JSONObject(row.toString()).also{it.getJSONArray("ads").getJSONObject(4).put("adDepartureObserved",false)}
+        assertNull(NativeResumeEpisode.lateReceiptState(first,m,pending,withoutDeparture,kind,1400))
+        val replacement=JSONObject(row.toString()).also{it.getJSONArray("ads").put(JSONObject().put("index",6))}
+        assertNull(NativeResumeEpisode.lateReceiptState(first,m,pending,replacement,kind,1400))
+        val committed=checkNotNull(NativeResumeEpisode.lateReceiptState(first,m,pending,row,kind,1400))
+        assertEquals(3,committed.getInt("boost"))
+        assertEquals(200,committed.getInt("offeredReward"))
+        assertEquals(old.toString(),committed.getJSONArray("ads").getJSONObject(3).toString())
+        assertFalse(tail.getBoolean("confirmed"))
+        val verified=checkNotNull(NativeResumeEpisode.protectedLateTail(first,m,committed))
+        assertTrue(verified.proved)
+        assertTrue(SharedChallengeContinuation.Original(first.day,m.key,m.index,"${m.run}|${m.index}|${m.started}",
+            m.identity,first.token).canStart(committed))
+        assertNull(NativeResumeEpisode.lateReceiptState(first,m,pending,committed,kind,1450))
+    }
+
+    @Test fun protectedLateRouteCannotRetireBeforeTheSharedNeutralFence(){
+        fun src(file:String)=java.io.File("src/main/java/com/anapocket/auto/$file.kt").readText()
+        val challenge=src("ChallengeBoost").substringAfter("fun reconcileProtectedLateTail(")
+            .substringBefore("private fun commitOfficialBoostOutcome")
+        assertTrue(challenge.contains("original.reachedEnd"))
+        assertFalse(challenge.contains("finishExact("))
+        val held=src("NativeResumeEpisode").substringAfter("private suspend fun reconcileHold(")
+        val late=held.indexOf("controller.reconcileProtectedLateTail(")
+        val neutral=held.indexOf("val first=neutral(svc,date)")
+        assertTrue(late in 0 until neutral)
+        assertTrue(held.indexOf("neutral(svc,date)!=first") in neutral until held.indexOf("return !finish(svc,t,terminal)"))
+        assertTrue(held.contains("finish(svc,t,terminal){stable()&&GridOriginalFront.clear"))
+    }
+
     @Test fun commonActionBoundaryDoesNotRetryUncertainNativeDelivery() {
         var calls=0
         fun perform(accepted:Boolean):(()->Boolean)->Boolean={allow->

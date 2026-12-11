@@ -103,7 +103,10 @@ object OfficialAdStore {
     @Synchronized fun observe(c:Context,date:String,counter:Int,run:String,source:String){
         check(TokyoDate.of()==date && counter in 0..25){"official_counter_wrong_date_or_range"}
         val row=JSONObject().put("date",date).put("watched",counter).put("runId",run).put("checkedAt",System.currentTimeMillis()).put("source",source)
-        check(sp(c).edit().putString("counter_"+date,row.toString()).commit())
+        val prior=runCatching{observation(c,date)}.getOrNull()
+        val sameCountRaw=DayReceiptFacts.keepProvenCap(date,prior,row)
+        val key=(if(sameCountRaw)"counter_only_observation_" else "counter_")+date
+        check(sp(c).edit().putString(key,row.toString()).commit())
     }
     private fun reviewKeys(c:Context,date:String,rows:List<AdAttempt>):Set<String>{
         val a=JSONArray(sp(c).getString("load_reviews_"+date,"[]"));check(a.length()<=OfficialLoadFailurePolicy.MAX_REVIEWS){"load_review_limit"}

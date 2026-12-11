@@ -16,6 +16,7 @@ internal object NativeResumeEpisode {
     data class Ticket(val token:String,val day:String,val started:Long,val origin:String?)
     enum class Terminal { EXACT_ROUTED, NO_CREDIT }
     enum class MatchedOutcome { STABLE_OFFER_NO_GAIN, OFFICIAL_ADVANCED }
+    enum class LateProgress { NONE, OFFICIAL_RECEIPT, OWNED_NEXT_CHECK }
     data class Match(val key:String,val run:String,val index:Int,val started:Long,val mission:Long,val participant:Long,
                      val beforeBoost:Int,val before:Int,val expected:Int,val steps:List<Int>) {
         val identity get()=OfficialChallengeIdentity(mission,participant,beforeBoost)
@@ -37,6 +38,91 @@ internal object NativeResumeEpisode {
             }
         }
     }
+
+    /** Scoped to the first appended tail immediately after exact original NO_GAIN. A later failing ordinal
+     * or delayed MAX remains held under its existing route, never retried by this matcher. */
+    internal data class ProtectedLateTail(val panel:Match,val controller:String,val version:Long,val dispatchAt:Long,
+        val finishedAt:Long,val proved:Boolean)
+    internal fun protectedLateTail(t:Ticket,m:Match,row:JSONObject):ProtectedLateTail? {
+        if(!m.valid(t)||row.optString("date")!=t.day||row.optString("key")!=m.key||!row.optBoolean("joined")||
+            ReserveDay.handedOver(row,t.day))return null
+        val ads=row.optJSONArray("ads")?:return null
+        if(ads.length()!=m.index+1)return null
+        val prior=ads.optJSONObject(m.index-1)?:return null
+        val ad=ads.optJSONObject(m.index)?:return null
+        val proof=ad.optJSONObject("officialBinding")?:return null
+        val newIndex=ad.optInt("index")
+        val run=ad.optString("runId")
+        val controller=proof.optString("controllerRun")
+        val oldEnd=prior.optLong("finishedAt")
+        val began=ad.optLong("startedAt")
+        val depart=ad.optLong("dispatchCompletedAt")
+        val end=if(ad.has("protectedLateReceiptAt"))ad.optLong("protectedLateOriginalFinishedAt") else ad.optLong("finishedAt")
+        val version=proof.optLong("anaVersionCode")
+        if(ResumeQuota.attemptOf(prior)!="${m.run}|${m.index}|${m.started}"||
+            prior.optString("dispatchPhase")!="DISPATCHED"||!OfficialChallengeBinding.matches(row,prior,m.identity)||
+            prior.optString("state")!="FAILED"||prior.optBoolean("confirmed")||!prior.optBoolean("officialNoGain")||prior.has("officialReceiptIdentity")||
+            prior.optInt("offeredBefore")!=m.before||prior.optInt("expectedOfferedAfter")!=m.expected||
+            prior.optString("officialPromptOutcome")!="NO_GAIN"||
+            prior.optString("reason")!="official_resumed_session_confirms_boost_not_applied"||
+            prior.optString("nativeResumeNoGainEpisode")!=t.token||oldEnd !in t.started..began||
+            newIndex!=ads.length()||!UnifiedSweepFacts.id(run,"CH")||!UnifiedSweepFacts.id(controller,"RT")||
+            began<=t.started||depart<began||end<depart||version<=0||
+            ad.optString("dispatchPhase")!="DISPATCHED"||!ad.optBoolean("adDepartureObserved")||
+            ad.optBoolean("initialJoin")||ad.optBoolean("officialNoGain")||
+            !OfficialChallengeBinding.matches(row,ad,m.identity)||proof.optInt("boostBefore",-1)!=m.beforeBoost||
+            ad.optInt("offeredBefore")!=m.before||ad.optInt("expectedOfferedAfter")!=m.expected)return null
+        val steps=ad.optJSONArray("boostSteps")?:return null
+        if((0 until steps.length()).map{steps.optInt(it)}!=m.steps)return null
+        val ordinal=m.beforeBoost+1
+        val receipt=ad.optJSONObject("officialReceiptIdentity")
+        val proved=ad.optBoolean("confirmed")&&m.beforeBoost in 0..3&&
+            ad.optString("protectedLateEpisode")==t.token&&ad.optString("reason")=="exact_late_protected_ordinal"&&
+            ad.optLong("protectedLateReceiptAt")>=end&&ad.optInt("afterSerial")==ordinal+1&&
+            receipt!=null&&receipt.optString("source")==OfficialChallengeBinding.SOURCE&&
+            receipt.optLong("missionId")==m.mission&&receipt.optLong("participationId")==m.participant&&
+            receipt.optLong("observedAt")==ad.optLong("protectedLateReceiptAt")&&
+            row.optInt("boost")==ordinal&&row.optInt("offeredReward")==m.expected&&row.optString("state")=="JOINED"
+        val unresolved=!ad.optBoolean("confirmed")&&!ad.has("officialReceiptIdentity")&&!ad.has("protectedLateEpisode")&&
+            ad.optString("state")=="UNCONFIRMED"&&ad.optString("reason") in setOf("ad_timeout_95s","ad_part_timeout_95s","ad_timeout_300s")&&
+            row.optString("state")=="UNCONFIRMED"&&row.optInt("boost",-1)==m.beforeBoost&&row.optInt("offeredReward",-1)==m.before
+        if(!proved&&!unresolved||m.beforeBoost>3)return null // A late MAX dialog has its own established route; not an offer for a next ordinal.
+        return ProtectedLateTail(m.copy(run=run,index=newIndex,started=began),controller,version,depart,end,proved)
+    }
+
+    internal fun lateReceiptState(t:Ticket,m:Match,expected:ProtectedLateTail,row:JSONObject,actual:MatchedOutcome,at:Long):JSONObject? {
+        if(actual!=MatchedOutcome.OFFICIAL_ADVANCED||expected.proved||at<expected.finishedAt||protectedLateTail(t,m,row)!=expected)return null
+        val copy=JSONObject(row.toString())
+        val ordinal=expected.panel.beforeBoost+1
+        val a=copy.getJSONArray("ads").getJSONObject(expected.panel.index-1)
+        a.put("previousFailure",a.getString("reason")).put("state",AdState.REWARD_CONFIRMED.name).put("confirmed",true)
+            .put("protectedLateEpisode",t.token).put("protectedLateOriginalFinishedAt",expected.finishedAt)
+            .put("protectedLateReceiptAt",at).put("reason","exact_late_protected_ordinal")
+            .put("receiptObservedAt",at).put("afterSerial",ordinal+1).put("offeredAfter",expected.panel.expected)
+            .put("officialReceiptIdentity",JSONObject().put("missionId",m.mission).put("participationId",m.participant)
+                .put("observedAt",at).put("source",OfficialChallengeBinding.SOURCE))
+        copy.put("boost",ordinal).put("offeredReward",expected.panel.expected).put("state","JOINED")
+        copy.remove("error")
+        return copy
+    }
+
+    // A no-STARTUP legacy continuation's history may start at finalization, so require the exact terminal
+    // controller and finish bound, never a fabricated interval overlap.
+    internal fun protectedTailControllerFinished(history:org.json.JSONArray,t:Ticket,tail:ProtectedLateTail):Boolean {
+        val rt=(0 until history.length()).mapNotNull{history.optJSONObject(it)}.filter{
+            it.optString("runId")==tail.controller&&it.optString("date")==t.day
+        }.singleOrNull()?:return false
+        val end=rt.optLong("finishedAt")
+        val detail=rt.optString("detail")
+        return rt.optString("state")=="BLOCKED"&&rt.optLong("startedAt") in 1..end&&end>=tail.finishedAt&&
+            (detail==HOLD||detail.startsWith(HOLD+"；")||rt.optJSONObject("steps")?.let{steps->
+                steps.keys().asSequence().any{steps.optJSONObject(it)?.optString("detail")==HOLD}
+            }==true)
+    }
+
+    internal fun canReconcileProtectedTail(c:Context,t:Ticket,original:Match):Boolean =
+        sentPending(read(c),t)?.let{p->p.optString("matchedOutcome")==MatchedOutcome.STABLE_OFFER_NO_GAIN.name&&
+            matched(p,t)==original&&!p.has("adapterOwner")&&!p.has("adapterMax")&&!p.has("terminalWitness")}==true
 
     private fun matched(p:JSONObject,t:Ticket):Match? {
         val m=p.optJSONObject("matchedOriginal")?:return null
@@ -311,11 +397,12 @@ internal object NativeResumeEpisode {
             ReserveHandover.dialogVisible(svc))return null
         return ManualTomorrow.nativeShape(svc,false,list=true)?:ManualTomorrow.nativeShape(svc,false)
     }
-    suspend fun retainsHold(svc:AutoAccessibilityService,run:String,date:String):Boolean = try{
-        reconcileHold(svc,run,date)
+    suspend fun retainsHold(svc:AutoAccessibilityService,run:String,date:String,
+        onLateProgress:(LateProgress)->Unit={}):Boolean = try{
+        reconcileHold(svc,run,date,onLateProgress)
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
      catch(_:RuntimeException){true}
-    private suspend fun reconcileHold(svc:AutoAccessibilityService,run:String,date:String):Boolean {
+    private suspend fun reconcileHold(svc:AutoAccessibilityService,run:String,date:String,onLateProgress:(LateProgress)->Unit):Boolean {
         val p=pending(svc)?:return false
         val t=ticket(p)
         if(!p.optBoolean("edge")&&!p.optBoolean("sent")){
@@ -341,8 +428,17 @@ internal object NativeResumeEpisode {
         }else if(original!=null){
             val row=ChallengeStore.find(svc,date,original.key)
             if(!original.reachedExactEnd(t,row){MaxBoostCompletionStore.routedExactly(svc,it)}){
-                ChallengeTaskController(svc).observeMatchedEpisode(run,t,original,::live)
-                return true
+                val controller=ChallengeTaskController(svc)
+                if(canReconcileProtectedTail(svc,t,original)&&row!=null&&protectedLateTail(t,original,row)!=null){
+                    if(!controller.reconcileProtectedLateTail(run,t,original,::live,onLateProgress)||
+                        !original.reachedExactEnd(t,ChallengeStore.find(svc,date,original.key)){
+                            MaxBoostCompletionStore.routedExactly(svc,it)
+                        })return true
+                    // Exact ROUTED is one prerequisite, not a retiring action; use the same live neutral fence below.
+                }else{
+                    controller.observeMatchedEpisode(run,t,original,::live)
+                    return true
+                }
             }
         }
         if(max!=null){

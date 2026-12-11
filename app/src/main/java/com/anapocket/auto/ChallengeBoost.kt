@@ -540,9 +540,6 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         var closeNode: AccessibilityNodeInfo? = null
         var protectedCloseGeneration=-1L
         var protectedCloseActivity=""
-        val protectedMBridgeAction=MBridgePlaybackPolicy.EndCardAction()
-        // Limited to an already-owned protected Today watch; reservation and historical idle scenes do not enter.
-        val allowMBridgeWebEndCard=shared!=null&&ReserveDay.active==null&&!ReserveDay.handedOver(row,date)
         val evidenceAttempt = row.getString("cat")+"_"+a.getInt("index")
         val incident = FaultStore.recoveryId(a.getString("runId"),"challenge",evidenceAttempt)
         var savedCloseScene = false
@@ -573,8 +570,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 val candidateGeneration=DetailEvents.generation()
                 val candidateActivity=AutoAccessibilityService.foregroundActivity
                 closeNode = if(shared==null)closeDriver.identifyClose(allowUnityRightPlayableAdvance=true)
-                    else if(protectedMBridgeAction.entered)null
-                    else closeDriver.observeProtectedClose(allowMBridgeWebEndCard).takeIf{
+                    else closeDriver.observeProtectedClose(allowMBridgeWebEndCard=ownedGrid==null).takeIf{
                         DetailEvents.generation()==candidateGeneration&&AutoAccessibilityService.foregroundActivity==candidateActivity
                     }
                 if(shared!=null&&closeNode!=null){
@@ -617,6 +613,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             override suspend fun close(): Boolean {
                 val n = closeNode ?: return false
                 if (ChallengeSignals.dialog(labels())||!stillOriginal()||shared!=null&&sharedLive?.invoke()!=true) return false
+                when(val common=closeDriver.dispatchCommonMBridgeClose(n){
+                    !stopped()&&!blocked()&&stillOriginal()&&ownedGrid==null&&
+                        (shared==null||sharedLive?.invoke()==true)&&!ChallengeSignals.dialog(labels())
+                }){
+                    MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE->Unit
+                    else->return common==MBridgePlaybackPolicy.CommonClose.SENT
+                }
                 if(ownedGrid!=null){
                     // A secondary slot never enters a store, taps canvas/coordinates, sends Back, or restores an app.
                     val seq=svc.fixedEventSeq.get();val at=android.os.SystemClock.elapsedRealtime()
@@ -651,20 +654,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         AutoAccessibilityService.foregroundActivity==protectedCloseActivity&&GridOriginalFront.clear(svc,n.windowId)
                     if(!stillNative()||!n.refresh()||!n.isVisibleToUser||!n.isEnabled||!n.isClickable||
                         closeDriver.controlBounds(n)!=r)return false
-                    if(protectedCloseActivity==MBridgePlaybackPolicy.REWARDED_PLAYER&&n.viewIdResourceName==MBridgePlaybackPolicy.WEB_CLOSE_ID){
-                        if(!allowMBridgeWebEndCard||protectedMBridgeAction.entered||
-                            !AccountSafety.authorize(svc,"challenge_ad"))return false
-                        val safety=AccountSafetyStore.changeSerial
-                        val accepted=ui.clickExactSemanticSent(n){
-                            protectedMBridgeAction.enter{
-                                stillNative()&&AccountSafetyStore.changeSerial==safety&&
-                                    closeDriver.observeProtectedClose(allowMBridgeWebEndCard=true)==n&&
-                                    AccountSafetyStore.changeSerial==safety&&stillNative()
-                            }
-                        }
-                        if(protectedMBridgeAction.entered)Logger.i("CHCLOSE","run=$runId mbridge_web_endcard_close_sent=$accepted receipt_unverified")
-                        accepted
-                    }else ui.clickSemanticSent(n,::stillNative)
+                    ui.clickSemanticSent(n,::stillNative)
                 }
                 if(fyberCorner!=null)Logger.i("CHCLOSE","run=$runId fyber_corner_gesture_completed=$sent bounds=$r")
                 return sent
@@ -741,7 +731,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // known, otherwise the node-tree digest, so AppLovin playables get their frozen proof inside this attempt.
             override suspend fun stallProgressKey()=(if(closeDriver.isStallReviewSurface())closeDriver.stallProgressKey() else null)?:closeDriver.stallTreeKey()
             override suspend fun stallBack(animated:Boolean):Boolean {
-                if(ownedGrid!=null||shared!=null)return false
+                if(ownedGrid!=null||shared!=null||closeDriver.commonMBridgeOwnsWatch())return false
                 // 12/06 (user): the reservation pass uses today's approved single Back too (R5b review 2's refusal removed after
                 // a playable stuck the whole evening); every guard below is unchanged and the result is never a receipt.
                 ui.refreshCache()
@@ -848,7 +838,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(!verified)FaultStore.capture(svc,runId,"challenge",result.reason,row.getString("cat")+"_"+a.getInt("index"))
         evidence(runId, "${row.getString("cat")}_${a.getInt("index")}_result", row.toString())
         // R5b review: no late-receipt, blank-Google, opaque or 再開する recovery for a reservation; UNKNOWN stays UNKNOWN.
-        if(reserving||shared!=null)return verified /* no generic recovery of an unproven protected ordinal */
+        if(reserving||shared!=null||closeDriver.commonMBridgeOwnsWatch())return verified /* no generic recovery for this owned or refused close */
         if(pendingAdapter!=null)return verified
         return verified || reconcilePangleLateAdvance(runId, date, row, a) || recoverBlankGoogle(runId,date,row,a) || recoverOpaque(runId, date, row, a)
     }
@@ -2047,6 +2037,66 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         if(NativeResumeEpisode.rememberOutcome(svc,t,m,first.kind,::still))
             Logger.i("CHBOOST","run=$runId native_resume_matched_outcome "+first.kind.name)
+    }
+
+    private data class ObservedLateProtectedTail(val tail:NativeResumeEpisode.ProtectedLateTail,
+        val frame:MatchedNativeFrame,val row:JSONObject)
+    /** Read the one already-sent attempt. This observer never moves the scene or starts viewing. */
+    private suspend fun observeLateProtectedTail(run:String,t:NativeResumeEpisode.Ticket,m:NativeResumeEpisode.Match,
+        live:()->Boolean):ObservedLateProtectedTail? {
+        fun current()=live()&&ReserveDay.active==null&&TokyoDate.of()==t.day&&!blocked()
+        if(!current()||!NativeResumeEpisode.canReconcileProtectedTail(svc,t,m))return null
+        val row=ChallengeStore.find(svc,t.day,m.key)?:return null
+        val tail=NativeResumeEpisode.protectedLateTail(t,m,row)?:return null
+        if(svc.packageManager.getPackageInfo(pkg,0).longVersionCode!=tail.version||
+            !NativeResumeEpisode.protectedTailControllerFinished(RoutineStore.history(svc),t,tail))return null
+        val first=matchedFrame(tail.panel,::current)?:return null
+        if(first.kind!=NativeResumeEpisode.MatchedOutcome.OFFICIAL_ADVANCED)return null
+        delay(1500)
+        if(matchedFrame(tail.panel,::current)!=first)return null
+        fun stable()=frameCurrent(first,::current)
+        if(!stable())return null
+        val settled=if(tail.proved)row else synchronized(ReliableLedger){
+            // Read the sent episode before updateChallenge's writer, never from inside a separate writer transaction.
+            if(!stable()||!NativeResumeEpisode.canReconcileProtectedTail(svc,t,m))null
+            else ReliableLedger.updateChallenge(svc,t.day,m.key){latest->
+                if(!stable())null else NativeResumeEpisode.lateReceiptState(t,m,tail,latest,first.kind,System.currentTimeMillis())
+            }
+        }?:return null
+        if(!tail.proved)Logger.i("CHBOOST","run=$run protected_late_ordinal_verified index="+tail.panel.index+
+            " boost="+(tail.panel.beforeBoost+1)+" no_replay")
+        return ObservedLateProtectedTail(tail,first,settled)
+    }
+
+    /** A fresh official next offer, not the stored receipt/token, may enter the existing protected runner. */
+    internal suspend fun reconcileProtectedLateTail(run:String,t:NativeResumeEpisode.Ticket,m:NativeResumeEpisode.Match,
+        live:()->Boolean,onProgress:(NativeResumeEpisode.LateProgress)->Unit):Boolean {
+        fun current()=live()&&ReserveDay.active==null&&TokyoDate.of()==t.day&&!blocked()
+        val observed=observeLateProtectedTail(run,t,m,::current)?:return false
+        val (tail,first,settled)=observed
+        onProgress(NativeResumeEpisode.LateProgress.OFFICIAL_RECEIPT)
+        val category=Cat.ofName(settled.optString("cat"))?:return false
+        fun continueLive()=current()&&TravelSelection.enabled(svc,category)&&!LimitedVideoHold.active(svc,t.day)&&
+            AccountSafetyStore.pending(svc)==null
+        if(!continueLive()||!NativeResumeEpisode.canReconcileProtectedTail(svc,t,m)||
+            !OfficialAdStore.allResolved(svc,t.day,readOnly=true)||MaxBoostCoordinator.hasPending(svc,t.day,readOnly=true))return false
+        val candidates=ReliableLedger.challengesForDisplay(svc,t.day)
+        if((0 until candidates.length()).any{!NativeResumeEpisode.noInputInFlight(candidates.getJSONObject(it),run)})return false
+        val latest=ChallengeStore.find(svc,t.day,m.key)?:return false
+        val proof=NativeResumeEpisode.protectedLateTail(t,m,latest)?:return false
+        if(!proof.proved||proof.panel!=tail.panel||matchedFrame(tail.panel,::continueLive)!=first)return false
+        val next=NativeOfferTerms(tail.panel.beforeBoost+2,tail.panel.expected,tail.panel.steps)
+        if(!frameCurrent(first,::continueLive)||availableNativeBoost(first.window,next)==null||
+            !frameCurrent(first,::continueLive)||!AccountSafety.authorize(svc,"verified_next_protected_ordinal"))return false
+        val original=SharedChallengeContinuation.Original(t.day,m.key,m.index,"${m.run}|${m.index}|${m.started}",m.identity,t.token)
+        if(!original.canStart(latest)||!NativeResumeEpisode.canReconcileProtectedTail(svc,t,m)||!frameCurrent(first,::continueLive))return false
+        val engine=AutomationEngine(svc,Prefs.loadBlocking(svc))
+        // Only a fresh, enabled official next offer reaches the existing protected runner; the old request is never repeated.
+        onProgress(NativeResumeEpisode.LateProgress.OWNED_NEXT_CHECK)
+        boost("CH"+java.util.UUID.randomUUID(),t.day,latest,6,engine,shared=original,sharedLive=::continueLive)
+        return continueLive()&&original.reachedEnd(ChallengeStore.find(svc,t.day,m.key)){
+            MaxBoostCompletionStore.routedExactly(svc,it)
+        }
     }
 
     /** All admitted resumed Boost observations use the same original receipt writer. */

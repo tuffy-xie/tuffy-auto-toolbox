@@ -91,6 +91,18 @@ class RoutineSequenceTest{
   assertEquals("DONE",r.steps["LIMITED"]?.state)
   assertTrue(r.steps.containsKey("REWARDS"))
  }
+ @Test fun sameRetainedNativeHoldAfterAdsNeverStartsRewardsDespiteOfficialAdsCompletion()=runBlocking{
+  val p=P()
+  p.a=RoutineStepResult("DEFERRED","original_ad")
+  val hold=NativeResumeEpisode.hold().copy(continueRun=true) // Typed safety result controls, not a generic stage flag.
+  p.deferred=mapOf("STARTUP" to hold)
+  val r=RoutineSequence(p).run()
+  assertEquals("BLOCKED",r.state)
+  assertEquals(hold,r.steps["STARTUP"])
+  assertEquals(p.d,r.steps["ADS"])
+  assertFalse(r.steps.containsKey("REWARDS"))
+  assertFalse(p.events.any{it.startsWith("REWARDS:")})
+ }
  @Test fun blockedDailyAdsCannotRevisitDeferredSteps()=runBlocking{
   val p=P();p.a=RoutineStepResult("DEFERRED","original_ad")
   p.d=RoutineStepResult("BLOCKED","ad_still_open",false)

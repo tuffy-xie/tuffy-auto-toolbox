@@ -146,6 +146,8 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
             var x=close.identifyClose()
             if(x==null&&close.revealIfNeeded())x=close.identifyClose()
             if(x!=null){
+                if(close.dispatchCommonMBridgeClose(x){left&&TokyoDate.of()==date&&!AutoAccessibilityService.stopRequested}
+                        !=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE){delay(2000);continue}
                 val r=close.controlBounds(x)
                 if(close.observedTapOnly&&r!=null&&r.width()>0&&r.height()>0)ui.tap(r.centerX(),r.centerY()) else ui.click(x)
                 delay(2000)
