@@ -299,6 +299,34 @@ class StandaloneAdsOnlyTest {
         assertTrue(refused.contains("stable_native=true"))
     }
 
+    @Test fun probeOnlyLabelsLivenessTerminalWhenTheExistingLoopActuallyStops()=runBlocking {
+        val d=StandaloneAdsProbeDiagnostics(0L){0L}
+        val frame=StandaloneAdsOnly.Focused(
+            CurrentOfficialResume.Neutral("opaque", "2026-12-12",1L,1L,4,"NATIVE_HOME"),"private",1L)
+        var samples=0
+        var liveCalls=0
+        var markedLive=0
+        val resumedAfterTransient=StandaloneAdsOnly.awaitNative({++liveCalls!=3},{
+            d.beginSample()
+            val got=if(++samples<3)StandaloneAdsOnly.Probe.Clean(frame)
+                else StandaloneAdsOnly.Probe.Blocked.also{d.endEarly(StandaloneAdsProbeGate.CURRENT_RESUME)}
+            d.sample(got)
+            got
+        },{},onLivenessTerminated={markedLive++;d.endEarly(StandaloneAdsProbeGate.DEVICE_NOT_AWAKE)})
+        assertNull(resumedAfterTransient)
+        assertEquals(3,samples)
+        assertEquals(4,liveCalls)
+        assertEquals(0,markedLive)
+        assertTrue(d.summary(StandaloneAdsProbeDiagnostics.End.OBSERVATION_ENDED).contains("early_stop=CURRENT_RESUME"))
+
+        val stopped=StandaloneAdsProbeDiagnostics(0L){0L}
+        val noPermission=StandaloneAdsOnly.awaitNative<StandaloneAdsOnly.Focused<CurrentOfficialResume.Neutral>>(
+            {false},{error("a terminal permission failure cannot inspect")},{error("or wait")},
+            onLivenessTerminated={stopped.endEarly(StandaloneAdsProbeGate.NO_IDLE_ADMISSION)})
+        assertNull(noPermission)
+        assertTrue(stopped.summary(StandaloneAdsProbeDiagnostics.End.OBSERVATION_ENDED).contains("early_stop=NO_IDLE_ADMISSION"))
+    }
+
     @Test fun actualStandaloneGateNeverInvokesGenericStartupOrChangesOriginalScheduler() {
         val src=listOf(File("src/main/java/com/anapocket/auto"),File("app/src/main/java/com/anapocket/auto")).first{it.isDirectory}
         val main=File(src,"MainActivity.kt").readText().substringAfter("btn(R.id.btnRun).setOnClickListener{")

@@ -556,10 +556,12 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
 
     internal suspend fun awaitStandaloneRequest(day:String,diagnostic:StandaloneAdsProbeDiagnostics?=null,
         live:()->Boolean):StandaloneAdsOnly.Focused<CurrentOfficialResume.Neutral>? {
+        var lastLivenessFailure=StandaloneAdsProbeGate.NOT_EVALUATED
+        fun lostAdmission(reason:StandaloneAdsProbeGate):Boolean {lastLivenessFailure=reason;return false}
         fun stillAdmitted():Boolean {
-            if(!live()){diagnostic?.endEarly(StandaloneAdsProbeGate.NO_IDLE_ADMISSION);return false}
-            if(!NativeDailyLaunchRecovery.awakeUnlocked(svc)){diagnostic?.endEarly(StandaloneAdsProbeGate.DEVICE_NOT_AWAKE);return false}
-            if(blocked()){diagnostic?.endEarly(StandaloneAdsProbeGate.SERVICE_OR_KEYGUARD);return false}
+            if(!live())return lostAdmission(StandaloneAdsProbeGate.NO_IDLE_ADMISSION)
+            if(!NativeDailyLaunchRecovery.awakeUnlocked(svc))return lostAdmission(StandaloneAdsProbeGate.DEVICE_NOT_AWAKE)
+            if(blocked())return lostAdmission(StandaloneAdsProbeGate.SERVICE_OR_KEYGUARD)
             return true
         }
         fun denied(reason:StandaloneAdsProbeGate):StandaloneAdsOnly.Probe.Blocked {
@@ -585,9 +587,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     else->StandaloneAdsOnly.Probe.WaitForAna
                 }
             }.also{diagnostic?.sample(it)}
-        },{delay(500L)},{prior,next->
+        },{delay(500L)},onDifferent={prior,next->
             diagnostic?.noteEpochChange(prior.session!=next.session||prior.foreignEpoch!=next.foreignEpoch)
-        })
+        },onLivenessTerminated={diagnostic?.endEarly(lastLivenessFailure)})
     }
 
     private suspend fun confirmStandaloneNative(only:StandaloneAdsOnly,expected:StandaloneAdsOnly.Focused<CurrentOfficialResume.Neutral>):Boolean {

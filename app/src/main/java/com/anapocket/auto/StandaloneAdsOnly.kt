@@ -98,11 +98,12 @@ internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token
 
         /** No UI ownership, no busy flag and no input port while the user brings ANA to the foreground. */
         internal suspend fun <T:Any> awaitNative(
-            live:()->Boolean,inspect:()->Probe<T>,pause:suspend ()->Unit,onDifferent:((T,T)->Unit)?=null
+            live:()->Boolean,inspect:()->Probe<T>,pause:suspend ()->Unit,onDifferent:((T,T)->Unit)?=null,
+            onLivenessTerminated:(()->Unit)?=null
         ):T? {
             var previous:T?=null
             repeat(30) {
-                if(!live())return null
+                if(!live()){onLivenessTerminated?.invoke();return null}
                 when(val next=inspect()){
                     Probe.Blocked->return null
                     Probe.WaitForAna->previous=null
