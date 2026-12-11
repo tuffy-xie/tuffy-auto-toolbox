@@ -238,7 +238,8 @@ internal object NativeResumeEpisode {
         val f=TerminalFrame(raw.optInt("window",-1),raw.optLong("generation",-1L),raw.optString("kind"),raw.optString("signature"))
         return Witness(raw.optInt("promptWindow",-1),raw.optLong("promptGeneration",-1L),f,raw.optLong("observedAt",-1L)).takeIf{it.valid(t)}
     }
-    fun held(r:RoutineStepResult):Boolean=r.state=="BLOCKED"&&(r.detail==HOLD||r.blockedReason==HOLD)
+    fun held(r:RoutineStepResult):Boolean=r.state=="BLOCKED"&&(r.detail==HOLD||r.blockedReason==HOLD||
+        r.blockedReason==StalledAdRestartPolicy.OWNED_WATCH_HOLD)
     fun held(r:RoutineOutcome):Boolean=r.state=="BLOCKED"&&r.steps.values.any{held(it)}
     fun hold()=RoutineStepResult("BLOCKED",HOLD,false,HOLD)
     fun hasPending(c:Context)=try{read(c)?.has("pending")==true}

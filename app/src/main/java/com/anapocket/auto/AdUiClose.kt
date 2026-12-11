@@ -21,7 +21,8 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     private var flowRun=""
     private var flowDate=""
     private data class MBridgeSemanticClose(val node:android.view.accessibility.AccessibilityNodeInfo,
-        val window:Int,val generation:Long,val risk:Long)
+        val window:Int,val generation:Long,val risk:Long,val document:android.view.accessibility.AccessibilityNodeInfo,
+        val documentBounds:android.graphics.Rect)
     private var observedMBridgeSemanticClose:MBridgeSemanticClose?=null
     private var commonMBridgeSeen=false
     private var commonMBridgeEdge=MBridgePlaybackPolicy.EndCardAction()
@@ -158,38 +159,50 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
     fun releaseVisualCache(){canvasControlBounds=null;flowOwner=null;stallSample=null;observedMBridgeSemanticClose=null}
     /** Called only after the existing segment timeout; normal identification never calls this. */
-    suspend fun stallProgressKey():String? {
+    suspend fun stallProgressKey(forceFresh:Boolean=false,exactMBridgeEndCard:Boolean=false):String? {
         fun unavailable(reason:String):String? {Logger.w("ADSTALL","run="+AutoAccessibilityService.currentRunId+" probe_unavailable="+reason+"; original UNKNOWN kept");return null}
         ui.refreshCache()
         val foreground=ui.currentPackage();val activity=AutoAccessibilityService.foregroundActivity
         val locked=(svc.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
         val capturable=DiagnosticPrivacy.canCapture(foreground,locked)
         val ids=if(foreground==pkg||capturable)ui.foregroundNodes().filter{it.isVisibleToUser}.mapNotNull{it.viewIdResourceName}.toSet() else emptySet()
-        OpaqueRecoveryPolicy.stallProbeFailure(android.os.Build.VERSION.SDK_INT,foreground,pkg,activity,ids)?.let{reason->
+        val bridge=if(exactMBridgeEndCard)readCommonMBridgeEndCard()?:return unavailable("exact_endcard_document_unproven") else null
+        if(bridge!=null&&!capturable)return unavailable("exact_endcard_capture_unavailable")
+        (if(bridge==null)OpaqueRecoveryPolicy.stallProbeFailure(android.os.Build.VERSION.SDK_INT,foreground,pkg,activity,ids)
+            else if(android.os.Build.VERSION.SDK_INT<30)"sdk_below_30" else null)?.let{reason->
             return unavailable(reason+" "+OpaqueRecoveryPolicy.stallShape(foreground,capturable,activity,ids,
                 svc.windows.map{it.type.toString()+":"+(if(it.isActive)"A" else "-")+(if(it.isFocused)"F" else "-")}))
         }
         val root=svc.rootInActiveWindow?:return unavailable("root_missing")
         if(root.packageName?.toString()!=pkg||svc.windows.none{it.id==root.windowId&&(it.isActive||it.isFocused)})return unavailable("window_owner_changed")
         val visible=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==root.windowId}
-        val canvas=visible.singleOrNull{it.viewIdResourceName=="application-canvas"}
+        val canvas=bridge?.document?:visible.singleOrNull{it.viewIdResourceName=="application-canvas"}
             ?:visible.singleOrNull{it.viewIdResourceName=="image"}
             ?:visible.singleOrNull{it.viewIdResourceName=="interactive-html-stage"}
             ?:visible.singleOrNull{it.viewIdResourceName=="pixiview"}?:return unavailable("canvas_missing_or_ambiguous")
         val area=android.graphics.Rect();canvas.getBoundsInScreen(area)
+        if(bridge!=null&&(canvas.windowId!=bridge.window||bridge.documentBounds!=area||area.width()<32||area.height()<32))
+            return unavailable("endcard_crop_unverified")
         val now=android.os.SystemClock.elapsedRealtime();val previous=stallSample
-        if(previous==null||now-previous.first>=OpaqueRecoveryPolicy.STALL_SAMPLE_MS){
+        if(forceFresh||previous==null||now-previous.first>=OpaqueRecoveryPolicy.STALL_SAMPLE_MS){
             kotlinx.coroutines.delay(OpaqueRecoveryPolicy.stallCaptureDelay(lastVisualRequestAt,now))
+            if(bridge!=null&&readCommonMBridgeEndCard()!=bridge)return unavailable("endcard_changed_before_capture")
+            lastVisualRequestAt=android.os.SystemClock.elapsedRealtime()
             val pixels=ui.inspectBitmap(onFailure={code->Logger.w("ADSTALL","run="+AutoAccessibilityService.currentRunId+" screenshot_error="+code+"; no restart proof")}) { bitmap->
                 if(area.width()<16||area.height()<16||!android.graphics.Rect(0,0,bitmap.width,bitmap.height).contains(area))null
                 else IntArray(256){i->bitmap.getPixel(area.left+(area.width()*(.1+.8*((i%16)+.5)/16)).toInt(),
                     area.top+(area.height()*(.1+.8*((i/16)+.5)/16)).toInt())}
             }?:return unavailable("bitmap_or_bounds_unavailable")
-            val sequence=(previous?.third?:0)+if(previous!=null&&OpaqueRecoveryPolicy.visualProgress(previous.second,pixels))1 else 0
+            if(bridge!=null&&readCommonMBridgeEndCard()!=bridge)return unavailable("endcard_changed_during_capture")
+            val moved=previous!=null&&(if(bridge==null)OpaqueRecoveryPolicy.visualProgress(previous.second,pixels)
+                else MBridgePlaybackPolicy.endCardMovement(previous.second,pixels))
+            val sequence=(previous?.third?:0)+if(moved)1 else 0
             stallSample=Triple(android.os.SystemClock.elapsedRealtime(),pixels,sequence)
         }
+        if(bridge!=null&&readCommonMBridgeEndCard()!=bridge)return unavailable("endcard_changed_after_capture")
         val semantic=visible.map{ui.label(it)}.filter{it.isNotBlank()}.take(12).joinToString("|"){it.take(160)}
-        return "${root.windowId}:${AutoAccessibilityService.foregroundActivity}:${stallSample?.third}:$semantic"
+        val source=if(bridge==null)"" else "mbridge_web_pixels:$area:"
+        return "$source${root.windowId}:${AutoAccessibilityService.foregroundActivity}:${stallSample?.third}:$semantic"
     }
     /**
      * Fallback no-progress evidence when no canvas can be sampled: a digest of the ANA-process SDK window's visible
@@ -384,15 +397,15 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
     var observedAdvanceControl=false
         private set
-    private fun exactMBridgeWebClose(node:android.view.accessibility.AccessibilityNodeInfo,
+    private fun exactMBridgeWebCloseDocument(node:android.view.accessibility.AccessibilityNodeInfo,
         activity:String,root:android.view.accessibility.AccessibilityNodeInfo,
-        visible:List<android.view.accessibility.AccessibilityNodeInfo>,labels:List<String>):Boolean {
-        if(activity!=MBridgePlaybackPolicy.REWARDED_PLAYER||node.viewIdResourceName!=MBridgePlaybackPolicy.WEB_CLOSE_ID)return false
+        visible:List<android.view.accessibility.AccessibilityNodeInfo>,labels:List<String>):android.view.accessibility.AccessibilityNodeInfo? {
+        if(activity!=MBridgePlaybackPolicy.REWARDED_PLAYER||node.viewIdResourceName!=MBridgePlaybackPolicy.WEB_CLOSE_ID)return null
         // Unlike the outer creative, the two-WebView SDK template has the observed named native parents.
         val proof=MBridgePlaybackPolicy.protectedWebScope(node,visible,pkg,{it.parent},{it.viewIdResourceName},
-            {it.className?.toString().orEmpty()},{it.windowId==root.windowId&&it.packageName?.toString()==pkg})?:return false
+            {it.className?.toString().orEmpty()},{it.windowId==root.windowId&&it.packageName?.toString()==pkg})?:return null
         val info=proof.info
-        if(!info.isEnabled||!info.isClickable)return false
+        if(!info.isEnabled||!info.isClickable)return null
         val r=android.graphics.Rect();root.getBoundsInScreen(r)
         fun box(n:android.view.accessibility.AccessibilityNodeInfo):MBridgePlaybackPolicy.WebControlBox {
             val b=android.graphics.Rect();n.getBoundsInScreen(b)
@@ -400,10 +413,10 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         }
         val headerOk=MBridgePlaybackPolicy.protectedWebHeader(box(node),box(info),r.width(),r.height(),
             svc.resources.displayMetrics.density,sameHeader=true)
-        return MBridgePlaybackPolicy.protectedWebEndCard(activity,root.packageName?.toString()==pkg&&node.windowId==root.windowId,
+        return proof.document.takeIf{MBridgePlaybackPolicy.protectedWebEndCard(activity,root.packageName?.toString()==pkg&&node.windowId==root.windowId,
             proof.templateIds,labels,node.viewIdResourceName,node.className?.toString().orEmpty(),
             ui.label(node),node.isEnabled,node.isClickable,node.actionList.any{it.id==android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK},
-            headerOk)
+            headerOk)}
     }
 
     /** Known web-close subtype in the exact reward activity; suspect twins or a malformed header are still owned
@@ -427,11 +440,16 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         val labels=active.map{ui.label(it)}
         if(GoogleNativeClosePolicy.scrollToClose(activity,labels)||UnityClosePolicy.privacyOverlay(labels))return null
         val n=active.singleOrNull{it.viewIdResourceName==MBridgePlaybackPolicy.WEB_CLOSE_ID}?:return null
-        return MBridgeSemanticClose(n,root.windowId,generation,risk).takeIf{
-            exactMBridgeWebClose(n,activity,root,active,labels)&&DetailEvents.generation()==generation&&
+        val document=exactMBridgeWebCloseDocument(n,activity,root,active,labels)?:return null
+        val documentBounds=android.graphics.Rect().also{document.getBoundsInScreen(it)}
+        if(documentBounds.isEmpty)return null
+        return MBridgeSemanticClose(n,root.windowId,generation,risk,document,documentBounds).takeIf{
+            DetailEvents.generation()==generation&&
                 AccountSafetyStore.changeSerial==risk&&AutoAccessibilityService.foregroundActivity==activity&&GridOriginalFront.clear(svc,root.windowId)
         }
     }
+
+    internal fun stalledMBridgeSurface()=MBridgePlaybackPolicy.stallSurface(commonMBridgeOwnsWatch(),readCommonMBridgeEndCard()!=null)
 
     private fun observeCommonMBridge(allowed:Boolean):android.view.accessibility.AccessibilityNodeInfo? {
         observedMBridgeSemanticClose=null

@@ -45,6 +45,24 @@ class MBridgePlaybackPolicyTest {
         fun select(n:Node=close,vis:List<Node> = visible)=MBridgePlaybackPolicy.protectedWebScope(n,vis,pkg,{it.parent},{it.id},
             {it.klass},{it.window==root.window})
         assertEquals(info,select()?.info)
+        assertSame(document,select()?.document)
+        val certified=select()
+        val subtype=MBridgePlaybackPolicy.ownsBareWebSubtype(pkg,MBridgePlaybackPolicy.REWARDED_PLAYER,
+            setOf("close","$pkg:id/mbridge_windwv_content_rl"))
+        assertEquals(MBridgePlaybackPolicy.StallSurface.VERIFIED_WEB_END_CARD,
+            MBridgePlaybackPolicy.stallSurface(subtype,certified!=null))
+        assertEquals(MBridgePlaybackPolicy.StallSurface.UNVERIFIED,MBridgePlaybackPolicy.stallSurface(subtype,false))
+        val pixels=IntArray(256){0x2a2a2a}
+        val moving=pixels.copyOf().also{it[33]=0xababab;it[34]=0xffeedd}
+        val stableScene=StalledAdRestart.WatchEvidence(StalledAdRestart.WatchSdk(root.window,
+            MBridgePlaybackPolicy.REWARDED_PLAYER,4,9),"tree-identical")
+        val before=stableScene.digest("mbridge_web_pixels:0")
+        val after=stableScene.digest("mbridge_web_pixels:"+(if(MBridgePlaybackPolicy.endCardMovement(pixels,moving))1 else 0))
+        assertTrue(StalledAdRestartPolicy.sameMeasuredQuiet(before,before))
+        assertFalse(StalledAdRestartPolicy.sameMeasuredQuiet(before,after))
+        var recents=0
+        if(StalledAdRestartPolicy.attemptRemoval({StalledAdRestartPolicy.sameMeasuredQuiet(before,after)}){true})recents++
+        assertEquals(0,recents)
         val creativeX=close.copy(parent=creativeDocument)
         assertNull(select(creativeX,visible-close+creativeX))
         assertNull(select(vis=visible+creativeX)) // A duplicate stays ambiguous.
@@ -65,6 +83,17 @@ class MBridgePlaybackPolicyTest {
         assertFalse(accepts(i=info.copy(left=100,top=240)))
         assertFalse(accepts(same=false))
         assertFalse(accepts(x=close.copy(width=600)))
+    }
+
+    @Test fun actualWebSubtypeMustUsePixelProbeAndMissingEvidenceCannotUseTreeFallback(){
+        fun source(file:String)=java.io.File("src/main/java/com/anapocket/auto/$file.kt").readText()
+        val branch=source("ChallengeBoost").substringAfter("val progress=when(closeDriver.stalledMBridgeSurface())").substringBefore("return progress")
+        assertTrue(branch.contains("VERIFIED_WEB_END_CARD->closeDriver.stallProgressKey(forceFresh=force,exactMBridgeEndCard=true)"))
+        assertTrue(branch.contains("UNVERIFIED->null"))
+        val driver=source("AdUiClose").substringAfter("suspend fun stallProgressKey").substringBefore("fun stallTreeKey")
+        assertTrue(driver.contains("bridge?.document"))
+        assertTrue(driver.contains("MBridgePlaybackPolicy.endCardMovement(previous.second,pixels)"))
+        assertTrue(driver.contains("readCommonMBridgeEndCard()!=bridge"))
     }
 
     @Test fun commonSemanticEdgeSeparatesOtherKindsFromRefusalAndUncertainDelivery() {

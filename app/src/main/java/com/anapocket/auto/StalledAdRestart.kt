@@ -18,6 +18,25 @@ object StalledAdRestart {
         val confirmed:Boolean,val reviewed:Boolean=false,val incident:String?=null)
     private fun prefs(c:Context)=c.getSharedPreferences("ana_stalled_restart_v1",Context.MODE_PRIVATE)
     private const val REVIEW_AREA="adStallReview"
+    private fun challengeKey(date:String,key:String,ad:JSONObject)="CHALLENGE|"+date+"|"+key+"|"+ResumeQuota.attemptOf(ad)
+    /** Ephemeral, never reconstructed from a terminal row after the owning watch has exited. */
+    internal data class WatchSdk(val window:Int,val activity:String,val generation:Long,val safety:Long) {
+        fun current(svc:AutoAccessibilityService)=AdSdkWindows.contains(activity)&&
+            AutoAccessibilityService.foregroundStamp==Triple(activity,PKG,window)&&
+            AutoAccessibilityService.foregroundActivity==activity&&generation==DetailEvents.generation()&&
+            safety==AccountSafetyStore.changeSerial&&GridOriginalFront.clear(svc,window)
+        fun digest(progress:String)="$window:$activity:$generation:$safety:$progress"
+    }
+    internal data class WatchEvidence(val sdk:WatchSdk,val tree:String) {
+        private fun prefix()=sdk.digest("$tree:")
+        fun digest(progress:String)=prefix()+progress
+        fun ownsDigest(digest:String)=digest.startsWith(prefix())&&digest.length>prefix().length
+    }
+    internal fun watchSdk(svc:AutoAccessibilityService):WatchSdk? {
+        val (activity,pkg,window)=AutoAccessibilityService.foregroundStamp
+        if(pkg!=PKG||window<0)return null
+        return WatchSdk(window,activity,DetailEvents.generation(),AccountSafetyStore.changeSerial).takeIf{it.current(svc)}
+    }
     fun dailyKey(date:String,a:AdAttempt)="DAILY|"+date+"|"+a.runId+"|"+a.index+"|"+a.startedAt
     private fun reviewed(c:Context,date:String,key:String)=ReliableLedger.read(c,REVIEW_AREA,date,key){null}!=null
     /** A verified no-progress review exists for this daily attempt (used by the blank-ad review, R4). */
@@ -27,11 +46,12 @@ object StalledAdRestart {
      * already recorded for this attempt is reused. Canvas sample first, node-tree digest otherwise. Progress or no
      * evidence within the window refuses the restart; the original UNKNOWN stays and the bounded retry decides later.
      */
-    private suspend fun stallVerified(svc:AutoAccessibilityService,date:String,run:String,b:Bound,live:()->Boolean):Boolean {
-        if(!StalledAdRestartPolicy.needsStallReview(b.reason))return true
+    private suspend fun stallVerified(svc:AutoAccessibilityService,date:String,run:String,b:Bound,live:()->Boolean,
+        forceQuietReview:Boolean=false,ownedProbe:(suspend (Boolean)->String?)?=null,rememberQuiet:((String)->Unit)?=null):Boolean {
+        if(!forceQuietReview&&!StalledAdRestartPolicy.needsStallReview(b.reason))return true
         if(b.reviewed){Logger.i("ADSTALL","run=$run bound="+b.key+" existing_review_reused");return true}
         val now0=System.currentTimeMillis()
-        if(live()&&StalledAdRestartPolicy.pastAbsoluteCap(b.startedAt,now0,AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))){
+        if(!forceQuietReview&&live()&&StalledAdRestartPolicy.pastAbsoluteCap(b.startedAt,now0,AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))){
             ReliableLedger.put(svc,REVIEW_AREA,date,b.key,JSONObject().put("identity",b.key).put("stage",b.stage).put("controllerRun",run)
                 .put("quietMs",0).put("openMs",now0-b.startedAt).put("kind","absolute_cap_open_window")
                 .put("deviceTime",TokyoDate.time()).put("noRewardInferred",true).toString())
@@ -43,9 +63,11 @@ object StalledAdRestart {
         while(SystemClock.elapsedRealtime()<end){
             if(!live())return false
             if(!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){Logger.i("ADSTALL","run=$run bound="+b.key+" ad_window_left_during_review; no restart");return false}
-            val key=(if(driver.isStallReviewSurface())driver.stallProgressKey() else null)?:driver.stallTreeKey()
+            val key=if(ownedProbe!=null)ownedProbe(false)
+                else (if(driver.isStallReviewSurface())driver.stallProgressKey() else null)?:driver.stallTreeKey()
             val now=SystemClock.elapsedRealtime()
-            if(tracker.observe(now,key)){
+            if(tracker.observe(now,key)&&live()){
+                rememberQuiet?.invoke(checkNotNull(key))
                 ReliableLedger.put(svc,REVIEW_AREA,date,b.key,JSONObject().put("identity",b.key).put("stage",b.stage).put("controllerRun",run)
                     .put("quietMs",tracker.quiet(now)).put("kind",if(key!!.startsWith("tree:"))"node_tree" else "canvas_sample")
                     .put("deviceTime",TokyoDate.time()).put("noRewardInferred",true).toString())
@@ -79,7 +101,8 @@ object StalledAdRestart {
             val pending=(0 until a.length()).map{a.getJSONObject(it)}.filter{it.optString("state")=="UNCONFIRMED"&&!PendingInitialJoinStore.isolated(it,date)&&
                 it.optString("reserveSource")!=ReserveDay.SOURCE}
             pending.singleOrNull()?.let{row->val ads=row.optJSONArray("ads");val ad=ads?.takeIf{it.length()>0}?.optJSONObject(ads.length()-1)
-                ad?.let{val key="CHALLENGE|"+date+"|"+row.optString("key")+"|"+it.optString("runId")+"|"+it.optInt("index")+"|"+it.optLong("startedAt")
+                ad?.takeIf{StalledAdRestartPolicy.genericMayUse(it.optBoolean(StalledAdRestartPolicy.OWNED_WATCH_REVIEW))}
+                    ?.let{val key=challengeKey(date,row.optString("key"),it)
                     // The in-flight canvas review (AdInteraction) or an earlier restart review of this same attempt.
                     Bound(key,row.optString("date"),stage,it.optString("state"),it.optString("reason"),it.optLong("startedAt"),it.optBoolean("confirmed"),
                         it.optJSONObject("stallReview")!=null||reviewed(c,date,key),
@@ -314,20 +337,97 @@ object StalledAdRestart {
         if(live())Notifier.recoveryNeedsReview(svc,incident,"ADS")
         Logger.w("ADBLANK","run=$run relaunch_not_observed");return false
     }
+    /** Use the shared once/budget/review/Recents path for an already-admitted, still-current exact RT watch. */
+    internal suspend fun recoverOwnedChallengeWatch(svc:AutoAccessibilityService,date:String,run:String,key:String,ad:JSONObject,
+        owner:UiOwnership.Token,scene:WatchEvidence,quietInWatch:String?,watchLive:()->Boolean,boundStillUnknown:()->Boolean,
+        enteredExactCloseStillStuck:()->Boolean,progressProbe:suspend (Boolean)->String?):Boolean {
+        val ui=Ui(svc)
+        fun live()=watchLive()&&AutoAccessibilityService.instance===svc&&AutoAccessibilityService.activeRoutineDay()==date&&
+            AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&owner.app=="ANA"&&owner.run==run&&
+            CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&
+            !AutoAccessibilityService.stopRequested&&AccountSafetyStore.changeSerial==scene.sdk.safety&&AccountSafetyStore.pending(svc)==null
+        fun sdk():Boolean {
+            if(!live()||!scene.sdk.current(svc))return false
+            ui.refreshCache()
+            val labels=ui.activeNodes(pkg=PKG,foregroundOnly=true).filter{it.windowId==scene.sdk.window&&it.isVisibleToUser}.map{ui.label(it)}
+            return labels.isNotEmpty()&&!AdSignals.limit(labels)&&!AdSignals.error(labels)&&!AdSignals.receipt(labels)&&
+                !MBridgePlaybackPolicy.mustWait(labels)&&enteredExactCloseStillStuck()&&scene.sdk.current(svc)&&live()
+        }
+        val identity=challengeKey(date,key,ad)
+        val p=prefs(svc)
+        val reason=ad.optString("reason")
+        if(!StalledAdRestartPolicy.ownedWatchTimeout(reason,live(),ad.optString("dispatchPhase")=="DISPATCHED"&&
+                ad.optLong("dispatchCompletedAt")>0L,ad.optBoolean("adDepartureObserved"),
+                ad.optString("state")=="UNCONFIRMED"&&!ad.optBoolean("confirmed")&&ad.optLong("finishedAt")>0L,
+                ad.has("nativeRecoveryStartedAt")||ad.has("nativeRecoveryStage")||ad.optInt("nativeRecoveryAttempts")>0)||
+            !AccountSafety.authorize(svc,"owned_challenge_stall_restart")||!boundStillUnknown())return false
+        val b=Bound(identity,date,"CHALLENGES","UNCONFIRMED",reason,ad.optLong("startedAt"),false,quietInWatch!=null,
+            FaultStore.recoveryId(ad.optString("runId"),"challenge",key.substringBefore('|')+"_"+ad.optInt("index")))
+        if(!StalledAdRestartPolicy.eligible(date,date,b.stage,b.state,b.reason,b.startedAt,System.currentTimeMillis(),false,
+                p.contains(identity),p.getInt("count_"+date,0),live(),sdk(),StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT))return false
+        var measured=quietInWatch
+        if(!stallVerified(svc,date,run,b,::sdk,forceQuietReview=true,ownedProbe=progressProbe,rememberQuiet={measured=it})||
+            !boundStillUnknown()||!sdk())return false
+        return removeTaskAndRelaunch(svc,date,run,b,ui,owner,live=::live,originalSdk=::sdk,beforeClaim=boundStillUnknown,
+            beforeRecovery={
+                StalledAdRestartPolicy.sameMeasuredQuiet(measured,progressProbe(true))&&sdk()
+            })
+    }
     /** One attempt per bound ad: remove the ANA task and reopen it. No ledger change, no new viewing, no reward inferred. */
-    private suspend fun removeTaskAndRelaunch(svc:AutoAccessibilityService,date:String,run:String,b:Bound,ui:Ui,owner:UiOwnership.Token?,live:()->Boolean):Boolean {
+    private suspend fun removeTaskAndRelaunch(svc:AutoAccessibilityService,date:String,run:String,b:Bound,ui:Ui,owner:UiOwnership.Token?,
+        live:()->Boolean,originalSdk:(()->Boolean)?=null,beforeClaim:()->Boolean={true},beforeRecovery:suspend ()->Boolean={true}):Boolean {
         Evidence.write(svc,"open_ad_restart_"+run+"_before.txt","identity="+b.key+";stage="+b.stage+";JST="+TokyoDate.time()+";timed_out_ad_still_open;no_new_viewing;no_reward_inferred\n"+ui.dump())
         val incident=b.incident ?: FaultStore.recoveryId(run,b.stage.lowercase(),"restart")
         FaultStore.beforeRecovery(svc,run,b.stage.lowercase(),"restart",incident,"restart")
-        if(!live()||!reserve(svc,date,b,run))return false
-        Logger.w("ADRESTART","run=$run stage="+b.stage+" bound="+b.key+" removing_ana_task; unknown preserved")
-        val cleanup=ManagedAppCleanup.run(svc,PKG,live,{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}})
+        var claimed=false
+        val finalProbeAt=StalledAdRestartPolicy.decideAfterClaim({live()&&(originalSdk?.invoke()!=false)},
+            {beforeClaim()&&reserve(svc,date,b,run).also{claimed=it}}){
+            Logger.w("ADRESTART","run=$run stage="+b.stage+" bound="+b.key+" removing_ana_task; unknown preserved")
+            val started=SystemClock.elapsedRealtime()
+            started.takeIf{beforeRecovery()}
+        }
+        if(finalProbeAt==null){
+            if(claimed&&originalSdk!=null)mark(svc,b,"BLOCKED_NO_REPEAT")
+            return false
+        }
+        // A re-render during reservation can't borrow earlier quiet; no write/diagnostic remains before the action.
+        fun originalEdge()=originalSdk?.invoke()==true&&
+            StalledAdRestartPolicy.recentOwnedProbe(finalProbeAt,SystemClock.elapsedRealtime())
+        var opening=originalSdk!=null
+        fun action(block:()->Unit):Boolean {
+            fun dispatch()=live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}
+            if(!opening)return dispatch()
+            // Do not take ledger/store locks while holding the UI owner; check the exact saved tail before entering it.
+            var accepted=false
+            return ChallengeStore.scopedCommit({live()&&beforeClaim()&&originalEdge()}){
+                opening=false
+                accepted=dispatch()
+            }&&accepted
+        }
+        val cleanup=ManagedAppCleanup.run(svc,PKG,live,::action,foregroundOnly=originalSdk!=null,
+            originalBeforeRecents=if(originalSdk==null)null else ::originalEdge,strictAdRecovery=originalSdk!=null)
         FaultStore.recoveryEvent(run,incident,"restart",if(cleanup.optBoolean("recentTaskRemoved"))"task_removed" else "removal_unverified")
         if(!cleanup.optBoolean("recentTaskRemoved")){mark(svc,b,"BLOCKED_NO_REPEAT");Logger.w("ADRESTART","run=$run task_removal_not_confirmed");return false}
+        if(originalSdk!=null)mark(svc,b,"RECENTS_REMOVAL_VERIFIED")
         delay(1500L)
-        if(live()&&ui.launchApp(PKG))for(i in 0 until 50){
+        fun sameRecents():Boolean {
+            val window=cleanup.optInt("recentsWindow",-1)
+            return window>=0&&ManagedAppCleanup.focusedRecents(svc)==window&&
+                ui.activeNodes(pkg="com.miui.home",foregroundOnly=true).any{
+                    it.windowId==window&&it.isVisibleToUser&&it.viewIdResourceName=="com.miui.home:id/recents_view"
+                }&&ManagedAppCleanup.focusedRecents(svc)==window
+        }
+        var launched=false
+        if(originalSdk==null){launched=live()&&ui.launchApp(PKG)}
+        else if(StalledAdRestartPolicy.mayLaunchAfterRemoval(cleanup.optBoolean("recentTaskRemoved"),live(),sameRecents())){
+            action{if(sameRecents())launched=ui.launchApp(PKG)}
+        }
+        if(launched)for(i in 0 until 50){
+            if(originalSdk!=null&&!live())break
             delay(400);ui.refreshCache()
-            if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
+            if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
+                (originalSdk==null||live()&&MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)&&
+                    svc.rootInActiveWindow?.let{GridOriginalFront.clear(svc,it.windowId)}==true)){
                 mark(svc,b,"RELAUNCHED_REVIEW_REQUIRED")
                 FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
                 Logger.i("ADRESTART","run=$run relaunched; official review still required");return true
@@ -368,12 +468,12 @@ object StalledAdRestart {
         // The initial navigation stage may not interrupt a separately reserved challenge or daily viewing.
         if(stage=="STARTUP"&&(TravelSelection.hasUnresolvedAd(svc,date)||OfficialAdStore.attempts(svc,date).any{!it.terminal||it.state==AdState.UNCONFIRMED}))return false
         // The same Recents removal used for an open ad; the app-info stop below never worked on this phone.
-        if(loginOffer){Logger.w("ADRESTART","run=$run login_offer_still_shown_after_ad; restarting ANA once");return removeTaskAndRelaunch(svc,date,run,b,ui,owner){live()}}
+        if(loginOffer){Logger.w("ADRESTART","run=$run login_offer_still_shown_after_ad; restarting ANA once");return removeTaskAndRelaunch(svc,date,run,b,ui,owner,live=::live)}
         // Same no-progress evidence as every other ad restart entry; HOME and completed MAX_BOOST are not open ads.
         if(stage !in setOf("HOME","MAX_BOOST")&&!stallVerified(svc,date,run,b){live()})return false
         // The app-info stop below failed every time it ran on this phone (Nov 1-3); an open ad is closed from Recents instead.
         if(stage in setOf("STARTUP","CHALLENGES")&&AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
-            return removeTaskAndRelaunch(svc,date,run,b,ui,owner){live()}
+            return removeTaskAndRelaunch(svc,date,run,b,ui,owner,live=::live)
         fun act(block:()->Unit):Boolean = live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}
         fun nodes()=ui.foregroundNodes().filter{it.isVisibleToUser}
         fun labels()=nodes().map{ui.label(it)}

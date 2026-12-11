@@ -122,6 +122,10 @@ interface AdInteractionPort {
     fun stopReason(): String = "user_stopped"
     suspend fun frame(): AdFrame
     suspend fun close(): Boolean
+    /** Only an already-authorized exact close on this watch may precede a mature segment timeout. */
+    fun preferFirstCertifiedCloseAtTimeout():Boolean = false
+    /** Any extra recovery may only carry the actual last eligible frame from this still-owned watch. */
+    fun timeoutFrame(last:AdFrame,frameAt:Long) {}
     suspend fun dismissReceipt()
     /** Must finish successfully before diagnostics, receipt dismissal or subsequent irreversible actions. */
     suspend fun receiptObserved(frame:AdFrame,before:Int) {}
@@ -169,6 +173,11 @@ class AdInteraction(private val port: AdInteractionPort) {
         var lastClose = Long.MIN_VALUE / 2
         var lastReceiptDismiss = Long.MIN_VALUE / 2
         var receiptDismissRetries = 0
+        var lastFrame:Pair<AdFrame,Long>?=null
+        fun timedOut(reason:String):AdReceipt {
+            lastFrame?.let{(frame,at)->port.timeoutFrame(frame,at)}
+            return AdReceipt(AdState.UNCONFIRMED,reward=reward,reason=reason)
+        }
         suspend fun emit(s: AdState) {
             if (lastState != s) { lastState = s; port.state(s) }
         }
@@ -176,6 +185,7 @@ class AdInteraction(private val port: AdInteractionPort) {
             if (port.stopped()) return AdReceipt(AdState.UNCONFIRMED, reward = reward, reason = port.stopReason())
             val f = port.frame()
             val frameAt = port.now()
+            lastFrame=f to frameAt
             if(loadingWindow!=f.nativeLoadingWindow){
                 loadingWindow=f.nativeLoadingWindow
                 loadingSince=frameAt
@@ -221,12 +231,20 @@ class AdInteraction(private val port: AdInteractionPort) {
             val segmentBudget = if (nativePangleWait && observedPart == null) 300_000L else 95_000L
             // After the single Back: give ANA's own return/receipt path the floor, and never call a native page a stalled ad.
             val backPending=backUsed&&reviewBeforeBack!=null&&(port.now()<backGraceUntil||!f.adSurface)
-            if (!backPending && port.now() - partStartedAt >= segmentBudget &&
+            val firstCertifiedClose=leftEntry&&closeTries==0&&!backUsed&&!f.entry&&!f.receipt&&!f.blocked&&!f.error&&
+                f.anaForeground&&f.adSurface&&f.closeAvailable&&!f.storeOverlay&&!f.advanceControl&&
+                frameAt-lastClose>=2000L&&port.preferFirstCertifiedCloseAtTimeout()
+            if(firstCertifiedClose&&frameAt-partStartedAt>=segmentBudget){
+                // A newly available native close gets its original action, then a new quiet interval if it stays.
+                stallKey=null
+                stallQuietSince=frameAt
+            }
+            if (!backPending && !firstCertifiedClose && port.now() - partStartedAt >= segmentBudget &&
                 !(leftEntry&&f.anaForeground&&f.entry&&!f.blocked&&!f.error&&reward&&f.watched==before+1)) {
                 reviewBeforeBack?.let{(quiet,key)->
                     // The Back was ignored: the ad is still in front, so the proof taken before it stands for the restart.
                     port.stallReviewed(quiet,key)
-                    return AdReceipt(AdState.UNCONFIRMED,reward=reward,reason="ad_timeout_95s")
+                    return timedOut("ad_timeout_95s")
                 }
                 if(loadingWindow!=null&&loadingWindow>=0&&frameAt-loadingSince>=30_000L&&!leftEntry&&!reward&&
                     f.anaForeground&&!f.entry&&!f.receipt&&!f.adSurface&&!f.error&&!f.blocked&&!f.storeOverlay) {
@@ -261,10 +279,9 @@ class AdInteraction(private val port: AdInteractionPort) {
                             continue
                         }
                         port.stallReviewed(quiet,key)
-                        return AdReceipt(AdState.UNCONFIRMED,reward=reward,reason="ad_timeout_95s")
+                        return timedOut("ad_timeout_95s")
                     }
-                }else return AdReceipt(AdState.UNCONFIRMED,reward=reward,
-                    reason=if(observedPart==null||observedPart!!.total==1)"ad_timeout_95s" else "ad_part_timeout_95s")
+                }else return timedOut(if(observedPart==null||observedPart!!.total==1)"ad_timeout_95s" else "ad_part_timeout_95s")
             }
             if (f.blocked) return AdReceipt(AdState.BLOCKED, reward = reward, reason = "accessibility_or_keyguard")
             if (f.error && f.anaForeground) return AdReceipt(AdState.FAILED, reward = reward, reason = "official_error_dialog",
@@ -316,6 +333,6 @@ class AdInteraction(private val port: AdInteractionPort) {
             }
             port.pause(800L)
         }
-        return AdReceipt(AdState.UNCONFIRMED, reward = reward, reason = "ad_timeout_300s")
+        return timedOut("ad_timeout_300s")
     }
 }

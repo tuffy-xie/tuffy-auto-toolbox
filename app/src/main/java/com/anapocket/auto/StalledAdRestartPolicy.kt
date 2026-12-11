@@ -49,6 +49,24 @@ object StalledAdRestartPolicy {
      */
     val SEGMENT_TIMEOUTS=setOf("ad_timeout_95s","ad_part_timeout_95s")
     fun needsStallReview(reason:String)=reason in SEGMENT_TIMEOUTS
+    internal const val OWNED_WATCH_REVIEW="ownedWatchStallReview"
+    internal const val OWNED_WATCH_HOLD="owned_challenge_stall_outcome_unverified"
+    internal class OwnedWatchUnverified:IllegalStateException(OWNED_WATCH_HOLD)
+    internal fun genericMayUse(ownedWatchReview:Boolean)=!ownedWatchReview
+    internal fun sameMeasuredQuiet(measured:String?,current:String?)=measured!=null&&current==measured
+    internal fun mayRemoveAfterClose(exactCurrentControl:Boolean,enteredSameClose:Boolean,sameScene:Boolean,quietAfterClose:Boolean)=
+        exactCurrentControl&&enteredSameClose&&sameScene&&quietAfterClose
+    internal fun keepOwnedHold(required:Boolean) { if(required)throw OwnedWatchUnverified() }
+    /** No recovery authority from an on-disk terminal row alone. Fresh current watch and physical departure are separate. */
+    internal fun ownedWatchTimeout(reason:String,currentWatch:Boolean,freshDispatch:Boolean,departure:Boolean,
+        timedOutUnknown:Boolean,priorRemoval:Boolean)=currentWatch&&freshDispatch&&departure&&timedOutUnknown&&!priorRemoval&&
+        (reason in SEGMENT_TIMEOUTS||reason=="ad_timeout_300s")
+    /** Same short circuit for a normal open-ad restart and the more tightly fenced current watch. */
+    internal fun attemptRemoval(current:()->Boolean,claim:()->Boolean)=current()&&claim()&&current()
+    internal suspend fun <T:Any> decideAfterClaim(current:()->Boolean,claim:()->Boolean,lastProbe:suspend ()->T?):T? =
+        if(attemptRemoval(current,claim))lastProbe() else null
+    internal fun recentOwnedProbe(started:Long,now:Long)=now-started in 0..2000L
+    internal fun mayLaunchAfterRemoval(removed:Boolean,live:Boolean,originalRecents:Boolean)=removed&&live&&originalRecents
     /**
      * 11/19 01:05-01:40 and 03:16: an AppLovin playable kept animating with no close for 30+ minutes, so every review saw
      * "progress" and every retry stopped in front of it. An ad window still open well past the 300 s absolute cap is the

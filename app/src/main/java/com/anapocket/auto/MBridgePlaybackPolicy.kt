@@ -35,7 +35,7 @@ object MBridgePlaybackPolicy {
                 ids.containsAll(setOf("$pkg:id/mbridge_reward_root_container","$pkg:id/mbridge_windwv_content_rl")))
 
     internal val WEB_TEMPLATE_IDS=setOf("privacyIcon","btnFeedback","portraitV","portraitVInfoWrap","adLogo")
-    internal data class WebEndCardHeader<T:Any>(val info:T,val templateIds:Set<String>)
+    internal data class WebEndCardHeader<T:Any>(val info:T,val templateIds:Set<String>,val document:T)
     /** Finds the same embedded provider document and its header, not an arbitrary sibling WebView. */
     internal fun <T:Any> protectedWebScope(close:T,visible:List<T>,pkg:String,parent:(T)->T?,id:(T)->String?,
         klass:(T)->String,sameOwner:(T)->Boolean):WebEndCardHeader<T>? {
@@ -78,10 +78,24 @@ object MBridgePlaybackPolicy {
         val markerIds=markers.mapNotNull(id).toSet()
         if(!markerIds.containsAll(WEB_TEMPLATE_IDS))return null
         val info=markers.singleOrNull{id(it)=="privacyIcon"&&parent(it)==header}?:return null
-        return WebEndCardHeader(info,markerIds)
+        return WebEndCardHeader(info,markerIds,document)
     }
 
     internal data class WebControlBox(val left:Int,val top:Int,val width:Int,val height:Int)
+    internal enum class StallSurface { DIFFERENT, UNVERIFIED, VERIFIED_WEB_END_CARD }
+    internal fun stallSurface(ownsWebSubtype:Boolean,certifiedDocument:Boolean)=when{
+        !ownsWebSubtype->StallSurface.DIFFERENT
+        certifiedDocument->StallSurface.VERIFIED_WEB_END_CARD
+        else->StallSurface.UNVERIFIED
+    }
+    /** Unlike an opaque legacy playable, a known static end card must not hide a changing banner or countdown. */
+    internal fun endCardMovement(old:IntArray,current:IntArray):Boolean =
+        old.size!=256||current.size!=256||old.indices.count{i->
+            val a=old[i];val b=current[i]
+            kotlin.math.abs((a shr 16 and 255)-(b shr 16 and 255))>=18||
+                kotlin.math.abs((a shr 8 and 255)-(b shr 8 and 255))>=18||
+                kotlin.math.abs((a and 255)-(b and 255))>=18
+        }>=2
     /** Identification only: the actual SDK header has equally sized opposite controls on one row. */
     internal fun protectedWebHeader(close:WebControlBox,info:WebControlBox,windowWidth:Int,windowHeight:Int,density:Float,
         sameHeader:Boolean):Boolean {
