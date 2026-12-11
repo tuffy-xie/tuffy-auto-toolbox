@@ -63,18 +63,23 @@ object ManagedAppCleanup {
         // was left in place. Wait for it the way the travel recovery does (which removed the task at 01:12), count only
         // visible cards, and confirm the card is gone over a short window.
         var stage="RECENTS_NOT_OBSERVED"
-        var recentsWindow:Int?=null
-        fun onRecents(window:Int)=!strictAdRecovery||focusedRecents(svc)==window
+        var originalRecents:NativeRecentsSurface.Frame?=null
+        fun scopedRecents():NativeRecentsSurface.Frame?{
+            val f=NativeRecentsSurface.current(svc,ui)?:return null
+            val original=originalRecents
+            if(original!=null&&(original.window!=f.window||original.container!=f.container))return null
+            return f
+        }
         suspend fun recents():List<android.view.accessibility.AccessibilityNodeInfo>? {
             repeat(ManagedCleanupPolicy.RECENTS_POLLS){
                 if(!safe())return null
-                ui.refreshCache();val nodes=ui.activeNodes(pkg="com.miui.home",foregroundOnly=foregroundOnly).filter{it.isVisibleToUser}
-                val frame=nodes.singleOrNull{it.viewIdResourceName=="com.miui.home:id/recents_view"}
-                if(!strictAdRecovery&&nodes.any{it.viewIdResourceName=="com.miui.home:id/recents_view"})return nodes
-                if(strictAdRecovery&&frame!=null&&onRecents(frame.windowId)&&
-                    (recentsWindow==null||recentsWindow==frame.windowId)){
-                    recentsWindow=frame.windowId
-                    return nodes.filter{it.windowId==frame.windowId}
+                ui.refreshCache()
+                if(strictAdRecovery){
+                    val frame=scopedRecents()
+                    if(frame!=null){originalRecents=frame;return frame.observed}
+                }else{
+                    val nodes=ui.activeNodes(pkg="com.miui.home",foregroundOnly=foregroundOnly).filter{it.isVisibleToUser}
+                    if(nodes.any{it.viewIdResourceName=="com.miui.home:id/recents_view"})return nodes
                 }
                 delay(300)
             }
@@ -90,18 +95,23 @@ object ManagedAppCleanup {
             delay(600)
             repeat(3){
                 val nodes=recents()?:return@withTimeoutOrNull
-                val cards=nodes.filter{it.isClickable&&ManagedCleanupPolicy.card(it.contentDescription?.toString().orEmpty(),aliases)}
+                val strict=originalRecents
+                fun name(n:android.view.accessibility.AccessibilityNodeInfo)=n.contentDescription?.toString().orEmpty()
+                if(strictAdRecovery&&(strict==null||
+                        nodes.count{ManagedCleanupPolicy.cardLabel(name(it),aliases)}!=1))return@withTimeoutOrNull
+                val cards=nodes.filter{it.isClickable&&(!strictAdRecovery||it.isEnabled&&strict?.contains(it)==true)&&
+                    ManagedCleanupPolicy.card(name(it),aliases)}
                 stage="CARDS_"+cards.size
                 if(cards.size!=1)return@withTimeoutOrNull
                 val card=cards.single();val b=Rect();card.getBoundsInScreen(b);val width=svc.resources.displayMetrics.widthPixels
                 fun sameCard():Boolean {
                     if(!strictAdRecovery)return true
-                    if(!onRecents(card.windowId)||!card.refresh()||!card.isVisibleToUser||!card.isEnabled||!card.isClickable)return false
-                    val fresh=ui.activeNodes(pkg="com.miui.home",foregroundOnly=true).singleOrNull{
-                        it.windowId==card.windowId&&it.isVisibleToUser&&it.isClickable&&ManagedCleanupPolicy.card(it.contentDescription?.toString().orEmpty(),aliases)
-                    }
+                    val view=scopedRecents()?:return false
+                    if(view.window!=card.windowId||!card.refresh()||!card.isVisibleToUser||!card.isEnabled||!card.isClickable)return false
+                    val fresh=view.observed.singleOrNull{ManagedCleanupPolicy.cardLabel(name(it),aliases)}
                     val now=Rect();card.getBoundsInScreen(now)
-                    return fresh==card&&now==b&&onRecents(card.windowId)
+                    return fresh==card&&view.contains(card)&&ManagedCleanupPolicy.card(name(card),aliases)&&now==b&&
+                        FocusedOwnedWindow.window(svc,NativeRecentsSurface.LAUNCHER)==view.window
                 }
                 if(b.width()<width*.45||b.left<=0||b.right>=width){
                     stage="CARD_NOT_CENTERED"
@@ -117,10 +127,13 @@ object ManagedAppCleanup {
                     var absence=0
                     repeat(ManagedCleanupPolicy.REMOVAL_CHECKS){
                         delay(450);if(!safe())return@withTimeoutOrNull;ui.refreshCache()
-                        val after=ui.activeNodes(pkg="com.miui.home",foregroundOnly=foregroundOnly).filter{it.isVisibleToUser}
-                        val gone=onRecents(card.windowId)&&after.any{it.viewIdResourceName=="com.miui.home:id/recents_view"&&(!strictAdRecovery||it.windowId==card.windowId)}&&
-                            after.none{if(strictAdRecovery)ManagedCleanupPolicy.cardLabel(it.contentDescription?.toString().orEmpty(),aliases) else
-                                ManagedCleanupPolicy.card(it.contentDescription?.toString().orEmpty(),aliases)}
+                        val gone=if(strictAdRecovery)scopedRecents()?.let{after->
+                            after.window==card.windowId&&after.observed.none{ManagedCleanupPolicy.cardLabel(name(it),aliases)}
+                        }==true else{
+                            val after=ui.activeNodes(pkg="com.miui.home",foregroundOnly=foregroundOnly).filter{it.isVisibleToUser}
+                            after.any{it.viewIdResourceName=="com.miui.home:id/recents_view"}&&
+                                after.none{ManagedCleanupPolicy.card(name(it),aliases)}
+                        }
                         absence=if(gone)absence+1 else 0
                         if(absence>=(if(strictAdRecovery)2 else 1)){
                             stage="REMOVED";out.put("recentTaskRemoved",true).put("closeState","RECENT_TASK_REMOVED")
@@ -142,18 +155,7 @@ object ManagedAppCleanup {
 
     /** One unoccluded focused launcher window; a background Recents tree cannot authorize a swipe or launch. */
     internal fun focusedRecents(svc:AutoAccessibilityService):Int? {
-        val root=svc.rootInActiveWindow?:return null
-        if(root.packageName?.toString()!="com.miui.home"||!root.isVisibleToUser)return null
-        val area=Rect();root.getBoundsInScreen(area)
-        if(area.isEmpty)return null
-        val id=root.windowId
-        val wins=svc.windows
-        val focus=wins.singleOrNull{it.id==id&&it.isActive&&it.isFocused&&
-            it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION}?:return null
-        if(wins.any{it.id!=id&&(it.isActive||it.isFocused||it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD||
-                it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY||
-                it.layer>=focus.layer&&FixedHomeProbe.area(it,area)!=null)})return null
-        return id
+        return NativeRecentsSurface.current(svc,Ui(svc))?.window
     }
     /**
      * End of a finished task: swipe away every unlocked recents card except Tuffy's own, then go home.

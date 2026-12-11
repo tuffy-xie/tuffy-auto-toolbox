@@ -429,10 +429,7 @@ object StalledAdRestart {
         delay(1500L)
         fun sameRecents():Boolean {
             val window=cleanup.optInt("recentsWindow",-1)
-            return window>=0&&ManagedAppCleanup.focusedRecents(svc)==window&&
-                ui.activeNodes(pkg="com.miui.home",foregroundOnly=true).any{
-                    it.windowId==window&&it.isVisibleToUser&&it.viewIdResourceName=="com.miui.home:id/recents_view"
-                }&&ManagedAppCleanup.focusedRecents(svc)==window
+            return window>=0&&NativeRecentsSurface.current(svc,ui)?.window==window
         }
         var launched=false
         if(originalSdk==null){launched=live()&&ui.launchApp(PKG)}

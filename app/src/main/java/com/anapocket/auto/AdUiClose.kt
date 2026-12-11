@@ -3,6 +3,7 @@ package com.anapocket.auto
 /** Shared observed-node close driver; daily ads and challenge ads retain separate ledgers. */
 class AdUiClose(private val svc: AutoAccessibilityService) {
     private val ui = Ui(svc)
+    internal fun existingInputFence(allowed:()->Boolean){ui.existingInputFence=allowed}
     private val pkg = "us.ana_pocket.ANAPocket"
     private fun closeNode() = ui.foregroundNodes().firstOrNull {
         it.isVisibleToUser && it.isEnabled && AdSignals.closeLabel(ui.label(it))
@@ -26,6 +27,13 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     private var observedMBridgeSemanticClose:MBridgeSemanticClose?=null
     private var commonMBridgeSeen=false
     private var commonMBridgeEdge=MBridgePlaybackPolicy.EndCardAction()
+    private data class NativeSemanticClose(val family:NativeOwnedAdClose.Family,val node:android.view.accessibility.AccessibilityNodeInfo,
+        val stamp:StalledAdRestart.WatchSdk,val control:AdCloseControl)
+    private var observedNativeSemanticClose:NativeSemanticClose?=null
+    private val nativeCloseEdges=mutableMapOf<NativeOwnedAdClose.Family,MBridgePlaybackPolicy.EndCardAction>()
+    private var nativeSemanticSeen=false
+    internal fun sharedEndCardOwnsWatch()=commonMBridgeOwnsWatch()||nativeSemanticSeen
+    internal fun nativeCertifiedSubtypeVisible()=nativeSubtypeCandidate(ui.foregroundNodes())
     val returnedViaPangleLauncher: Boolean get() = pangleReplay.returnedViaLauncher
     private var opaqueSince = 0L
     private var revealCount = 0
@@ -156,8 +164,9 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         unityStoreCandidate=null;rightStoreAdvance=null;rightStoreSent=null;rightStoreSheetSeen=false;rightStoreEndCross=null
         observedUnityRightPlayable=false
         commonMBridgeSeen=false;observedMBridgeSemanticClose=null;commonMBridgeEdge=MBridgePlaybackPolicy.EndCardAction()
+        observedNativeSemanticClose=null;nativeCloseEdges.clear();nativeSemanticSeen=false
     }
-    fun releaseVisualCache(){canvasControlBounds=null;flowOwner=null;stallSample=null;observedMBridgeSemanticClose=null}
+    fun releaseVisualCache(){canvasControlBounds=null;flowOwner=null;stallSample=null;observedMBridgeSemanticClose=null;observedNativeSemanticClose=null}
     /** Called only after the existing segment timeout; normal identification never calls this. */
     suspend fun stallProgressKey(forceFresh:Boolean=false,exactMBridgeEndCard:Boolean=false):String? {
         fun unavailable(reason:String):String? {Logger.w("ADSTALL","run="+AutoAccessibilityService.currentRunId+" probe_unavailable="+reason+"; original UNKNOWN kept");return null}
@@ -239,13 +248,16 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
     /** One tap reveals hidden player controls. It never creates a completion/reward receipt. */
     suspend fun revealIfNeeded(): Boolean {
-        if (AutoAccessibilityService.stopRequested || commonMBridgeOwnsWatch() || !isOpaquePlayable()||
+        if (AutoAccessibilityService.stopRequested || !ownedFlow()||sharedEndCardOwnsWatch()||nativeCertifiedSubtypeVisible()||!isOpaquePlayable()||
             ui.foregroundNodes().filter{it.isVisibleToUser}.let{mbridgeWait(it,it.map{n->ui.label(n).trim()})}) return false
         val now = android.os.SystemClock.elapsedRealtime()
         if (opaqueSince == 0L) { opaqueSince = now; return false }
         if (!ControlRevealPolicy.canReveal(now - opaqueSince, revealCount, now - lastReveal, false)) return false
-        val canvas = ui.foregroundNodes().firstOrNull { it.isVisibleToUser && it.viewIdResourceName == "application-canvas" } ?: return false
-        val r = android.graphics.Rect(); canvas.getBoundsInScreen(r)
+        val canvas=ui.foregroundNodes().singleOrNull{it.isVisibleToUser&&it.viewIdResourceName=="application-canvas"}?:return false
+        val stamp=AutoAccessibilityService.foregroundStamp
+        val gen=DetailEvents.generation();val risk=AccountSafetyStore.changeSerial
+        val r=android.graphics.Rect().also{canvas.getBoundsInScreen(it)}
+        if(stamp.second!=pkg||stamp.third!=canvas.windowId||!GridOriginalFront.clear(svc,canvas.windowId))return false
         if (r.width() < svc.resources.displayMetrics.widthPixels * .8 || r.height() < svc.resources.displayMetrics.heightPixels * .8) return false
         // A single touch in the actual player/canvas centre, away from the observed bottom install CTA.
         val x = r.centerX(); val y = r.centerY()
@@ -255,7 +267,18 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         }) return false
         revealCount++; lastReveal = now
         Logger.i("ADREVEAL", "single tap on observed canvas count=$revealCount bounds=$r point=$x,$y")
-        ui.tap(x, y)
+        val sent=ui.tapObserved(x,y){
+            ui.refreshCache()
+            val visible=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==canvas.windowId}
+            ownedFlow()&&AutoAccessibilityService.foregroundStamp==stamp&&DetailEvents.generation()==gen&&
+                AccountSafetyStore.changeSerial==risk&&GridOriginalFront.clear(svc,canvas.windowId)&&!nativeSubtypeCandidate(visible)&&
+                !mbridgeWait(visible,visible.map{ui.label(it)})&&
+                visible.singleOrNull{it.viewIdResourceName=="application-canvas"}==canvas&&
+                android.graphics.Rect().also{canvas.getBoundsInScreen(it)}==r&&
+                visible.none{n->ControlRevealTarget.blocks(n.isClickable,
+                    android.graphics.Rect().also{n.getBoundsInScreen(it)}.contains(x,y))}
+        }
+        if(!sent.dispatched)return false
         kotlinx.coroutines.delay(120)
         Evidence.capture(svc,ui,"ad_${AutoAccessibilityService.currentRunId}_${lastReveal}_controls_reveal_${revealCount}.png")
         return true
@@ -458,6 +481,41 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         return readCommonMBridgeEndCard()?.also{observedMBridgeSemanticClose=it}?.node
     }
 
+    private fun nativeSubtypeCandidate(nodes:List<android.view.accessibility.AccessibilityNodeInfo>)=
+        nodes.any{it.isVisibleToUser&&NativeOwnedAdClose.role(it.viewIdResourceName)!=null}
+    private fun readCommonNativeClose():NativeSemanticClose?{
+        val stamp=StalledAdRestart.watchSdk(svc)?:return null
+        val active=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.windowId==stamp.window&&it.isVisibleToUser&&it.packageName?.toString()==pkg}
+        val (family,node)=NativeOwnedAdClose.unique(active){it.viewIdResourceName}?:return null
+        val copy=active.map{ui.label(it)}
+        val warning=mbridgeWait(active,copy)||AdSignals.limit(copy)||AdSignals.error(copy)
+        val rect=android.graphics.Rect().also{node.getBoundsInScreen(it)}
+        val screen=svc.resources.displayMetrics
+        fun bounds(n:android.view.accessibility.AccessibilityNodeInfo)=android.graphics.Rect().also{n.getBoundsInScreen(it)}
+        val nested=when(family){
+            NativeOwnedAdClose.Family.MBRIDGE->node.parent?.let{it.windowId==stamp.window&&it.packageName?.toString()==pkg&&
+                it.isVisibleToUser&&bounds(it).contains(rect)}==true
+            NativeOwnedAdClose.Family.FYBER->node.takeIf{it.childCount==1}?.getChild(0)?.takeIf{it.childCount==1}?.let{parent->
+                val child=parent.getChild(0)?:return@let false
+                parent.isVisibleToUser&&child.isVisibleToUser&&parent.windowId==stamp.window&&child.windowId==stamp.window&&
+                    parent.packageName?.toString()==pkg&&child.packageName?.toString()==pkg&&
+                    AdCloseIcon.isFyberNativeCloseWrapper(stamp.activity,node.className?.toString().orEmpty(),parent.viewIdResourceName,
+                        child.viewIdResourceName,bounds(parent)==rect&&bounds(child)==rect,
+                        rect.top<screen.heightPixels*.18&&rect.right>screen.widthPixels*.8)
+            }==true
+        }
+        val visibleBounds=!rect.isEmpty&&rect.left>=0&&rect.top>=0&&rect.right<=screen.widthPixels&&rect.bottom<=screen.heightPixels&&
+            (family!=NativeOwnedAdClose.Family.FYBER||screen.density>0f&&rect.width()/screen.density in 12f..64f&&rect.height()/screen.density in 12f..64f)
+        if(!NativeOwnedAdClose.eligible(family,stamp.activity,stamp.current(svc),ui.label(node),node.isEnabled&&node.isClickable,
+                node.actionList.any{it.id==android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK},visibleBounds,nested,warning))return null
+        return NativeSemanticClose(family,node,stamp,controlOf(node))
+    }
+    private fun observeCommonNativeSubtype():android.view.accessibility.AccessibilityNodeInfo?{
+        nativeSemanticSeen=true
+        val observed=readCommonNativeClose()
+        observedNativeSemanticClose=observed
+        return observed?.takeIf{nativeCloseEdges[it.family]?.entered!=true}?.node
+    }
     private fun ownedFlow():Boolean {
         val owner=flowOwner?:return false
         return AutoAccessibilityService.instance===svc&&AutoAccessibilityService.isRunning&&
@@ -471,6 +529,18 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         // Same SDK warning can appear after the caller's earlier close scan; it owns this late frame, too.
         val warningNodes=ui.foregroundNodes().filter{it.isVisibleToUser}
         if(mbridgeWait(warningNodes,warningNodes.map{ui.label(it)}))return MBridgePlaybackPolicy.CommonClose.REFUSED
+        val native=observedNativeSemanticClose
+        if(native?.node==n){
+            val owner=flowOwner?:return MBridgePlaybackPolicy.CommonClose.REFUSED
+            fun live()=callerLive()&&ownedFlow()&&flowOwner==owner&&native.stamp.current(svc)&&controlOf(n)==native.control
+            return nativeCloseEdges.getOrPut(native.family){MBridgePlaybackPolicy.EndCardAction()}.dispatch(true,
+                {live()&&AccountSafety.authorize(svc,"certified_native_ad_close")},
+                {live()&&readCommonNativeClose()==native&&live()}){edge->
+                    ui.clickExactSemanticOwned(n,owner,edge)
+                }
+        }
+        if(nativeSubtypeCandidate(warningNodes)||NativeOwnedAdClose.role(n.viewIdResourceName)!=null)
+            return MBridgePlaybackPolicy.CommonClose.REFUSED
         val observed=observedMBridgeSemanticClose
         if(observed?.node!=n)return if(commonMBridgeSeen)MBridgePlaybackPolicy.CommonClose.REFUSED else MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE
         fun live()=callerLive()&&ownedFlow()&&
@@ -488,8 +558,9 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     internal fun observeProtectedClose(allowMBridgeWebEndCard:Boolean=false):android.view.accessibility.AccessibilityNodeInfo? {
         verifiedFyberCorner=null;rightStoreAdvance=null;rightStoreEndCross=null;observedAdvanceControl=false
         observedStoreOverlay=false;observedTapOnly=false;canvasControlBounds=null
-        observedMBridgeSemanticClose=null
+        observedMBridgeSemanticClose=null;observedNativeSemanticClose=null
         if(commonMBridgeOwnsWatch())return observeCommonMBridge(allowMBridgeWebEndCard)
+        if(nativeSubtypeCandidate(ui.foregroundNodes()))return observeCommonNativeSubtype()
         val root=ui.root()?:return null
         val activity=AutoAccessibilityService.foregroundActivity
         if(!GridOriginalFront.clear(svc,root.windowId)||isNativeChallengeReceipt())return null
@@ -506,19 +577,9 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             val type=n.className?.toString().orEmpty()
             val id=n.viewIdResourceName
             val sdk=svc.resources.displayMetrics
-            val mbridgeClose=mbridgeSurface()&&name.isBlank()&&id?.substringBeforeLast('/')==pkg+":id"&&
-                id.substringAfterLast('/') in setOf("mbridge_full_iv_close","mbridge_full_rl_close","mbridge_interstitial_iv_close",
-                    "mbridge_iv_close","mbridge_iv_vastclose","mbridge_order_view_iv_close","mbridge_vec_iv_close","mbridge_windwv_close")
             val oguryClose=ogurySurface()&&OguryClosePolicy.control(pkg,activity,active.mapNotNull{it.viewIdResourceName}.toSet(),
                 labels,id,name,type,r.width()/sdk.density,r.height()/sdk.density)
-            val fyberRealClose=fyberSurface()&&id==pkg+":id/ia_clickable_close_button"&&n.childCount==1&&
-                n.getChild(0)?.takeIf{it.isVisibleToUser&&it.childCount==1}?.let{frame->
-                    val inner=frame.getChild(0)?.takeIf{it.isVisibleToUser}?:return@let false
-                    val innerBounds=android.graphics.Rect();inner.getBoundsInScreen(innerBounds)
-                    AdCloseIcon.isFyberNativeCloseWrapper(activity,type,frame.viewIdResourceName,inner.viewIdResourceName,
-                        inner.windowId==root.windowId&&innerBounds==r,r.top<sdk.heightPixels*.18&&r.right>sdk.widthPixels*.8)
-                }==true
-            mbridgeClose||oguryClose||fyberRealClose||
+            oguryClose||
                 GoogleNativeClosePolicy.matches(activity,type,name,n.isVisibleToUser,n.isEnabled,n.isClickable)
         }
     }
@@ -586,7 +647,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         rightStoreAdvance=null;rightStoreEndCross=null
         observedAdvanceControl=false
         canvasControlBounds = null
-        observedMBridgeSemanticClose=null
+        observedMBridgeSemanticClose=null;observedNativeSemanticClose=null
         if(isNativeChallengeReceipt())return null
         val commonMBridge=commonMBridgeOwnsWatch()
         val activeNodes = ui.foregroundNodes()
@@ -598,6 +659,10 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         if(commonMBridge){
             observedStoreOverlay=false;observedTapOnly=false
             return observeCommonMBridge(allowed=true)
+        }
+        if(nativeSubtypeCandidate(activeNodes)){
+            observedStoreOverlay=false;observedTapOnly=false
+            return observeCommonNativeSubtype()
         }
         observedStoreOverlay = AdSignals.playSheet(ui.currentPackage(), activeLabels)
         pangleReplay.observeSheet(observedStoreOverlay)
@@ -702,18 +767,6 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
                     n.isClickable,r.left,r.top,r.width(),r.height(),m.widthPixels,m.heightPixels,m.density,activeLabels)}
             playable.singleOrNull()?.let{observedTapOnly=true
                 Logger.i("ADCLOSE","sdk=mbridge observedPlayableControl="+it.viewIdResourceName+" candidates="+playable.size);return it}
-            val endCloseIds = setOf("mbridge_full_iv_close", "mbridge_full_rl_close", "mbridge_interstitial_iv_close",
-                "mbridge_iv_close", "mbridge_iv_vastclose", "mbridge_order_view_iv_close", "mbridge_vec_iv_close", "mbridge_windwv_close")
-            val matches = activeNodes.filter { n ->
-                val r = android.graphics.Rect(); n.getBoundsInScreen(r)
-                n.isVisibleToUser && n.isEnabled && n.viewIdResourceName?.substringAfterLast('/') in endCloseIds &&
-                    r.width() > 0 && r.height() > 0 && ui.label(n).isBlank()
-            }
-            matches.minByOrNull { val r = android.graphics.Rect(); it.getBoundsInScreen(r); r.width() * r.height() }?.let {
-                observedTapOnly = true
-                Logger.i("ADCLOSE", "sdk=mbridge observedCloseResource=" + it.viewIdResourceName)
-                return it
-            }
             val visibleIds=activeNodes.filter{it.isVisibleToUser}.mapNotNull{it.viewIdResourceName}.toSet()
             activeNodes.filter{n->val r=android.graphics.Rect();n.getBoundsInScreen(r)
                 n.isVisibleToUser&&n.isEnabled&&MBridgePlaybackPolicy.endCardCornerClose(visibleIds,n.viewIdResourceName,
@@ -756,26 +809,11 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         if (!pangle && !fyber && !knownFullscreen) return unityStoreSkip(allowUnityRightPlayableAdvance)
         val density = svc.resources.displayMetrics.density
         val applovin = AppLovinClosePolicy.isActivity(AutoAccessibilityService.foregroundActivity)
-        fun fyberNativeCloseWrapper(node: android.view.accessibility.AccessibilityNodeInfo, bounds: android.graphics.Rect): Boolean {
-            if (node.viewIdResourceName != "$pkg:id/ia_clickable_close_button" || node.childCount != 1) return false
-            val frame = node.getChild(0)?.takeIf { it.isVisibleToUser && it.childCount == 1 } ?: return false
-            val icon = frame.getChild(0)?.takeIf { it.isVisibleToUser } ?: return false
-            val childBounds = android.graphics.Rect()
-            frame.getBoundsInScreen(childBounds)
-            if (childBounds != bounds) return false
-            icon.getBoundsInScreen(childBounds)
-            val m = svc.resources.displayMetrics
-            return AdCloseIcon.isFyberNativeCloseWrapper(AutoAccessibilityService.foregroundActivity,
-                node.className.toString(), frame.viewIdResourceName, icon.viewIdResourceName,
-                childBounds == bounds && icon.windowId == node.windowId,
-                bounds.top < m.heightPixels * .18 && bounds.right > m.widthPixels * .8)
-        }
         val candidates = ui.foregroundNodes().filter {
             val r = android.graphics.Rect(); it.getBoundsInScreen(r)
             it.isVisibleToUser && it.isEnabled && ui.label(it).isBlank() &&
-                (it.childCount == 0 || fyber && fyberNativeCloseWrapper(it, r) || AppLovinClosePolicy.wrapper(AutoAccessibilityService.foregroundActivity,it.className?.toString().orEmpty(),ui.label(it),it.isClickable,it.childCount,r.left,r.top,svc.resources.displayMetrics.widthPixels,svc.resources.displayMetrics.heightPixels)) &&
-                (if (fyber) it.isClickable && it.viewIdResourceName == "$pkg:id/ia_clickable_close_button" &&
-                    r.width() / density in 12f..64f && r.height() / density in 12f..64f
+                (it.childCount == 0 || AppLovinClosePolicy.wrapper(AutoAccessibilityService.foregroundActivity,it.className?.toString().orEmpty(),ui.label(it),it.isClickable,it.childCount,r.left,r.top,svc.resources.displayMetrics.widthPixels,svc.resources.displayMetrics.heightPixels)) &&
+                (if (fyber) false // Namespaced native X has its own exact semantic branch; HTML SVG stays distinct above.
                 else if (pangle) it.className?.toString() in setOf("android.widget.Image", "android.widget.ImageView") &&
                     r.top < svc.resources.displayMetrics.heightPixels * .25 && r.left > svc.resources.displayMetrics.widthPixels * .5 &&
                     r.width() / density in 12f..64f && r.height() / density in 12f..64f

@@ -556,7 +556,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             StalledAdRestartPolicy.primaryReservationWatch(pass,date,TokyoDate.of(),TomorrowClock.nowMinute(),watchController)
         fun ownsStallLane()=ownedGrid==null&&freshOriginalError&&!initial&&
             (if(watchReserve==null)ReserveDay.active==null else primaryWatch(watchReserve))&&
-            (shared!=null||closeDriver.commonMBridgeOwnsWatch())
+            (shared!=null||closeDriver.sharedEndCardOwnsWatch())
         val stallCloseProbe=AdUiClose(svc) // observation-only, no action authority or prior one-shot suppression
         data class EnteredClose(val scene:StalledAdRestart.WatchEvidence,val node:AccessibilityNodeInfo,val at:Long)
         var lastCloseEntered:EnteredClose?=null
@@ -584,6 +584,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         suspend fun measureStallScene(scene:StalledAdRestart.WatchEvidence,force:Boolean):String? {
             if(stallScene()!=scene)return null
+            // Namespaced close authority does not by itself certify a time-stalled visual end card.
+            if(closeDriver.nativeCertifiedSubtypeVisible())return null
             // A certified canvas needs fresh pixel evidence. It must not silently fall back to an unchanged tree.
             val progress=when(closeDriver.stalledMBridgeSurface()){
                 MBridgePlaybackPolicy.StallSurface.VERIFIED_WEB_END_CARD->closeDriver.stallProgressKey(forceFresh=force,exactMBridgeEndCard=true)
@@ -1006,7 +1008,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         // This verified watcher has sole recovery authority; a failed edge must never leak to outer/generic restart.
         StalledAdRestartPolicy.keepOwnedHold(ownedStall)
         // R5b review: no late-receipt, blank-Google, opaque or 再開する recovery for a reservation; UNKNOWN stays UNKNOWN.
-        if(reserving||shared!=null||closeDriver.commonMBridgeOwnsWatch())return verified /* no generic recovery for this owned or refused close */
+        if(reserving||shared!=null||closeDriver.sharedEndCardOwnsWatch())return verified /* no generic recovery for this owned or refused close */
         if(pendingAdapter!=null)return verified
         return verified || reconcilePangleLateAdvance(runId, date, row, a) || recoverBlankGoogle(runId,date,row,a) || recoverOpaque(runId, date, row, a)
     }

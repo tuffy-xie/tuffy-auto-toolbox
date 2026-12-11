@@ -34,9 +34,12 @@ class Ui(private val svc: AutoAccessibilityService) {
 
     /** Optional native-only navigation bound to the one manual TM engine instance, never to ad playback. */
     internal var manualNativeInput:(()->Boolean)?=null
+    /** Scoped read-only veto at the existing physical action; null keeps other lanes exactly unchanged. */
+    internal var existingInputFence:(()->Boolean)?=null
+    private fun inputFenceClear()=existingInputFence?.invoke()!=false
     internal fun nativeInputOk()=manualNativeInput?.invoke()!=false
     internal fun scopedScroll(n:AccessibilityNodeInfo,action:Int,listOnly:Boolean=true):Boolean{
-        if(manualNativeInput==null)return n.performAction(action)
+        if(manualNativeInput==null)return inputFenceClear()&&n.performAction(action)
         return FixedScrollGate.perform(::actionAllowed,{
             val root=svc.rootInActiveWindow
             val w=svc.windows.filter{it.isActive||it.isFocused}.singleOrNull()
@@ -48,7 +51,7 @@ class Ui(private val svc: AutoAccessibilityService) {
     }
     /** Stop first, then account safety (see [UiStopGate]). */
     private fun actionAllowed(): Boolean {
-        if(!nativeInputOk())return false
+        if(!nativeInputOk()||!inputFenceClear())return false
         if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested)) {
             Logger.w("UI", "action refused: stop_requested reason=" + AutoAccessibilityService.stopReason)
             return false
@@ -451,7 +454,7 @@ class Ui(private val svc: AutoAccessibilityService) {
         } ?: return false
         val cls = target.className?.toString()?.substringAfterLast('.') ?: "?"
         val r = boundsOf(target)
-        val ok = target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        val ok=inputFenceClear()&&target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
         Logger.i("UI", "scrollForward on $cls [${r.top}..${r.bottom}] -> $ok")
         return ok
     }
@@ -595,6 +598,7 @@ class Ui(private val svc: AutoAccessibilityService) {
         var cur: AccessibilityNodeInfo? = n
         var guard = 0
         while (cur != null && guard < 10) {
+            if(!inputFenceClear())return false
             if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 return true
             }
@@ -618,7 +622,7 @@ class Ui(private val svc: AutoAccessibilityService) {
         var guard = 0
         while (cur != null && guard < 8) {
             if (cur.isClickable) {
-                val ok = cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val ok=inputFenceClear()&&cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 if (ok) {
                     Logger.i("UI", "semantic click ok on '${label(cur).take(20)}'")
                     return true
@@ -637,7 +641,7 @@ class Ui(private val svc: AutoAccessibilityService) {
         var accepted=false
         return withTimeoutOrNull(3000L){
             suspendCancellableCoroutine<ObservedTapResult>{cont->
-                fun send()=svc.dispatchGesture(gesture,object:AccessibilityService.GestureResultCallback(){
+                fun send()=inputFenceClear()&&svc.dispatchGesture(gesture,object:AccessibilityService.GestureResultCallback(){
                     override fun onCompleted(d:GestureDescription?){refreshCache();if(cont.isActive)cont.resume(ObservedTapResult(true,true,"onCompleted"))}
                     override fun onCancelled(d:GestureDescription?){refreshCache();if(cont.isActive)cont.resume(ObservedTapResult(true,false,"onCancelled"))}
                 },null)
@@ -656,13 +660,13 @@ class Ui(private val svc: AutoAccessibilityService) {
     fun tapSent(x:Int,y:Int,mayDispatch:()->Boolean):Boolean {
         if(!actionAllowed())return false
         val gd=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply{moveTo(x.toFloat(),y.toFloat())},0,60)).build()
-        return synchronized(ReliableLedger){mayDispatch()&&svc.dispatchGesture(gd,null,null)}
+        return synchronized(ReliableLedger){mayDispatch()&&inputFenceClear()&&svc.dispatchGesture(gd,null,null)}
     }
     /** [clickSemantic] with the same stop/dispatch serialization as [tapSent]. */
     /** Exact existing native action only: unlike clickSemanticSent, cannot climb to a different clickable ancestor. */
     fun clickExactSemanticSent(n:AccessibilityNodeInfo,mayDispatch:()->Boolean):Boolean = synchronized(ReliableLedger){
         actionAllowed()&&n.refresh()&&n.isVisibleToUser&&n.isEnabled&&n.isClickable&&
-            mayDispatch()&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            mayDispatch()&&inputFenceClear()&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     /** One exact local node while the same admitted UI token and the STOP/safety fences still own input. */
@@ -670,7 +674,7 @@ class Ui(private val svc: AutoAccessibilityService) {
         synchronized(ReliableLedger){synchronized(AccountSafetyStore){
             var sent=false
             val owned=CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){
-                if(actionAllowed()&&n.refresh()&&n.isVisibleToUser&&n.isEnabled&&n.isClickable&&mayDispatch())
+                if(actionAllowed()&&n.refresh()&&n.isVisibleToUser&&n.isEnabled&&n.isClickable&&mayDispatch()&&inputFenceClear())
                     sent=n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }
             owned&&sent
@@ -680,7 +684,7 @@ class Ui(private val svc: AutoAccessibilityService) {
         var cur:AccessibilityNodeInfo?=n;var guard=0
         while(cur!=null&&guard<8){
             val c=cur
-            if(c.isClickable)return synchronized(ReliableLedger){mayDispatch()&&c.performAction(AccessibilityNodeInfo.ACTION_CLICK)}
+            if(c.isClickable)return synchronized(ReliableLedger){mayDispatch()&&inputFenceClear()&&c.performAction(AccessibilityNodeInfo.ACTION_CLICK)}
             cur=c.parent;guard++
         }
         return false
@@ -694,7 +698,7 @@ class Ui(private val svc: AutoAccessibilityService) {
             .build()
         return withTimeoutOrNull(3000L) {
             suspendCancellableCoroutine<Boolean> { cont ->
-                val ok = svc.dispatchGesture(
+                val ok=inputFenceClear()&&svc.dispatchGesture(
                     gd,
                     object : AccessibilityService.GestureResultCallback() {
                         override fun onCompleted(d: GestureDescription?) {
@@ -724,7 +728,7 @@ class Ui(private val svc: AutoAccessibilityService) {
             .build()
         return withTimeoutOrNull(4000L) {
             suspendCancellableCoroutine<Boolean> { cont ->
-                fun send() = svc.dispatchGesture(
+                fun send()=inputFenceClear()&&svc.dispatchGesture(
                     gd,
                     object : AccessibilityService.GestureResultCallback() {
                         override fun onCompleted(d: GestureDescription?) {
@@ -770,7 +774,7 @@ class Ui(private val svc: AutoAccessibilityService) {
             .build()
         val ok = withTimeoutOrNull(durationMs + 3000) {
             suspendCancellableCoroutine<Boolean> { cont ->
-                val dispatched = svc.dispatchGesture(
+                val dispatched=inputFenceClear()&&svc.dispatchGesture(
                     gd,
                     object : AccessibilityService.GestureResultCallback() {
                         override fun onCompleted(d: GestureDescription?) {
@@ -798,17 +802,19 @@ class Ui(private val svc: AutoAccessibilityService) {
 
     fun back(): Boolean = manualNativeInput==null && actionAllowed() && svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
 
-    fun home(): Boolean = svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+    fun home():Boolean=inputFenceClear()&&svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
 
     fun launchApp(pkg: String): Boolean {
-        if(manualNativeInput!=null)return false
+        if(manualNativeInput!=null||!inputFenceClear())return false
         return try {
             if(pkg==StartupPolicy.ANA){
                 val i=OrdinaryAndroidEntry.anaIntent(svc,OrdinaryAndroidEntry.Launch.ORIGINAL_DAILY)?:return false
+                if(!inputFenceClear())return false
                 OrdinaryAndroidEntry.send(svc,i)
             }else{
                 val i=svc.packageManager.getLaunchIntentForPackage(pkg)?:return false
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                if(!inputFenceClear())return false
                 svc.startActivity(i)
             }
             true
