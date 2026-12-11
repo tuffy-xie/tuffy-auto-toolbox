@@ -424,17 +424,17 @@ class MainActivity:AppCompatActivity(){
   val travel=HomeStatusPolicy.travelProgress(travelCats,travelCovered,travelTotal,travelDone)
   // Codex X2 review a2: the arc follows ANA's official count only; a local count never fills the ring.
   val adsOn=current.adEnabled;val adsCount=official?:0
-  val loginDone=login in setOf("REWARD_CONFIRMED","NOT_PRESENT")
-  findViewById<RingsView>(R.id.rings).setProgress(travel,if(adsOn)adsCount/DAILY_AD_LIMIT.toFloat() else 0f,if(loginDone)1f else 0f)
+   val loginDisplay=HomeStatusPolicy.loginDisplay(login)
+  findViewById<RingsView>(R.id.rings).setProgress(travel,if(adsOn)adsCount/DAILY_AD_LIMIT.toFloat() else 0f,loginDisplay.fraction)
   tv(R.id.tvRingTravel).text=if(travelTotal>0)"$travelDone/$travelTotal" else if(travelCats>0&&travelCovered==travelCats)"完成" else "—"
   tv(R.id.tvRingAds).text=HomeStatusPolicy.adsRing(adsOn,official,c.completed)
   // H14 X2: the dated today card, in the run's order (check-in → travel → 25 counter); reads only today's stores.
   tv(R.id.tvTodayHeader).text="今日 · "+TomorrowHome.shortDay(s.date)
   tv(R.id.tvTodayStatus).text=HomeStatusPolicy.todayLine(login,s.travelIncomplete,s.travelOpen,adsOn,official)
-  val loginText=when(login){"REWARD_CONFIRMED"->"已领取";"UNCONFIRMED","FAILED"->"需核对";"NOT_PRESENT"->"无弹窗";else->"待检查"}
+   val loginText=loginDisplay.ringLabel
   tv(R.id.tvRingLogin).text=loginText
   findViewById<View>(R.id.ringLegend).contentDescription="出行 "+tv(R.id.tvRingTravel).text+"，广告 "+tv(R.id.tvRingAds).text+"，签到 "+loginText
-  tv(R.id.tvHomeLogin).text=when(login){"REWARD_CONFIRMED"->"已领取";"UNCONFIRMED","FAILED"->"需核对";"NOT_PRESENT"->"未出现弹窗";else->"待检查"}
+   tv(R.id.tvHomeLogin).text=loginDisplay.detail
   tv(R.id.tvHomeAds).text=when{!adsOn->"未开启";official!=null->"官方 "+official+"/25"+(if(c.unconfirmed>0)" · 待核对 "+c.unconfirmed else "");c.started>0->"本机确认 "+c.completed+" 次";else->"最多 25 次"}
   tv(R.id.tvHomeReward).text=s.reward
   val failed=!running&&routine?.optString("state") in setOf("BLOCKED","STOPPED")

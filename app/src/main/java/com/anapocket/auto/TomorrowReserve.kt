@@ -147,11 +147,14 @@ class TomorrowReserveStore(private val p: SharedPreferences) {
     companion object {
         fun of(c: android.content.Context) = TomorrowReserveStore(c.getSharedPreferences("tomorrow_reserve_v1", android.content.Context.MODE_PRIVATE))
         /** PARTIAL: reserved, Boost stopped before 5/5 (23:30, stop, an unconfirmed Boost). Never a second reservation video. */
-        val CARD_BLOCKING = setOf("SUBMITTED", "RESERVED", "UNCONFIRMED", "ALREADY", "PARTIAL", "UNROUTED")
+        const val BOOKING_ONLY="OBSERVED_RESERVED"
+        private val BOOKING_ONLY_STATES=setOf("ALREADY",BOOKING_ONLY)
+        val CARD_BLOCKING = setOf("SUBMITTED", "RESERVED", "UNCONFIRMED", "PARTIAL", "UNROUTED")+BOOKING_ONLY_STATES
         /** Blocking but not settled: counted as open in the target day's ledger. */
-        val CARD_OPEN = setOf("SUBMITTED", "UNCONFIRMED", "PARTIAL", "UNROUTED")
+        val CARD_OPEN = setOf("SUBMITTED", "UNCONFIRMED", "PARTIAL", "UNROUTED")+BOOKING_ONLY_STATES
         /** Settled facts; SUBMITTED / UNCONFIRMED still block a tap but are not "done" (Codex review 12/05 P1-4). */
-        val CARD_SETTLED = setOf("RESERVED", "ALREADY")
+        val CARD_SETTLED = setOf("RESERVED")
+        fun bookingOnly(state:String?)=state in BOOKING_ONLY_STATES
         /** One lock for every instance: [of] makes a new instance per call (Codex review 12/05). */
         private val LOCK = Any()
     }
@@ -179,7 +182,9 @@ class TomorrowReserveStore(private val p: SharedPreferences) {
     }
     fun unlockVideos(t: String) = Cat.values().count { tabState(t, it) in setOf("AD_DISPATCHED", "UNLOCKED_BY_AD", "UNLOCK_UNCONFIRMED") }
     fun openCards(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in CARD_OPEN }
-    fun reserved(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in setOf("RESERVED", "ALREADY") }
+    fun reserved(t: String) = p.all.keys.count { key->
+        key.startsWith("C|$t|")&&cardState(t,key.removePrefix("C|$t|")).let{it=="RESERVED"||bookingOnly(it)}
+    }
 }
 
 /** How the evening's unlock video went, from the device side. */
@@ -218,22 +223,29 @@ interface TomorrowPort {
 
 /** [pageTrusted]: the final dialog was closed and the same 明日 category re-verified; only then may the pass go on. */
 data class ReserveOutcome(val result: String, val reason: String, val boost: Int = 0, val pageTrusted: Boolean = false)
-data class TomorrowOutcome(val card: TomorrowCard, val id: String, val result: String, val reason: String)
+data class TomorrowOutcome(val card: TomorrowCard, val id: String, val result: String, val reason: String,
+    val ordinaryBookingForReadOnlyReview:Boolean=false)
 data class TomorrowPage(val cat: Cat, val result: String, val videos: Int = 0)
 data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List<TomorrowPage>, val outcomes: List<TomorrowOutcome>,
                            val stoppedEarly: Boolean = false,
                            /** Target-day ledger cards still SUBMITTED / UNCONFIRMED / PARTIAL, listed or not. */
                            val held: Int = 0) {
     val reserved get() = outcomes.count { it.result == "RESERVED" }
-    val already get() = outcomes.count { it.result in setOf("ALREADY_RESERVED", "ALREADY_HANDLED") }
+    val already get() = outcomes.count { it.result == "ALREADY_HANDLED" }
+    val observedBookingOnly get()=outcomes.count{TomorrowReserveStore.bookingOnly(it.result)||it.result=="ALREADY_RESERVED"}
+    // The original, local-only 1007 audit used evidence at least one card was booked, not a Boost receipt.
+    val supportsExistingLocalReview get()=reserved+already>0||outcomes.any{
+        it.ordinaryBookingForReadOnlyReview&&TomorrowReserveStore.bookingOnly(it.result)
+    }
     /** Prior taps whose reservation is still not visible: never tapped again, but the day is not "done" either. */
     val unconfirmed get() = outcomes.count { it.result == "UNCONFIRMED" }
     val videos get() = pages.sumOf { it.videos }
     val complete get() = ran && !stoppedEarly && held == 0 && pages.all { it.result in setOf("DONE", "NOTHING_TO_RESERVE") } &&
-        outcomes.none { it.result in setOf("UNCONFIRMED", "PARTIAL", "UNROUTED", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR", "PERIOD_UNREAD") }
+        observedBookingOnly==0&&outcomes.none { it.result in setOf("UNCONFIRMED", "PARTIAL", "UNROUTED", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR", "PERIOD_UNREAD") }
     val partial get() = outcomes.count { it.result == "PARTIAL" }
     fun line() = "明日($target)预约+Boost5：新约 $reserved · 已有 $already" + (if (partial > 0) " · 未满5次 $partial" else "") +
         (if (unconfirmed > 0) " · 未确认 $unconfirmed" else "") + (if (held > 0) " · 账本未结 $held" else "") +
+        (if(observedBookingOnly>0)" · 已预约但 Boost 5/5 未证 $observedBookingOnly" else "")+
         " · 解锁视频 $videos" + (if (complete) "" else "（未全部完成）")
 }
 
@@ -323,8 +335,8 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
             }
             for (c in cards) {
                 val id = TomorrowReservePolicy.identity(c)
-                fun record(result: String, reason: String) {
-                    out.add(TomorrowOutcome(c, id, result, reason))
+                fun record(result: String, reason: String, ordinaryBookingForReadOnlyReview:Boolean=false) {
+                    out.add(TomorrowOutcome(c, id, result, reason,ordinaryBookingForReadOnlyReview))
                     port.log("TOMORROW result=$result reason=$reason page=${c.page} period=${c.period.orEmpty()} title=${c.title}")
                 }
                 val listed = TomorrowReservePolicy.list(c, target, settings)
@@ -332,6 +344,12 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 if (listed.kind != TomorrowKind.RESERVE) continue
                 if (port.stopped()) { stoppedEarly = true; pageResult = "STOPPED"; break }
                 if (store.cardSettled(target, id)) { record("ALREADY_HANDLED", "state=" + store.cardState(target, id)); continue }
+                val stored=store.cardState(target,id)
+                if(TomorrowReserveStore.bookingOnly(stored)){
+                    record(TomorrowReserveStore.BOOKING_ONLY,"prior_reservation_not_boost_receipt",
+                        ordinaryBookingForReadOnlyReview=!onlyOpenCategories)
+                    pageResult="PARTIAL";continue
+                }
                 val prior = store.cardBlocks(target, id)  // SUBMITTED / UNCONFIRMED: read-only reconcile, never a second tap
                 if(onlyOpenCategories&&prior){
                     val state=store.cardState(target,id)
@@ -345,11 +363,14 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                     // R5b review 3: a card this pass already tapped keeps its own state; a visible reservation mark never
                     // upgrades a PARTIAL / UNCONFIRMED one to ALREADY (its Boosts may not be 5/5).
                     prior -> { val s = store.cardState(target, id); record(if (s == "PARTIAL" || s == "UNROUTED") s else "UNCONFIRMED", "prior_state=$s:" + d.reason); pageResult = "PARTIAL" }
-                    onlyOpenCategories&&d.kind==TomorrowKind.ALREADY_RESERVED -> {
-                        // Official reserved mark observed here is not a 5/5 receipt. Do not settle the ordinary evening row.
-                        record("OBSERVED_RESERVED","manual_visible_mark_not_boost_receipt");pageResult="PARTIAL"
+                    d.kind == TomorrowKind.ALREADY_RESERVED -> {
+                        // Shared fact across passes: official reservation exists, not an official Boost 5/5 receipt.
+                        // A narrow manual/extra pass does not write the primary's reservation ledger.
+                        if(!onlyOpenCategories)store.card(target,id,run,TomorrowReserveStore.BOOKING_ONLY,d.reason)
+                        record(TomorrowReserveStore.BOOKING_ONLY,"visible_reservation_not_boost_receipt:"+d.reason,
+                            ordinaryBookingForReadOnlyReview=!onlyOpenCategories)
+                        pageResult="PARTIAL"
                     }
-                    d.kind == TomorrowKind.ALREADY_RESERVED -> { store.card(target, id, run, "ALREADY", d.reason); record("ALREADY_RESERVED", d.reason) }
                     d.kind == TomorrowKind.RESERVE -> {
                         if(onlyOpenCategories&&!port.manualUnitEligible()){record("DEFERRED","manual_authority_changed");stoppedEarly=true;pageResult="STOPPED";break}
                         if (port.stopped()) { record("DEFERRED", "stopped_before_tap"); port.close(); stoppedEarly = true; pageResult = "STOPPED"; break }

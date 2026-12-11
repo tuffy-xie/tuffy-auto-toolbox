@@ -79,7 +79,8 @@ internal object UnifiedSweepFacts {
             (stored.whole("at")?:-1L) !in 1L..at||TokyoDate.of(stored.getLong("at"))!=day||
             (stored.whole("reserved")?:-1L) !in 0L..Int.MAX_VALUE.toLong()||(stored.whole("videos")?:-1L) !in 0L..Int.MAX_VALUE.toLong())return null
         val pages=f.optJSONArray("pages")?:return null;val outcomes=f.optJSONArray("outcomes")?:return null
-        val states=mapOf("RESERVED" to "newReserved","ALREADY_RESERVED" to "alreadyReserved","ALREADY_HANDLED" to "alreadyHandled",
+        val states=mapOf("RESERVED" to "newReserved","ALREADY_RESERVED" to "bookingObservedBoostUnverified",
+            TomorrowReserveStore.BOOKING_ONLY to "bookingObservedBoostUnverified","ALREADY_HANDLED" to "alreadyHandled",
             "JOIN_UNCLEAR" to "joinUnclear","UNCONFIRMED" to "cardUnknown","PARTIAL" to "cardPartial","UNROUTED" to "cardUnrouted")
         val counts=JSONObject();states.values.forEach{counts.put(it,0)}
         var other=0

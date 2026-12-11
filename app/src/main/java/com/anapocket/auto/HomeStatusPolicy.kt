@@ -46,8 +46,16 @@ object HomeStatusPolicy {
      * H14 X2 (user 12/06 「一页三选一 + 两张带日期的状态卡」): today's card line, in the run's own order — check-in, then
      * travel (open items listed by name, never skipped), then the official 25 counter. Display only.
      */
+    data class LoginDisplay(val ordered:String,val ringLabel:String,val detail:String,val fraction:Float)
+    /** No-offer is not a claimed reward, including the visual completion arc. */
+    fun loginDisplay(login:String):LoginDisplay=when(login){
+        "REWARD_CONFIRMED"->LoginDisplay("签到 ✓","已领取","已领取",1f)
+        "NOT_PRESENT"->LoginDisplay("本次无签到弹窗","无弹窗","未出现弹窗",0f)
+        "UNCONFIRMED","FAILED"->LoginDisplay("签到 待核实","需核对","需核对",0f)
+        else->LoginDisplay("签到 未确认","待检查","待检查",0f)
+    }
     fun todayLine(login: String, travelIncomplete: Boolean, travelOpen: List<String>, adsOn: Boolean, official: Int?): String {
-        val checkin = when(login){"REWARD_CONFIRMED"->"签到 ✓";"NOT_PRESENT"->"本次无签到弹窗";"UNCONFIRMED","FAILED"->"签到 待核实";else->"签到 未确认"}
+        val checkin = loginDisplay(login).ordered
         val travel = if (!travelIncomplete && travelOpen.isEmpty()) "出行 ✓" else "出行 未完成"
         val count = if (!adsOn) "25次 未开启" else if (official == 25) "25次 ✓" else "25次 " + (official?.let { "官方 $it/25" } ?: "官方未核对")
         return listOf(checkin, travel, count).joinToString(" → ") + travelOpen.joinToString("") { "\n· $it" }

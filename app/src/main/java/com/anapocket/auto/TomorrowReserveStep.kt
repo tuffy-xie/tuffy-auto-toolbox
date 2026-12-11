@@ -558,7 +558,7 @@ object TomorrowReserveStep {
         Evidence.write(svc,terminalName,terminalText)
         // This is a committed business terminal, NOT proof the outer controller has already released its lease/locked.
         if(firstSaved&&saved&&summary.ran)UnifiedSweepJournal.tomorrow(svc,day,summary.target,run,terminalAt,terminalName,terminalText)
-        if(onPartial!=null&&firstSaved&&saved&&summary.ran&&!summary.complete&&summary.reserved+summary.already>0&&
+        if(onPartial!=null&&firstSaved&&saved&&summary.ran&&!summary.complete&&summary.supportsExistingLocalReview&&
             !resetFailed&&!port.failed&&!port.stopped()&&!engine.limitedAbort&&summary.pages.none{it.result in setOf("STOPPED","SCAN_FAILED","PREPARE_FAILED","UNREADABLE","LOCKED_EMPTY","EMPTY_UNCONFIRMED","UNLOCK_NOT_STARTED")}){
             val unresolved=summary.outcomes.filter{it.result in setOf("JOIN_UNCLEAR","UNCONFIRMED","PARTIAL")}
             val blockedCategories=summary.pages.count{it.result in setOf("UNLOCK_UNCONFIRMED","UNLOCK_STUCK","LOCKED_VIDEO_USED")}

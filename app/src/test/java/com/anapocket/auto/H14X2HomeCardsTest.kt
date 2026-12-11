@@ -43,6 +43,14 @@ class H14X2HomeCardsTest {
         assertTrue(HomeStatusPolicy.todayLine("REWARD_CONFIRMED", false, listOf("x"), true, 25).contains("出行 未完成"))
     }
 
+    @Test fun loginRingNeverVisualizesAnAbsenceAsAClaimedReceipt() {
+        val empty=HomeStatusPolicy.loginDisplay("NOT_PRESENT")
+        assertEquals("无弹窗",empty.ringLabel);assertEquals(0f,empty.fraction,0f)
+        assertFalse(empty.ordered.contains("✓"))
+        assertEquals(1f,HomeStatusPolicy.loginDisplay("REWARD_CONFIRMED").fraction,0f)
+        assertEquals(0f,HomeStatusPolicy.loginDisplay("UNCONFIRMED").fraction,0f)
+        assertEquals(0f,HomeStatusPolicy.loginDisplay("unknown").fraction,0f)
+    }
     @Test fun adsRingNeverShowsALocalCountAsTwentyFiveOfTwentyFive() {
         assertEquals("关闭", HomeStatusPolicy.adsRing(false, 25, 25))
         assertEquals("24/25", HomeStatusPolicy.adsRing(true, 24, 25))

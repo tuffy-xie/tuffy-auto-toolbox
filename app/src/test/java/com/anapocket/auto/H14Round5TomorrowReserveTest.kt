@@ -85,6 +85,7 @@ class H14Round5TomorrowReserveTest {
         val result=TomorrowReserveRunner(p,st,settings(AnaMode.BOTH,Cat.WALK),today,"TM_manual",onlyOpenCategories=true).run()
         assertEquals(listOf(a.title),opened);assertTrue(f.joins.isEmpty());assertFalse(result.complete)
         assertEquals(listOf("OBSERVED_RESERVED","UNCONFIRMED"),result.outcomes.map{it.result})
+        assertFalse(result.supportsExistingLocalReview)
         assertNull(st.cardState(target,TomorrowReservePolicy.identity(a)))
         assertEquals("SUBMITTED",st.cardState(target,TomorrowReservePolicy.identity(b)))
         assertNull(st.tabState(target,Cat.WALK))
@@ -365,8 +366,28 @@ class H14Round5TomorrowReserveTest {
         val a = card(Cat.MOV_ANY, any5)
         val port = FakePort(mapOf(Cat.MOV_ANY to listOf(a)), mutableSetOf(),
             mapOf(TomorrowReservePolicy.identity(a) to free(any5, reservedDay = target)))
-        val r = run(port, settings(AnaMode.BOTH, Cat.MOV_ANY, km = 40))
-        assertTrue(port.joins.isEmpty()); assertEquals(1, r.already); assertTrue(r.complete)
+        val st=store("observed");val id=TomorrowReservePolicy.identity(a)
+        val cfg=settings(AnaMode.BOTH,Cat.MOV_ANY,km=40)
+        val r=run(port,cfg,st)
+        assertTrue(port.joins.isEmpty());assertTrue(port.unlocks.isEmpty())
+        assertEquals(0,r.already);assertEquals(1,r.observedBookingOnly);assertFalse(r.complete)
+        assertTrue(r.supportsExistingLocalReview)
+        assertTrue(r.outcomes.none{it.result in setOf("JOIN_UNCLEAR","UNCONFIRMED","PARTIAL")}) // not enough for 1007 alone
+        assertEquals("OBSERVED_RESERVED",st.cardState(target,id));assertFalse(st.cardSettled(target,id))
+        assertEquals(1,st.openCards(target));assertFalse(st.submit(target,id,"another_run"))
+        assertTrue(r.line().contains("Boost 5/5 未证"))
+        for(state in listOf("ALREADY","OBSERVED_RESERVED")){
+            st.card(target,id,"prior",state,"prior booking mark")
+            val shown=FakePort(mapOf(Cat.MOV_ANY to listOf(a)),mutableSetOf(),details(a))
+            val repeat=run(shown,cfg,st,"TM_again")
+            assertFalse(repeat.complete);assertEquals(1,repeat.observedBookingOnly)
+            assertNull(shown.current);assertTrue(shown.joins.isEmpty());assertTrue(shown.unlocks.isEmpty())
+            val omitted=run(FakePort(emptyMap(),mutableSetOf(),emptyMap()),cfg,st,"TM_hidden")
+            assertFalse(omitted.complete);assertEquals(1,omitted.held);assertFalse(omitted.supportsExistingLocalReview)
+        }
+        st.card(target,id,"max","RESERVED","exact 5/5 and routed")
+        val done=run(FakePort(mapOf(Cat.MOV_ANY to listOf(a)),mutableSetOf(),details(a)),cfg,st,"TM_done")
+        assertTrue(done.complete);assertEquals(1,done.already);assertEquals(0,done.observedBookingOnly)
     }
 
     @Test fun aFailedOrEmptyListUnderTheLockSpendsNoVideoAndIsNotDone() {
