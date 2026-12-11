@@ -13,6 +13,7 @@ internal object DailyNativePosition {
             home.window>=0&&sdk.window>=0&&returned.window>=0&&sdk.window!=home.window&&sdk.window!=returned.window&&
             home.sequence<sdk.sequence&&sdk.sequence<returned.sequence&&enteredAt>=0L&&enteredAt>=home.atUptime&&
             sdk.atUptime>enteredAt&&returned.atUptime>sdk.atUptime
+    internal fun sourceDayClear(admitted:String?,observed:String)=admitted!=null&&admitted==observed
     internal fun observedNext(before:Int,returned:Int?,refreshed:Int?,accepted:Boolean,exactDeparture:Boolean,live:Boolean)=
         before in 0 until DAILY_AD_LIMIT&&returned==before+1&&refreshed==before+1&&accepted&&exactDeparture&&live
 
@@ -60,8 +61,8 @@ internal object DailyNativePosition {
             failureReason=ADVANCED,evidence="accepted_native_departure_and_refreshed_official_position_no_receipt")
             .takeIf{!row.terminal&&OfficialAdQuota.hasBoundUnattributedPosition(it)}
 
-    internal fun waiting(r:RoutineStepResult)=r.blockedReason==COPY_HOLD||r.detail==COPY_HOLD
-    internal fun waiting(r:RoutineOutcome)=r.steps.values.any(::waiting)
+    internal fun waiting(r:RoutineStepResult):Boolean=r.blockedReason==COPY_HOLD||r.detail==COPY_HOLD
+    internal fun waiting(r:RoutineOutcome):Boolean=r.steps.values.any{result->waiting(result)}
 
     internal fun preservesOriginal(row:AdAttempt,proofDay:String,attempt:AdAttempt,controller:String,after:Int):Boolean{
         if(row.terminal||row.date!=proofDay||row.date!=attempt.date||row.runId!=attempt.runId||

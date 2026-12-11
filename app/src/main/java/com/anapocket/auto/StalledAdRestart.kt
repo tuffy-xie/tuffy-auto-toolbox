@@ -27,6 +27,7 @@ object StalledAdRestart {
             safety==AccountSafetyStore.changeSerial&&GridOriginalFront.clear(svc,window)
         fun digest(progress:String)="$window:$activity:$generation:$safety:$progress"
     }
+    internal data class RewardStall(val sdk:WatchSdk,val control:AdCloseControl,val attemptedAt:Long)
     internal data class WatchEvidence(val sdk:WatchSdk,val tree:String) {
         private fun prefix()=sdk.digest("$tree:")
         fun digest(progress:String)=prefix()+progress
@@ -153,57 +154,72 @@ object StalledAdRestart {
         return StalledAdRestartPolicy.mayRelaunch(date,b.date,b.state,marker.optString("state"))
     }
     /**
-     * 11/24 (user): a reward ad that never started, or one that ended with ANA still on 「受け取りたい報酬を選んでください」:
-     * remove the ANA task from Recents and reopen it, the same way as the login offer (removeTaskAndRelaunch).
-     * Once per card, its own daily budget; never over an ad window. Nothing is claimed, viewed or inferred.
-     */
-    suspend fun restartForRewardSheet(svc:AutoAccessibilityService,date:String,run:String,cardKey:String,why:String):Boolean {
-        val p=prefs(svc);val key="REWARD|"+date+"|"+cardKey
-        val login=LoginBonusStore.read(svc,date)?.optString("state");val loginRelaunched=mayRelaunchLogin(svc,date)
-        if(!RewardClaimPolicy.sheetRestartAllowed(p.contains(key),p.getInt("reward_count_"+date,0),AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity),RewardClaimPolicy.loginHoldsRestart(login,loginRelaunched))){
-            Logger.i("REWARD","run=$run ana_restart_not_allowed card_used="+p.contains(key)+" today="+p.getInt("reward_count_"+date,0)+" login="+login+" loginRelaunched="+loginRelaunched);return false}
-        val ui=Ui(svc);val owner=CheckinRuntime.ownership.owner()
-        fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
-            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"reward_sheet_restart")
-        if(!live()){Logger.w("REWARD","run=$run ana_restart not_live");return false}
-        // H14 R4: consecutive restarts with no new claim make the supervisor exit instead of reopening ANA again.
-        if(!AnaRestartSupervision.gate(svc,date,TaskSupervisor.REWARD_RESTART,run,AnaRestartSupervision.rewardProgress(svc,date)))return false
-        ui.refreshCache()
-        Evidence.write(svc,"reward_restart_"+run+"_before_"+System.currentTimeMillis()+".txt","card="+cardKey+";why="+why+";JST="+TokyoDate.time()+";choice_sheet_left;nothing_claimed\n"+ui.dump())
-        check(p.edit().putString(key,JSONObject().put("date",date).put("card",cardKey).put("why",why).put("controllerRun",run).put("requestedAt",System.currentTimeMillis()).toString())
-            .putInt("reward_count_"+date,p.getInt("reward_count_"+date,0)+1).commit())
-        Logger.w("REWARD","run=$run restarting ANA ($why); choice sheet still shown")
-        return relaunchForReward(svc,run,ui,owner,::live)
-    }
-    /**
      * 11/26 02:37 (user rule: a screen that does not go away, restart ANA): a reward ad still open after the 300 s cap.
      * Only over that ad, its own small daily budget; the card is not claimed, viewed again or inferred, it waits for a later run.
      */
-    suspend fun restartForRewardStuck(svc:AutoAccessibilityService,date:String,run:String,cardKey:String):Boolean {
+    internal suspend fun restartForRewardStuck(svc:AutoAccessibilityService,date:String,run:String,cardKey:String,
+        original:RewardStall?,mayNavigate:()->Boolean={true}):Boolean {
+        if(!mayNavigate()||original?.sdk?.current(svc)!=true||
+            SystemClock.elapsedRealtime()-original.attemptedAt<OpaqueRecoveryPolicy.STALL_QUIET_MS)return false
         val p=prefs(svc);val count="reward_stuck_count_"+date
+        val key="REWARD_STUCK|$date|$cardKey|$run|"+original.attemptedAt
         val ui=Ui(svc);ui.refreshCache()
-        val overAd=ui.currentPackage()!=PKG||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
+        val overAd=original.sdk.current(svc)
         val login=LoginBonusStore.read(svc,date)?.optString("state")
-        if(!overAd||!RewardClaimPolicy.stuckRestartAllowed(p.getInt(count,0),RewardClaimPolicy.loginHoldsRestart(login,mayRelaunchLogin(svc,date)))){
+        if(!overAd||p.contains(key)||!RewardClaimPolicy.stuckRestartAllowed(p.getInt(count,0),RewardClaimPolicy.loginHoldsRestart(login,mayRelaunchLogin(svc,date)))){
             Logger.i("REWARD","run=$run stuck_restart_not_allowed overAd=$overAd today="+p.getInt(count,0)+" login="+login);return false}
         val owner=CheckinRuntime.ownership.owner()
         fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
-            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"reward_stuck_restart")
+            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"reward_stuck_restart")&&mayNavigate()
         if(!live()){Logger.w("REWARD","run=$run stuck_restart not_live");return false}
+        val driver=AdUiClose(svc)
+        fun originalEndCard():Boolean {
+            if(!live()||!original.sdk.current(svc))return false
+            val x=driver.observeProtectedClose(allowMBridgeWebEndCard=true)?:return false
+            val box=driver.controlBounds(x)?:return false
+            return x.viewIdResourceName==MBridgePlaybackPolicy.WEB_CLOSE_ID&&
+                original.control==AdCloseControl(x.windowId,box.left,box.top,box.right,box.bottom)&&original.sdk.current(svc)&&live()
+        }
+        val originalTree=driver.stallTreeKey()?:return false
+        suspend fun visual(force:Boolean):String? {
+            if(!originalEndCard()||driver.stallTreeKey()!=originalTree)return null
+            val key=driver.stallProgressKey(forceFresh=force,exactMBridgeEndCard=true)?:return null
+            return key.takeIf{originalEndCard()&&driver.stallTreeKey()==originalTree}
+        }
+        val bound=Bound(key,date,"REWARD","UNCONFIRMED","ad_timeout_300s",System.currentTimeMillis()-300_000L,false)
+        var quiet:String?=null
+        if(!stallVerified(svc,date,run,bound,::originalEndCard,forceQuietReview=true,ownedProbe=::visual,rememberQuiet={quiet=it}))
+            return false
         if(!AnaRestartSupervision.gate(svc,date,TaskSupervisor.REWARD_RESTART,run,AnaRestartSupervision.rewardProgress(svc,date)))return false
         val stamp=System.currentTimeMillis()
         Evidence.write(svc,"reward_stuck_restart_"+run+"_before_"+stamp+".txt","card="+cardKey+";activity="+AutoAccessibilityService.foregroundActivity.take(120)+";JST="+TokyoDate.time()+";ad_open_300s;nothing_claimed\n"+ui.dump())
         // The picture of the end card that was not recognized, for the close recognizer.
         runCatching{Evidence.capture(svc,ui,"reward_stuck_restart_"+run+"_before_"+stamp+".png")}
-        check(p.edit().putInt(count,p.getInt(count,0)+1).commit())
-        Logger.w("REWARD","run=$run restarting ANA (ad_stuck); ad window still open")
-        return relaunchForReward(svc,run,ui,owner,::live)
+        val ready=StalledAdRestartPolicy.decideAfterClaim(::originalEndCard,{
+            if(p.contains(key)||!RewardClaimPolicy.stuckRestartAllowed(p.getInt(count,0),
+                    RewardClaimPolicy.loginHoldsRestart(login,mayRelaunchLogin(svc,date))))false
+            else p.edit().putInt(count,p.getInt(count,0)+1).putString(key,"REQUESTED_NO_REPEAT").commit()
+        }){
+            val at=SystemClock.elapsedRealtime()
+            at.takeIf{StalledAdRestartPolicy.sameMeasuredQuiet(quiet,visual(true))&&originalEndCard()}
+        }?:return false
+        Logger.w("REWARD","run=$run verified owned end-card restart requested; reward unconfirmed")
+        return relaunchForReward(svc,run,ui,owner,::live){
+            StalledAdRestartPolicy.recentOwnedProbe(ready,SystemClock.elapsedRealtime())&&originalEndCard()
+        }
     }
-    private suspend fun relaunchForReward(svc:AutoAccessibilityService,run:String,ui:Ui,owner:UiOwnership.Token?,live:()->Boolean):Boolean {
-        val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}})
-        if(!cleanup.optBoolean("recentTaskRemoved")){Logger.w("REWARD","run=$run ana_task_removal_not_confirmed");return false}
+    private suspend fun relaunchForReward(svc:AutoAccessibilityService,run:String,ui:Ui,owner:UiOwnership.Token?,live:()->Boolean,
+        originalSdk:()->Boolean):Boolean {
+        var removed: (()->Boolean)?=null
+        val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}},
+            foregroundOnly=true,originalBeforeRecents=originalSdk,strictAdRecovery=true,rememberRemoval={removed=it})
+        if(!cleanup.optBoolean("recentTaskRemoved")||removed==null){Logger.w("REWARD","run=$run ana_task_removal_not_confirmed");return false}
         delay(1500L)
-        if(!live()||!ui.launchApp(PKG))return false
+        var launched=false
+        if(owner!=null&&live())CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){
+            if(live()&&removed?.invoke()==true&&live())launched=ui.launchApp(PKG)
+        }
+        if(!launched)return false
         for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){Logger.i("REWARD","run=$run ana_relaunched");return true}}
         Logger.w("REWARD","run=$run ana_relaunch_not_observed");return false
     }
@@ -248,7 +264,7 @@ object StalledAdRestart {
             Logger.i("ADUNCOUNTED","run=$run restart_not_allowed used="+p.contains(key)+" login="+LoginBonusStore.read(svc,date)?.optString("state"));return false}
         val ui=Ui(svc);val owner=CheckinRuntime.ownership.owner()
         fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
-            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"uncounted_daily_restart")&&copyVeto.clear()
+            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"uncounted_daily_restart")&&copyVeto.clear()&&!RewardClaimPolicy.nativeRetained(svc,date)
         if(!live()){Logger.w("ADUNCOUNTED","run=$run not_live");return false}
         if(!AnaRestartSupervision.gate(svc,date,TaskSupervisor.ANA_RESTART,run,AnaRestartSupervision.routineProgress(svc,date)))return false
         ui.refreshCache()
@@ -301,7 +317,7 @@ object StalledAdRestart {
         if(System.currentTimeMillis()-a.startedAt<95_000L)return false
         val ui=Ui(svc);val owner=CheckinRuntime.ownership.owner()
         fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
-            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"blank_ad_restart")&&copyVeto.clear()
+            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"blank_ad_restart")&&copyVeto.clear()&&!RewardClaimPolicy.nativeRetained(svc,date)
         if(!live()){Logger.w("ADBLANK","run=$run not_live");return false}
         ui.refreshCache()
         fun sdkWindow()=AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
@@ -362,7 +378,8 @@ object StalledAdRestart {
         fun live()=watchLive()&&AutoAccessibilityService.instance===svc&&sameBusinessDay()&&
             AutoAccessibilityService.currentRunId==run&&owner.app=="ANA"&&owner.run==run&&
             CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&
-            !AutoAccessibilityService.stopRequested&&AccountSafetyStore.changeSerial==scene.sdk.safety&&AccountSafetyStore.pending(svc)==null
+            !AutoAccessibilityService.stopRequested&&AccountSafetyStore.changeSerial==scene.sdk.safety&&AccountSafetyStore.pending(svc)==null&&
+            !RewardClaimPolicy.nativeRetained(svc,reservation?.runDay?:date)
         fun sdk():Boolean {
             if(!live()||!scene.sdk.current(svc))return false
             ui.refreshCache()
@@ -425,16 +442,15 @@ object StalledAdRestart {
                 accepted=dispatch()
             }&&accepted
         }
+        var verifiedRemoval: (()->Boolean)?=null
         val cleanup=ManagedAppCleanup.run(svc,PKG,live,::action,foregroundOnly=originalSdk!=null,
-            originalBeforeRecents=if(originalSdk==null)null else ::originalEdge,strictAdRecovery=originalSdk!=null)
+            originalBeforeRecents=if(originalSdk==null)null else ::originalEdge,strictAdRecovery=originalSdk!=null,
+            rememberRemoval={verifiedRemoval=it})
         FaultStore.recoveryEvent(run,incident,"restart",if(cleanup.optBoolean("recentTaskRemoved"))"task_removed" else "removal_unverified")
         if(!cleanup.optBoolean("recentTaskRemoved")){mark(svc,b,"BLOCKED_NO_REPEAT");Logger.w("ADRESTART","run=$run task_removal_not_confirmed");return false}
         if(originalSdk!=null)mark(svc,b,"RECENTS_REMOVAL_VERIFIED")
         delay(1500L)
-        fun sameRecents():Boolean {
-            val window=cleanup.optInt("recentsWindow",-1)
-            return window>=0&&NativeRecentsSurface.current(svc,ui)?.window==window
-        }
+        fun sameRecents():Boolean=verifiedRemoval?.invoke()==true
         var launched=false
         if(originalSdk==null){launched=live()&&ui.launchApp(PKG)}
         else if(StalledAdRestartPolicy.mayLaunchAfterRemoval(cleanup.optBoolean("recentTaskRemoved"),live(),sameRecents())){
@@ -468,7 +484,7 @@ object StalledAdRestart {
         }
         val ui=Ui(svc);val owner=CheckinRuntime.ownership.owner()
         fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
-            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"stalled_ad_restart")&&copyVeto.clear()
+            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"stalled_ad_restart")&&copyVeto.clear()&&!RewardClaimPolicy.nativeRetained(svc,date)
         ui.refreshCache()
         val homeNodes=if(stage=="HOME")ui.foregroundNodes().filter{it.isVisibleToUser} else emptyList()
         val pureHome=stage=="HOME"&&HomeNavigationPolicy.nativeHome(ui.currentPackage(),homeNodes.map{ui.label(it)})&&

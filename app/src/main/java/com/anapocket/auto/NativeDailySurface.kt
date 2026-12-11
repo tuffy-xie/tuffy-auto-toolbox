@@ -14,6 +14,22 @@ internal object NativeDailySurface {
             copy.none{it.startsWith(CAPTION)||COUNT.matches(it)}&&
             !AdSignals.receipt(copy)&&!AdSignals.error(copy)&&copy.none{it==ReserveHandover.RESUME_MESSAGE}
     private val competing=setOf("android:id/message","android:id/button1",PKG+":id/title_count",PKG+":id/design_bottom_sheet")
+    internal fun <T:Any> challengeListStructure(nodes:List<T>,id:(T)->String?,parent:(T)->T?,owned:(T)->Boolean):Boolean{
+        fun one(role:String)=nodes.singleOrNull{id(it)==PKG+":id/"+role&&owned(it)}
+        val list=one("list")?:return false
+        val pager=one("challenge_view_pager")?:return false
+        val nav=one("challenge_tab_compose_view")?:return false
+        val group=parent(pager)?:return false
+        if(!owned(group)||parent(nav)!=group)return false
+        var current=parent(list)
+        repeat(12){
+            val n=current?:return false
+            if(!owned(n))return false
+            if(n==pager)return true
+            current=parent(n)
+        }
+        return false
+    }
     data class Sample(val window:Int,val value:Int,val generation:Long,val safety:Long)
     internal fun authenticPane(inPager:Boolean,sameCaptionAndCount:Boolean,sdk:Boolean,otherModal:Boolean)=
         inPager&&sameCaptionAndCount&&!sdk&&!otherModal
@@ -43,7 +59,9 @@ internal object NativeDailySurface {
         if(seenPkg==PKG&&seenWindow==window&&AdSdkWindows.contains(cls))return false
         val gen=DetailEvents.generation()
         val nodes=ui.activeNodes(pkg=PKG,foregroundOnly=true).filter{it.windowId==window&&it.isVisibleToUser&&it.packageName?.toString()==PKG}
-        return AdSignals.receipt(nodes.map{ui.label(it)})&&gen==DetailEvents.generation()&&
+        val ids=nodes.filter{it.viewIdResourceName?.startsWith(PKG+":id/")==true}
+            .groupBy({it.viewIdResourceName.orEmpty().substringAfterLast('/')},{ui.label(it)})
+        return AdSignals.receipt(nodes.map{ui.label(it)})&&!RewardClaimPolicy.knownRewardAck(ids)&&gen==DetailEvents.generation()&&
             AutoAccessibilityService.foregroundStamp==stamp&&FocusedOwnedWindow.window(svc,PKG)==window
     }
     fun read(svc:AutoAccessibilityService,ui:Ui,live:()->Boolean):Sample? {

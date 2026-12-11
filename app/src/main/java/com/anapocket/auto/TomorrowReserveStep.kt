@@ -26,7 +26,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
      */
     override fun stopped() = grid&&(ctx.gridExternalLoss==run||pass.gridQuick?.invoke()!=true)||manualFault?.stopped==true || manualUnsafe || manualLive?.invoke()==false || AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected() ||
         AutoAccessibilityService.currentRunId != run || AccountSafetyStore.pending(ctx) != null ||
-        TokyoDate.of() != day || TomorrowClock.nowMinute() >= TomorrowWindowPolicy.STOP_MINUTE || !ReserveDay.mayDispatch(TomorrowClock.nowMinute())
+        RewardClaimPolicy.nativeRetained(ctx,day)||TokyoDate.of() != day || TomorrowClock.nowMinute() >= TomorrowWindowPolicy.STOP_MINUTE || !ReserveDay.mayDispatch(TomorrowClock.nowMinute())
     private suspend fun <T> guarded(tag: String, fallback: T, block: suspend () -> T): T {
         val m=manualFault
         if(m!=null){
@@ -461,6 +461,7 @@ object TomorrowReserveStep {
         // A caller cannot bypass admission by jumping straight into the original controller.
         if(NativeResumeEpisode.hasPending(svc))throw NativeResumeEpisode.PendingOutcome()
         val dayProof=checkNotNull(DayFirstReservation.read(svc,day).ticket){"today_unconfirmed_or_outside_window"}
+        check(!RewardClaimPolicy.nativeRetained(svc,day)){RewardClaimPolicy.RETAINED_NATIVE}
         val engine = AutomationEngine(svc, settings)
         // R5b: [ReserveDay] lets the challenge flow record under the target day while every action is gated by today and 23:30.
         if(manual!=null)check(manualLive?.invoke()==true&&day==manual.src.day&&TomorrowReservePolicy.target(day)==manual.src.target&&
@@ -506,7 +507,8 @@ object TomorrowReserveStep {
         // Review P1-6 + R5b review 2/3: only a pass that ended normally (no early stop, no exception, no swallowed navigation
         // failure), is still the current run, on ANA's own page and with no safety hold, tidies up; an unfinished pass keeps
         // its scene for the lock-only exit.
-        if (manual==null && grid==null && summary.ran && !summary.stoppedEarly && !port.failed && AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort) {
+        if (manual==null && grid==null && summary.ran && !summary.stoppedEarly && !port.failed && AutoAccessibilityService.currentRunId == run &&
+            AccountSafetyStore.pending(svc) == null && !RewardClaimPolicy.nativeRetained(svc,day)&&!engine.limitedAbort) {
             // Codex review B10: a way back to 「今日」 that failed, threw or timed out is reported (never swallowed as done).
             val back = runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
                 .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; false } == true

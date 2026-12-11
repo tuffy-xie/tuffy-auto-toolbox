@@ -57,12 +57,18 @@ object LimitedTaskPolicy {
         return LimitedVerdict(LimitedKind.CANDIDATE, if (meters == null) "distance_unread_join" else "within_page_km", m, meters)
     }
 
-    /** A generic success string, an attended sheet without a date, or a different card is not this receipt. */
-    fun receiptMatches(c:LimitedListCard,d:LimitedDetail):Boolean {
-        val expected=day(c.deadline)?:return false
-        return runCatching{java.time.LocalDate.parse(expected)}.isSuccess&&day(d.period)==expected&&
-            d.title?.let{Dist.normalize(it).trim()}==Dist.normalize(c.title).trim()&&d.attended
+    /** A native card key cannot borrow another sheet's dates, action or receipt. */
+    fun nativeDay(period:String?):String? {
+        val raw=period?.let(Dist::normalize)?:return null
+        if(dateRe.findAll(raw).count()!=1)return null
+        return day(raw)?.takeIf{runCatching{java.time.LocalDate.parse(it)}.isSuccess}
     }
+    fun sameNativeCard(c:LimitedListCard,title:String?,period:String?):Boolean {
+        val expected=nativeDay(c.deadline)?:return false
+        return nativeDay(period)==expected&&
+            title?.let{Dist.normalize(it).trim()}==Dist.normalize(c.title).trim()
+    }
+    fun receiptMatches(c:LimitedListCard,d:LimitedDetail):Boolean= d.attended&&sameNativeCard(c,d.title,d.period)
     fun detail(c: LimitedListCard, d: LimitedDetail, limitKm: (Cat) -> Int): LimitedVerdict {
         // Same-card checks only (the sheet must be this card), not conditions.
         if (d.title?.let { Dist.normalize(it).trim() } != Dist.normalize(c.title).trim()) return LimitedVerdict(LimitedKind.MANUAL, "detail_title_mismatch")
@@ -134,9 +140,12 @@ interface LimitedPort {
     suspend fun detail(): LimitedDetail
     /** ANA's ordinary join control only (never the video-boost join). True when the gesture completed. */
     suspend fun tapPlainJoin(): Boolean
+    suspend fun tapPlainJoin(card:LimitedListCard): Boolean = tapPlainJoin()
     /** 12/06 user: ANA's video join key on the open sheet, the video watched and closed, ANA back in front. */
     suspend fun tapVideoJoin(): VideoJoinTap = VideoJoinTap.NOT_SENT
-    suspend fun closeConfirmedVideoBoostOffer() = Unit
+    suspend fun tapVideoJoin(card:LimitedListCard): VideoJoinTap = tapVideoJoin()
+    /** A genuine join receipt is separate from positively getting back to the original native list. */
+    suspend fun routeConfirmedVideoJoin(card:LimitedListCard):Boolean = false
     /** Codex B18 gate (1): the day's hold, written before the video tap ([arm] false = nothing is tapped), cleared once joined. */
     fun armVideoHold(id: String): Boolean = true
     fun clearVideoHold(id: String) {}
@@ -154,13 +163,13 @@ data class LimitedSummary(val ran: Boolean, val outcomes: List<LimitedOutcome>, 
                           val pagesExpected: Int = pagesTried, val cardsUnvisited: Int = 0) {
     /** 12/03 review: every page failed to open (12/03 03:13 a leftover popup) — nothing was looked at, so this is not "0 joined". */
     val noPageOpened get() = ran && pagesTried > 0 && pagesPrepared == 0
-    val joined get() = outcomes.count { it.result == "JOINED" }
+    val joined get() = outcomes.count { it.result == "JOINED" || it.result=="JOINED_UNROUTED" }
     val manual get() = outcomes.filter { it.result in setOf("MANUAL", "CATEGORY_NOT_ENABLED", "UNCONFIRMED", "OPEN_FAILED") }
     val coverage get() = when {
         pagesExpected == 0 -> LimitedCoverage.NOTHING_TO_CHECK
         pagesTried == 0 -> LimitedCoverage.NOT_STARTED
         pagesPrepared == 0 -> LimitedCoverage.NONE_OPENED
-        pagesPrepared < pagesExpected || cardsUnvisited > 0 || outcomes.any { it.result in setOf("OPEN_FAILED", "DEFERRED") } -> LimitedCoverage.PARTIAL
+        pagesPrepared < pagesExpected || cardsUnvisited > 0 || outcomes.any { it.result in setOf("OPEN_FAILED", "DEFERRED","JOINED_UNROUTED") } -> LimitedCoverage.PARTIAL
         else -> LimitedCoverage.COMPLETE
     }
 }
@@ -259,7 +268,7 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                     if (!store.reserve(id, run)) { record("ALREADY_HANDLED", "reservation_refused") }
                     else {
                         joins++
-                        val tapped = port.tapPlainJoin()
+                        val tapped = port.tapPlainJoin(card)
                         val joined = tapped && port.joinedObserved(card)
                         store.finish(id, run, if (joined) "JOINED" else "UNCONFIRMED", if (!tapped) "join_gesture_not_completed" else if (joined) "join_observed" else "join_not_observed")
                         record(if (joined) "JOINED" else "UNCONFIRMED", if (joined) "join_observed" else if (!tapped) "join_gesture_not_completed" else "join_not_observed", d.modes)
@@ -273,17 +282,24 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                     }
                     else {
                         joins++; videoJoins++
-                        val tap = port.tapVideoJoin()
+                        val tap = port.tapVideoJoin(card)
                         // A returned but unresolved watch may only read its current exact original, not generic prepare/Back.
                         val joined=tap==VideoJoinTap.RETURNED&&port.joinedObserved(card)
                         val why = when { tap == VideoJoinTap.NOT_SENT -> "video_join_not_sent"; tap == VideoJoinTap.STUCK -> "video_not_returned"
                             joined -> "video_join_observed"; else -> "video_join_not_observed" }
                         // Nothing sent: free to try again next run. Anything sent and unproven is never tapped again.
                         store.finish(id, run, if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why)
-                        record(if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why, d.modes)
-                        if (joined) port.closeConfirmedVideoBoostOffer()
-                        if (joined || tap == VideoJoinTap.NOT_SENT) port.clearVideoHold(id)
-                        // An unproven video ends the whole limited step here: nothing more is opened or tapped over it.
+                        if(joined){
+                            if(!port.routeConfirmedVideoJoin(card)){
+                                record("JOINED_UNROUTED","video_join_official_return_unverified",d.modes)
+                                break // Preserve the durable current hold; there is no generic close or Back.
+                            }
+                            record("JOINED",why,d.modes)
+                            port.clearVideoHold(id)
+                            continue // Already positively routed to the real list.
+                        }
+                        record(if(tap==VideoJoinTap.NOT_SENT)"MANUAL" else "UNCONFIRMED",why,d.modes)
+                        if(tap==VideoJoinTap.NOT_SENT)port.clearVideoHold(id)
                         else break
                     }
                 }

@@ -37,9 +37,10 @@ object ManagedCleanupPolicy {
 }
 /** HyperOS observed recents UI only. Never calls force-stop, root, shell, or removes Tuffy. */
 object ManagedAppCleanup {
-    suspend fun run(svc:AutoAccessibilityService,pkg:String,safe:()->Boolean,dispatch:((()->Unit)->Boolean)?=null,
+    internal suspend fun run(svc:AutoAccessibilityService,pkg:String,safe:()->Boolean,dispatch:((()->Unit)->Boolean)?=null,
         /** 12/06 Codex B18i-4: the tomorrow pass reads Recents only from the foreground launcher window (default off: unchanged). */
-        foregroundOnly:Boolean=false,originalBeforeRecents:(()->Boolean)?=null,strictAdRecovery:Boolean=false):JSONObject {
+        foregroundOnly:Boolean=false,originalBeforeRecents:(()->Boolean)?=null,strictAdRecovery:Boolean=false,
+        rememberRemoval:((()->Boolean)->Unit)?=null):JSONObject {
         val out=JSONObject().put("appId",pkg).put("returnedHome",false).put("recentTaskRemoved",false)
             .put("processState","PROCESS_NOT_VERIFIED").put("closeState","CLOSE_LIMITED").put("forceStopped",false)
         if(strictAdRecovery&&(!foregroundOnly||originalBeforeRecents==null))return out
@@ -97,8 +98,10 @@ object ManagedAppCleanup {
                 val nodes=recents()?:return@withTimeoutOrNull
                 val strict=originalRecents
                 fun name(n:android.view.accessibility.AccessibilityNodeInfo)=n.contentDescription?.toString().orEmpty()
-                if(strictAdRecovery&&(strict==null||
-                        nodes.count{ManagedCleanupPolicy.cardLabel(name(it),aliases)}!=1))return@withTimeoutOrNull
+                fun ana(label:String)=ManagedCleanupPolicy.cardLabel(label,aliases)
+                val preCards=if(strictAdRecovery)strict?.let(NativeRecentsSurface::nativeCardLabels) else null
+                if(strictAdRecovery&&(strict==null||preCards?.count(::ana)!=1||
+                        nodes.count{ana(name(it))}!=1))return@withTimeoutOrNull
                 val cards=nodes.filter{it.isClickable&&(!strictAdRecovery||it.isEnabled&&strict?.contains(it)==true)&&
                     ManagedCleanupPolicy.card(name(it),aliases)}
                 stage="CARDS_"+cards.size
@@ -111,6 +114,7 @@ object ManagedAppCleanup {
                     val fresh=view.observed.singleOrNull{ManagedCleanupPolicy.cardLabel(name(it),aliases)}
                     val now=Rect();card.getBoundsInScreen(now)
                     return fresh==card&&view.contains(card)&&ManagedCleanupPolicy.card(name(card),aliases)&&now==b&&
+                        NativeRecentsSurface.nativeCardLabels(view)==preCards&&
                         FocusedOwnedWindow.window(svc,NativeRecentsSurface.LAUNCHER)==view.window
                 }
                 if(b.width()<width*.45||b.left<=0||b.right>=width){
@@ -128,7 +132,8 @@ object ManagedAppCleanup {
                     repeat(ManagedCleanupPolicy.REMOVAL_CHECKS){
                         delay(450);if(!safe())return@withTimeoutOrNull;ui.refreshCache()
                         val gone=if(strictAdRecovery)scopedRecents()?.let{after->
-                            after.window==card.windowId&&after.observed.none{ManagedCleanupPolicy.cardLabel(name(it),aliases)}
+                            after.window==card.windowId&&NativeRecentsSurface.sameObservedRemoval(preCards,
+                                NativeRecentsSurface.nativeCardLabels(after),::ana)
                         }==true else{
                             val after=ui.activeNodes(pkg="com.miui.home",foregroundOnly=foregroundOnly).filter{it.isVisibleToUser}
                             after.any{it.viewIdResourceName=="com.miui.home:id/recents_view"}&&
@@ -137,7 +142,14 @@ object ManagedAppCleanup {
                         absence=if(gone)absence+1 else 0
                         if(absence>=(if(strictAdRecovery)2 else 1)){
                             stage="REMOVED";out.put("recentTaskRemoved",true).put("closeState","RECENT_TASK_REMOVED")
-                            if(strictAdRecovery)out.put("recentsWindow",card.windowId)
+                            if(strictAdRecovery){
+                                 out.put("recentsWindow",card.windowId)
+                                 rememberRemoval?.invoke{
+                                     ui.refreshCache()
+                                     scopedRecents()?.let{frame->frame.window==card.windowId&&NativeRecentsSurface.sameObservedRemoval(
+                                         preCards,NativeRecentsSurface.nativeCardLabels(frame),::ana)}==true
+                                 }
+                             }
                             return@withTimeoutOrNull}
                     }
                     return@withTimeoutOrNull

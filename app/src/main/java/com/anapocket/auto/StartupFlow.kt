@@ -59,9 +59,17 @@ object LoginBonusStore {
 data class StartupResult(val ok:Boolean,val loginState:String,val closedPopups:Int,val reason:String="")
 
 /** Called only at navigation boundaries, never in the middle of a reserved challenge/daily ad. */
-class StartupFlow(private val svc:AutoAccessibilityService) {
-    private val ui=Ui(svc)
-    private val close=AdUiClose(svc)
+class StartupFlow(private val svc:AutoAccessibilityService,private val mayNavigate:(()->Boolean)?=null) {
+    private var pinnedSourceDay:String?=null
+    internal fun onSourceDay(date:String)=apply{
+        check(pinnedSourceDay==null||pinnedSourceDay==date){"startup_source_day_changed"}
+        pinnedSourceDay=date
+    }
+    private fun sourceDay()=pinnedSourceDay?:ReserveDay.active?.runDay?:AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
+    private fun existingAllowed()=TokyoDate.of()==sourceDay()&&mayNavigate?.invoke()!=false&&
+        !RewardClaimPolicy.nativeRetained(svc,sourceDay())
+    private val ui=Ui(svc).also{it.existingInputFence=::existingAllowed}
+    private val close=AdUiClose(svc).also{it.existingInputFence(::existingAllowed)}
     private val pkg=StartupPolicy.ANA
     private fun nodes()=ui.foregroundNodes().filter{it.isVisibleToUser}
     private fun labels()=nodes().map{ui.label(it)}
@@ -70,7 +78,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             it.viewIdResourceName=="android:id/message" && ui.label(it)==ReserveHandover.RESUME_MESSAGE
         }
     private fun ids()=nodes().mapNotNull{it.viewIdResourceName?.takeIf{v->v.startsWith(pkg+":id/")}?.substringAfterLast('/')}.toSet()
-    private fun blocked()=AutoAccessibilityService.stopRequested || !AutoAccessibilityService.isConnected() ||
+    private fun blocked()=mayNavigate?.invoke()==false||AutoAccessibilityService.stopRequested || !AutoAccessibilityService.isConnected() ||
         (svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
     private suspend fun proof(run:String,tag:String,detail:String){
         val name="startup_"+run+"_"+tag+"_"+System.currentTimeMillis()
@@ -98,9 +106,11 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
         // relaunch recovery paths that do not pass the flags — navigates only: no login submission, no login record.
         ReserveDay.active.let{p->prepareGated(run,launch,allowLoginSubmission&&p==null,recordLogin&&p==null)}
     private suspend fun prepareGated(run:String, launch:Boolean,allowLoginSubmission:Boolean,recordLogin:Boolean):StartupResult {
-        val date=AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
+        val date=sourceDay()
         fun loginRow()=if(ReserveDay.active!=null)LoginBonusStore.readForDisplay(svc,date) else LoginBonusStore.read(svc,date)
         if(TokyoDate.of()!=date)return StartupResult(false,"BLOCKED",0,"手机日期已变化")
+        if(mayNavigate?.invoke()==false)return StartupResult(false,"UNCONFIRMED",0,DailyNativePosition.COPY_HOLD)
+        if(RewardClaimPolicy.nativeRetained(svc,ReserveDay.active?.runDay?:date))return StartupResult(false,"UNCONFIRMED",0,RewardClaimPolicy.RETAINED_NATIVE)
         if(!AccountSafety.authorize(svc,"startup"))return StartupResult(false,"BLOCKED",0,AccountSafety.message(svc))
         if(blocked())return StartupResult(false,"BLOCKED",0,"请亮屏解锁并开启无障碍")
         if(launch){
@@ -113,7 +123,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                     if(StalledAdRestart.mayRelaunchLogin(svc,date)){
                         if(!ui.launchApp(pkg))return StartupResult(false,"UNCONFIRMED",0,"stalled_restart_relaunch_failed_no_replay")
                         delay(1800)
-                    }else if(AdTaskReturn.restore(svc,date,run)){
+                    }else if(AdTaskReturn.restore(svc,date,run,::existingAllowed)){
                         // The original task came back.
                     }else if(StartupPolicy.mayFreshLaunchAfterFinishedLogin(date,prior.optString("date"),prior.optString("state"),prior.optLong("finishedAt"))){
                         Logger.w("STARTUP","run=$run prior_login_finished_unconfirmed fresh_launch=true no_replay")
@@ -128,11 +138,14 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
         // is only closed; anything it cannot bind is left to the flow below exactly as before.
         val handover=recordLogin&&ReserveDay.active==null&&ChallengeStore.rows(svc,date).let{a->(0 until a.length()).any{ReserveDay.handedOver(a.getJSONObject(it))}}
         var closed=0;var stable=0;var googleSeen=0;var googleBacks=0
-        if(handover){delay(1200);val r=ReserveHandover.closeLeftover(svc,run)
+        if(handover){delay(1200);val r=ReserveHandover.closeLeftover(svc,run,::existingAllowed)
             if(r!=ReserveHandover.Close.NOT_OURS)closed++
             if(r==ReserveHandover.Close.CLOSED)proof(run,"reserve_handover_dialog_closed","close_only;ledger_unchanged")}
         var until=SystemClock.elapsedRealtime()+35_000L
         while(SystemClock.elapsedRealtime()<until){
+            if(mayNavigate?.invoke()==false)return StartupResult(false,"UNCONFIRMED",closed,DailyNativePosition.COPY_HOLD)
+            if(RewardClaimPolicy.nativeRetained(svc,ReserveDay.active?.runDay?:date))
+                return StartupResult(false,"UNCONFIRMED",closed,RewardClaimPolicy.RETAINED_NATIVE)
             if(blocked()||TokyoDate.of()!=date)return StartupResult(false,"BLOCKED",closed,"已停止、锁屏或日期变化")
             ui.refreshCache()
             if(!AccountSafety.authorize(svc,"startup"))return StartupResult(false,"BLOCKED",closed,AccountSafety.message(svc))
@@ -147,7 +160,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             // closed the same bound way; a proven one that is not yet closed is retried here (bounded) and nothing else acts
             // on it. ANA's anonymous 「再開する」 that only a reservation can own is declined with its own 「やめる」.
             if(handover&&ReserveHandover.dialogVisible(svc)){
-                val r=ReserveHandover.closeLeftover(svc,run)
+                val r=ReserveHandover.closeLeftover(svc,run,::existingAllowed)
                 if(r!=ReserveHandover.Close.NOT_OURS){
                     if(r==ReserveHandover.Close.CLOSED)proof(run,"reserve_handover_dialog_closed_late","close_only;ledger_unchanged")
                     closed++;if(closed>=6)return StartupResult(false,"BLOCKED",closed,"预约遗留Boost弹窗超过有界关闭次数")
@@ -155,7 +168,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                     stable=0;until=SystemClock.elapsedRealtime()+15_000L;delay(650);continue
                 }
             }
-            if(handover&&ls.contains(ReserveHandover.RESUME_MESSAGE)&&ReserveHandover.declineAnonymousResume(svc,run)){
+            if(handover&&ls.contains(ReserveHandover.RESUME_MESSAGE)&&ReserveHandover.declineAnonymousResume(svc,run){mayNavigate?.invoke()!=false}){
                 proof(run,"reserve_handover_anonymous_resume_declined","only_reservation_could_own;no_resume;ledger_unchanged")
                 closed++;if(closed>=6)return StartupResult(false,"BLOCKED",closed,"预约遗留续接提示超过有界关闭次数")
                 stable=0;until=SystemClock.elapsedRealtime()+15_000L;continue
@@ -255,6 +268,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                 // 11/24 16:35: a reward choice sheet an earlier run left open blocked the scan and the daily ads.
                 val x=node("close")?:return StartupResult(false,"BLOCKED",closed,"报酬选择框关闭控件不可用")
                 proof(run,"reward_choice_sheet_before_close","left_from_earlier_reward_claim;nothing_chosen;no_ad")
+                if(RewardClaimPolicy.nativeRetained(svc,ReserveDay.active?.runDay?:date))return StartupResult(false,"UNCONFIRMED",closed,RewardClaimPolicy.RETAINED_NATIVE)
                 if(!tap(x))return StartupResult(false,"BLOCKED",closed,"报酬选择框关闭失败")
                 closed++;if(closed>=6)return StartupResult(false,"BLOCKED",closed,"报酬选择框关闭次数已达上限")
                 delay(900);stable=0;continue

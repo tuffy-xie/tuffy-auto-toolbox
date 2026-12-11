@@ -107,7 +107,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         return VerifiedLoadFailurePolicy.startLimit(verifiedFailures,verifiedLoadFailures)+InitialRejoinPolicy.extraStarts(row)
     }
-    private val ui = Ui(svc)
+    private val ui = Ui(svc).also{driver->driver.existingInputFence={
+        !RewardClaimPolicy.nativeRetained(svc,ReserveDay.active?.runDay?:AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of())
+    }}
     private val closeDriver = AdUiClose(svc)
     private val pkg = "us.ana_pocket.ANAPocket"
     private var active: JSONObject? = null
@@ -690,7 +692,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         !n.isVisibleToUser||!n.isEnabled||ui.label(n).trim()!=name||!stillOriginal())return false
                     return synchronized(ReliableLedger){synchronized(AccountSafetyStore){
                         ReserveDay.active===ownedGrid&&ownedGrid.gridContinue?.invoke()==true&&svc.fixedEventSeq.get()==seq&&
-                            android.os.SystemClock.elapsedRealtime()-at in 0..500L&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                            android.os.SystemClock.elapsedRealtime()-at in 0..500L&&ExistingUiInput.send({
+                                !RewardClaimPolicy.nativeRetained(svc,ownedGrid.runDay)&&svc.fixedEventSeq.get()==seq&&
+                                    ReserveDay.active===ownedGrid&&ownedGrid.gridContinue?.invoke()==true&&
+                                    android.os.SystemClock.elapsedRealtime()-at in 0..500L
+                            }){n.performAction(AccessibilityNodeInfo.ACTION_CLICK)}
                     }}
                 }
                 val rightAdvance=closeDriver.observedUnityRightStoreAdvance

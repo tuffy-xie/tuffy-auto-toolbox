@@ -113,8 +113,11 @@ class H14TomorrowCategoryStartTest {
         // 12/06 20:25 real run: the scan left the list at its bottom and the lock bar (top) was never seen by the unlock.
         val src=java.io.File("src/main/java/com/anapocket/auto/AutomationEngine.kt").readText()
         val body=src.substringAfter("suspend fun tomorrowUnlock(").substringBefore("unlock_video_tap_sent")
-        val top=body.indexOf("scrollToTop()");val lock=body.indexOf("tomorrowLocked()");val tap=body.indexOf("解除する")
+        val top=body.indexOf("scrollToTop()");val lock=body.indexOf("unlockFrame(false,cat)");val tap=body.indexOf("clickExactSemanticOwned(open.control")
         assertTrue(top in 0 until lock); assertTrue(lock<tap)
+        val selector=src.substringAfter("private fun unlockFrame(").substringBefore("suspend fun tomorrowUnlock(")
+        assertTrue(selector.contains("TomorrowReservePolicy.locked"))
+        assertTrue(selector.contains("TomorrowCategoryStart.Kind.SELECTED"))
     }
     @Test fun listMustNotBelongEntirelyToAnotherCategory() {
         assertTrue(TomorrowCategoryStart.listAgrees(Cat.WALK,emptyList()))

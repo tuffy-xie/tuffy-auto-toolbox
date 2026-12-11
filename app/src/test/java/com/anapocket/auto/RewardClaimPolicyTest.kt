@@ -148,6 +148,109 @@ class RewardClaimPolicyTest {
         override suspend fun rewards(blockedBefore:Boolean):RoutineStepResult{calls.add("rewards");blockedSeen=blockedBefore
             return RoutineStepResult("PARTIALLY_COMPLETED","left",false)}
     }
+    @Test fun activeNativeHoldAtActualSendGuardsExistingStartupTomorrowAndRewardActions(){
+        val day="2026-12-11"
+        val native=mapOf("title" to listOf("受け取りたい報酬を選んでください"),
+            "design_bottom_sheet" to listOf(""),"headerLayout" to listOf(""))
+        val creative=mapOf("copy_on_ad" to listOf("受け取りたい報酬を選んでください"))
+        for(action in listOf("startup_back","tomorrow_launch","reward_semantic_close")){
+            var evidence=emptyMap<String,List<String>>()
+            var hits=0
+            fun retained()=RewardClaimPolicy.retainsNativeScene(day,day,true,evidence){true}
+            assertFalse(retained()) // Precheck before log, layout change or owner arbitration.
+            evidence=native
+            assertFalse(ExistingUiInput.send({!retained()}){hits++;true})
+            assertEquals(action,0,hits)
+            evidence=creative
+            assertTrue(ExistingUiInput.send({!retained()}){hits++;true})
+            assertEquals(action,1,hits)
+            assertFalse(RewardClaimPolicy.retainsNativeScene(day,"2026-12-12",true,native){true})
+            assertFalse(RewardClaimPolicy.retainsNativeScene(day,day,false,native){true})
+            assertFalse(RewardClaimPolicy.retainsNativeScene(day,day,true,native){false})
+        }
+        assertTrue(RewardClaimPolicy.knownRewardAck(mapOf("title_text_view" to listOf("報酬を受け取りました"),
+            "close_button" to listOf(""),"close_button_ok" to listOf("OK"),"image_close" to listOf(""))))
+        val partialAck=mapOf("title_text_view" to listOf("報酬を受け取りました"),"image_close" to listOf(""),"content" to listOf(""))
+        assertFalse(RewardClaimPolicy.knownRewardAck(partialAck))
+        assertTrue(RewardClaimPolicy.possiblyCurrentRewardAcknowledgement(partialAck))
+        val archive=partialAck+mapOf("close_button" to listOf(""),"close_button_ok" to listOf("OK"))
+        fun fallbackEffect(stale:Boolean,roles:Map<String,List<String>>)=ExistingUiInput.send(
+            {!RewardClaimPolicy.acknowledgementBlocksGeneric(trustedNative=!stale,staleSdk=stale,labels=roles)}){true}
+        assertFalse(fallbackEffect(true,archive)) // actual 11/25 layout with previous Google activity stamp
+        assertFalse(fallbackEffect(false,partialAck))
+        assertTrue(fallbackEffect(true,mapOf("ad_creative_text" to listOf("報酬を受け取りました"))))
+        assertFalse(fallbackEffect(true,partialAck)) // archived native title + image-close + content while bottom controls repaint
+        assertTrue(fallbackEffect(true,mapOf("title_text_view" to listOf("報酬を受け取りました")))) // a single label is not enough
+        assertFalse(RewardClaimPolicy.possiblyCurrentRewardAcknowledgement(mapOf("image_close" to listOf(""),"content" to listOf(""))))
+    }
+
+    @Test fun genericRewardOperationsRecheckTheLateNativeSceneAtTheirActualSendWhileTheOwnedClaimHasItsOwnGuard()=runBlocking{
+        val sourceDay="2026-12-11"
+        val scene=mapOf("title" to listOf("受け取りたい報酬を選んでください"),
+            "design_bottom_sheet" to listOf(""),"headerLayout" to listOf(""))
+        var shown=emptyMap<String,List<String>>()
+        var actual=0
+        val navigation=RewardGenericNavigation{
+            !RewardClaimPolicy.retainsNativeScene(sourceDay,sourceDay,true,shown){true}
+        }
+        val genericActions=listOf("enter","scroll","back","relaunch")
+        for(action in genericActions){
+            shown=emptyMap()
+            assertFalse(navigation.navigate(false){
+                assertTrue(navigation.atInput())
+                shown=scene // after entering the real navigation scope, before Android action
+                ExistingUiInput.send(navigation::atInput){actual++;true}
+            })
+            assertEquals(action,0,actual)
+            assertFalse(navigation.navigate(false){error("late/current held scene cannot start normal navigation")})
+        }
+        assertTrue(navigation.atInput()) // own claim/receipt does not use the anonymous-navigation fence
+        shown=emptyMap()
+        assertTrue(navigation.navigate(false){ExistingUiInput.send(navigation::atInput){actual++;true}})
+        assertEquals(1,actual)
+    }
+
+    @Test fun anOpaqueAckCannotBorrowAnEarlierClaimAndIsOneShotEvenIfAndroidResultIsUnknown(){
+        val pkg=StartupPolicy.ANA
+        val offer=ForegroundActivityEvent("androidx.activity.ComponentDialog",pkg,40,10,100)
+        val sdk=ForegroundActivityEvent("com.mbridge.msdk.reward.player.MBRewardVideoActivity",pkg,41,11,200)
+        val ack=ForegroundActivityEvent("androidx.activity.ComponentDialog",pkg,43,14,850)
+        val verifier=RewardClaimPolicy.AckEdge(offer,130,true)
+        fun eligible(s:ForegroundActivityEvent?=sdk,a:ForegroundActivityEvent?=ack,accepted:Boolean=true,competes:Boolean=false)=
+            verifier.allows(s,a,43,1000,accepted,true,competes)
+        assertFalse(eligible(competes=true))  // A-old/B-current: structurally genuine ACK is still opaque.
+        assertFalse(eligible(s=null));assertFalse(eligible(accepted=false))
+        assertFalse(eligible(s=sdk.copy(atUptime=130)))
+        assertFalse(eligible(a=ack.copy(atUptime=199)))
+        assertFalse(eligible(a=ack.copy(window=44)))
+        assertTrue(eligible())
+        var emitted=0
+        assertFalse(ExistingUiInput.send({verifier.enter(eligible())}){emitted++;false}) // uncertain action
+        assertFalse(ExistingUiInput.send({verifier.enter(eligible())}){emitted++;true})
+        assertEquals(1,emitted)
+        val plain=RewardClaimPolicy.AckEdge(offer,130,false)
+        assertTrue(plain.allows(null,ack,43,1000,true,true,false))
+        assertFalse(plain.allows(null,ack,43,1000,true,true,true))
+        assertFalse(plain.allows(sdk,ack,43,1000,true,true,false))
+    }
+
+    @Test fun originalRewardHoldIsNotConvertedIntoAnOrdinaryStageOrCleanup(){
+        val typed=RewardClaimPolicy.heldStep()
+        assertTrue(RewardClaimPolicy.retainScene(RewardClaimPolicy.PLAIN_UNKNOWN_HOLD))
+        assertTrue(RewardClaimPolicy.retainScene("AD_INPUT_UNCERTAIN"))
+        assertTrue(RewardClaimPolicy.waiting(typed))
+        assertFalse(RewardClaimPolicy.retainScene("verified-clean"))
+        runBlocking {
+            val p=object:RoutinePort by Port(){
+                override suspend fun rewards(blockedBefore:Boolean)=typed
+            }
+            val result=RoutineSequence(p).run()
+            assertEquals("BLOCKED",result.state)
+            assertEquals(typed,result.steps["REWARDS"])
+            assertTrue(RewardClaimPolicy.waiting(result))
+        }
+    }
+
     @Test fun rewardsRunLastAndNeverBlockTheDay() = runBlocking {
         val p=Port();val r=RoutineSequence(p).run()
         assertEquals(listOf("startup","challenges","ads","rewards"),p.calls)

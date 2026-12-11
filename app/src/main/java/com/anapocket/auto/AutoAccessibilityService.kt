@@ -376,7 +376,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 if(!secondary)wake.acquire(untilStop)
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"预约明日任务")){"foreground_execution_unavailable"}
                 val me=this@AutoAccessibilityService
-                if(NativeResumeEpisode.hasPending(me))return@launch
+                if(NativeResumeEpisode.hasPending(me)||RewardClaimPolicy.nativeRetained(me,dayProof.day))return@launch
                 val scene=if(secondary)GridOriginalFront.prepare(me,run,::owner) else null
                 if(secondary&&scene==null){Logger.i("TOMORROW","run=$run fixed_native_unverified_no_business");return@launch}
                 if(!secondary){overlay.show();val ready=DeviceReady.ensure(me,run);check(ready.ready){"device_not_ready:"+ready.reason}}

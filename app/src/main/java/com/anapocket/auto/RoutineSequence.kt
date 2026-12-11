@@ -37,6 +37,9 @@ class RoutineSequence(private val port:RoutinePort) {
             if(!port.sameDate())return RoutineOutcome("BLOCKED","手机任务日期已变化，下次使用新日期",results)
             if(stage=="LIMITED"){
                 val r=port.limited(results["CHALLENGES"])?:continue
+                if(DailyNativePosition.waiting(r)){
+                    results[stage]=r;port.progress(stage,r);halted=r;break
+                }
                 val kept=r.copy(state=if(r.state=="BLOCKED")"UNCONFIRMED" else r.state,continueRun=true)
                 results[stage]=kept;port.progress(stage,kept);continue
             }
@@ -48,14 +51,14 @@ class RoutineSequence(private val port:RoutinePort) {
             }
             port.progress(stage,RoutineStepResult("RUNNING",RoutinePolicy.stageLabel(stage)))
             val result=when(stage){"STARTUP"->port.startup();"CHALLENGES"->port.challenges();"ADS"->port.ads()
-                else->port.rewards(results.values.any{it.state=="BLOCKED"}).let{if(it.continueRun)it else it.copy(continueRun=true)}}
+                else->port.rewards(results.values.any{it.state=="BLOCKED"}).let{if(it.continueRun||RewardClaimPolicy.waiting(it))it else it.copy(continueRun=true)}}
             results[stage]=result;port.progress(stage,result)
-            if(NativeResumeEpisode.held(result)||DailyNativePosition.waiting(result)){halted=result;break}
+            if(NativeResumeEpisode.held(result)||DailyNativePosition.waiting(result)||RewardClaimPolicy.waiting(result)){halted=result;break}
             if(!port.connected())return RoutineOutcome("BLOCKED","accessibility_disconnected",results)
             if(stage=="ADS"&&result.continueRun&&!port.stopped()&&port.sameDate()){
                 val reviewed=port.afterAds(results["CHALLENGES"])
                 results.putAll(reviewed)
-                val retained=reviewed.values.firstOrNull{NativeResumeEpisode.held(it)||DailyNativePosition.waiting(it)}
+                val retained=reviewed.values.firstOrNull{NativeResumeEpisode.held(it)||DailyNativePosition.waiting(it)||RewardClaimPolicy.waiting(it)}
                 if(retained!=null){halted=retained;break}
             }
             if(!result.continueRun){if(port.stopped())return RoutineOutcome("STOPPED",result.detail,results);halted=result}

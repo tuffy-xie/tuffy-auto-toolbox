@@ -143,7 +143,7 @@ class NativeDailyRewardHandoffTest {
         assertTrue(s.contains("adsRewardDeferralCause=null"))
         assertTrue(s.contains("adsRewardDeferralCause=gate.reason"))
         assertTrue(File(d,"NativeDailyRewardHandoff.kt").readText().contains("AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date"))
-        assertTrue(s.contains("nativeLoadingProof=null"));assertTrue(s.contains("StalledAdRestart.recoverBlankDaily(svc,date,run,nativeLoadingProof)"))
+        assertTrue(s.contains("nativeLoadingProof=null"));assertTrue(s.contains("StalledAdRestart.recoverBlankDaily(svc,date,run,nativeLoadingProof,copyVeto)"))
         val seq=File(d,"RoutineSequence.kt").readText()
         assertTrue(seq.indexOf("val hold=port.nativeDailyRewardDeferral()") in 0 until seq.indexOf("port.rewards(results.values"))
         val gate=File(d,"NativeDailyRewardHandoff.kt").readText()

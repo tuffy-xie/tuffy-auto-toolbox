@@ -14,9 +14,9 @@ class LimitedVideoJoinTest {
     private val card = LimitedListCard(Cat.WALK, oisix, "2026/12/25まで")
 
     private class Port(val tap: VideoJoinTap, val shows: Boolean, val attendedOnReopen: Boolean = false, val videoOk: Boolean = true,
-                       val armOk: Boolean = true, val cards: Int = 1) : LimitedPort {
+                       val armOk: Boolean = true, val cards: Int = 1,val routeOk:Boolean=true) : LimitedPort {
         var videoTaps = 0; var plainTaps = 0; var opens = 0; var reopenedDetail = false; var hold = false
-        var videoBoostCloses = 0
+        var videoBoostCloses = 0;var genericCloses=0
         override fun armVideoHold(id: String): Boolean { if (armOk) hold = true; return armOk }
         override fun clearVideoHold(id: String) { hold = false }
         override fun stopped() = false
@@ -32,8 +32,8 @@ class LimitedVideoJoinTest {
         override suspend fun tapPlainJoin(): Boolean { plainTaps++; return true }
         override suspend fun tapVideoJoin(): VideoJoinTap { videoTaps++; return tap }
         override suspend fun joinedObserved(card: LimitedListCard) = shows
-        override suspend fun closeConfirmedVideoBoostOffer() { assertTrue(hold); videoBoostCloses++ }
-        override suspend fun close() {}
+        override suspend fun routeConfirmedVideoJoin(card:LimitedListCard):Boolean { assertTrue(hold); videoBoostCloses++;return routeOk }
+        override suspend fun close() {genericCloses++}
         override fun log(line: String) {}
     }
     private fun settings() = AppSettings(catEnabled = Cat.values().associate { it.name to (it == Cat.WALK) }, catKm = Cat.values().associate { it.name to 5 }, limitedEnabled = true)
@@ -54,14 +54,46 @@ class LimitedVideoJoinTest {
         assertEquals("ALREADY_HANDLED", run(p2, st).outcomes.single().result); assertEquals(0, p2.videoTaps)
     }
 
-    @Test fun noJoinSignalAfterTheVideoReopensTheCardAndReadsIt() {
+    @Test fun noJoinSignalAfterTheVideoDoesNotReopenOrAdoptAnotherCard() {
         val p = Port(VideoJoinTap.RETURNED, shows = false, attendedOnReopen = true)
-        assertEquals("JOINED:video_join_observed", run(p).outcomes.single().let { it.result + ":" + it.reason })
-        assertTrue(p.reopenedDetail); assertEquals(2, p.opens)
+        assertEquals("UNCONFIRMED:video_join_not_observed", run(p).outcomes.single().let { it.result + ":" + it.reason })
+        assertFalse(p.reopenedDetail); assertEquals(1, p.opens)
+        assertTrue(p.hold)
         val q = Port(VideoJoinTap.RETURNED, shows = false, attendedOnReopen = false); val st = store()
         assertEquals("UNCONFIRMED:video_join_not_observed", run(q, st).outcomes.single().let { it.result + ":" + it.reason })
         assertTrue(st.blocks(id()))   // a video that went out is never played again for the same card
         assertEquals(0, q.videoBoostCloses)
+    }
+
+    @Test fun dispatchAndReceiptRejectSameTitleWithDifferentOrUnknownPeriod() {
+        assertTrue(LimitedTaskPolicy.sameNativeCard(card,card.title,card.deadline))
+        assertFalse(LimitedTaskPolicy.sameNativeCard(card,card.title,"2026/12/24まで"))
+        assertFalse(LimitedTaskPolicy.sameNativeCard(card,card.title,null))
+        assertFalse(LimitedTaskPolicy.sameNativeCard(card,"違うチャレンジ",card.deadline))
+    }
+
+    @Test fun theProductionReturnSeamRequiresTheSameMeasuredNativeListSnapshot()=runBlocking{
+        data class ListProof(val window:Int,val epoch:Long,val day:String,val cat:Cat,val position:String)
+        val original=ListProof(42,100,"2026-12-11",Cat.WALK,"native_list_A")
+        val negative=listOf(original.copy(window=43),original.copy(epoch=101),original.copy(position="B"),
+            original.copy(cat=Cat.BIKE),original.copy(day="2026-12-12"),null)
+        var settled=0
+        for(later in negative){
+            assertFalse(NativeOverlayTransition.sameReturn(original,{true},{later},{},{settled++;true}))
+        }
+        assertEquals(0,settled)
+        assertTrue(NativeOverlayTransition.sameReturn(original,{true},{original},{},{settled++;true}))
+        assertEquals(1,settled)
+    }
+    @Test fun confirmedJoinWithUnverifiedRoutePreservesHoldAndDoesNotTapAnotherCard(){
+        val p=Port(VideoJoinTap.RETURNED,true,cards=2,routeOk=false)
+        val st=store()
+        val result=run(p,st)
+        assertEquals("JOINED",st.state(id()))
+        assertEquals("JOINED_UNROUTED",result.outcomes.single().result)
+        assertEquals(LimitedCoverage.PARTIAL,result.coverage)
+        assertEquals(1,result.joined);assertEquals(1,p.opens);assertEquals(1,p.videoTaps)
+        assertEquals(0,p.genericCloses);assertTrue(p.hold)
     }
 
     @Test fun nothingSentMayBeTriedAgainButAStuckVideoNever() {

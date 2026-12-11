@@ -33,7 +33,7 @@ class H14Round4RedactionAndWiringTest {
     /** Source-order check of the device-only wiring (these entries need AccessibilityService and are not JVM-runnable). */
     @Test fun everyAnaRestartEntryAsksTheSupervisorBeforeAnyRemovalOrReopen() {
         val src=source("StalledAdRestart.kt")
-        for(sig in listOf("suspend fun restartForRewardSheet(","suspend fun restartForRewardStuck(","suspend fun restartForUncountedDaily(")){
+        for(sig in listOf("suspend fun restartForRewardStuck(","suspend fun restartForUncountedDaily(")){
             val b=body(src,sig);val gate=b.indexOf("AnaRestartSupervision.gate(")
             assertTrue("$sig has no supervisor gate",gate>=0)
             for(action in listOf("ManagedAppCleanup.run(","relaunchForReward(","launchApp(","p.edit().put"))
@@ -50,8 +50,9 @@ class H14Round4RedactionAndWiringTest {
             for(action in listOf("ManagedAppCleanup.run(","startActivity("))
                 b.indexOf(action).takeIf{it>=0}?.let{assertTrue("$sig: $action before reserve",reserve<it)}
         }
-        // relaunchForReward is reached only from the two gated reward entries.
-        assertEquals(2,Regex("return relaunchForReward\\(").findAll(src).count())
+        // Only a proved owned reward SDK watch, never sheet text after an ambiguous action, can reach this launcher.
+        assertEquals(1,Regex("return relaunchForReward\\(").findAll(src).count())
+        assertFalse(source("RewardClaim.kt").contains("restartForRewardSheet("))
     }
 
     @Test fun theGenericCheckinWriteConsultsTheGuardBeforeItsCommit() {

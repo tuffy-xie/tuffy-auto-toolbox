@@ -202,7 +202,7 @@ object ReserveHandover {
     /** Codex review A6 (b): the early decline is disabled; the prompt is left pending (see [declineAnonymousResume]). */
     val earlyDeclineDisabled = true
     /** Declines ANA's anonymous resume prompt with its native 「やめる」 only when [anonymousResumeIsReservations]; verified gone. */
-    suspend fun declineAnonymousResume(svc: AutoAccessibilityService, run: String): Boolean {
+    suspend fun declineAnonymousResume(svc: AutoAccessibilityService, run: String, mayNavigate:()->Boolean={true}): Boolean {
         if (ReserveDay.active != null) return false
         val today = TokyoDate.of()
         val (id, ns) = window(svc) ?: return false
@@ -223,7 +223,7 @@ object ReserveHandover {
         }
         Evidence.write(svc, "reserve_handover_resume_decline_" + run + "_" + System.currentTimeMillis() + ".txt",
             "window=" + id + ";JST=" + TokyoDate.time() + ";anonymous_resume_only_reservation_could_own;declined;no_resume;ledger_unchanged")
-        if (!no.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false
+        if (!ui.clickExactSemanticSent(no){mayNavigate()&&TokyoDate.of()==today&&window(svc)?.first==id}) return false
         repeat(10) {
             delay(500)
             val w = window(svc)
@@ -263,7 +263,7 @@ object ReserveHandover {
      * CLOSED only when a bound leftover dialog was closed and ANA's clean page stayed for 1.5 s. Once the dialog is proven
      * to be a reservation's (ids + frame twice), any refusal or unverified close is OWNED_OPEN, never NOT_OURS.
      */
-    suspend fun closeLeftover(svc: AutoAccessibilityService, run: String): Close {
+    suspend fun closeLeftover(svc: AutoAccessibilityService, run: String, mayNavigate:()->Boolean={true}): Close {
         if (ReserveDay.active != null) return Close.NOT_OURS
         val today = TokyoDate.of()
         if (handedOverRows(svc, today).none { ReserveDay.handedOver(it, today) }) return Close.NOT_OURS
@@ -279,11 +279,14 @@ object ReserveHandover {
         if (TokyoDate.of() != today) return Close.OWNED_OPEN
         if (UiStopGate.refuses(AutoAccessibilityService.isRunning, AutoAccessibilityService.stopRequested) || !AccountSafety.authorize(svc, "reserve_handover_close")) return Close.OWNED_OPEN
         val target = when { second.button?.isClickable == true -> second.button; second.button != null && second.text?.isClickable == true -> second.text; else -> return Close.OWNED_OPEN }
+        val epoch=DetailEvents.generation()
         Evidence.write(svc, "reserve_handover_close_" + run + "_" + System.currentTimeMillis() + ".txt",
             "key=" + row.optString("key") + ";reserveRunDay=" + row.optString("reserveRunDay") + ";joined=" + row.optBoolean("joined") +
                 ";missionId=" + official.missionId + ";participationId=" + official.participationId + ";JST=" + TokyoDate.time() +
                 ";close_only;no_resume;no_receipt;ledger_unchanged")
-        if (!target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return Close.OWNED_OPEN
+        if (!ui.clickExactSemanticSent(target){
+                mayNavigate()&&TokyoDate.of()==today&&DetailEvents.generation()==epoch&&capture(svc)==second
+            }) return Close.OWNED_OPEN
         var stable = 0
         repeat(16) {
             delay(500)

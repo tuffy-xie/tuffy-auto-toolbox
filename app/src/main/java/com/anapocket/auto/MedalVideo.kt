@@ -58,6 +58,8 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
     private val ui=Ui(svc)
     private val pkg="us.ana_pocket.ANAPocket"
     private val close=AdUiClose(svc)
+    private var mayNavigate:()->Boolean={true}
+    init{ui.existingInputFence={mayNavigate()};close.existingInputFence{mayNavigate()}}
     private fun labels()=if(ui.currentPackage()==pkg)ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}.filter{it.isNotBlank()} else emptyList()
     private fun node(match:(String)->Boolean)=ui.foregroundNodes().firstOrNull{it.isVisibleToUser&&match(ui.label(it))}
     private suspend fun tapNode(n:android.view.accessibility.AccessibilityNodeInfo):Boolean{
@@ -70,7 +72,7 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
         return w.takeIf{AutoAccessibilityService.foregroundStamp==Triple(MaxBoostDialogPolicy.ACTIVITY,pkg,w)&&!close.isRecoverableSurface()}
     }
     private fun owns(date:String,run:String,owner:UiOwnership.Token):Boolean =
-        AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==run&&owner.app=="ANA"&&owner.run==run&&
+        mayNavigate()&&AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==run&&owner.app=="ANA"&&owner.run==run&&
             TokyoDate.of()==date&&!AutoAccessibilityService.stopRequested&&
             CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&
             AccountSafetyStore.pending(svc)==null&&NativeDailyLaunchRecovery.awakeUnlocked(svc)
@@ -89,7 +91,9 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
     private suspend fun evidence(run:String,tag:String){runCatching{Evidence.write(svc,"medal_"+run+"_"+tag+".txt","dateJst="+TokyoDate.of()+"\n"+ui.dump())}}
 
     /** Never throws and never blocks the routine: four minutes at most, then ANA is left on its home. */
-    suspend fun runOnce(run:String) {
+    suspend fun runOnce(run:String,clear:()->Boolean={true}) {
+        mayNavigate=clear
+        if(!mayNavigate())return
         val date=AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
         val owner=CheckinRuntime.ownership.owner()?:return
         if(!owns(date,run,owner)||nativeMedalWindow()==null)return
@@ -132,7 +136,8 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
         if(!owns(date,run,owner)||nativeMedalWindow()==null)return
         var before:Int?=null
         // The chip is only on home. On the earn page ANA still marks ホーム as selected and ignores a tap on it; ためる, then ホーム, works.
-        repeat(12){i->if(before==null){ui.refreshCache();before=MedalVideoPolicy.counter(labels())
+        repeat(12){i->if(before==null){if(!owns(date,run,owner)||nativeMedalWindow()==null)return
+            ui.refreshCache();before=MedalVideoPolicy.counter(labels())
             if(before==null){if(i%3==0){bottomTab("ためる")?.let{tapNode(it);delay(1500)};ui.refreshCache();bottomTab("ホーム")?.let{tapNode(it)}};delay(800)}}}
         val chip=node{MedalVideoPolicy.chipLabel(it)}
         if(before==null||chip==null){MedalVideoStore.write(svc,date,"FAILED_BEFORE_TAP","home_badge_chip_not_found",run=run);evidence(run,"no_chip");return}
@@ -141,6 +146,7 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
         var button:android.view.accessibility.AccessibilityNodeInfo?=null
         repeat(8){i->
             if(button!=null)return@repeat
+            if(!owns(date,run,owner)||nativeMedalWindow()==null)return
             ui.refreshCache();val l=labels()
             if(MedalVideoPolicy.claimed(l)){MedalVideoStore.write(svc,date,"ALREADY_CLAIMED","claimed_text_on_badge_page",before,run=run);return}
             button=node{MedalVideoPolicy.offerButton(it)}?:ui.foregroundNodes().filter{it.isVisibleToUser&&ui.label(it).isNotBlank()}

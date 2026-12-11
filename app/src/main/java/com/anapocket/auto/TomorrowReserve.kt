@@ -188,7 +188,7 @@ class TomorrowReserveStore(private val p: SharedPreferences) {
 }
 
 /** How the evening's unlock video went, from the device side. */
-enum class UnlockTap { NOT_OFFERED, REFUSED_BEFORE_TAP, NOT_DISPATCHED, RETURNED, STUCK }
+enum class UnlockTap { NOT_OFFERED, REFUSED_BEFORE_TAP, NOT_DISPATCHED, RETURNED, STUCK, OFFER_UNVERIFIED }
 
 interface TomorrowPort {
     /** Stop request, lost service, or the 23:30 stop. */
@@ -300,6 +300,10 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                     UnlockTap.REFUSED_BEFORE_TAP -> {
                         if (port.stopped()) { stoppedEarly = true; pages.add(TomorrowPage(cat, "STOPPED")); break }
                         pages.add(TomorrowPage(cat, "LOCKED_VIDEO_USED")); continue
+                    }
+                    UnlockTap.OFFER_UNVERIFIED -> {
+                        if(dispatched)store.tab(target,cat,run,"UNLOCK_UNCONFIRMED")
+                        pages.add(TomorrowPage(cat,"UNLOCK_NATIVE_OFFER_UNVERIFIED",videos));stoppedEarly=true;break
                     }
                     UnlockTap.STUCK -> { store.tab(target, cat, run, "UNLOCK_UNCONFIRMED"); pages.add(TomorrowPage(cat, "UNLOCK_STUCK", videos)); stoppedEarly = true; break }
                     UnlockTap.RETURNED -> {}

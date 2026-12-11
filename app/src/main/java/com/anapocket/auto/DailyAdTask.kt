@@ -396,6 +396,12 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
     }
     private fun entry():Boolean=nativeCounter()!=null
     private val closeDriver = AdUiClose(svc)
+    private var admittedSourceDay: String?=null
+    private fun existingDailyInput():Boolean {
+        val source=admittedSourceDay?:AutoAccessibilityService.activeRoutineDay()?:return false
+        return DailyNativePosition.sourceDayClear(source,TokyoDate.of())&&copyVeto.clear()&&!RewardClaimPolicy.nativeRetained(svc,source)
+    }
+    init{ui.existingInputFence=::existingDailyInput;closeDriver.existingInputFence(::existingDailyInput)}
     private val observedStoreOverlay get() = closeDriver.observedStoreOverlay
     private var observedClose: android.view.accessibility.AccessibilityNodeInfo? = null
     private suspend fun identifyClose(allowUnityRightPlayableAdvance:Boolean=false,allowOwnedWarningPlayback:(()->Boolean)?=null) =
@@ -463,9 +469,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         Evidence.capture(svc,ui,name+".png")
     }
     private suspend fun navigate(runId:String,reviewOnly:Boolean=false):Boolean {
-        val date=AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
+        val date=admittedSourceDay?:AutoAccessibilityService.activeRoutineDay()?:return false
         val owner=CheckinRuntime.ownership.owner()?:return false
-        fun live()=copyVeto.clear()&&!blocked()&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date&&
+        fun live()=existingDailyInput()&&!blocked()&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date&&
             owner.app=="ANA"&&owner.run==AutoAccessibilityService.currentRunId&&
             CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&AccountSafetyStore.pending(svc)==null
         if(!live())return false
@@ -476,7 +482,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         var checkedReservation = false
         repeat(16) {
             if(!live())return false
-            val gate = StartupFlow(svc).prepare(runId + "_navigation", launch=false,allowLoginSubmission=!reviewOnly)
+            val gate = StartupFlow(svc,::existingDailyInput).onSourceDay(date).prepare(runId + "_navigation", launch=false,allowLoginSubmission=!reviewOnly)
             if (!gate.ok) {
                 if (!reviewOnly || checkedReservation) return false
                 val controller = AutoAccessibilityService.currentRunId ?: return false
@@ -547,7 +553,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             val generation=DetailEvents.generation()
             val active=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.windowId==first.window&&it.isVisibleToUser}
             return NativeDailySurface.nativeChallengePane(active.map{ui.label(it).trim()},active.mapNotNull{it.viewIdResourceName}.toSet())&&
-                generation==DetailEvents.generation()&&live()
+                NativeDailySurface.challengeListStructure(active,{it.viewIdResourceName},{it.parent}){
+                    it.isVisibleToUser&&it.windowId==first.window&&it.packageName?.toString()==pkg
+                }&&generation==DetailEvents.generation()&&live()
         }
         fun tapTab(title:String):Boolean {
             ui.refreshCache()
@@ -855,6 +863,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         val now=TokyoDate.of()
         val date=admittedDay?:AutoAccessibilityService.activeRoutineDay()?:now
         if(now!=date)return DailyAdResult(runId,date,0,0,0,0,0,false,false,"date_changed","手机日期已变化")
+        admittedSourceDay=date
+        if(RewardClaimPolicy.nativeRetained(svc,date))return blockedResult(runId,date,RewardClaimPolicy.RETAINED_NATIVE)
         // A separate manual ADS run has no authority to replace a sent, unresolved native continuation.
         // Read-only quota evidence remains available through DayReceiptFacts; this active runner does not launch.
         if(NativeResumeEpisode.hasPending(svc))return DailyAdResult(runId,date,0,0,0,0,0,false,
@@ -880,11 +890,12 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             val runLimit = maxAttempts.coerceIn(1, DAILY_AD_LIMIT)
             overlay.show()
             val readiness=DeviceReady.ensure(svc,runId)
-            val independentIsolation=if(readiness.ready&&!blocked()&&!AutoAccessibilityService.stopRequested&&
+            val independentIsolation=if(readiness.ready&&existingDailyInput()&&!blocked()&&!AutoAccessibilityService.stopRequested&&
                 Prefs.loadBlocking(svc).adEnabled&&AccountSafety.authorize(svc,"daily_ads_isolation")&&ChallengeStore.hasPending(svc,date)){
                 PendingInitialJoinStore.onlyIsolatedPending(svc,date)||ChallengeTaskController(svc).isolateForIndependentDaily(runId,date)
             }else false
-            if (!readiness.ready) { blockedReason=readiness.reason }
+            if(RewardClaimPolicy.nativeRetained(svc,date)){blockedReason=RewardClaimPolicy.RETAINED_NATIVE}
+            else if (!readiness.ready) { blockedReason=readiness.reason }
             else if (!AccountSafety.authorize(svc,"daily_ads")){blockedReason="account_safety_human_required"}
             else if (PendingInitialJoinPolicy.blocksDailyNavigation(ChallengeStore.hasPending(svc,date),
                 independentIsolation)) { blockedReason = "unfinished_challenge_blocks_daily_navigation" }
@@ -931,7 +942,11 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 }
                 if(old.lastOrNull()?.state==AdState.FAILED)reviewKnownLoadFailure(runId,date)
                 if(advancedCounter==null&&!navigate(runId))
-                    blockedReason=if(!copyVeto.clear())DailyNativePosition.COPY_HOLD else "ads_page_unreachable"
+                    blockedReason=when{
+                        !copyVeto.clear()->DailyNativePosition.COPY_HOLD
+                        RewardClaimPolicy.nativeRetained(svc,date)->RewardClaimPolicy.RETAINED_NATIVE
+                        else->"ads_page_unreachable"
+                    }
                 else {
                     // A retained Ads pane (especially around midnight) is display-only until a genuine
                     // different native business pane and new entry were observed by this day and owner.
@@ -953,6 +968,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     val reviewsAtStart=OfficialAdStore.reviewedKeys(svc,date).size
                     while (!limit && !AutoAccessibilityService.stopRequested) {
                         if(!copyVeto.clear()){blockedReason=DailyNativePosition.COPY_HOLD;break}
+                        if(RewardClaimPolicy.nativeRetained(svc,date)){blockedReason=RewardClaimPolicy.RETAINED_NATIVE;break}
                         if (TokyoDate.of() != date) { detail = "jst_date_changed_reschedule_next_run"; break }
                         val l = labels()
                         if (AdSignals.limit(l)) {

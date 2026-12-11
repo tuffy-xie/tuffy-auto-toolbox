@@ -12,7 +12,7 @@ object AdTaskReturn {
     enum class Outcome{RESTORED,ABSENT,FAILED}
     private data class EmptyFrame(val window:Int,val container:AccessibilityNodeInfo,val bounds:Rect)
     private data class Frame(val window:Int,val container:AccessibilityNodeInfo,val cards:List<AccessibilityNodeInfo>,
-        val nodes:List<AccessibilityNodeInfo>,val empty:EmptyFrame?)
+        val nodes:List<AccessibilityNodeInfo>,val nativeRoles:List<String>?,val empty:EmptyFrame?)
     private data class Result(val state:Outcome,val empty:EmptyFrame?=null)
 
     suspend fun restore(svc:AutoAccessibilityService,date:String,run:String,mayNavigate:()->Boolean={true}):Boolean=
@@ -26,7 +26,7 @@ object AdTaskReturn {
         val controller=AutoAccessibilityService.currentRunId
         val owner=CheckinRuntime.ownership.owner()?:return false
         val risk=AccountSafetyStore.changeSerial
-        fun live()=mayNavigate()&&AutoAccessibilityService.instance===svc&&AutoAccessibilityService.isRunning&&
+        fun live()=mayNavigate()&&!RewardClaimPolicy.nativeRetained(svc,date)&&AutoAccessibilityService.instance===svc&&AutoAccessibilityService.isRunning&&
             !AutoAccessibilityService.stopRequested&&TokyoDate.of()==date&&AccountSafetyStore.pending(svc)==null&&
             AccountSafetyStore.changeSerial==risk&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&
             owner.app=="ANA"&&owner.run==controller&&AutoAccessibilityService.currentRunId==controller&&
@@ -41,14 +41,15 @@ object AdTaskReturn {
             ui.refreshCache()
             val v=NativeRecentsSurface.current(svc,ui)?:return null
             val cards=v.observed.filter{v.contains(it)&&AdTaskReturnPolicy.observedAnaNavigationCard(it.contentDescription?.toString().orEmpty())}
-            val trueEmpty=AdTaskReturnPolicy.emptyFrame(
+            val complete=NativeRecentsSurface.nativeCardLabels(v)
+            val trueEmpty=complete?.isEmpty()==true&&AdTaskReturnPolicy.emptyFrame(
                 v.observed.any{AdTaskReturnPolicy.cardRole(it.contentDescription?.toString().orEmpty())||
                     v.contains(it)&&it.isClickable&&!it.contentDescription.isNullOrBlank()},
                 v.observed.filter{it.className?.toString()=="android.widget.TextView"&&!it.isClickable&&v.contains(it)}.map{ui.label(it)},
                 v.observed.map{ui.label(it)})
             val bounds=Rect().also{v.container.getBoundsInScreen(it)}
             val empty=if(trueEmpty&&cards.isEmpty()&&!bounds.isEmpty)EmptyFrame(v.window,v.container,bounds) else null
-            return Frame(v.window,v.container,cards,v.observed,empty)
+            return Frame(v.window,v.container,cards,v.observed,complete,empty)
         }
         fun action(block:()->Boolean):Boolean=synchronized(ReliableLedger){synchronized(AccountSafetyStore) riskEdge@{
             if(!live())return@riskEdge false
@@ -87,6 +88,7 @@ object AdTaskReturn {
                 action {
                     val fresh=recents()
                     fresh?.window==f.window&&fresh.container==f.container&&signature(fresh)==key&&
+                         fresh.nativeRoles!=null&&fresh.nativeRoles==f.nativeRoles&&
                         Rect().also{fresh.container.getBoundsInScreen(it)}==area&&
                         (if(anchor==null)fresh.cards.isEmpty() else fresh.cards.singleOrNull()==anchor)&&live()&&send()
                 }
@@ -98,7 +100,8 @@ object AdTaskReturn {
                 if(!live())return Result(Outcome.FAILED)
                 delay(300)
                 val f=recents()?:return@repeat
-                if(f.cards.size>1)return Result(Outcome.FAILED)
+                val roles=f.nativeRoles?:return@repeat
+                if(f.cards.size>1||roles.count(AdTaskReturnPolicy::possibleAnaCard)>1)return Result(Outcome.FAILED)
                 val node=f.cards.singleOrNull()
                 if(node==null){
                     val empty=f.empty
@@ -126,7 +129,8 @@ object AdTaskReturn {
                     delay(650);return@repeat
                 }
                 val sent=action{
-                    val fresh=recents()?.takeIf{it.window==f.window&&it.container==f.container}?.cards?.singleOrNull()
+                    val fresh=recents()?.takeIf{it.window==f.window&&it.container==f.container&&
+                         it.nativeRoles==roles&&AdTaskReturnPolicy.exactOriginalCount(it.nativeRoles)}?.cards?.singleOrNull()
                     if(fresh!=node||!node.refresh()||!node.isVisibleToUser||!node.isEnabled||!node.isClickable||
                         node.actionList.none{it.id==AccessibilityNodeInfo.ACTION_CLICK}||
                         Rect().also{node.getBoundsInScreen(it)}!=bounds||!live())false
@@ -159,6 +163,8 @@ object AdTaskReturnPolicy {
     private val ANA_CARDS=setOf("ANA Pocket,未加锁","ANA Pocket,Unlocked","ANA Pocket,ロック解除",
         "ANA Pocket,已加锁","ANA Pocket,Locked","ANA Pocket,ロック")
     fun observedAnaNavigationCard(text:String)=text.trim() in ANA_CARDS
+    internal fun possibleAnaCard(text:String)=ManagedCleanupPolicy.cardLabel(text,setOf("ANA Pocket"))
+    internal fun exactOriginalCount(roles:List<String>?)=roles?.count(::possibleAnaCard)==1
     /** A bounded horizontal search can find an existing task, never prove its absence. */
     fun maySearch(recents:Boolean,matchingCards:Int,pages:Int,live:Boolean)=recents&&matchingCards==0&&pages in 0..3&&live
     internal fun verifiedEmptyEdge(live:Boolean,window:Int,currentWindow:Int?,first:Boolean,second:Boolean)=

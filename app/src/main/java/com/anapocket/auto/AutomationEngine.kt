@@ -37,7 +37,11 @@ class AutomationEngine(
         /** Generic list navigation found a Boost prompt; it stops instead of declining the Boost. */
         const val BOOST_DIALOG_REFUSED = "boost_dialog_requires_challenge_owner_no_skip"
     }
-    private val ui = Ui(svc)
+    private var existingInputFence:(()->Boolean)?=null
+    private fun canUseExistingInput()=existingInputFence?.invoke()!=false&&
+        !RewardClaimPolicy.nativeRetained(svc,ReserveDay.active?.runDay?:AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of())
+    private val ui = Ui(svc).also{it.existingInputFence=::canUseExistingInput}
+    internal fun useExistingInputFence(clear:()->Boolean){existingInputFence=clear}
     internal suspend fun <T> manualNative(check:()->Boolean,block:suspend ()->T):T{
         check(ui.manualNativeInput==null){"nested_manual_navigation"}
         ui.manualNativeInput=check
@@ -434,13 +438,14 @@ class AutomationEngine(
             }
             if(!manualNative()||!hasJoinableTab())return false
         }else{
+        if(!canUseExistingInput())return false
         wakeScreen(); ensureForeground()
         if(MaxBoostCoordinator.visible(svc))MaxBoostCoordinator.refuseGenericNavigation(svc)
-        check(StartupFlow(svc).prepare("NAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok) { "startup_popup_blocks_category_navigation" }
+        check(StartupFlow(svc,existingInputFence).prepare("NAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok) { "startup_popup_blocks_category_navigation" }
         clearCategoryOverlays()
         check(ensureListPage() && ensureChallengeTab()) { "filtered_list_unreachable" }
         clearCategoryOverlays()
-        check(StartupFlow(svc).prepare("CATNAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok){"category_popup_blocks_navigation"}
+        check(StartupFlow(svc,existingInputFence).prepare("CATNAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok){"category_popup_blocks_navigation"}
         }
         // A selected joinable tab does not expand its collapsed header when tapped again.
         check(scrollToTop()) { "filtered_navigation_top_not_verified" }
@@ -904,46 +909,85 @@ class AutomationEngine(
      * the tomorrow unlock video). Nothing is retried and nothing is replayed.
      */
     private var limitedVideoMission:Long?=null
+    private var limitedVideoParticipation:Long?=null
     private var limitedVideoReceiptPending=false
     private var limitedReceiptOwner:UiOwnership.Token?=null
     private fun limitedJoinOwned(owner:UiOwnership.Token)=AutoAccessibilityService.instance===svc&&
         owner.app=="ANA"&&owner.run==AutoAccessibilityService.currentRunId&&TokyoDate.of()==scanDate&&
-        CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!stop&&!limitedAbort&&AccountSafetyStore.pending(svc)==null
-    suspend fun tapLimitedVideoJoin():VideoJoinTap {
-        val owner=CheckinRuntime.ownership.owner()
+        CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!stop&&!limitedAbort&&AccountSafetyStore.pending(svc)==null&&
+            existingInputFence?.invoke()!=false
+    private data class LimitedJoinFrame(val node:AccessibilityNodeInfo,val sheet:AccessibilityNodeInfo,val window:Int,val generation:Long,
+        val activity:String,val risk:Long,val bounds:Rect)
+    private fun limitedJoinFrame(card:LimitedListCard,kind:LimitedKind,owner:UiOwnership.Token):LimitedJoinFrame? {
+        if(!limitedJoinOwned(owner)||activeFilteredCategory!=card.page)return null
+        val activity=AutoAccessibilityService.foregroundActivity
+        val generation=DetailEvents.generation();val risk=AccountSafetyStore.changeSerial
+        val window=FocusedOwnedWindow.window(svc,pkg)?:return null
+        if(!MaxBoostDialogPolicy.nativeHost(activity)||AdSdkWindows.contains(activity))return null
+        val all=limitedSheetNodes().filter{it.windowId==window&&it.packageName?.toString()==pkg}
+        val sheet=all.singleOrNull{it.viewIdResourceName=="$pkg:id/design_bottom_sheet"}?:return null
+        fun underSheet(n:AccessibilityNodeInfo):Boolean {
+            var p=n.parent
+            repeat(16) {
+                val a=p?:return false
+                if(a.windowId!=window||a.packageName?.toString()!=pkg||a.className?.toString()?.contains("WebView")==true)return false
+                if(a==sheet)return true
+                p=a.parent
+            }
+            return false
+        }
+        val children=all.filter(::underSheet)
+        val title=children.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"}?.let{ui.label(it)}?:return null
+        val day=children.filter{it.viewIdResourceName in setOf("$pkg:id/text_date","$pkg:id/text_period")}
+            .map{LimitedTaskPolicy.nativeDay(ui.label(it))?:return null}.distinct().singleOrNull()?:return null
+        val detail=limitedDetail()
+        if(!LimitedTaskPolicy.sameNativeCard(card,title,day.replace('-','/'))||
+            LimitedTaskPolicy.detail(card,detail,{st.kmOf(it)}).kind!=kind)return null
+        val key=when(kind){
+            LimitedKind.JOIN_VIDEO->limitedVideoJoinKey(children)
+            LimitedKind.JOIN->children.singleOrNull{it.viewIdResourceName=="$pkg:id/button_join"}
+            else->null
+        }?.takeIf{it.refresh()&&it.isVisibleToUser&&it.isEnabled&&it.isClickable&&
+            it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}}?:return null
+        val r=Rect().also{key.getBoundsInScreen(it)}
+        val (width,height)=ui.screenSize()
+        if(!RewardClaimPolicy.onScreen(r.left,r.top,r.right,r.bottom,width,height))return null
+        return LimitedJoinFrame(key,sheet,window,generation,activity,risk,r).takeIf{
+            limitedJoinOwned(owner)&&FocusedOwnedWindow.window(svc,pkg)==window&&DetailEvents.generation()==generation&&
+                AutoAccessibilityService.foregroundActivity==activity&&AccountSafetyStore.changeSerial==risk
+        }
+    }
+    suspend fun tapLimitedVideoJoin(card:LimitedListCard):VideoJoinTap {
+        val owner=CheckinRuntime.ownership.owner()?:return VideoJoinTap.NOT_SENT
         limitedReceiptOwner=owner
-        if(owner==null||!limitedJoinOwned(owner))return VideoJoinTap.NOT_SENT
-        limitedVideoMission=null
+        limitedVideoMission=null;limitedVideoParticipation=null
         limitedVideoReceiptPending=true
-        val before=limitedSheetNodes()
-        val title=before.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"}?.let{ui.label(it)}?:return VideoJoinTap.NOT_SENT
-        val window=ui.root()?.windowId?:return VideoJoinTap.NOT_SENT
-        val identity=ui.officialChallengeIdentity()
-        val after=limitedSheetNodes()
-        if(ui.root()?.windowId!=window||after.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"}?.let{ui.label(it)}!=title)
-            return VideoJoinTap.NOT_SENT
-        val key=limitedVideoJoinKey(after)?:return VideoJoinTap.NOT_SENT
-        val r=Rect();key.getBoundsInScreen(r);if(r.width()<=0||r.height()<=0)return VideoJoinTap.NOT_SENT
-        limitedVideoMission=identity?.takeIf{it.participationId==null&&it.boostCount==null}?.missionId
+        val before=limitedJoinFrame(card,LimitedKind.JOIN_VIDEO,owner)?:return VideoJoinTap.NOT_SENT
+        val identity=ui.officialChallengeIdentity()?.takeIf{it.participationId==null&&it.boostCount==null&&it.missionId>0}
+            ?:return VideoJoinTap.NOT_SENT
+        limitedVideoMission=identity.missionId
         dumpUi("limited_video_join_before")
-        // Codex B18b gate (2): a false return may still have reached ANA (completion callback timed out): once the tap is
-        // attempted it counts as sent; only the join check below decides, and an unproven one is never replayed.
-        if(!limitedJoinOwned(owner)||ui.root()?.windowId!=window||limitedVideoJoinKey(limitedSheetNodes())!=key)
-            return VideoJoinTap.NOT_SENT
-        val sent=ui.tapObserved(r.centerX(),r.centerY()){
-            limitedJoinOwned(owner)&&FocusedOwnedWindow.window(svc,pkg)==window
-        }.completed==true
-        Logger.i("LIMITED","video_join_tap attempted sent=$sent bounds=$r")
+        val edge=AdDispatchProtocol.SemanticEdge()
+        val sent=ui.clickExactSemanticOwned(before.node,owner){
+            edge.enter(limitedJoinFrame(card,LimitedKind.JOIN_VIDEO,owner)==before)
+        }
+        if(!edge.entered)return VideoJoinTap.NOT_SENT
+        if(!sent){limitedAbort=true;return VideoJoinTap.STUCK}
+        Logger.i("LIMITED","video_join_action_sent native=true")
         delay(3000)
-        val close=AdUiClose(svc);close.beginFlow()
+        val close=AdUiClose(svc);close.existingInputFence{limitedJoinOwned(owner)};close.beginFlow()
         val until=SystemClock.elapsedRealtime()+180_000L;var left=false
         while(SystemClock.elapsedRealtime()<until){
             // Codex B18 gate (2): once the tap went out, nothing here is "not sent" any more (never replayed).
             if(!limitedJoinOwned(owner)||!AutoAccessibilityService.isConnected()){limitedAbort=true;return VideoJoinTap.STUCK}
-            close.restoreAdAfterStore();ui.refreshCache()
-            val inAd=ui.currentPackage()!=pkg||close.isRecoverableSurface()||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
-            if(inAd)left=true
-            if(!inAd){
+            if(left)close.restoreAdAfterStore()
+            ui.refreshCache()
+            val ad=StalledAdRestart.watchSdk(svc)
+            if(ad!=null)left=true
+            if(ad==null){
+                if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
+                    delay(1000);continue
+                }
                 if(left){delay(1500);dumpUi("limited_video_join_after");Logger.i("LIMITED","video_join_returned");return VideoJoinTap.RETURNED}
                 // ANA still in front 60 s after the tap and no video seen: the join check decides (an unproven join is never replayed).
                 if(SystemClock.elapsedRealtime()>until-120_000L){Logger.w("LIMITED","video_join_never_started");dumpUi("limited_video_join_never_started");return VideoJoinTap.RETURNED}
@@ -951,10 +995,10 @@ class AutomationEngine(
             }
             val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
             if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
-            val x=close.identifyClose(allowOwnedWarningPlayback={left&&limitedJoinOwned(owner)})
+            val x=close.identifyClose(allowOwnedWarningPlayback={left&&limitedJoinOwned(owner)&&ad.current(svc)})
             if(x!=null){
-                if(!limitedJoinOwned(owner))return VideoJoinTap.STUCK
-                if(close.dispatchCommonMBridgeClose(x){limitedJoinOwned(owner)&&left}!=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE){
+                if(!limitedJoinOwned(owner)||!ad.current(svc))return VideoJoinTap.STUCK
+                if(close.dispatchCommonMBridgeClose(x){limitedJoinOwned(owner)&&left&&ad.current(svc)}!=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE){
                     delay(2000);continue
                 }
                 val cr=close.controlBounds(x)
@@ -967,18 +1011,18 @@ class AutomationEngine(
         return VideoJoinTap.STUCK
     }
     /** ANA's ordinary join only; the video-boost join is never touched here. */
-    suspend fun tapLimitedPlainJoin():Boolean {
-        val owner=CheckinRuntime.ownership.owner()
+    suspend fun tapLimitedPlainJoin(card:LimitedListCard):Boolean {
+        val owner=CheckinRuntime.ownership.owner()?:return false
         limitedReceiptOwner=owner
-        if(owner==null||!limitedJoinOwned(owner))return false
         limitedVideoReceiptPending=false
-        limitedVideoMission=null
-        val join=limitedSheetNodes().filter{it.viewIdResourceName=="$pkg:id/button_join"}.singleOrNull()?.takeIf{it.isClickable&&it.isEnabled}?:return false
-        val r=Rect();join.getBoundsInScreen(r);if(r.width()<=0||r.height()<=0)return false
-        val sent=ui.tapObserved(r.centerX(),r.centerY()){
-            limitedJoinOwned(owner)&&FocusedOwnedWindow.window(svc,pkg)==join.windowId
-        }.completed==true
-        Logger.i("LIMITED","plain_join_tap sent=$sent bounds=$r");return sent
+        limitedVideoMission=null;limitedVideoParticipation=null
+        val before=limitedJoinFrame(card,LimitedKind.JOIN,owner)?:return false
+        val edge=AdDispatchProtocol.SemanticEdge()
+        val sent=ui.clickExactSemanticOwned(before.node,owner){
+            edge.enter(limitedJoinFrame(card,LimitedKind.JOIN,owner)==before)
+        }
+        if(edge.entered&&!sent)limitedAbort=true
+        Logger.i("LIMITED","plain_join_action entered=${edge.entered} sent=$sent");return sent
     }
     suspend fun limitedJoinObserved(card:LimitedListCard):Boolean {
         val owner=limitedReceiptOwner?:return false
@@ -999,7 +1043,7 @@ class AutomationEngine(
                 val s=limitedSheetNodes().filter{it.windowId==window&&it.isVisibleToUser}
                 val title=s.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"}?.let{ui.label(it)}?:return false
                 val period=s.filter{it.viewIdResourceName in setOf("$pkg:id/text_date","$pkg:id/text_period")}
-                    .map{LimitedTaskPolicy.day(ui.label(it))?:return false}.distinct().singleOrNull()?:return false
+                    .map{LimitedTaskPolicy.nativeDay(ui.label(it))?:return false}.distinct().singleOrNull()?:return false
                 return s.count{it.viewIdResourceName=="$pkg:id/text_attended"}==1&&
                     LimitedTaskPolicy.receiptMatches(card,limitedDetail().copy(title=title,period=period.replace('-','/'),attended=true))
             }
@@ -1007,37 +1051,87 @@ class AutomationEngine(
             if(limitedVideoReceiptPending){
                 val original=limitedVideoMission?:return false
                 val shown=ui.officialChallengeIdentity()
-                if(shown?.missionId!=original||shown.participationId==null)return@repeat
+                if(shown?.missionId!=original||shown.participationId==null||!current()||!onExactSheet()||!current())return@repeat
+                limitedVideoParticipation=shown.participationId
+                return true
             }
             if(current()&&onExactSheet()&&current())return true
         }
         return false
     }
-    /** A confirmed limited join can leave its optional first-Boost panel open. Only close the bound native panel. */
-    suspend fun closeLimitedVideoBoostOffer(){
-        val owner=limitedReceiptOwner?:return
-        if(!limitedJoinOwned(owner))return
-        val mission=limitedVideoMission?:return
-        limitedVideoMission=null
-        limitedVideoReceiptPending=false
-        if(stop||limitedAbort||TokyoDate.of()!=scanDate)return
-        val identity=ui.officialChallengeIdentity()?:return
-        if(identity.missionId!=mission||identity.participationId==null||identity.boostCount!=0)return
-        val window=ui.root()?.windowId?:return
-        val nodes=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser}
-        fun matches(id:String,copy:String)=nodes.count{it.viewIdResourceName=="$pkg:id/$id"&&ui.label(it)==copy}==1
-        if(nodes.any{it.viewIdResourceName?.startsWith("android:id/button")==true}||
-            !matches("title_count","1回目のブーストをしますか？")||
-            !matches("button_no_text","ブーストしない"))return
-        val close=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/button_no"&&it.isEnabled&&it.isClickable}?:return
-        val sent=ui.clickSemanticSent(close){
-            !stop&&!limitedAbort&&TokyoDate.of()==scanDate&&ui.root()?.windowId==window&&ui.currentPackage()==pkg
+    /** No generic close or Back. A saved participation and a routed view are different facts. */
+    suspend fun routeLimitedVideoJoin(card:LimitedListCard):Boolean {
+        val owner=limitedReceiptOwner?:return false
+        val mission=limitedVideoMission?:return false
+        val participation=limitedVideoParticipation?:return false
+        fun live()=limitedJoinOwned(owner)&&limitedReceiptOwner==owner&&limitedVideoMission==mission&&
+            limitedVideoParticipation==participation&&limitedVideoReceiptPending&&activeFilteredCategory==card.page
+        data class Returned(val window:Int,val epoch:Long,val day:String,val cat:Cat,val position:String)
+        suspend fun returned():Returned? {
+            ui.refreshCache()
+            val w=FocusedOwnedWindow.window(svc,pkg)?:return null
+            val epoch=DetailEvents.generation()
+            val position=todayList(card.page)?:return null
+            val day=scanDate
+            fun native()=live()&&FocusedOwnedWindow.window(svc,pkg)==w&&DetailEvents.generation()==epoch&&
+                ManualTomorrow.nativeShape(svc,true,list=true)==w&&todayList(card.page)==position
+            if(!native()||tomorrowTiles().second.singleOrNull{it.kind==TomorrowCategoryStart.Kind.SELECTED}?.cat!=card.page||!native())return null
+            return Returned(w,epoch,day,card.page,position)
         }
-        if(sent){
-            delay(1300)
-            val closed=ui.foregroundNodes().none{it.windowId==window&&it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/title_count"}
-            Logger.i("LIMITED","optional_first_boost_close verified=$closed")
+        fun complete():Boolean {
+            if(!live())return false
+            limitedVideoMission=null;limitedVideoParticipation=null;limitedVideoReceiptPending=false
+            return true
         }
+        val seen=HashSet<String>()
+        for(i in 0 until 3){
+            if(!live())return false
+            ui.refreshCache()
+            val first=returned()
+            if(first!=null)return NativeOverlayTransition.sameReturn(first,::live,::returned,{delay(350)},::complete)
+            val w=FocusedOwnedWindow.window(svc,pkg)?:return false
+            val gen=DetailEvents.generation();val risk=AccountSafetyStore.changeSerial
+            val activity=AutoAccessibilityService.foregroundActivity
+            if(!MaxBoostDialogPolicy.nativeHost(activity)||AdSdkWindows.contains(activity))return false
+            fun still()=live()&&DetailEvents.generation()==gen&&AccountSafetyStore.changeSerial==risk&&
+                AutoAccessibilityService.foregroundActivity==activity&&FocusedOwnedWindow.window(svc,pkg)==w
+            fun target(boost:Boolean):AccessibilityNodeInfo? {
+                if(!still())return null
+                ui.refreshCache()
+                val ns=ui.foregroundNodes().filter{it.windowId==w&&it.packageName?.toString()==pkg&&it.isVisibleToUser}
+                if(ns.any{it.viewIdResourceName?.startsWith("android:id/button")==true})return null
+                fun ids(role:String)=ns.filter{it.viewIdResourceName=="$pkg:id/$role"}
+                val n=if(boost){
+                    if(ids("title_count").singleOrNull()?.let{ui.label(it)}!="1回目のブーストをしますか？")return null
+                    val no=ids("button_no").singleOrNull()?:return null
+                    val label=ids("button_no_text").singleOrNull()?:return null
+                    no.takeIf{label.parent==it&&ui.label(label)=="ブーストしない"}
+                }else{
+                    if(ids("title_count").isNotEmpty())return null
+                    val s=limitedSheetNodes().filter{it.windowId==w}
+                    val title=s.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"}?.let{ui.label(it)}
+                    val day=s.filter{it.viewIdResourceName in setOf("$pkg:id/text_date","$pkg:id/text_period")}
+                        .map{LimitedTaskPolicy.nativeDay(ui.label(it))?:return null}.distinct().singleOrNull()?:return null
+                    if(!LimitedTaskPolicy.sameNativeCard(card,title,day.replace('-','/'))||
+                        s.count{it.viewIdResourceName=="$pkg:id/text_attended"}!=1)return null
+                    s.singleOrNull{it.viewIdResourceName=="$pkg:id/close"&&it.parent?.viewIdResourceName=="$pkg:id/headerLayout"}
+                }
+                return n?.takeIf{it.isEnabled&&it.isClickable&&it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}&&still()}
+            }
+            val identity=ui.officialChallengeIdentity()?:return false
+            if(!still()||identity.missionId!=mission||identity.participationId!=participation)return false
+            val boost=identity.boostCount==0
+            val role=if(boost)"first_boost_offer" else "own_detail"
+            if(!seen.add(role))return false
+            val node=target(boost)?:return false
+            val bounds=Rect().also{node.getBoundsInScreen(it)}
+            if(bounds.isEmpty)return false
+            if(!ui.clickExactSemanticOwned(node,owner){
+                    still()&&target(boost)==node&&Rect().also{node.getBoundsInScreen(it)}==bounds&&still()
+                })return false
+            delay(1000)
+        }
+        return false
     }
 
     suspend fun closeLimitedDetail(){
@@ -1072,74 +1166,159 @@ class AutomationEngine(
         Logger.i("TOPSHADOW","category=$cat rechecked_tomorrow_lock_after_scroll=true")
         return tomorrowLocked()
     }
-    private suspend fun tapLabel(match:(String)->Boolean):Boolean {
+    private data class UnlockFrame(val window:Int,val epoch:Long,val activity:String,val risk:Long,val control:AccessibilityNodeInfo,val bounds:Rect)
+    private fun unlockFrame(prompt:Boolean,expected:Cat):UnlockFrame?{
         ui.refreshCache()
-        val n=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&match(Dist.normalize(ui.label(it)).trim())}.singleOrNull()?:return false
-        val r=Rect();n.getBoundsInScreen(r);if(r.width()<=0||r.height()<=0)return false
-        // ANA's buttons report ACTION_CLICK success without acting on some pages; tap the observed bounds.
-        return ui.tap(r.centerX(),r.centerY())
+        val window=FocusedOwnedWindow.window(svc,pkg)?:return null
+        val activity=AutoAccessibilityService.foregroundActivity
+        val epoch=DetailEvents.generation()
+        val risk=AccountSafetyStore.changeSerial
+        if(!MaxBoostDialogPolicy.nativeHost(activity)||AdSdkWindows.contains(activity))return null
+        val nodes=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser&&it.packageName?.toString()==pkg}
+        fun label(n:AccessibilityNodeInfo)=Dist.normalize(ui.label(n)).trim()
+        val expectedCopy=if(prompt)TomorrowUnlockClose.WATCH else "解除する"
+        val text=nodes.singleOrNull{label(it)==expectedCopy}?:return null
+        if(prompt){
+            val title=nodes.singleOrNull{label(it)==TomorrowUnlockClose.TITLE}?:return null
+            val no=nodes.singleOrNull{label(it)==TomorrowUnlockClose.CANCEL}?:return null
+            if(!TomorrowUnlockClose.exactPrompt(nodes.map(::label)))return null
+            // A real native modal subtree, not labels spread across an ad or the underlying list.
+            val promptRoot=nodes.singleOrNull{it.viewIdResourceName in setOf("android:id/parentPanel","$pkg:id/design_bottom_sheet")}?:return null
+            fun within(n:AccessibilityNodeInfo):Boolean {
+                var p=n.parent
+                repeat(12){
+                    val a=p?:return false
+                    if(a.windowId!=window||a.packageName?.toString()!=pkg||a.className?.toString()?.contains("WebView")==true)return false
+                    if(a==promptRoot)return true
+                    p=a.parent
+                }
+                return false
+            }
+            if(!within(text)||!within(title)||!within(no))return null
+        }else if(dateLabel()!="明日"||activeFilteredCategory!=expected||
+            !TomorrowReservePolicy.locked(nodes.map(::label))||nodes.any{it.viewIdResourceName=="android:id/message"}||
+            nodes.any{label(it)==TomorrowUnlockClose.TITLE||label(it)==TomorrowUnlockClose.WATCH})return null
+        // Use the exact semantic control. A native TextView leaf may label its one actual clickable native parent.
+        fun actionable(n:AccessibilityNodeInfo)=n.windowId==window&&n.packageName?.toString()==pkg&&n.isClickable&&n.isEnabled&&n.isVisibleToUser&&
+            n.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}
+        val key=text.takeIf(::actionable)?:text.parent?.takeIf{actionable(it)&&it.className?.toString()?.contains("WebView")!=true&&
+            nodes.count{n->n.parent==it&&label(n).isNotBlank()}==1}?:return null
+        if(!key.refresh()||!actionable(key))return null
+        val bounds=Rect().also{key.getBoundsInScreen(it)}
+        val(w,h)=ui.screenSize()
+        return UnlockFrame(window,epoch,activity,risk,key,bounds).takeIf{
+            RewardClaimPolicy.onScreen(bounds.left,bounds.top,bounds.right,bounds.bottom,w,h)&&
+                FocusedOwnedWindow.window(svc,pkg)==window&&DetailEvents.generation()==epoch&&
+                AutoAccessibilityService.foregroundActivity==activity&&AccountSafetyStore.changeSerial==risk
+        }
     }
     /**
      * 解除する → ANA's 「ロックを解除しますか？」 → 「動画を見てロックを解除」 → the video → back on ANA. [beforeTap] is called right
      * before the video button is touched (it persists the dispatch); nothing is retried here and nothing is replayed.
      */
     suspend fun tomorrowUnlock(beforeTap:()->Boolean):UnlockTap {
-        // 12/06 20:25 real run (B18e): the card scan leaves the list at its bottom, the lock bar sits at the top, so every
-        // locked page read "not locked" here and no unlock was tried. Back to the top before reading the lock again.
+        val originalPass=ReserveDay.active?:return UnlockTap.REFUSED_BEFORE_TAP
+        val owner=CheckinRuntime.ownership.owner()?:return UnlockTap.REFUSED_BEFORE_TAP
+        val cat=activeFilteredCategory?:return UnlockTap.REFUSED_BEFORE_TAP
+        fun owns()=TomorrowUnlockClose.primaryPass(originalPass,ReserveDay.active)&&!stop&&AutoAccessibilityService.isConnected()&&
+            AutoAccessibilityService.instance===svc&&owner.app=="ANA"&&owner.run==originalPass.run&&
+            AutoAccessibilityService.currentRunId==originalPass.run&&ReserveDay.live(originalPass.target)&&
+            activeFilteredCategory==cat&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&
+            AccountSafetyStore.pending(svc)==null
+        fun maySend()=owns()&&ReserveDay.mayTap(TomorrowClock.nowMinute())
+        if(!maySend())return UnlockTap.REFUSED_BEFORE_TAP
         if(!scrollToTop())Logger.w("TOMORROW","unlock_list_top_not_verified")
         delay(700)
-        val lockedNow=tomorrowLocked()
-        if(lockedNow!=true){Logger.w("TOMORROW","unlock_lock_not_seen locked=$lockedNow");return UnlockTap.NOT_OFFERED}
-        if(!tapLabel{it=="解除する"}){Logger.w("TOMORROW","unlock_button_not_tapped");return UnlockTap.NOT_OFFERED}
-        var dialog=false
-        repeat(16){if(!dialog){delay(500);ui.refreshCache();dialog=TomorrowReservePolicy.unlockDialog(anaLabels())}}
-        if(!dialog){Logger.w("TOMORROW","unlock_dialog_not_seen");return UnlockTap.NOT_OFFERED}
-        if(!beforeTap()){tapLabel{it=="今はしない"};delay(800);return UnlockTap.REFUSED_BEFORE_TAP}
-        if(!tapLabel{it.contains("動画を見てロックを解除")}){Logger.w("TOMORROW","unlock_video_tap_not_sent");return UnlockTap.NOT_DISPATCHED}
+        if(!maySend())return UnlockTap.REFUSED_BEFORE_TAP
+        val open=unlockFrame(false,cat)?:return UnlockTap.OFFER_UNVERIFIED
+        // The existing category recognizer can sample pixels and suspend; carry its exact current native frame to the edge.
+        if(tomorrowTiles().second.singleOrNull{it.kind==TomorrowCategoryStart.Kind.SELECTED}?.cat!=cat||
+            !maySend()||unlockFrame(false,cat)!=open)return UnlockTap.OFFER_UNVERIFIED
+        val openEdge=AdDispatchProtocol.SemanticEdge()
+        var openedAt:Long=-1L
+        var priorSequence:Long=-1L
+        if(!ui.clickExactSemanticOwned(open.control,owner){
+                if(!openEdge.enter(maySend()&&unlockFrame(false,cat)==open))false
+                else{
+                    priorSequence=svc.activityEvent?.sequence?:0L
+                    openedAt=SystemClock.uptimeMillis()
+                    true
+                }
+            })return UnlockTap.OFFER_UNVERIFIED
+        var offered:Pair<UnlockFrame,ForegroundActivityEvent>?=null
+        for(i in 0 until 16){
+            delay(500)
+            if(!maySend())return UnlockTap.OFFER_UNVERIFIED
+            val event=svc.activityEvent?:continue
+            val frame=unlockFrame(true,cat)?:continue
+            if(frame.epoch>open.epoch&&frame.risk==open.risk&&svc.activityEvent==event&&
+                NativeOverlayTransition.followsOwnedOpen(priorSequence,openedAt,event,frame.window,SystemClock.uptimeMillis(),8_500L)){
+                offered=frame to event
+                break
+            }
+        }
+        val (offer,openedOverlay)=offered?:return UnlockTap.OFFER_UNVERIFIED
+        fun exactOffer()=maySend()&&svc.activityEvent==openedOverlay&&unlockFrame(true,cat)==offer&&svc.activityEvent==openedOverlay
+        if(!exactOffer()||!beforeTap())return UnlockTap.OFFER_UNVERIFIED
+        val dispatch=AdDispatchProtocol.SemanticEdge()
+        if(!ui.clickExactSemanticOwned(offer.control,owner){
+                dispatch.enter(exactOffer())
+            })return if(dispatch.entered)UnlockTap.STUCK else UnlockTap.OFFER_UNVERIFIED
         Logger.i("TOMORROW","unlock_video_tap_sent")
         delay(3000)
-        val close=AdUiClose(svc);close.beginFlow()
+        val close=AdUiClose(svc);close.existingInputFence{owns()};close.beginFlow()
         val until=SystemClock.elapsedRealtime()+180_000L
         val watch=TomorrowUnlockClose()
-        val originalPass=ReserveDay.active
         fun finish(result:UnlockTap,reason:String):UnlockTap{
             Logger.i("TOMORROW","unlock_close_result category="+(activeFilteredCategory?.name?:"unknown")+" "+watch.summary(result,reason))
             return result
         }
         while(SystemClock.elapsedRealtime()<until){
-            if(stop||!AutoAccessibilityService.isConnected())return finish(watch.unreturned(),"stopped_or_disconnected")
-            close.restoreAdAfterStore();ui.refreshCache()
-            val inAd=ui.currentPackage()!=pkg||close.isRecoverableSurface()||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
-            if(watch.nativeDateReturn(inAd){dateLabel()!=null})return finish(UnlockTap.RETURNED,"native_date_visible")
+            if(!owns())return finish(UnlockTap.STUCK,"owner_or_deadline_changed")
+            if(watch.adLikeSeen)close.restoreAdAfterStore()
+            ui.refreshCache()
+            val ad=StalledAdRestart.watchSdk(svc)
+            val inAd=ad!=null
+            suspend fun exactUnlockedReturn():Boolean {
+                val window=FocusedOwnedWindow.window(svc,pkg)?:return false
+                val epoch=DetailEvents.generation()
+                fun native()=owns()&&FocusedOwnedWindow.window(svc,pkg)==window&&DetailEvents.generation()==epoch&&
+                    MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)&&dateLabel()=="明日"&&
+                    tomorrowLocked()==false&&!TomorrowReservePolicy.unlockDialog(anaLabels())
+                return native()&&tomorrowTiles().second.singleOrNull{it.kind==TomorrowCategoryStart.Kind.SELECTED}?.cat==cat&&native()
+            }
+            val returned=!inAd&&watch.adLikeSeen&&exactUnlockedReturn()
+            if(watch.nativeDateReturn(inAd){returned})
+                return finish(UnlockTap.RETURNED,"original_tomorrow_category_unlocked_visible")
             if(!inAd){
                 // Back on ANA's own list (or its unlock dialog never turned into a video).
                 if(!watch.adLikeSeen&&SystemClock.elapsedRealtime()>until-150_000L&&TomorrowReservePolicy.unlockDialog(anaLabels())){
-                    Logger.w("TOMORROW","unlock_video_never_started");tapLabel{it=="今はしない"};return finish(UnlockTap.NOT_DISPATCHED,"offer_still_visible")}
+                    return finish(UnlockTap.STUCK,"sent_but_departure_unobserved_offer_visible")}
                 delay(1000);continue
             }
             val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
             if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
             // R5b review 2: no canvas probe touch on the unlock video either; only a visible close control is used.
             val x=close.identifyClose(allowOwnedWarningPlayback={
-                watch.adLikeSeen&&!stop&&originalPass!=null&&ReserveDay.active===originalPass&&ReserveDay.live(originalPass.target)
+                watch.adLikeSeen&&owns()&&ad?.current(svc)==true
             })
             if(x!=null){
-                val common=close.dispatchCommonMBridgeClose(x){!stop&&AutoAccessibilityService.isConnected()&&
-                    watch.adLikeSeen&&ReserveDay.active?.let{ReserveDay.live(it.target)}==true}
+                if(!owns()||ad?.current(svc)!=true)return finish(UnlockTap.STUCK,"watch_surface_changed")
+                val common=close.dispatchCommonMBridgeClose(x){owns()&&watch.adLikeSeen&&ad.current(svc)}
                 if(common!=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE){
                     watch.candidate(false,null){common==MBridgePlaybackPolicy.CommonClose.SENT}
                     delay(2000);continue
                 }
                 val r=close.controlBounds(x)
                 val target=r?.let{bounds->TomorrowUnlockClose.Checked(bounds.width(),bounds.height()){
-                    ui.tap(bounds.centerX(),bounds.centerY())
+                    if(owns()&&ad.current(svc))ui.tap(bounds.centerX(),bounds.centerY()) else false
                 }}
-                watch.candidate(close.observedTapOnly,target){ui.click(x)}
+                watch.candidate(close.observedTapOnly,target){owns()&&ad.current(svc)&&ui.click(x)}
                 delay(2000)
             }else delay(1500)
         }
         Logger.w("TOMORROW","unlock_video_not_closed_in_180s")
-        return finish(watch.unreturned(),"deadline")
+        return finish(UnlockTap.STUCK,"accepted_input_result_unverified_at_deadline")
     }
     fun tomorrowDetail():TomorrowDetail {
         val d=limitedDetail()
@@ -2512,7 +2691,7 @@ class AutomationEngine(
         // Existing navigation retries are exhausted. Reuse the single bounded system-stop path only on pure Home.
         if(HomeNavigationPolicy.nativeHome(ui.currentPackage(),ui.activeLabels(pkg=pkg))&&
             StalledAdRestart.recover(svc,TokyoDate.of(),AutoAccessibilityService.currentRunId,"HOME")){
-            if(!StartupFlow(svc).prepare("HOME_RECOVERY",launch=false,allowLoginSubmission=false).ok)return false
+            if(!StartupFlow(svc,existingInputFence).prepare("HOME_RECOVERY",launch=false,allowLoginSubmission=false).ok)return false
             return ensureChallengeTab()&&hasJoinableTab()
         }
         return false

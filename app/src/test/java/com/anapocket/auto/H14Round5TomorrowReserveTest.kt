@@ -368,9 +368,15 @@ class H14Round5TomorrowReserveTest {
             .map{File(it)}.first{it.isFile}.readText()
         val block=engine.substringAfter("suspend fun tomorrowUnlock(").substringBefore("fun tomorrowDetail(")
         assertTrue(block.contains("val r=close.controlBounds(x)"))
-        assertTrue(block.contains("watch.candidate(close.observedTapOnly,target){ui.click(x)}"))
-        assertTrue(block.contains("watch.nativeDateReturn(inAd){dateLabel()!=null}"))
-        assertTrue(block.contains("return finish(watch.unreturned(),\"deadline\")"))
+        assertTrue(block.contains("watch.candidate(close.observedTapOnly,target){owns()&&ad.current(svc)&&ui.click(x)}"))
+        assertTrue(block.contains("watch.nativeDateReturn(inAd){returned}"))
+        assertTrue(block.contains("frame.epoch>open.epoch&&frame.risk==open.risk&&svc.activityEvent==event"))
+        assertTrue(block.contains("offered=frame to event"))
+        assertTrue(block.contains("tomorrowLocked()==false"))
+        assertTrue(block.contains("return finish(UnlockTap.STUCK,\"accepted_input_result_unverified_at_deadline\")"))
+        assertFalse(block.contains("tapLabel{"))
+        assertTrue(block.indexOf("!beforeTap()") in 0 until block.indexOf("clickExactSemanticOwned(offer.control"))
+        assertTrue(block.contains("NativeOverlayTransition.followsOwnedOpen"))
         assertTrue(block.contains("+180_000L"));assertFalse(block.contains("else ui.click(x)"))
     }
 

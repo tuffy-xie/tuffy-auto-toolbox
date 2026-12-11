@@ -20,6 +20,18 @@ class DailyNativePositionTest {
             !DailyNativePosition.preservesOriginal(old,date,old,rt,refreshed))return null
         return DailyNativePosition.uncreditedPosition(old,old.startedAt+100_000,refreshed)
     }
+    @Test fun admittedStandaloneDailySourceNeverAuthorizesNextDaysStartupOrInput(){
+        val admitted=date
+        var activeDate=date
+        var sends=0
+        fun emit()=ExistingUiInput.send({DailyNativePosition.sourceDayClear(admitted,activeDate)}){sends++;true}
+        assertTrue(DailyNativePosition.sourceDayClear(admitted,activeDate))
+        activeDate="2026-12-12" // real source check is repeated at the final existing Android action.
+        assertFalse(emit());assertEquals(0,sends)
+        assertFalse(DailyNativePosition.sourceDayClear(null,activeDate))
+        activeDate=date
+        assertTrue(emit());assertEquals(1,sends)
+    }
     @Test fun sameDayNineToTenToElevenGivesOnlyNewDistinctVerifiedPosition(){
         val first=returnUnattributed(opening(9),10,10)!!
         assertFalse(first.rewardConfirmed);assertFalse(first.completed)
@@ -61,6 +73,18 @@ class DailyNativePositionTest {
         assertTrue(DailyNativePosition.unresolvedMayOwnCopy(original))
         assertTrue(DailyNativePosition.unresolvedMayOwnCopy(proved)) // Still no proven receipt, even past its old position.
         assertFalse(DailyNativePosition.unresolvedMayOwnCopy(null))
+    }
+    @Test fun archiveNavIconAndTextAreOneActionButTwoSeparateParentsAreAmbiguous(){
+        val graph=mapOf(253 to 252,254 to 252,252 to 251,159 to 158)
+        assertEquals(252,NativeEarnNavigation.soleControl(listOf(253,254,142),graph::get){it==252})
+        assertNull(NativeEarnNavigation.soleControl(listOf(253,254,159),graph::get){it in setOf(252,158)})
+        assertNull(NativeEarnNavigation.soleControl(listOf(142),graph::get){it==252})
+        val ana=StartupPolicy.ANA+":id/"
+        val ids=mapOf(39 to ana+"challenge_tab_compose_view",47 to ana+"challenge_view_pager",53 to ana+"list")
+        val parents=mapOf(39 to 38,47 to 38,53 to 52,52 to 50,50 to 49,49 to 48,48 to 47)
+        assertTrue(NativeDailySurface.challengeListStructure(ids.keys.toList(),ids::get,parents::get){true})
+        assertFalse(NativeDailySurface.challengeListStructure(ids.keys.toList(),ids::get,(parents+(53 to 38))::get){true})
+        assertFalse(NativeDailySurface.challengeListStructure(ids.keys.toList(),ids::get,parents::get){it!=48})
     }
     @Test fun retainedMidnightAdsCounterCannotBeTheIndependentOtherNativePane(){
         val ana=StartupPolicy.ANA+":id/"
@@ -124,7 +148,7 @@ class DailyNativePositionTest {
         val ordinaryBad=View("old_native_unreadable");assertFalse(ordinaryBad.round());assertEquals(0,ordinaryBad.second)
     }
     @Test fun unverifiedCopyDoesNotFallThroughToRewardsOnStartupOrAfterDaily()=runBlocking{
-        for(stage in listOf("STARTUP","ADS","AFTER_ADS")){
+        for(stage in listOf("STARTUP","LIMITED","ADS","AFTER_ADS")){
             val called=mutableListOf<String>()
             val hold=RoutineStepResult("BLOCKED",DailyNativePosition.COPY_HOLD,false,DailyNativePosition.COPY_HOLD)
             val ok=RoutineStepResult("DONE","ok")
@@ -135,6 +159,7 @@ class DailyNativePositionTest {
                 override suspend fun progress(stage:String,result:RoutineStepResult)=Unit
                 override suspend fun startup()=if(stage=="STARTUP")hold else ok
                 override suspend fun challenges():RoutineStepResult{called+="CH";return ok}
+                override suspend fun limited(travel:RoutineStepResult?)=if(stage=="LIMITED")hold else null
                 override suspend fun ads():RoutineStepResult{called+="ADS";return if(stage=="ADS")hold else ok}
                 override suspend fun afterAds(travel:RoutineStepResult?)=
                     if(stage=="AFTER_ADS")mapOf("STARTUP" to hold) else emptyMap()
@@ -144,7 +169,7 @@ class DailyNativePositionTest {
             assertEquals("BLOCKED",outcome.state)
             assertTrue(DailyNativePosition.waiting(outcome))
             assertFalse("never move from "+stage,"REWARDS" in called)
-            assertEquals(if(stage=="STARTUP")emptyList<String>() else listOf("CH","ADS"),called)
+            assertEquals(when(stage){"STARTUP"->emptyList<String>();"LIMITED"->listOf("CH");else->listOf("CH","ADS")},called)
         }
     }
 }

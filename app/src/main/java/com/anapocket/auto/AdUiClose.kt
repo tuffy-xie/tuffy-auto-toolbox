@@ -2,8 +2,11 @@ package com.anapocket.auto
 
 /** Shared observed-node close driver; daily ads and challenge ads retain separate ledgers. */
 class AdUiClose(private val svc: AutoAccessibilityService) {
-    private val ui = Ui(svc)
-    internal fun existingInputFence(allowed:()->Boolean){ui.existingInputFence=allowed}
+    private var callerInputAllowed:(()->Boolean)?=null
+    private fun nativeRewardRetained()=RewardClaimPolicy.nativeRetained(svc,
+        ReserveDay.active?.runDay?:AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of())
+    private val ui = Ui(svc).also{it.existingInputFence={callerInputAllowed?.invoke()!=false&&!nativeRewardRetained()}}
+    internal fun existingInputFence(allowed:()->Boolean){callerInputAllowed=allowed}
     private val pkg = "us.ana_pocket.ANAPocket"
     private fun closeNode() = ui.foregroundNodes().firstOrNull {
         it.isVisibleToUser && it.isEnabled && AdSignals.closeLabel(ui.label(it))
@@ -248,7 +251,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
     /** One tap reveals hidden player controls. It never creates a completion/reward receipt. */
     suspend fun revealIfNeeded(): Boolean {
-        if (AutoAccessibilityService.stopRequested || !ownedFlow()||sharedEndCardOwnsWatch()||nativeCertifiedSubtypeVisible()||!isOpaquePlayable()||
+        if (AutoAccessibilityService.stopRequested || nativeRewardRetained()||!ownedFlow()||sharedEndCardOwnsWatch()||nativeCertifiedSubtypeVisible()||!isOpaquePlayable()||
             ui.foregroundNodes().filter{it.isVisibleToUser}.let{mbridgeWait(it,it.map{n->ui.label(n).trim()})}) return false
         val now = android.os.SystemClock.elapsedRealtime()
         if (opaqueSince == 0L) { opaqueSince = now; return false }
@@ -326,7 +329,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         return canvas
     }
     suspend fun restoreAdAfterStore() {
-        if(commonMBridgeOwnsWatch())return // same watched end-card has no Store/Back fallback
+        if(nativeRewardRetained()||sharedEndCardOwnsWatch())return // a certified end-card can't drop to Store/Back when its exact control repaints
         ui.refreshCache()
         val now=android.os.SystemClock.elapsedRealtime()
         val token=flowOwner
@@ -526,6 +529,8 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
 
     /** Exactly one semantic action on the certified node; the consumer still owns its receipt/return. */
     internal fun dispatchCommonMBridgeClose(n:android.view.accessibility.AccessibilityNodeInfo,callerLive:()->Boolean):MBridgePlaybackPolicy.CommonClose {
+        // Known native reward acknowledgement is never an SDK close, even when its previous activity stamp is stale.
+        if(nativeRewardRetained())return MBridgePlaybackPolicy.CommonClose.REFUSED
         // Same SDK warning can appear after the caller's earlier close scan; it owns this late frame, too.
         val warningNodes=ui.foregroundNodes().filter{it.isVisibleToUser}
         if(mbridgeWait(warningNodes,warningNodes.map{ui.label(it)}))return MBridgePlaybackPolicy.CommonClose.REFUSED
@@ -541,6 +546,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         }
         if(nativeSubtypeCandidate(warningNodes)||NativeOwnedAdClose.role(n.viewIdResourceName)!=null)
             return MBridgePlaybackPolicy.CommonClose.REFUSED
+        if(nativeSemanticSeen)return MBridgePlaybackPolicy.CommonClose.REFUSED
         val observed=observedMBridgeSemanticClose
         if(observed?.node!=n)return if(commonMBridgeSeen)MBridgePlaybackPolicy.CommonClose.REFUSED else MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE
         fun live()=callerLive()&&ownedFlow()&&
@@ -648,7 +654,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         observedAdvanceControl=false
         canvasControlBounds = null
         observedMBridgeSemanticClose=null;observedNativeSemanticClose=null
-        if(isNativeChallengeReceipt())return null
+        if(nativeRewardRetained()||isNativeChallengeReceipt())return null
         val commonMBridge=commonMBridgeOwnsWatch()
         val activeNodes = ui.foregroundNodes()
         val activeLabels = activeNodes.filter { it.isVisibleToUser }.map { ui.label(it) }
@@ -660,7 +666,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             observedStoreOverlay=false;observedTapOnly=false
             return observeCommonMBridge(allowed=true)
         }
-        if(nativeSubtypeCandidate(activeNodes)){
+        if(nativeSemanticSeen||nativeSubtypeCandidate(activeNodes)){
             observedStoreOverlay=false;observedTapOnly=false
             return observeCommonNativeSubtype()
         }

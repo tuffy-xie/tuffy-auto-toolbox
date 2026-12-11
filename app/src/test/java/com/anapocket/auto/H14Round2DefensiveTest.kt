@@ -146,9 +146,63 @@ class H14Round2DefensiveTest {
     }
 
     // ---- R2-B: reward ad dispatched with no recorded outcome is held for the day ----
+    @Test fun aDatedRewardAliasCannotReplayTheSameParticipation(){
+        val due=java.time.LocalDate.parse("2026-12-26")
+        val title="ウォーキング"
+        val old="$title|参加日：２０２６/１２/０２|$due"
+        fun key(label:String)=RewardClaimPolicy.cardKey(title,RewardClaimPolicy.participation(label)!!,due)
+        val a=key("参加日時:2026/12/2 7:01")
+        val same=key("参加日時：２０２６/１２/０２ ０７：０１")
+        val otherTime=key("参加日時：2026/12/2 07:02")
+        val otherDay=key("参加日時：2026/12/3 07:01")
+        assertEquals(a,same)
+        assertTrue(RewardClaimPolicy.mayBeSameCard(old,a));assertFalse(RewardClaimPolicy.mayBeSameCard(old,otherDay))
+        assertFalse(RewardClaimPolicy.mayBeSameCard(a,otherTime))
+        assertNull(RewardClaimPolicy.nativeParticipation(listOf("参加日時：2026/12/2 7:01","参加日時：2026/12/2 7:02")))
+        assertEquals(RewardClaimPolicy.participation("参加日時：2026/12/2 7:01"),
+            RewardClaimPolicy.nativeParticipation(listOf("参加日：2026/12/2","参加日時：2026/12/2 7:01")))
+    }
+
+    @Test fun aRealChoiceEventMustFollowTheSameRunOwnedDetailOpen(){
+        val time=1_000L;val before=7L
+        fun event(at:Long=time+1,window:Int=33,seq:Long=before+1,pkg:String=StartupPolicy.ANA)=
+            ForegroundActivityEvent("androidx.activity.ComponentDialog",pkg,window,seq,at)
+        fun eligible(e:ForegroundActivityEvent?)=RewardClaimPolicy.choiceFollowsOwnedOpen(before,time,e,33,time+500)
+        assertTrue(eligible(event()));assertFalse(eligible(event(at=time)));assertFalse(eligible(event(window=32)))
+        assertFalse(eligible(event(seq=before)));assertFalse(eligible(event(pkg="com.android.vending")));assertFalse(eligible(null))
+    }
+
+    @Test fun aCardWithAnUnknownOfferAtMidnightRemainsSealedOnlyWhileInRange(){
+        val day=java.time.LocalDate.parse("2026-12-11")
+        val next=day.plusDays(1);val due=day.plusDays(3)
+        val joined=RewardClaimPolicy.participation("参加日時：2026/12/2 08:00")!!
+        val one=RewardClaimPolicy.cardKey("同カード",joined,due)
+        val other=RewardClaimPolicy.cardKey("別カード",joined,due)
+        val raw=RewardClaimPolicy.unresolvedAdDispatch(listOf(one to "PLAIN_DISPATCHED",one to "FAILED"))
+        val review=listOf(day to raw,next to emptySet())
+        assertEquals(setOf(one),RewardClaimPolicy.pendingAcrossDays(review,next,RewardRange.WEEK))
+        assertFalse(RewardClaimPolicy.mayBeSameCard(one,other))
+        assertEquals(emptySet<String>(),RewardClaimPolicy.pendingAcrossDays(review,next,RewardRange.TODAY))
+        assertEquals(emptySet<String>(),RewardClaimPolicy.pendingAcrossDays(review,due.plusDays(1),RewardRange.ALL))
+        // Earlier unknown can still produce an opaque native acknowledgement; no expiry or arbitrary age grants ownership.
+        assertEquals(setOf(one),RewardClaimPolicy.possibleSceneOrigins(review,due.plusDays(1)))
+        val originallyDue=RewardClaimPolicy.cardKey("昨日期限",joined,day)
+        val heldAtMidnight=listOf(day to setOf(originallyDue))
+        assertEquals(emptySet<String>(),RewardClaimPolicy.pendingAcrossDays(heldAtMidnight,next,RewardRange.ALL))
+        assertEquals(setOf(originallyDue),RewardClaimPolicy.possibleSceneOrigins(heldAtMidnight,next))
+        assertEquals(emptySet<String>(),RewardClaimPolicy.pendingAcrossDays(listOf(next to raw),day,RewardRange.ALL))
+        assertTrue(RewardClaimPolicy.unresolvedAdDispatch(listOf(one to "PLAIN_INPUT_NOT_SENT"),raw).isEmpty())
+        assertTrue(RewardClaimPolicy.unresolvedAdDispatch(listOf(one to "CLAIMED_PLAIN"),raw).isEmpty())
+    }
+
     @Test fun unresolvedRewardAdDispatchIsHeld(){
         val items=listOf("A" to "AD_DISPATCHED","A" to "CLAIMED_AD","B" to "AD_DISPATCHED","C" to "AD_DISPATCHED","C" to "AD_NOT_CONFIRMED","D" to "AD_DISPATCHED")
-        assertEquals(setOf("B","D"),RewardClaimPolicy.unresolvedAdDispatch(items))
+        assertEquals(setOf("B","C","D"),RewardClaimPolicy.unresolvedAdDispatch(items))
+        // Seeing the same choice or restarting the app never settles an entered watch.
+        assertEquals(setOf("B","C","D"),RewardClaimPolicy.unresolvedAdDispatch(items+listOf("B" to "FAILED","D" to "AD_STUCK_RESTARTED")))
+        assertEquals(setOf("C"),RewardClaimPolicy.unresolvedAdDispatch(emptyList(),setOf("C"))) // log rollover, not credit
+        assertTrue(RewardClaimPolicy.unresolvedAdDispatch(listOf("C" to "CLAIMED_AD"),setOf("C")).isEmpty())
+        assertTrue(RewardClaimPolicy.unresolvedAdDispatch(listOf("N" to "AD_DISPATCHED","N" to "AD_INPUT_NOT_SENT")).isEmpty())
         assertTrue(RewardClaimPolicy.unresolvedAdDispatch(emptyList()).isEmpty())
         // A later outcome for the same card resolves it; a later dispatch reopens the question.
         assertEquals(setOf("A"),RewardClaimPolicy.unresolvedAdDispatch(listOf("A" to "FAILED","A" to "AD_DISPATCHED")))
