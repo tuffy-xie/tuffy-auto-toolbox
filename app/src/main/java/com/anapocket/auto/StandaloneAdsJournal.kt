@@ -58,8 +58,8 @@ internal class StandaloneAdsJournal(
         OfficialAdQuota.exactNativeBinding(current,requireController=true)&&
         JSONObject(current.officialBinding).optString("controllerRun")==run
 
-    private fun update(original:AdAttempt,change:(AdAttempt)->AdAttempt?):Boolean {
-        if(!activeLease()||dayNow()!=day)return false
+    private fun update(original:AdAttempt,live:()->Boolean={true},change:(AdAttempt)->AdAttempt?):Boolean {
+        if(!activeLease()||dayNow()!=day||!live())return false
         val raw=readRaw()?:return false
         val array=JSONArray(raw)
         val tail=array.optJSONObject(array.length()-1)?.let{AdAttempt.fromJson(it)}?:return false
@@ -68,7 +68,7 @@ internal class StandaloneAdsJournal(
         if(!ownsRow(original,next))return false
         val (start,close)=tailBoundary(raw)?:return false
         val replaced=raw.substring(0,start)+next.toJson()+raw.substring(close)
-        return activeLease()&&dayNow()==day&&compareAndPut(raw,replaced){activeLease()&&dayNow()==day}&&readRaw()==replaced
+        return activeLease()&&dayNow()==day&&compareAndPut(raw,replaced){activeLease()&&dayNow()==day&&live()}&&readRaw()==replaced
     }
 
     fun fence(a:AdAttempt,phase:String)=update(a){last->
@@ -96,13 +96,13 @@ internal class StandaloneAdsJournal(
             evidence=evidence)
     }
 
-    fun recordUnattributedAdvance(a:AdAttempt,after:Int,live:()->Boolean):Boolean=live()&&update(a){last->
+    fun recordUnattributedAdvance(a:AdAttempt,after:Int,live:()->Boolean):Boolean=live()&&update(a,live){last->
         if(live()&&DailyNativePosition.preservesOriginal(last,day,a,run,after)&&historicalCounter()?.let{it>after}!=true)
             DailyNativePosition.uncreditedPosition(last,now(),after) else null
     }
 
     fun commitReceipt(a:AdAttempt,before:Int,after:Int,boundReturn:()->Boolean,receipt:()->String?):Boolean =
-        before==a.officialBefore&&after==before+1&&boundReturn()&&update(a){last->
+        before==a.officialBefore&&after==before+1&&boundReturn()&&update(a,boundReturn){last->
             val p=receipt()?.let(::JSONObject)?:return@update null
             if(!boundReturn()||last.dispatchPhase!="DISPATCHED"||!last.adDepartureObserved||last.dispatchCompletedAt<=0||
                 p.optString("date")!=day||p.optString("runId")!=run||p.optInt("index")!=a.index||

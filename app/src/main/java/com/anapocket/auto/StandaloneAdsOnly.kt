@@ -35,6 +35,22 @@ internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token
     }
 
     companion object {
+
+        const val NATIVE_DAILY_FULL="NATIVE_DAILY_FULL"
+        fun nativeDailyShape(official:Int?,limitCopy:Boolean):String? = when {
+            official==DAILY_AD_LIMIT->NATIVE_DAILY_FULL
+            limitCopy||official==null||official !in 0 until DAILY_AD_LIMIT->null
+            else->"NATIVE_DAILY"
+        }
+
+        /** A real same-day full native surface is read-only: no tab or Watch port is available here. */
+        suspend fun observeFullWithoutWatch(shape:String,stillOwned:()->Boolean,stable:suspend ()->Int?,
+            fresh:()->Int?,publish:(Int)->Boolean):Boolean {
+            if(shape!=NATIVE_DAILY_FULL||!stillOwned()||stable()!=DAILY_AD_LIMIT||!stillOwned()||
+                fresh()!=DAILY_AD_LIMIT||!stillOwned())return false
+            return publish(DAILY_AD_LIMIT)
+        }
+
         // Existing watcher: up to 300s. Allow 120s for native verification/refresh,
         // durable official receipt handling, bounded return waits and local release.
         internal const val WATCH_BUDGET_MS=420_000L

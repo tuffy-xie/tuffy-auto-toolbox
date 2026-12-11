@@ -1,6 +1,7 @@
 
 package com.anapocket.auto
 
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
@@ -14,6 +15,7 @@ class StandaloneAdsJournalTest {
         var date=day
         var live=true
         var allowWrite=true
+        var beforeCommit:()->Unit={}
         var writes=0
         var legacyReads=0
         var raw:String?=null
@@ -21,6 +23,7 @@ class StandaloneAdsJournalTest {
         var local=emptyList<AdAttempt>()
         val journal=StandaloneAdsJournal(day,run,{live},{date},{wall++},{raw},
             {legacyReads++;legacy},{local},{old,next,guard->
+                beforeCommit()
                 if(!allowWrite||raw!=old||!guard())false else {writes++;raw=next;true}
             },{null},{before,rows->OfficialAdQuota.canReserve(before,null,date==day,false,rows)})
     }
@@ -67,6 +70,53 @@ class StandaloneAdsJournalTest {
         assertEquals(old,JSONArray(f.raw!!).getJSONObject(0).toString())
         assertNull(f.journal.reserve(1){true}) // terminal unknown is not a positive original credit
         assertEquals(0,f.legacyReads) // canonical authority never imports the fallback
+    }
+
+
+    @Test fun actualFullNativeRouteNeedsRealOwnedCounterAndNeverHasAWatchPort()=runBlocking {
+        var writes=0
+        var reads=0
+        var owner=true
+        var official:Int?=25
+        val full=StandaloneAdsOnly.nativeDailyShape(25,limitCopy=true)!!
+        val cap:(Int)->Boolean={v->assertEquals(25,v);writes++;true}
+        suspend fun read(shape:String=full)=StandaloneAdsOnly.observeFullWithoutWatch(shape,{owner},
+            {reads++;official},{official},cap)
+        assertNull(StandaloneAdsOnly.nativeDailyShape(null,limitCopy=true))
+        assertNull(StandaloneAdsOnly.nativeDailyShape(9,limitCopy=true))
+        assertFalse(read("NATIVE_DAILY"))
+        assertEquals(0,reads)
+        owner=false
+        assertFalse(read())
+        assertEquals(0,writes)
+        owner=true;official=null
+        assertFalse(read())
+        assertEquals(0,writes)
+        official=25
+        assertTrue(read())
+        assertEquals(1,writes)
+    }
+
+    @Test fun exactOwnPlusOneNeverClaimsARewardAndLateFocusInvalidatesFinalCas(){
+        val f=Fixture(day,run)
+        f.wall=java.time.LocalDate.parse(day).atTime(1,10).atZone(java.time.ZoneId.of("Asia/Tokyo")).toInstant().toEpochMilli()
+        val a=checkNotNull(f.journal.reserve(0){true})
+        assertTrue(f.journal.fence(a,"ARMED"))
+        assertTrue(f.journal.fence(a,"DISPATCHED"))
+        assertTrue(f.journal.transition(a,AdState.AD_PLAYING,true))
+        var focused=true
+        val before=f.raw
+        f.beforeCommit={focused=false}
+        assertFalse(f.journal.recordUnattributedAdvance(a,1){focused})
+        assertEquals(before,f.raw)
+        f.beforeCommit={}
+        focused=true
+        assertTrue(f.journal.recordUnattributedAdvance(a,1){focused})
+        val terminal=checkNotNull(f.journal.snapshot()).rows.last()
+        assertEquals(1,terminal.officialAfter)
+        assertEquals(AdState.UNCONFIRMED,terminal.state)
+        assertFalse(terminal.rewardConfirmed)
+        assertNull(f.journal.reserve(25){focused})
     }
 
     @Test fun freshUnfinishedSameDayRowAndForeignEpochAfterOwnClaimRefuse(){
