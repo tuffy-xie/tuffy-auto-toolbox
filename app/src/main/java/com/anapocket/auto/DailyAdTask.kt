@@ -1172,7 +1172,10 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     else OfficialAdStore.publishStandaloneCap(svc,date,runId,{positionIsCurrent(seen.count)&&anchored(seen.count)},
                         aggregateRoutine=only==null)
                 val settled=ok&&DailyAggregatePass.settle(svc,pendingEdge,seen.count,live={positionIsCurrent(seen.count)&&anchored(seen.count)})
-                if(settled&&only==null)DailyAggregatePass.rememberCounter(date,seen.count)
+                if(settled&&only==null){
+                    DailyAggregatePass.rememberCounter(date,seen.count)
+                    DailyAggregatePass.rememberGain(date,owner.run,pendingEdge.before,seen.count)
+                }
                 settled
             },{_->DayReceiptFacts.counter(svc,date).complete})
             return DailyAdResult(runId,date,0,0,0,0,0,result.done,AutoAccessibilityService.stopRequested,
@@ -1343,7 +1346,10 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 if(!DailyAggregatePass.settle(svc,edge,value,live=::same))return false
                 ownEdge=null
                 val current=same()
-                if(current&&only==null&&value<DAILY_AD_LIMIT)DailyAggregatePass.rememberCounter(date,value)
+                if(current&&only==null){
+                    if(value<DAILY_AD_LIMIT)DailyAggregatePass.rememberCounter(date,value)
+                    DailyAggregatePass.rememberGain(date,owner.run,edge.before,value)
+                }
                 return current
             }
             override fun safelyReturned():Boolean {

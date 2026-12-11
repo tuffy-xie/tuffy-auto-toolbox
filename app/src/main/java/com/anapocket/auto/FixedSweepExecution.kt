@@ -31,7 +31,8 @@ internal object FixedSweepExecution {
     }
     fun current(c:Context,slot:FixedSweepPlan.Slot,rail:FixedSweepPlan.Rail,selected:RetrySettings):Boolean {
         val n=now()
-        if(FixedSweepPlan.date(n).toString()!=slot.day||rail !in FixedSweepPlan.liveRails(slot,n)||protected(c,selected.settings,n))return false
+        if(FixedSweepPlan.date(n).toString()!=slot.day||rail !in FixedSweepPlan.liveRails(slot,n)||protected(c,selected.settings,n)||
+            DailyAggregatePass.protectsNativeInput(c,slot.day))return false
         return Prefs.fixedSweepSelection(c)?.let{FixedSweepScheduler.config(it).generation==slot.generation}==true
     }
     fun receive(c:Context,slot:FixedSweepPlan.Slot,s:RetrySettings,entered:Long){
@@ -40,6 +41,9 @@ internal object FixedSweepExecution {
         fun event(r:FixedSweepPlan.Rail,result:String){FixedSweepTrace.put(c,slot.at,r.name,if(result=="official_complete")"terminal" else "blocked",result);Logger.i("FIXED_SWEEP","rail=$r due="+slot.at+" day="+slot.day+" result="+result)}
         if(rails.remove(FixedSweepPlan.Rail.TOMORROW))event(FixedSweepPlan.Rail.TOMORROW,"superseded_by_original_1006_no_start")
         if(rails.isEmpty()){Logger.i("FIXED_SWEEP","due="+slot.at+" cutoff_no_start");return}
+        if(DailyAggregatePass.protectsNativeInput(c,slot.day)){
+            rails.forEach{event(it,"current_daily_watch_unverified_fixed_observation_only_no_input")};return
+        }
         if(svc==null||AutoAccessibilityService.isRunning||CheckinRuntime.ownership.owner()!=null||CheckinRuntime.activeApp!=null){
             rails.forEach{event(it,if(svc==null)"service_absent" else "busy_skip")};return
         }
@@ -90,8 +94,9 @@ internal object FixedSweepExecution {
                     f:FixedSweepEvidence.Facts,alive:()->Boolean,quickOwned:()->Boolean):String{
         val target=if(rail==FixedSweepPlan.Rail.TODAY)slot.day else TomorrowReservePolicy.target(slot.day)
         fun log(result:String)=Logger.i("FIXED_SWEEP","rail=$rail day="+slot.day+" target="+target+" due="+slot.at+" run=$run result="+result)
-        if(!alive()||!current(svc,slot,rail,s))return "scope_changed"
-        FixedSweepWake.wake(svc,alive,quickOwned)?.let{return it}
+        fun clearDailyEdge()=alive()&&!DailyAggregatePass.protectsNativeInput(svc,slot.day)
+        if(!clearDailyEdge()||!current(svc,slot,rail,s))return "scope_changed_no_input"
+        FixedSweepWake.wake(svc,::clearDailyEdge,quickOwned)?.let{return it}
         val modalScope=NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY){alive()&&quickOwned()}
         if(NativeResumeHandler.read(svc,modalScope)!=null){
             log("native_resume_observed_for_next_independently_admitted_owner_no_input")

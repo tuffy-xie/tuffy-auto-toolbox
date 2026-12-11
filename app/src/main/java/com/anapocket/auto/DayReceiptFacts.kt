@@ -56,7 +56,8 @@ internal object DayReceiptFacts {
             sameDayNativeCounterContext(day,fresh,DAILY_AD_LIMIT)&&
             counter(day,fresh).source==CountSource.UNPROVEN&&fresh.optLong("checkedAt")>=prior.optLong("checkedAt")
 
-    fun counter(c:Context,day:String)=counter(day,OfficialAdStore.observation(c,day))
+    internal fun readableCounter(day:String,read:()->JSONObject?)=counter(day,runCatching(read).getOrNull())
+    fun counter(c:Context,day:String)=readableCounter(day){OfficialAdStore.observation(c,day)}
     fun login(day:String,row:JSONObject?,state:String=row?.optString("state").orEmpty()):LoginSource {
         if(row==null||state.isBlank())return LoginSource.MISSING
         if(state=="NOT_PRESENT")return if(row.optString("state")==state&&row.optString("date")==day&&

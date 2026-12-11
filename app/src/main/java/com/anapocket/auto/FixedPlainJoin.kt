@@ -13,12 +13,13 @@ internal object FixedPlainJoin{
         return FixedPlainGuard.blockKey(j,date,card)
     }
     internal fun independentEligible(c:AutoAccessibilityService,day:String):Boolean{
+        if(DailyAggregatePass.protectsNativeInput(c,day))return false
         val rt=RoutineStore.read(c,day)?:return false
         return rt.optString("date")==day&&UnifiedSweepFacts.id(rt.optString("runId"),"RT")&&rt.optJSONObject("steps")?.optJSONObject("CHALLENGES")!=null&&
             OfficialAdStore.allResolved(c,day,readOnly=true)&&!ChallengeStore.blocksIndependentNavigation(c,day,readOnly=true)&&!MaxBoostCoordinator.hasPending(c,day,readOnly=true)
     }
     private fun oldClear(c:AutoAccessibilityService,day:String,card:ChallengeCard):Boolean{
-        if(ChallengeStore.hasPending(c,day,readOnly=true)||FixedSweepEvidence.travelRow(c,day,card.key)!=null||
+        if(DailyAggregatePass.protectsNativeInput(c,day)||ChallengeStore.hasPending(c,day,readOnly=true)||FixedSweepEvidence.travelRow(c,day,card.key)!=null||
            LimitedVideoHold.active(c,day)||AccountSafetyStore.safeEpoch(c)==null)return false
         val login=LoginBonusStore.readForDisplay(c,day)
         if(login?.optString("state") in setOf("AD_OPENING","AD_PLAYING","UNCONFIRMED"))return false
@@ -46,9 +47,11 @@ internal object FixedPlainJoin{
             if(button!=null)flags.size else 0,label,d.boostPresent,bad),button,seq,android.os.SystemClock.elapsedRealtime())
     }
     internal suspend fun finishPrior(s:AutoAccessibilityService,e:AutomationEngine,day:String,d:FixedPlainGuard.Debt,live:()->Boolean):Boolean{
+        fun allowed()=live()&&!DailyAggregatePass.protectsNativeInput(s,day)
+        if(!allowed())return false
         val w=ManualTomorrow.nativeShape(s,true)?:return false
         if(!FixedPlainScene.matches(s,d,day,w))return false
-        val ok=closeOwn(s,e,Ui(s),d.card,day,d.mission,live){FixedPlainScene.matches(s,d,day,w)}
+        val ok=closeOwn(s,e,Ui(s),d.card,day,d.mission,::allowed){FixedPlainScene.matches(s,d,day,w)}
         if(ok)FixedPlainScene.clear();return ok
     }
     private suspend fun closeOwn(s:AutoAccessibilityService,e:AutomationEngine,u:Ui,c:ChallengeCard,day:String,mission:Long,live:()->Boolean,atDispatch:()->Boolean={true}):Boolean{
@@ -64,7 +67,8 @@ internal object FixedPlainJoin{
     }
     suspend fun one(s:AutoAccessibilityService,e:AutomationEngine,slot:FixedSweepPlan.Slot,c:ChallengeCard,live:()->Boolean):String{
         val day=slot.day;val h=key(day,c);val run=AutoAccessibilityService.currentRunId
-        fun awake()=live()&&TokyoDate.of()==day&&AutoAccessibilityService.currentRunId==run&&UnifiedSweepFacts.id(run,"FX")
+        fun awake()=live()&&TokyoDate.of()==day&&AutoAccessibilityService.currentRunId==run&&UnifiedSweepFacts.id(run,"FX")&&
+            !DailyAggregatePass.protectsNativeInput(s,day)
         if(!awake()||!oldClear(s,day,c)||held(s,day,c))return "plain_existing_or_original_pending"
         if(s.checkSelfPermission("android.permission.DUMP")!=android.content.pm.PackageManager.PERMISSION_GRANTED)return "plain_identity_permission_unavailable_no_open"
         fun browsing()=awake()&&(ManualTomorrow.navigationFrame(s)!=null||ManualTomorrow.nativeShape(s,true)!=null)

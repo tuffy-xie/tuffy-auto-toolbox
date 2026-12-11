@@ -229,5 +229,13 @@ class DailyAggregatePassTest {
         assertFalse(DailyAggregatePass.exactCausalReturn(proof,home,provider,returned.copy(sequence=10),11))
         assertFalse(DailyAggregatePass.exactCausalReturn(proof,home,provider,returned,12))
     }
+    @Test fun fixedActionOnlyYieldsToActuallyValidCurrentAggregateEdge(){
+        val day="2026-12-12"
+        val edge=DailyAggregatePass.Edge(day,"AD00000000-0000-0000-0000-000000000001",12,"exact-current-edge")
+        assertTrue(DailyAggregatePass.protectIssuedEdge(edge,day))
+        assertFalse(DailyAggregatePass.protectIssuedEdge(edge,"2026-12-13"))
+        assertFalse(DailyAggregatePass.protectIssuedEdge(edge.copy(nonce=""),day))
+        assertFalse(DailyAggregatePass.protectIssuedEdge(null,day))
+    }
     private fun heldEdge(e:DailyAggregatePass.Edge,before:Int)=e.copy(before=before)
 }

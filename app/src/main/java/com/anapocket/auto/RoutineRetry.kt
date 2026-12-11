@@ -182,6 +182,12 @@ object RoutineRetry {
             DayReceiptFacts.login(date,LoginBonusStore.readForDisplay(c,date)).displayState).joinToString("|")
     }
 
+    internal fun comparableProgress(previous:String?,current:String)=
+        previous?.split("|")?.let{it.size==4&&it[0]=="menu-v1"}==true&&
+            current.split("|").let{it.size==4&&it[0]=="menu-v1"}
+    internal fun noProgressStalls(prior:Int,previous:String?,current:String,maintenance:Boolean,runGain:Boolean):Int=
+        if(maintenance||runGain||!comparableProgress(previous,current)||nativeProgress(checkNotNull(previous),current))0
+        else prior+1
     internal fun nativeProgress(previous:String,current:String):Boolean {
         val old=previous.split("|");val new=current.split("|")
         if(old.size!=4||new.size!=4||old[0]!="menu-v1"||new[0]!="menu-v1")return false
@@ -212,7 +218,7 @@ object RoutineRetry {
             val attempts=p.getInt("count_$date",0)
             // The first stop of the day has nothing to compare with; later ones count only when nothing moved.
             // Maintenance never counts as a stall, and resets the run of stalls before it.
-            val stalls=if(maintenance)0 else if(last!=null&&!nativeProgress(last,fp))p.getInt("stall_$date",0)+1 else 0
+            val stalls=noProgressStalls(p.getInt("stall_$date",0),last,fp,maintenance,DailyAggregatePass.provedRunGain(date,run))
             val selection=Prefs.retrySettingsBlocking(c);val safety=AccountSafetyStore.pending(c)!=null;val on=selection.selected;val userStopped=AnaProcessRecovery.userStoppedRun(c)==run
             val normal=RoutineRetryPolicy.nextDelay(state,detail,watchdogRun==run,attempts,stalls,nowMinute(),safety,on,userStopped)
             val reward=RewardClaimStore.read(c,date)

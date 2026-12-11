@@ -68,6 +68,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             val proof=NativeDailySurface.read(svc,dailyUi,::live)?:return false
             return proof.value==DAILY_AD_LIMIT&&DayReceiptFacts.counter(svc,date).complete&&live()
         }
+        var clearedCurrentAdsFirst=false
+        fun adsHandback()=clearedCurrentAdsFirst&&!currentAggregatePending()&&passedDailyAtCap()
         var limitedTried=false
         var limitedPageUnopened=false
         var startupWaitingForAds=false
@@ -120,7 +122,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 catch(t:Exception){Logger.w("ROUTINE","run=$run visible_reservation_resume_stopped "+t.javaClass.simpleName)}
                 // R5b review 7: closing last evening's reservation dialog can leave ANA's check-in offer in front while today's
                 // max journal waits (its dialog no longer on screen): the check-in goes first, the journal continues after it.
-                val clearToday=CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date)
+                val clearToday=CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date,::adsHandback)
                 val checkinFirst=!clearToday&&!MaxBoostCoordinator.visible(svc)&&ReserveHandover.hasHandover(svc,date)&&!ReserveHandover.dialogVisible(svc)&&
                     ReserveHandover.checkinInFront(svc)
                 if(!checkinFirst&&(MaxBoostCoordinator.visible(svc)||!clearToday&&MaxBoostCoordinator.hasPending(svc,date)))return RoutineStepResult("DEFERRED","先完成已升满挑战的确认和分类恢复，不重新观看广告")
@@ -179,7 +181,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 fun includeHandover(result: RoutineStepResult): RoutineStepResult =
                     if(handoverLeft.isEmpty() || result.state !in setOf("DONE","ALREADY_DONE","PARTIALLY_COMPLETED")) result
                     else result.copy(state="PARTIALLY_COMPLETED",detail=result.detail+"；预约交接待核对 "+handoverLeft.size+" 张")
-                val cleanNative=menuMode&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date)
+                val cleanNative=menuMode&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date,::adsHandback)
                 val completionPending=MaxBoostCoordinator.visible(svc)||!cleanNative&&MaxBoostCoordinator.hasPending(svc,date)
                 val configured=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,latest)
                 val pending=completionPending||!cleanNative&&ChallengeStore.blocksIndependentNavigation(svc,date)
@@ -200,13 +202,16 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     return includeHandover(RoutineStepResult(if(partialReuse)"PARTIALLY_COMPLETED" else "ALREADY_DONE",
                         if(partialReuse)"完整扫描已保存；隔离项仍UNKNOWN，未重复扫描或观看" else "已开启的交通任务范围已处理，未重复观看"))
                 }
-                var result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=!challengesOnly,allowLogin=!challengesOnly)
+                var result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=!challengesOnly,allowLogin=!challengesOnly,verifiedAdsHandback=::adsHandback)
                 // This specific in-progress original may not fall through to late login, daily ads or rewards.
                 if(SharedChallengeContinuation.held(result)||NativeResumeEpisode.held(result))return result
                 // 11/24 00:03: ANA stayed open across midnight, STARTUP saw no login offer for 23 s, then the offer appeared and
                 // blocked the travel scan. The ADS gate later handled the same offer; do that here once and scan again.
-                if(LateLoginPolicy.retry(result.detail,LoginBonusStore.read(svc,date)?.optString("state"),
-                        OfficialAdStore.attempts(svc,date).any{!it.terminal},challengesOnly)){
+                if(LateLoginPolicy.candidate(result.detail,challengesOnly)&&copyVeto.clear()&&
+                    StartupPolicy.loginContext(dailyUi.currentPackage(),dailyUi.activeLabels(pkg=StartupPolicy.ANA))&&
+                    LateLoginPolicy.retry(result.detail,runCatching{LoginBonusStore.readForDisplay(svc,date)?.optString("state")}
+                        .getOrElse{"UNCONFIRMED"},currentAggregatePending()||
+                            AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity),challengesOnly)){
                     val gate=StartupFlow(svc,copyVeto::clear).prepare(run+"_late_login",launch=false)
                     if(gate.reason==DailyNativePosition.COPY_HOLD){copyVeto.hold();return DailyNativePosition.heldStep()}
                     Logger.i("ROUTINE","run=$run late_login_offer ok="+gate.ok+" login="+gate.loginState+" "+gate.reason)
@@ -413,7 +418,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     port.progress("ADS",RoutineStepResult("RUNNING",RoutinePolicy.stageLabel("ADS")))
                     port.ads()
                 }else RoutineStepResult("BLOCKED","current_daily_watch_pending_without_ads_authority",false)
-                if(observed.state=="LIMIT_REACHED"&&!currentAggregatePending()){
+                if(observed.state=="LIMIT_REACHED"&&!currentAggregatePending()&&passedDailyAtCap()){
+                    clearedCurrentAdsFirst=true
                     exitFence.deviceActionOrSequenceStarted()
                     result=RoutineSequence(port).run(observed)
                 }else{

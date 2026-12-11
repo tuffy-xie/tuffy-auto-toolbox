@@ -129,5 +129,11 @@ class TodayMenuProofTest {
         assertFalse(RoutineRetry.nativeProgress(stamp(a,13),stamp(b,13)))
         assertFalse(RoutineRetry.nativeProgress(stamp(a,13),stamp("empty",13,7000)))
         assertTrue(RoutineRetry.nativeProgress(stamp(a+"+"+b,13),stamp(b,13)))
+        assertEquals(0,RoutineRetry.noProgressStalls(1,"old|seven|fields|not|a|menu|baseline",stamp("?",13),false,false))
+        assertEquals(0,RoutineRetry.noProgressStalls(1,stamp("?",-1),stamp("?",13),false,true))
+        assertEquals(2,RoutineRetry.noProgressStalls(1,stamp("?",13),stamp("?",13),false,false))
+        val corrupt=DayReceiptFacts.readableCounter("2026-12-12"){org.json.JSONObject("{")}
+        assertNull(corrupt.official);assertFalse(corrupt.complete)
+        assertEquals(DayReceiptFacts.CountSource.UNPROVEN,corrupt.source)
     }
 }

@@ -21,6 +21,16 @@ internal object DailyAggregatePass {
         if(alreadyFreshCap())DAILY_AD_LIMIT else if(pending)null else refresh()
     fun mayClose(sent:Boolean,owned:Boolean,hasControl:Boolean)=sent&&owned&&hasControl
     private var lastNative:Pair<String,Int>?=null
+    private var actualRunGain:Pair<String,String>?=null
+    @Synchronized fun rememberGain(day:String,run:String,before:Int,after:Int){
+        if(day==TokyoDate.of()&&UnifiedSweepFacts.id(run,"RT")&&retryObservedGain(before,after))actualRunGain=day to run
+    }
+    @Synchronized fun provedRunGain(day:String,run:String)=day==TokyoDate.of()&&actualRunGain==(day to run)
+    internal fun protectIssuedEdge(edge:Edge?,day:String)=edge?.let{
+        it.day==day&&UnifiedSweepFacts.id(it.run,"AD")&&it.nonce.isNotBlank()&&it.before in 0 until DAILY_AD_LIMIT
+    }==true
+    fun protectsNativeInput(c:android.content.Context,day:String)=day==TokyoDate.of()&&
+        runCatching{protectIssuedEdge(pending(c,day),day)}.getOrDefault(true)
     @Synchronized fun rememberCounter(day:String,count:Int){
         if(day!=TokyoDate.of()||count !in 0..DAILY_AD_LIMIT)return
         val previous=lastNative?.takeIf{it.first==day}?.second

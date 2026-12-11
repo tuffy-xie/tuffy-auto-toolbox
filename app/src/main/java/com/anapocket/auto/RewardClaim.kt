@@ -322,8 +322,9 @@ object RewardClaimPolicy {
 /** 11/24: a login offer that appears after STARTUP gave up blocks the travel scan; it is handled once, then the scan reruns. */
 object LateLoginPolicy {
     private val reasons=listOf("startup_popup_blocks_category_navigation","category_popup_blocks_navigation")
+    internal fun candidate(detail:String,challengesOnly:Boolean)=!challengesOnly&&reasons.any{detail.contains(it)}
     fun retry(detail:String,loginState:String?,openDaily:Boolean,challengesOnly:Boolean)=
-        !challengesOnly&&!openDaily&&(loginState==null||loginState=="NOT_PRESENT")&&reasons.any{detail.contains(it)}
+        candidate(detail,challengesOnly)&&!openDaily&&(loginState==null||loginState=="NOT_PRESENT")
 }
 
 object RewardClaimStore {

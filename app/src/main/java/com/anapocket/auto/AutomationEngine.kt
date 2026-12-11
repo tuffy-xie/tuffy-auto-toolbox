@@ -31,7 +31,8 @@ private data class CardHit(val cat: Cat, val km: Int, val node: AccessibilityNod
  */
 class AutomationEngine(
     private val svc: AutoAccessibilityService,
-    private val st: AppSettings
+    private val st: AppSettings,
+    private val verifiedAdsHandback:(()->Boolean)?=null
 ) {
     companion object {
         /** Generic list navigation found a Boost prompt; it stops instead of declining the Boost. */
@@ -691,12 +692,12 @@ class AutomationEngine(
         if(!canUseExistingInput())return false
         wakeScreen(); ensureForeground()
         if(MaxBoostCoordinator.visible(svc))MaxBoostCoordinator.refuseGenericNavigation(svc)
-        val clearToday=dayOffset==0&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,scanDate)
+        val clearToday=dayOffset==0&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,scanDate,verifiedAdsHandback)
         check(StartupFlow(svc,existingInputFence).prepare("NAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin,checkLegacyHandover=!clearToday).ok) { "startup_popup_blocks_category_navigation" }
         clearCategoryOverlays()
         check(ensureListPage() && ensureChallengeTab()) { "filtered_list_unreachable" }
         clearCategoryOverlays()
-        val currentToday=dayOffset==0&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,scanDate)
+        val currentToday=dayOffset==0&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,scanDate,verifiedAdsHandback)
         check(StartupFlow(svc,existingInputFence).prepare("CATNAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin,checkLegacyHandover=!currentToday).ok){"category_popup_blocks_navigation"}
         }
         // A selected joinable tab does not expand its collapsed header when tapped again.

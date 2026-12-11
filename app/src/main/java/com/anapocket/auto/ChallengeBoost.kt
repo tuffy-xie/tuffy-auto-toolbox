@@ -3304,14 +3304,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
 
     internal suspend fun run(runId: String, categories: List<Cat>, allCards: Boolean = false, adBudget: Int = 6, pilot: Boolean = false, settingsOverride:AppSettings?=null, reuseCompleted:Boolean=false,
             /** R5b review 9: only the full daily routine may submit a check-in found in front of a pending max journal. */
-            allowLogin:Boolean=false,currentHandoff:CurrentOfficialResume.ListReturn?=null): RoutineStepResult {
+            allowLogin:Boolean=false,currentHandoff:CurrentOfficialResume.ListReturn?=null,verifiedAdsHandback:(()->Boolean)?=null): RoutineStepResult {
         val date = AutoAccessibilityService.nativeTodayScopeDay()?:TokyoDate.of()
         val menuMode=allCards&&AutoAccessibilityService.nativeTodayScopeDay()==date
         if(TokyoDate.of()!=date)return RoutineStepResult("BLOCKED","手机日期已变化",false)
         val admissionRevision=Prefs.fixedRevision.get()
         val admittedPrefs=Prefs.loadBlocking(svc)
         val settings = settingsOverride ?: admittedPrefs
-        val engine = AutomationEngine(svc, settings)
+        val engine = AutomationEngine(svc, settings,verifiedAdsHandback)
         val overlay = OverlayKeeper(svc)
         val attemptedKeys=mutableSetOf<String>()
         val independentlyEmpty=mutableMapOf<Cat,TaskRecoveryJournal.EmptyColumn>()
@@ -3325,7 +3325,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             ChallengeScanStore.rememberTodayMenu(TodayMenuProof.Result(TodayMenuProof.Scope(date,cat,cap),
                 TodayMenuProof.State.UNKNOWN),admissionRevision,svc,menuObservationSession)
         }
-        val actualClear=menuMode&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date)
+        val actualClear=menuMode&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date,verifiedAdsHandback)
         if(!actualClear&&officialResumePrompt()==null&&!CurrentResumeUiConflict.possibleIndependent(svc,date))
             return NativeResumeEpisode.hold()
         fun sameHandbackAdmission()=RebasedColumnSweep.frozenScopeValid(admissionRevision,Prefs.fixedRevision.get(),admissionFits)&&

@@ -53,12 +53,18 @@ internal object CurrentResumeUiConflict {
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
      catch(_:RuntimeException){false}
     /** Genuine current native navigable menu or home, not a verdict about old business receipts. */
-    suspend fun stableTodayTravelAnchor(svc:AutoAccessibilityService,day:String):Boolean {
+    suspend fun stableTodayTravelAnchor(svc:AutoAccessibilityService,day:String,verifiedAdsHandback:(()->Boolean)?=null):Boolean {
         val owner=CheckinRuntime.ownership.owner()?:return false
         val epoch=svc.anaForeignWindowSequence.get()
-        fun sample()=neutral(svc,day)?.takeIf{it.shape in setOf("NATIVE_LIST","NATIVE_HOME")&&
-            live(svc,day,owner)&&ReserveDay.active==null&&AutoAccessibilityService.nativeTodayScopeDay()==day&&
-            svc.anaForeignWindowSequence.get()==epoch}
+        fun sample():CurrentOfficialResume.Neutral? {
+            val currentAds=verifiedAdsHandback?.invoke()==true
+            return neutral(svc,day,standaloneCap=currentAds)?.takeIf{
+                (it.shape in setOf("NATIVE_LIST","NATIVE_HOME")||it.shape==StandaloneAdsOnly.NATIVE_DAILY_FULL&&currentAds&&
+                    verifiedAdsHandback?.invoke()==true)&&
+                    live(svc,day,owner)&&ReserveDay.active==null&&AutoAccessibilityService.nativeTodayScopeDay()==day&&
+                    svc.anaForeignWindowSequence.get()==epoch
+            }
+        }
         val first=sample()?:return false
         delay(350L)
         return sample()==first
