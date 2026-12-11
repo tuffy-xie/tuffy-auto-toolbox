@@ -37,6 +37,89 @@ object MBridgePlaybackPolicy {
         else -> null
     }
 
+    internal const val REWARDED_PLAYER="com.mbridge.msdk.reward.player.MBRewardVideoActivity"
+    internal const val WEB_CLOSE_ID="close"
+
+    internal val WEB_TEMPLATE_IDS=setOf("privacyIcon","btnFeedback","portraitV","portraitVInfoWrap","adLogo")
+    internal data class WebEndCardHeader<T:Any>(val info:T,val templateIds:Set<String>)
+    /** Finds the same embedded provider document and its header, not an arbitrary sibling WebView. */
+    internal fun <T:Any> protectedWebScope(close:T,visible:List<T>,pkg:String,parent:(T)->T?,id:(T)->String?,
+        klass:(T)->String,sameOwner:(T)->Boolean):WebEndCardHeader<T>? {
+        if(id(close)!=WEB_CLOSE_ID||!sameOwner(close)||visible.count{id(it)==WEB_CLOSE_ID}!=1)return null
+        val header=parent(close)?:return null
+        val hostId="$pkg:id/mbridge_windwv_content_rl"
+        val templateId="$pkg:id/mbridge_video_templete_container"
+        val rewardId="$pkg:id/mbridge_reward_root_container"
+        val web="android.webkit.WebView"
+        var cursor:T?=header
+        var firstWeb:T?=null
+        var innerViews=0
+        var host=false
+        var template=false
+        var sdkRoot=false
+        repeat(16){
+            val n=cursor?:return@repeat
+            if(!sameOwner(n))return null
+            when(id(n)){
+                hostId->host=true
+                templateId->if(host)template=true
+                rewardId->if(host&&template)sdkRoot=true
+            }
+            if(!host&&klass(n)==web){if(firstWeb==null)firstWeb=n;innerViews++}
+            cursor=parent(n)
+        }
+        val document=firstWeb?:return null
+        if(!sdkRoot||innerViews!=2)return null
+        fun sameDocument(n:T):Boolean {
+            var ancestor=parent(n)
+            repeat(12){
+                val p=ancestor?:return false
+                if(!sameOwner(p))return false
+                if(klass(p)==web)return p==document
+                ancestor=parent(p)
+            }
+            return false
+        }
+        val markers=visible.filter{id(it) in WEB_TEMPLATE_IDS&&sameOwner(it)&&sameDocument(it)}
+        val markerIds=markers.mapNotNull(id).toSet()
+        if(!markerIds.containsAll(WEB_TEMPLATE_IDS))return null
+        val info=markers.singleOrNull{id(it)=="privacyIcon"&&parent(it)==header}?:return null
+        return WebEndCardHeader(info,markerIds)
+    }
+
+    internal data class WebControlBox(val left:Int,val top:Int,val width:Int,val height:Int)
+    /** Identification only: the actual SDK header has equally sized opposite controls on one row. */
+    internal fun protectedWebHeader(close:WebControlBox,info:WebControlBox,windowWidth:Int,windowHeight:Int,density:Float,
+        sameHeader:Boolean):Boolean {
+        if(!sameHeader||windowWidth<=0||windowHeight<=0||density<=0f)return false
+        fun size(b:WebControlBox)=b.width/density in 12f..64f&&b.height/density in 12f..64f&&
+            b.left>=0&&b.top>=0&&b.left+b.width<=windowWidth&&b.top+b.height<=windowHeight*.2
+        return size(close)&&size(info)&&close.left>=windowWidth*.75&&info.left+info.width<=windowWidth*.25&&
+            kotlin.math.abs(close.top-info.top)<=4*density&&kotlin.math.abs(close.width-info.width)<=4*density&&
+            kotlin.math.abs(close.height-info.height)<=4*density
+    }
+
+    /** The specific SDK template observed with its own X, never a page CTA or a generic web close. */
+    internal fun protectedWebEndCard(activity:String,sameSdkWindow:Boolean,templateIds:Set<String>,labels:List<String>,
+        id:String?,nodeClass:String,label:String,enabled:Boolean,clickable:Boolean,actionClick:Boolean,
+        attestedHeader:Boolean):Boolean =
+        activity==REWARDED_PLAYER&&sameSdkWindow&&attestedHeader&&
+            templateIds.containsAll(WEB_TEMPLATE_IDS)&&
+            !mustWait(labels)&&labels.none{it.trim() in setOf("Confirm to close?","You will not be rewarded after closing the window","Close it","Continue")}&&
+            !AdSignals.error(labels)&&!AdSignals.limit(labels)&&id==WEB_CLOSE_ID&&
+            nodeClass=="android.widget.TextView"&&label.isBlank()&&enabled&&clickable&&actionClick
+
+    /** Consumed only at the real synchronous input edge, including an uncertain platform result. */
+    internal class EndCardAction {
+        var entered=false
+            private set
+        fun enter(live:()->Boolean):Boolean {
+            if(entered||!live())return false
+            entered=true
+            return true
+        }
+    }
+
     /** The native reward end card: only it carries the "猜你喜欢" more-offer row under the store button. */
     fun nativeEndCard(ids:Set<String>)=ids.any{it.endsWith(":id/mbridge_reward_end_card_more_offer_rl")}
     /**

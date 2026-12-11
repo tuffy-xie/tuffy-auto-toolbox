@@ -540,6 +540,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         var closeNode: AccessibilityNodeInfo? = null
         var protectedCloseGeneration=-1L
         var protectedCloseActivity=""
+        val protectedMBridgeAction=MBridgePlaybackPolicy.EndCardAction()
+        // Limited to an already-owned protected Today watch; reservation and historical idle scenes do not enter.
+        val allowMBridgeWebEndCard=shared!=null&&ReserveDay.active==null&&!ReserveDay.handedOver(row,date)
         val evidenceAttempt = row.getString("cat")+"_"+a.getInt("index")
         val incident = FaultStore.recoveryId(a.getString("runId"),"challenge",evidenceAttempt)
         var savedCloseScene = false
@@ -570,7 +573,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 val candidateGeneration=DetailEvents.generation()
                 val candidateActivity=AutoAccessibilityService.foregroundActivity
                 closeNode = if(shared==null)closeDriver.identifyClose(allowUnityRightPlayableAdvance=true)
-                    else closeDriver.observeProtectedClose().takeIf{
+                    else if(protectedMBridgeAction.entered)null
+                    else closeDriver.observeProtectedClose(allowMBridgeWebEndCard).takeIf{
                         DetailEvents.generation()==candidateGeneration&&AutoAccessibilityService.foregroundActivity==candidateActivity
                     }
                 if(shared!=null&&closeNode!=null){
@@ -647,7 +651,20 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         AutoAccessibilityService.foregroundActivity==protectedCloseActivity&&GridOriginalFront.clear(svc,n.windowId)
                     if(!stillNative()||!n.refresh()||!n.isVisibleToUser||!n.isEnabled||!n.isClickable||
                         closeDriver.controlBounds(n)!=r)return false
-                    ui.clickSemanticSent(n,::stillNative)
+                    if(protectedCloseActivity==MBridgePlaybackPolicy.REWARDED_PLAYER&&n.viewIdResourceName==MBridgePlaybackPolicy.WEB_CLOSE_ID){
+                        if(!allowMBridgeWebEndCard||protectedMBridgeAction.entered||
+                            !AccountSafety.authorize(svc,"challenge_ad"))return false
+                        val safety=AccountSafetyStore.changeSerial
+                        val accepted=ui.clickExactSemanticSent(n){
+                            protectedMBridgeAction.enter{
+                                stillNative()&&AccountSafetyStore.changeSerial==safety&&
+                                    closeDriver.observeProtectedClose(allowMBridgeWebEndCard=true)==n&&
+                                    AccountSafetyStore.changeSerial==safety&&stillNative()
+                            }
+                        }
+                        if(protectedMBridgeAction.entered)Logger.i("CHCLOSE","run=$runId mbridge_web_endcard_close_sent=$accepted receipt_unverified")
+                        accepted
+                    }else ui.clickSemanticSent(n,::stillNative)
                 }
                 if(fyberCorner!=null)Logger.i("CHCLOSE","run=$runId fyber_corner_gesture_completed=$sent bounds=$r")
                 return sent

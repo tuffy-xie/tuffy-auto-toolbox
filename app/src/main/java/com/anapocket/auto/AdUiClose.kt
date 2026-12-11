@@ -377,8 +377,30 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
     var observedAdvanceControl=false
         private set
-    /** Protected original: strictly observe a supported existing native close, without invoking the general driver. */
-    internal fun observeProtectedClose():android.view.accessibility.AccessibilityNodeInfo? {
+    private fun protectedMBridgeWebClose(node:android.view.accessibility.AccessibilityNodeInfo,
+        activity:String,root:android.view.accessibility.AccessibilityNodeInfo,
+        visible:List<android.view.accessibility.AccessibilityNodeInfo>,labels:List<String>):Boolean {
+        if(activity!=MBridgePlaybackPolicy.REWARDED_PLAYER||node.viewIdResourceName!=MBridgePlaybackPolicy.WEB_CLOSE_ID)return false
+        // Unlike the outer creative, the two-WebView SDK template has the observed named native parents.
+        val proof=MBridgePlaybackPolicy.protectedWebScope(node,visible,pkg,{it.parent},{it.viewIdResourceName},
+            {it.className?.toString().orEmpty()},{it.windowId==root.windowId&&it.packageName?.toString()==pkg})?:return false
+        val info=proof.info
+        if(!info.isEnabled||!info.isClickable)return false
+        val r=android.graphics.Rect();root.getBoundsInScreen(r)
+        fun box(n:android.view.accessibility.AccessibilityNodeInfo):MBridgePlaybackPolicy.WebControlBox {
+            val b=android.graphics.Rect();n.getBoundsInScreen(b)
+            return MBridgePlaybackPolicy.WebControlBox(b.left-r.left,b.top-r.top,b.width(),b.height())
+        }
+        val headerOk=MBridgePlaybackPolicy.protectedWebHeader(box(node),box(info),r.width(),r.height(),
+            svc.resources.displayMetrics.density,sameHeader=true)
+        return MBridgePlaybackPolicy.protectedWebEndCard(activity,root.packageName?.toString()==pkg&&node.windowId==root.windowId,
+            proof.templateIds,labels,node.viewIdResourceName,node.className?.toString().orEmpty(),
+            ui.label(node),node.isEnabled,node.isClickable,node.actionList.any{it.id==android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK},
+            headerOk)
+    }
+
+    /** Protected original: strictly observe a supported existing close, without invoking the general driver. */
+    internal fun observeProtectedClose(allowMBridgeWebEndCard:Boolean=false):android.view.accessibility.AccessibilityNodeInfo? {
         verifiedFyberCorner=null;rightStoreAdvance=null;rightStoreEndCross=null;observedAdvanceControl=false
         observedStoreOverlay=false;observedTapOnly=false;canvasControlBounds=null
         val root=ui.root()?:return null
@@ -410,6 +432,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
                         inner.windowId==root.windowId&&innerBounds==r,r.top<sdk.heightPixels*.18&&r.right>sdk.widthPixels*.8)
                 }==true
             mbridgeClose||oguryClose||fyberRealClose||
+                allowMBridgeWebEndCard&&protectedMBridgeWebClose(n,activity,root,active,labels)||
                 GoogleNativeClosePolicy.matches(activity,type,name,n.isVisibleToUser,n.isEnabled,n.isClickable)
         }
     }
