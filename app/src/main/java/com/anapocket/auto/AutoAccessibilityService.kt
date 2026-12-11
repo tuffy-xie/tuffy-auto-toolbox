@@ -83,6 +83,9 @@ class AutoAccessibilityService : AccessibilityService() {
     internal val nativeHomeEvents=NativeHomeEvents()
     internal val resumeObservationSession=java.util.UUID.randomUUID().toString()
     private val activityEventSequence=java.util.concurrent.atomic.AtomicLong()
+    // Generic foreign window-state events may not produce an Activity stamp. They must
+    // still break a standalone watch's physical continuity; this never changes ordinary event ordering.
+    internal val standaloneForeignWindowSequence=java.util.concurrent.atomic.AtomicLong()
     @Volatile internal var activityEvent:ForegroundActivityEvent?=null
         private set
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -148,6 +151,7 @@ class AutoAccessibilityService : AccessibilityService() {
         if(event!=null)FixedPlainScene.event(this,event)
         if(event!=null)FixedSweepWake.changed(this,event.packageName?.toString().orEmpty())
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if(event.packageName?.toString()!=StartupPolicy.ANA)standaloneForeignWindowSequence.incrementAndGet()
             FixedSweepWake.event(this,event.packageName?.toString().orEmpty())
             CheckinRuntime.windowEvent(event.packageName?.toString().orEmpty())
             val component = event.className?.toString().orEmpty()
@@ -682,23 +686,58 @@ class AutoAccessibilityService : AccessibilityService() {
         startDailyAds(StandaloneAdsOnly.Request(reason,maxAttempts))
     }
 
-    private fun idleForStandaloneAds(day:String,owner:UiOwnership.Token?=null):Boolean =
+    private fun standaloneBudget(day:String):StandaloneAdsOnly.Budget? {
+        val revision=Prefs.fixedRevision.get()
+        val saved=Prefs.loadBlocking(this)
+        val wall=System.currentTimeMillis()
+        val elapsed=android.os.SystemClock.elapsedRealtime()
+        if(TokyoDate.of(wall)!=day||!saved.adEnabled||!Prefs.fixedLive(revision))return null
+        val d=FixedSweepPlan.date(wall)
+        // The source day cannot be crossed. Use the actual existing ANA registration,
+        // and do not work over a same-day original delivery that is already due.
+        var stop=FixedSweepPlan.at(d.plusDays(1),0)
+        val registered=if(saved.enabled&&saved.mode.today){
+            val actual=CheckinRuntime.appliedAnaDue(saved.hour,saved.minute)?:return null
+            val nominal=FixedSweepPlan.at(d,saved.hour*60+saved.minute)
+            val delivered=getSharedPreferences("ana_ad_schedule",0).getString("dispatched_date","")==day
+            if(!delivered){
+                if(nominal<=wall)return null
+                stop=minOf(stop,nominal,actual.takeIf{TokyoDate.of(it)==day}?:nominal)
+            }
+            actual
+        }else null
+        if(saved.enabled&&saved.mode.tomorrow){
+            val start=TomorrowWindowPolicy.start(saved.tomorrowHour,saved.tomorrowMinute)
+            if(DayFirstGrid.minutes(start).isNotEmpty()){
+                // Reserve a real configured 1006 grid opportunity including its delivery grace.
+                stop=minOf(stop,DayFirstGrid.next(wall-DayFirstGrid.GRACE,start))
+            }
+        }
+        return StandaloneAdsOnly.Budget(revision,wall,elapsed,stop,registered)
+            .takeIf{Prefs.fixedLive(revision)&&it.fits(wall,elapsed,StandaloneAdsOnly.ADMISSION_BUDGET_MS)}
+    }
+
+    private fun idleForStandaloneAds(day:String,budget:StandaloneAdsOnly.Budget,owner:UiOwnership.Token?=null):Boolean =
         instance===this&&scope.coroutineContext[kotlinx.coroutines.Job]?.isActive==true&&TokyoDate.of()==day&&!isRunning&&
             !Scheduler.dailyEntering&&!CheckinRuntime.protected(this)&&CheckinRuntime.activeApp==null&&
-            CheckinRuntime.ownership.owner()==owner&&Prefs.loadBlocking(this).adEnabled
+            CheckinRuntime.ownership.owner()==owner&&Prefs.fixedLive(budget.revision)&&
+            (budget.registered==null||CheckinRuntime.anaDue()==budget.registered)&&
+            budget.fits(System.currentTimeMillis(),android.os.SystemClock.elapsedRealtime(),StandaloneAdsOnly.ADMISSION_BUDGET_MS)
 
     @Synchronized internal fun startDailyAds(request:StandaloneAdsOnly.Request):Boolean {
         val admittedDay=TokyoDate.of()
-        if(standaloneAdsProbe?.isActive==true||!idleForStandaloneAds(admittedDay))return false
+        if(standaloneAdsProbe?.isActive==true)return false
+        val budget=standaloneBudget(admittedDay)?:return false
+        if(!idleForStandaloneAds(admittedDay,budget))return false
         val controller=DailyAdTaskController(this)
         val runId="AD"+java.util.UUID.randomUUID().toString()
         standaloneAdsProbe=scope.launch {
-            val frame=controller.awaitStandaloneRequest(admittedDay){idleForStandaloneAds(admittedDay)}
+            val frame=controller.awaitStandaloneRequest(admittedDay){idleForStandaloneAds(admittedDay,budget)}
             if(frame==null){Logger.i("ADTASK","standalone_read_only_ended_without_native_ana");return@launch}
             val only=synchronized(this@AutoAccessibilityService){
-                StandaloneAdsOnly.claim(admittedDay,frame,{owner->idleForStandaloneAds(admittedDay,owner)},
+                StandaloneAdsOnly.claim(admittedDay,frame,{owner->idleForStandaloneAds(admittedDay,budget,owner)},
                     {controller.standaloneCandidate(admittedDay)},{CheckinRuntime.ownership.reserveIdleDailyAds(runId)},
-                    {CheckinRuntime.ownership.release(it)})?.also{
+                    {CheckinRuntime.ownership.release(it)})?.copy(budget=budget)?.also{
                     // Normal RT hooks can preempt check-ins and mark the scheduled due handled; this is only Ads.
                     currentRun=ActiveRun(runId,explicitManualLease=true)
                     stopRequested=false
@@ -707,21 +746,16 @@ class AutoAccessibilityService : AccessibilityService() {
                 }
             }?:return@launch
             var foreground=false
-            try {
-                val svc=this@AutoAccessibilityService
+            val svc=this@AutoAccessibilityService
+            val r=try {
                 if(TokyoDate.of()!=admittedDay||stopRequested||
                     !CheckinRuntime.ownership.valid(only.lease,android.os.SystemClock.elapsedRealtime()))return@launch
                 foreground=RunForegroundService.ensure(svc,"Daily Ads $runId")
                 if(!foreground)return@launch
                 Logger.i("ADTASK","=== $runId START standalone="+request.reason+" source_day=$admittedDay ===")
-                val r=controller.runStandalone(only,request,frame)
-                DailyAdStore.saveResult(svc,r)
-                Logger.i("ADTASK","=== $runId END "+r.line()+" detail="+r.detail+" ===")
-                RunStore.appendHistory(svc,runId,"AD "+r.line())
-                lastSummary=r.line()
-                Notifier.dailyAdSummary(svc,r)
+                controller.runStandalone(only,request,frame).also{DailyAdStore.saveResult(svc,it)}
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
-              catch(e:Exception){Logger.e("ADTASK","standalone_run_failed: "+e.javaClass.simpleName,e)}
+              catch(e:Exception){Logger.e("ADTASK","standalone_run_failed: "+e.javaClass.simpleName,e);return@launch}
             finally {
                 try {
                     if(foreground)RunForegroundService.stop(this@AutoAccessibilityService)
@@ -732,6 +766,11 @@ class AutoAccessibilityService : AccessibilityService() {
                     }
                 }
             }
+            // Reports never keep the UI lease or delay the next original scheduled owner.
+            Logger.i("ADTASK","=== $runId END "+r.line()+" detail="+r.detail+" ===")
+            RunStore.appendHistory(svc,runId,"AD "+r.line())
+            if(currentRunId==runId)lastSummary=r.line()
+            Notifier.dailyAdSummary(svc,r)
         }
         return true
     }

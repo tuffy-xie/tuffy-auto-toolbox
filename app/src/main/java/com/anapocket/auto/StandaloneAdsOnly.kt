@@ -1,11 +1,18 @@
 package com.anapocket.auto
 
 /** The public Ads button is not an RT, a challenge recovery, a login, or a Tomorrow lease. */
-internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token) {
+internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token,val budget:Budget?=null) {
     data class Request(val reason:String,val maxAttempts:Int=DAILY_AD_LIMIT)
 
     fun owns(currentDay:String,currentRun:String,owner:UiOwnership.Token?,now:Long)=
         day==currentDay&&lease.app=="ANA"&&lease.run==currentRun&&lease==owner&&now<lease.expires
+
+    enum class OwnEdge(val phase:String) { WATCH("ARMED"), CLOSE("DISPATCHED") }
+    data class Budget(val revision:Long,val wall:Long,val elapsed:Long,val deadline:Long,val registered:Long?) {
+        /** Never borrow time by stepping the wall clock backward during this request. */
+        fun fits(now:Long,monotonic:Long,need:Long):Boolean =
+            now>=wall&&monotonic>=elapsed&&deadline>wall&&deadline-now>=need&&deadline-wall-(monotonic-elapsed)>=need
+    }
 
     /** The resolved native-role consumer rechecks this predicate at the real owned semantic edge. */
     internal fun <T:Any> nativeEdge(expected:T,live:()->Boolean,current:()->T?,send:((()->Boolean)->Boolean)):Boolean =
@@ -27,6 +34,23 @@ internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token
     }
 
     companion object {
+        // Existing watcher: up to 300s. Allow 120s for native verification/refresh,
+        // durable official receipt handling, bounded return waits and local release.
+        internal const val WATCH_BUDGET_MS=420_000L
+        internal const val ADMISSION_BUDGET_MS=WATCH_BUDGET_MS+45_000L
+
+        /** Any unresolved physical attempt outside the exact armed/dispatched own edge forbids native input. */
+        internal fun journalClear(day:String,rows:List<AdAttempt>,own:AdAttempt?=null,edge:OwnEdge?=null):Boolean {
+            if(rows.any{it.date!=day})return false
+            val open=rows.filterNot{it.terminal}
+            if(own==null||edge==null)return own==null&&edge==null&&open.isEmpty()
+            return own.date==day&&open.singleOrNull()?.let{
+                it.runId==own.runId&&it.index==own.index&&it.startedAt==own.startedAt&&
+                    it.officialBefore==own.officialBefore&&it.officialBinding.isNotBlank()&&
+                    it.officialBinding==own.officialBinding&&it.dispatchPhase==edge.phase
+            }==true
+        }
+
         /** No UI ownership, no busy flag and no input port while the user brings ANA to the foreground. */
         internal suspend fun <T:Any> awaitNative(
             live:()->Boolean,inspect:()->Probe<T>,pause:suspend ()->Unit

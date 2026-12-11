@@ -126,6 +126,77 @@ class StandaloneAdsOnlyTest {
         assertFalse(edge(true));assertEquals(1,inputs)
     }
 
+    @Test fun actualNativeSinkRejectsEarlierUnfinishedJournalAndKeepsOldDiagnosticUncredited() {
+        val arbiter=UiOwnership()
+        val l=arbiter.reserveIdleDailyAds(run)!!
+        val ads=StandaloneAdsOnly(today,l)
+        val previous=AdAttempt("ADolder",today,1,100L,dispatchPhase="ARMED",officialBefore=4,
+            officialBinding="""{"scope":"old-original"}""")
+        var rows=listOf(previous)
+        var inputs=0
+        fun input()=ads.nativeEdge("clear-native",{ads.owns(today,run,arbiter.owner(),7)},{
+            "clear-native".takeIf{StandaloneAdsOnly.journalClear(today,rows)}
+        }){edge->ExistingUiInput.send(edge){inputs++;true}}
+        assertFalse(input())
+        rows=listOf(previous.copy(dispatchPhase="DISPATCHED",state=AdState.AD_PLAYING))
+        assertFalse(input())
+        assertEquals(0,inputs)
+        val diagnostic=previous.copy(finishedAt=220L,dispatchPhase="DISPATCHED",state=AdState.UNCONFIRMED)
+        val originalBytes=diagnostic.toJson().toString()
+        rows=listOf(diagnostic)
+        assertTrue(input())
+        assertEquals(originalBytes,rows.single().toJson().toString())
+        assertFalse(rows.single().rewardConfirmed)
+        val own=AdAttempt(run,today,2,300L,dispatchPhase="RESERVED",officialBefore=5,
+            officialBinding="""{"scope":"own-exact"}""")
+        val armed=own.copy(dispatchPhase="ARMED")
+        assertTrue(StandaloneAdsOnly.journalClear(today,listOf(diagnostic,armed),own,StandaloneAdsOnly.OwnEdge.WATCH))
+        assertFalse(StandaloneAdsOnly.journalClear(today,listOf(previous,armed),own,StandaloneAdsOnly.OwnEdge.WATCH))
+        assertFalse(StandaloneAdsOnly.journalClear(today,listOf(armed.copy(index=3)),own,StandaloneAdsOnly.OwnEdge.WATCH))
+        assertFalse(StandaloneAdsOnly.journalClear(today,listOf(armed),own,StandaloneAdsOnly.OwnEdge.CLOSE))
+        assertTrue(StandaloneAdsOnly.journalClear(today,listOf(armed.copy(dispatchPhase="DISPATCHED")),own,StandaloneAdsOnly.OwnEdge.CLOSE))
+    }
+
+    @Test fun onlyFirstContiguousSdkAndSameUninterruptedWindowMayActuallyClose() {
+        val home=ForegroundActivityEvent(VisibleDailyCounter.HOME,StartupPolicy.ANA,11,7,190)
+        val edge=CurrentOfficialResume.WatchEdge.fromFocusedNative(11,11,home.component,home,true,200)!!
+        val sdk=StalledAdRestart.WatchSdk(29,MBridgePlaybackPolicy.REWARDED_PLAYER,1,2)
+        val qualified=ForegroundActivityEvent(sdk.activity,StartupPolicy.ANA,sdk.window,8,205)
+        var actualInput=0
+        val action=StandaloneAdsOnly.CloseOnce()
+        fun send(provider:ForegroundActivityEvent,foreground:ForegroundActivityEvent,foreignSerial:Long)=
+            action.send({foreignSerial==0L&&foreground==provider&&edge.ownsProvider(provider,sdk)}){
+                actualInput++;true
+            }
+        val foreign=ForegroundActivityEvent("ForeignActivity","foreign.app",3,8,204)
+        val later=qualified.copy(sequence=9,atUptime=210)
+        assertFalse(send(later,later,0))
+        assertFalse(send(qualified,foreign,1));assertFalse(send(qualified,qualified,1))
+        assertFalse(send(qualified.copy(window=30),qualified.copy(window=30),0))
+        assertEquals(0,actualInput)
+        assertTrue(send(qualified,qualified,0));assertFalse(send(qualified,qualified,0))
+        assertEquals(1,actualInput)
+        val returned=home.copy(sequence=9,atUptime=230)
+        assertTrue(edge.ownsNativeReturn(returned,qualified,11))
+        assertFalse(edge.ownsNativeReturn(returned.copy(sequence=10),qualified,11))
+    }
+
+    @Test fun newWatchBeforeFiveMinuteGuardStillRefusedUnlessEntireWindowFits() {
+        val d=java.time.LocalDate.parse(today)
+        val deadline=FixedSweepPlan.at(d,30)
+        val floor=FixedSweepPlan.at(d,20)
+        val b=StandaloneAdsOnly.Budget(3,floor,100L,deadline,deadline)
+        val lastBeforeOriginalFiveMinuteGuard=FixedSweepPlan.at(d,25)-1
+        assertFalse(CheckinClock.registeredProtection(lastBeforeOriginalFiveMinuteGuard,deadline,0,true))
+        assertFalse(b.fits(lastBeforeOriginalFiveMinuteGuard,100+lastBeforeOriginalFiveMinuteGuard-floor,StandaloneAdsOnly.WATCH_BUDGET_MS))
+        assertTrue(b.fits(floor+130_000,130_100,StandaloneAdsOnly.ADMISSION_BUDGET_MS))
+        val exact=deadline-StandaloneAdsOnly.WATCH_BUDGET_MS
+        assertTrue(b.fits(exact,100+exact-floor,StandaloneAdsOnly.WATCH_BUDGET_MS))
+        assertFalse(b.fits(exact+1,100+exact-floor+1,StandaloneAdsOnly.WATCH_BUDGET_MS))
+        assertFalse(b.fits(floor+30_000,300_100,StandaloneAdsOnly.WATCH_BUDGET_MS))
+        assertFalse(b.fits(deadline+1,1000,StandaloneAdsOnly.WATCH_BUDGET_MS))
+    }
+
     @Test fun actualStandaloneGateNeverInvokesGenericStartupOrChangesOriginalScheduler() {
         val src=listOf(File("src/main/java/com/anapocket/auto"),File("app/src/main/java/com/anapocket/auto")).first{it.isDirectory}
         val main=File(src,"MainActivity.kt").readText().substringAfter("btn(R.id.btnRun).setOnClickListener{")
@@ -144,6 +215,8 @@ class StandaloneAdsOnlyTest {
         val ads=svc.indexOf("controller.runStandalone(only,request,frame)",foreground)
         assertTrue(wait>=0&&wait<sync&&sync<reserve&&reserve<publish&&publish<foreground&&foreground<ads)
         assertTrue(svc.indexOf("isRunning=true")>reserve)
+        assertTrue(svc.indexOf("standaloneBudget(admittedDay)") in 0 until wait)
+        assertTrue(svc.indexOf("CheckinRuntime.ownership.release(only.lease)") in ads until svc.indexOf("Notifier.dailyAdSummary"))
         assertTrue(svc.substringAfter("finally {").contains("CheckinRuntime.ownership.release(only.lease)"))
         for(sink in listOf("TaskExit.finish(","DeviceReady.ensure(","StartupFlow(","startDailyRoutine(",
             "clearPendingTrigger","handledDue","RunStore.setLastRunAt","resumePending"))
@@ -168,7 +241,11 @@ class StandaloneAdsOnlyTest {
         assertTrue(ad.contains("if(only==null && advancedCounter==null && unresolved.isNotEmpty())"))
         assertTrue(ad.contains("only==null&&ChallengeStore.pendingRows"))
         assertTrue(ad.contains("if(standalone==null)closeDriver.restoreAdAfterStore()"))
-        assertTrue(ad.contains("only?.let{standaloneMayStartView(it)&&standaloneNative(it)?.window==watch.window}!=false"))
+        assertTrue(ad.contains("OfficialAdStore.attemptsInLedger(svc,day,readOnly=true)"))
+        assertTrue(ad.contains("standaloneWatch?.ownsProvider(e,sdk)==true"))
+        assertTrue(ad.contains("standaloneWatch?.ownsNativeReturn(homeReturn,departure,"))
+        assertTrue(service.contains("standaloneForeignWindowSequence.incrementAndGet()"))
+        assertTrue(ad.contains("only?.let{standaloneArmedPage(it,attempt)?.window==watch.window}!=false"))
         val ordinaryGuard=File(src,"CheckinRuntime.kt").readText()
         assertTrue(ordinaryGuard.contains("AutoAccessibilityService.isRunning||anaPriorityWindow()"))
         assertTrue(ordinaryGuard.contains("CheckinClock.registeredProtection(System.currentTimeMillis(),registeredDue,handledDue,anaEnabled)"))
