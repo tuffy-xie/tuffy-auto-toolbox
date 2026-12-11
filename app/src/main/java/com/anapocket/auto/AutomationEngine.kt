@@ -227,16 +227,16 @@ class AutomationEngine(
     /** Once-only native card open on an already admitted measured original queue. No generic return,
      * emergency launch, Back, fallback gesture or seeking on a different claimed day/category. */
     internal suspend fun openCurrentQueueCard(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose,
-        queue:CurrentTravelQueueProof):Boolean {
+        queue:CurrentTravelQueueProof,observedToday:((TaskRecoveryJournal.OrdinaryOpenPanel)->Unit)?=null):Boolean {
         val meters=card.meters?:return false
         val settingsRevision=Prefs.fixedRevision.get()
         if(!queue.scope.allowsCurrentCard(CurrentOfficialResume.Card(scanDate,card.cat,card.title,meters),
                 Prefs.loadBlocking(svc)))return false
         fun live()=purpose.live()&&queue.live(svc)&&Prefs.fixedLive(settingsRevision)&&activeFilteredCategory==card.cat
         if(!live())return false
-        val original=observeSharedCategoryStamp(card.cat,scanDate,::live)?:return false
+        val original=observeSharedCategoryStamp(card.cat,scanDate,::live,menu=observedToday!=null)?:return false
         val w=original.window
-        fun stable()=physicalCurrentQueue(w,card.cat,::live)
+        fun stable()=physicalCurrentQueue(w,card.cat,::live,menu=observedToday!=null)
         fun listNode()=ui.foregroundNodes().singleOrNull{it.windowId==w&&it.isVisibleToUser&&it.isEnabled&&
             it.viewIdResourceName=="$pkg:id/list"}
         fun control():MeasuredOpenControl? {
@@ -270,10 +270,32 @@ class AutomationEngine(
         var backwards=true
         repeat(24){
             val gen=DetailEvents.generation()
-            val actual=observeSharedCategoryStamp(card.cat,scanDate,::stable)?.takeIf{it.window==w&&
+            val actual=observeSharedCategoryStamp(card.cat,scanDate,::stable,menu=observedToday!=null)?.takeIf{it.window==w&&
                 DetailEvents.generation()==gen}?:return false
             val key=control()
             if(key!=null){
+                if(observedToday!=null){
+                    fun exact()=DetailEvents.generation()==gen&&stable()&&control()==key
+                    val controlled=OrdinaryCardOpen.observe(
+                        owner={TaskRecoveryJournal.beginOrdinaryObservation(svc,purpose,scanDate)?.takeIf{it.scope.token==queue.owner}},
+                        ownsExactUi={exact()},
+                        beforeEmit={TaskRecoveryJournal.ordinaryEdge(svc,it,w,gen,::exact)},
+                        send={_,boundary->ui.clickExactSemanticOwnedAtBoundary(key.parent,queue.owner,::exact,boundary)},
+                        observeAndBind=bind@{ticket,accepted->
+                            var previous:TaskRecoveryJournal.OrdinaryDetail?=null
+                            repeat(14){
+                                if(!TaskRecoveryJournal.ordinaryContinuity(svc,ticket,accepted.edge,::live))return@bind null
+                                val detail=TaskRecoveryJournal.ordinaryDetail(svc,ticket,accepted.edge,::live)
+                                if(detail!=null&&detail==previous)
+                                    return@bind TaskRecoveryJournal.observeOrdinaryOpened(svc,ticket,accepted,detail,::live)
+                                previous=detail;delay(300L)
+                            }
+                            null
+                        },audit={Logger.i("CARDBROWSE","today_handback="+it.name)})
+                    val pin=controlled.binding?:return false
+                    observedToday(pin)
+                    return true
+                }
                 val begun=CardOpenObserver.intend(svc,purpose)?:return false
                 if(begun.scope.token!=queue.owner)return false
                 if(!CurrentOfficialResume.dispatchMeasuredOpen(
@@ -588,10 +610,14 @@ class AutomationEngine(
         suspend fun sample():SharedChallengeContinuation.ListStamp? {
             val epoch=DetailEvents.generation()
             val before=stamp()?:return null
-            val decision=try{TomorrowCategoryStart.decide(cat,tomorrowTiles().second).action}
+            val named=if(menu)nativeTailSelection(before.window) else null
+            val decision=try{if(named!=null){
+                    if(named==cat)TomorrowCategoryStart.Action.ACCEPT else TomorrowCategoryStart.Action.REFUSE
+                }else TomorrowCategoryStart.decide(cat,tomorrowTiles().second).action}
                 catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(_:Exception){return null}
-            return before.takeIf{decision==TomorrowCategoryStart.Action.ACCEPT&&stamp()==before&&DetailEvents.generation()==epoch}
+            return before.takeIf{decision==TomorrowCategoryStart.Action.ACCEPT&&stamp()==before&&DetailEvents.generation()==epoch&&
+                (!menu||nativeTailSelection(before.window)?.let{it==cat}!=false)}
         }
         var measured:SharedChallengeContinuation.ListStamp?=null
         val verified=kotlinx.coroutines.withTimeoutOrNull(6500L){
@@ -757,7 +783,16 @@ class AutomationEngine(
                     if(reloadLive()&&DetailEvents.generation()>reloadBefore&&dateControls().singleOrNull()?.let{ui.label(it)}=="\u4eca\u65e5"){
                         ui.refreshCache()
                         val ns=ui.foregroundNodes().filter{it.windowId==reloadWindow&&it.isVisibleToUser&&it.packageName?.toString()==pkg}
-                        actualLoad=actualLoad||ChallengeScanPolicy.listLoading(ns.map{n->
+                        val targetList=ns.singleOrNull{it.viewIdResourceName=="$pkg:id/list"}
+                        val selected=reloadWindow?.let(::nativeTailSelection)
+                        val intended=if(selected!=null)selected==cat else try{
+                            TomorrowCategoryStart.decide(cat,tomorrowTiles().second).action==TomorrowCategoryStart.Action.ACCEPT
+                        }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:RuntimeException){false}
+                        val exactChildren=if(targetList!=null&&intended&&reloadLive())
+                            ns.filter{CardOwnershipPolicy.belongsTo(it,targetList,{n->n.parent}){n->
+                                n.windowId==reloadWindow&&n.packageName?.toString()==pkg
+                            }} else emptyList()
+                        actualLoad=actualLoad||ChallengeScanPolicy.listLoading(exactChildren.map{n->
                             val r=Rect().also(n::getBoundsInScreen)
                             ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)
                         })
@@ -1006,7 +1041,8 @@ class AutomationEngine(
     private class MeasuredColumn(val owner:UiOwnership.Token,val window:Int,val current:()->Boolean,
         val observe:suspend ()->SharedChallengeContinuation.ListStamp?,val revision:Long,
         var terminal:NativeColumnTail?=null,val menu:Boolean=false,
-        var freshBusinessDay:Boolean=false,var continuous:Boolean=true)
+        var freshBusinessDay:Boolean=false,var continuous:Boolean=true,
+        val coverage:TodayMenuProof.NativeCoverage=TodayMenuProof.NativeCoverage(),var explicitEmpty:Boolean=false)
     internal data class HandedBackScan(val result:ColumnScan<ChallengeCard>,val terminal:NativeColumnTail?,
         val freshBusinessDay:Boolean=false,val continuous:Boolean=false)
     private data class TodayDatePin(val session:String,val foreign:Long,val window:Int,val day:String,val cat:Cat)
@@ -1134,7 +1170,8 @@ class AutomationEngine(
         val scope=MeasuredColumn(owner,initial.window,::current,::observed,revision,menu=menu)
         val result=scanFilteredColumn(cat,maxMeters,scope)
         if(menu&&current()&&scope.freshBusinessDay)todayDatePins[cat]=openingDay
-        return HandedBackScan(result,scope.terminal,menu&&current()&&todayDatePins[cat]==openingDay,menu&&scope.continuous)
+        return HandedBackScan(result,scope.terminal,menu&&current()&&todayDatePins[cat]==openingDay,
+            menu&&scope.continuous&&(scope.explicitEmpty||scope.coverage.whole()))
     }
     private fun scanTailFields(stamp:SharedChallengeContinuation.ListStamp):String? {
         if(FocusedOwnedWindow.window(svc,pkg)!=stamp.window)return null
@@ -1230,7 +1267,8 @@ class AutomationEngine(
         if(!tail.matches(current,DetailEvents.generation(),Prefs.fixedRevision.get(),scanTailFields(current))||
             !CurrentResumeUiConflict.unobstructedList(svc,scanDate,current.window))return false
         val visible=CategoryRunSelection.plan(visibleDailyCards(cat,tail=true),maxMeters)
-        return visible.isEmpty()&&live()&&tail.matches(current,DetailEvents.generation(),Prefs.fixedRevision.get(),scanTailFields(current))&&
+        return visible.isEmpty()&&live()&&(!menu||nativeTailSelection(current.window)?.let{it==cat}!=false)&&
+            tail.matches(current,DetailEvents.generation(),Prefs.fixedRevision.get(),scanTailFields(current))&&
             CurrentResumeUiConflict.unobstructedList(svc,scanDate,current.window)
     }
     private suspend fun scanFilteredCards(cat:Cat,maxMeters:Int,scope:MeasuredColumn?):List<ChallengeCard> {
@@ -1253,6 +1291,9 @@ class AutomationEngine(
                 ?:error("filtered_native_list_unreadable")
             val signature=dailyPositionSignature()
             if(scope?.menu==true){
+                val onPage=aggregatePageMarks(scope.window)
+                if(verified?.position?.startsWith("VERIFIED_NATIVE_EMPTY:")==true)scope.explicitEmpty=true
+                else scope.coverage.page(list.collectionInfo?.rowCount,onPage)
                 if(aggregatePageDate(scope.window))scope.freshBusinessDay=true
                 previousEdge?.let{(oldSignature,oldMarks)->
                     if(signature==oldSignature||!TodayMenuProof.overlaps(oldMarks,aggregatePageMarks(scope.window)))scope.continuous=false

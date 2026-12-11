@@ -102,8 +102,12 @@ object ReliableLedger {
         val stored=readExisting(c){d->if(challengesImported(d,date))
             true to queryPayload(d,"challenge",date,key)?.let(::JSONObject) else false to null}
         if(stored?.first==true)return stored.second
-        val legacy=legacyChallenges(c,date)
-        return (0 until legacy.length()).mapNotNull{legacy.optJSONObject(it)}.singleOrNull{it.optString("key")==key}
+        val direct=existingDayReviewRow(c,date,key)
+        if(direct!=null)return direct
+        // Old malformed/unavailable display data must not migrate, overwrite or veto the new live slot.
+        val legacy=runCatching{JSONArray(c.getSharedPreferences("challenge_boost_v1",0).getString("day_"+date,"[]"))}.getOrNull()
+            ?:return null
+        return (0 until legacy.length()).mapNotNull{legacy.optJSONObject(it)}.firstOrNull{it.optString("key")==key}
     }
     /** Delete only the just-created nonce-owned reservation while the synchronous caller knows zero actual input. */
     @Synchronized internal fun discardOrdinaryZeroInput(c:Context,date:String,row:JSONObject,nonce:String):Boolean {
@@ -123,16 +127,31 @@ object ReliableLedger {
     @Synchronized internal fun saveNewChallengeSlot(c:Context,date:String,row:JSONObject,live:()->Boolean):Boolean {
         val key=row.optString("key")
         if(key.isBlank()||row.optString("date")!=date||!live()||challengeSlotForDisplay(c,date,key)!=null||!live())return false
-        saveChallenge(c,date,row)
-        return existingDayReviewRow(c,date,key)?.toString()==row.toString()
+        val nonce=row.optString("ordinaryLiveJoinNonce")
+        if(nonce.isBlank())return false
+        val exact=row.toString()
+        val inserted=transaction(c){sql->
+            if(!live()||queryPayload(sql,"challenge",date,key)!=null)return@transaction false
+            val next=sql.rawQuery("SELECT COALESCE(MAX(ordinal),-1)+1 FROM records WHERE area='challenge' AND scope=?",arrayOf(date))
+                .use{it.moveToFirst();it.getInt(0)}
+            sql.execSQL("INSERT INTO records(area,scope,identity,ordinal,payload) VALUES('challenge',?,?,?,?)",arrayOf(date,key,next,exact))
+            true
+        }
+        return inserted&&existingDayReviewRow(c,date,key)?.toString()==exact
     }
     @Synchronized fun challenge(c:Context,date:String,key:String):JSONObject? {
+        existingDayReviewRow(c,date,key)?.takeIf{it.optString("ordinaryLiveJoinNonce").isNotBlank()}?.let{return it}
         importChallenges(c,date)
         return db(c).rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? AND identity=?",arrayOf(date,key)).use{if(it.moveToFirst())JSONObject(it.getString(0)) else null}
     }
     @Synchronized fun saveChallenge(c:Context,date:String,row:JSONObject){
-        importChallenges(c,date);check(row.getString("date")==date){"challenge_date_mismatch"}
-        val key=row.getString("key");val previous=challenge(c,date,key)
+        check(row.getString("date")==date){"challenge_date_mismatch"}
+        val key=row.getString("key")
+        val nonce=row.optString("ordinaryLiveJoinNonce")
+        val previous=if(nonce.isNotBlank()){
+            existingDayReviewRow(c,date,key)?.takeIf{it.optString("ordinaryLiveJoinNonce")==nonce}
+                ?:error("current_native_challenge_slot_changed")
+        }else {importChallenges(c,date);challenge(c,date,key)}
         if(previous!=null){
             val old=previous.getJSONArray("ads");val next=row.getJSONArray("ads");check(next.length()>=old.length()){"ad_history_truncated"}
             for(i in 0 until old.length()){

@@ -344,6 +344,20 @@ internal object NativeResumeEpisode {
         }
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
      catch(_:RuntimeException){emptyList()}
+    /** Historical bytes alone cannot establish that today's exact current panel is an old physical edge. */
+    internal fun sameProvenCurrentLegacyInput(c:Context,current:CurrentOfficialResume.Card?):Boolean=try{
+        val p=pending(c)
+        if(p==null||current?.mission==null||current.participant==null||!p.optBoolean("edge"))false else{
+            val t=ticket(p)
+            val fromMatch=matched(p,t)
+            val fromAdapter=adapterOwner(p)
+            activeLegacyInput(c)&&t.day==current.day&&
+                (fromMatch?.let{it.mission==current.mission&&it.participant==current.participant}==true||
+                    fromAdapter?.let{it.mission==current.mission&&it.participant==current.participant}==true)
+        }
+    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+    catch(_:RuntimeException){false}
+
     /** A positively identified current native effect can be independent of a different proved legacy target,
      * but lack of an identity or a clock change alone never clears an actual unknown edge. */
     internal fun disjointKnownLegacyInput(c:Context,current:CurrentOfficialResume.Card):Boolean=try{

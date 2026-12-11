@@ -70,4 +70,22 @@ class TodayMenuProofTest {
         assertTrue(RoutineRetry.nativeProgress(snap(ids=a),snap(ids="empty")))
         assertNull(RoutineRetryPolicy.nextDelay("BLOCKED","Today menu unverified",false,3,2,90,false,true))
     }
+
+    @Test fun actualNativeOrdinalCoverageRejectsSkippedRowAndAllowsCompact(){
+        val compact=TodayMenuProof.NativeCoverage()
+        compact.page(1,listOf("0|only 7km|2026/12/11"))
+        assertTrue(compact.whole())
+        val good=TodayMenuProof.NativeCoverage()
+        good.page(4,listOf("0|one","1|two"))
+        good.page(4,listOf("1|two","2|three","3|four"))
+        assertTrue(good.whole())
+        val gap=TodayMenuProof.NativeCoverage()
+        gap.page(4,listOf("0|one","1|two"))
+        gap.page(4,listOf("1|two","3|four"))
+        assertFalse(gap.whole())
+        val replace=TodayMenuProof.NativeCoverage()
+        replace.page(3,listOf("0|one","1|old"))
+        replace.page(3,listOf("1|new","2|three"))
+        assertFalse(replace.whole())
+    }
 }

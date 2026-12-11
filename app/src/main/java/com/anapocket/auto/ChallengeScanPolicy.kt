@@ -128,6 +128,22 @@ internal object TodayMenuProof {
         before.isNotEmpty()&&after.isNotEmpty()&&before.all{it.isNotBlank()}&&after.all{it.isNotBlank()}&&
             before.size==before.distinct().size&&after.size==after.distinct().size&&
             (1..minOf(before.size,after.size)).any{n->before.takeLast(n)==after.take(n)}
+    class NativeCoverage {
+        private var expectedCount:Int?=null
+        private val rows=linkedMapOf<Int,String>()
+        private var invalid=false
+        fun page(count:Int?,marks:List<String>){
+            if(count==null||count !in 1..256||expectedCount?.let{it!=count}==true||marks.isEmpty()){
+                invalid=true;return
+            }
+            expectedCount=count
+            val ordered=marks.mapNotNull{m->m.substringBefore('|').toIntOrNull()?.let{it to m}}
+            if(ordered.size!=marks.size||ordered.any{it.first !in 0 until count}||
+                ordered.zipWithNext().any{(a,b)->b.first!=a.first+1}){invalid=true;return}
+            for((i,m) in ordered)if(rows.putIfAbsent(i,m)?.let{it!=m}==true)invalid=true
+        }
+        fun whole()=!invalid&&expectedCount?.let{rows.keys==(0 until it).toSet()}==true
+    }
     fun disappeared(before:String?,after:String?):Boolean {
         if(before==null||after==null||before=="empty")return false
         fun ids(s:String)=s.split("+").filter{it.length==64&&it.all{c->c in "0123456789abcdef"}}.toSet()
