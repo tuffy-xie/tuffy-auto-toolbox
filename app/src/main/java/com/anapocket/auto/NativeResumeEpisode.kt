@@ -344,6 +344,17 @@ internal object NativeResumeEpisode {
         }
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
      catch(_:RuntimeException){emptyList()}
+    /** A schema-valid actual edge is not an optional history field. Cold restart or missing M/P alone
+     * cannot establish independence from a potentially retained native prompt. Malformed/expired metadata is audit only. */
+    internal fun mayStillOwnVisiblePrompt(c:Context,day:String):Boolean=try{
+        val p=pending(c)
+        val ticket=p?.let(::ticket)
+        p!=null&&ticket!=null&&ticket.token.isNotBlank()&&ticket.started>0L&&
+            p.optInt("sessionSchema")==CURRENT_SCHEMA&&ticket.day==day&&p.optBoolean("edge")&&
+            activeLegacyInput(c)
+    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+    catch(_:RuntimeException){false}
+
     /** Historical bytes alone cannot establish that today's exact current panel is an old physical edge. */
     internal fun sameProvenCurrentLegacyInput(c:Context,current:CurrentOfficialResume.Card?):Boolean=try{
         val p=pending(c)

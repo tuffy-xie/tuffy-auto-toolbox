@@ -17,14 +17,14 @@ object ChallengeScanStore {
         return if(state==ChallengeScanStatus.SCANNING&&!AutoAccessibilityService.isRunning)ChallengeScanStatus.SCAN_FAILED else state
     }
     private val FINISHED=setOf(ChallengeScanStatus.COMPLETED,ChallengeScanStatus.NO_ELIGIBLE_TASK)
-    private data class MenuSample(val revision:Long,val evidence:TodayMenuProof.Result)
+    private data class MenuSample(val revision:Long,val observationSession:String,val evidence:TodayMenuProof.Result)
     private val currentMenu=java.util.concurrent.ConcurrentHashMap<TodayMenuProof.Scope,MenuSample>()
     private val lastWholeMenu=java.util.concurrent.ConcurrentHashMap<TodayMenuProof.Scope,MenuSample>()
     internal fun todayMenu(scope:TodayMenuProof.Scope):TodayMenuProof.State =
-        currentMenu[scope]?.takeIf{scope.day==TokyoDate.of()&&Prefs.fixedLive(it.revision)}
+        currentMenu[scope]?.takeIf{scope.day==TokyoDate.of()&&Prefs.fixedLive(it.revision)&&AutoAccessibilityService.instance?.resumeObservationSession==it.observationSession}
             ?.evidence?.state?:TodayMenuProof.State.UNKNOWN
     internal fun todayMenuFingerprint(scope:TodayMenuProof.Scope):String?=
-        lastWholeMenu[scope]?.takeIf{scope.day==TokyoDate.of()&&Prefs.fixedLive(it.revision)}
+        lastWholeMenu[scope]?.takeIf{scope.day==TokyoDate.of()&&Prefs.fixedLive(it.revision)&&AutoAccessibilityService.instance?.resumeObservationSession==it.observationSession}
             ?.evidence?.fingerprint
     /** Same-process exact native observations only. Unknown invalidates completion; no disk fallback after restart. */
     internal fun rememberTodayMenu(witness:TodayMenuProof.Result,revision:Long){
@@ -32,7 +32,8 @@ object ChallengeScanStore {
         currentMenu.keys.filter{it.day!=scope.day}.forEach{currentMenu.remove(it)}
         lastWholeMenu.keys.filter{it.day!=scope.day}.forEach{lastWholeMenu.remove(it)}
         if(scope.day!=TokyoDate.of()||!Prefs.fixedLive(revision))return
-        val sample=MenuSample(revision,witness)
+        val session=AutoAccessibilityService.instance?.resumeObservationSession?:return
+        val sample=MenuSample(revision,session,witness)
         if(witness.proven)lastWholeMenu[scope]=sample
         currentMenu[scope]=sample
     }

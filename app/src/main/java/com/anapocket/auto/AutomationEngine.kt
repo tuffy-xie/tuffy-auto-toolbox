@@ -637,7 +637,7 @@ class AutomationEngine(
         val picked=tiles.singleOrNull{it.kind==TomorrowCategoryStart.Kind.SELECTED}?.cat?.takeIf{it in allowed}?:return null
         if(TomorrowCategoryStart.decide(picked,tiles).action!=TomorrowCategoryStart.Action.ACCEPT||
             DetailEvents.generation()!=epoch||ManualTomorrow.nativeShape(svc,pass!=null,list=true)!=window)return null
-        val measured=observeSharedCategoryStamp(picked,target,live,pass)?:return null
+        val measured=observeSharedCategoryStamp(picked,target,live,pass,menu=pass==null)?:return null
         return CurrentOfficialResume.ListReturn(measured.window,measured.day,measured.category,measured.position)
             .takeIf{live()&&measured.window==window&&DetailEvents.generation()==epoch}
     }
@@ -646,7 +646,7 @@ class AutomationEngine(
     internal suspend fun acceptCurrentOfficialList(returned:CurrentOfficialResume.ListReturn,pass:ReserveDay.Pass?=null,
         live:()->Boolean):Boolean {
         if(returned.day!=(pass?.target?:scanDate)||ReserveDay.active!==pass||!live())return false
-        val same=observeSharedCategoryStamp(returned.cat,returned.day,live,pass)?:return false
+        val same=observeSharedCategoryStamp(returned.cat,returned.day,live,pass,menu=pass==null)?:return false
         if(same.window!=returned.id||same.position!=returned.position||!live())return false
         activeFilteredCategory=returned.cat
         if(pass==null)continueInCategory=returned.cat

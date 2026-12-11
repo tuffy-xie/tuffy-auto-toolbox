@@ -3116,8 +3116,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(allowed.isEmpty()||!Prefs.fixedLive(admissionRevision))return CurrentOfficialResume.Outcome.NOT_SENT
         val scope=CurrentOfficialResume.Scope(date,target,owner.run,
             if(reserve)CurrentOfficialResume.Rail.TOMORROW else CurrentOfficialResume.Rail.TODAY,true,allowed)
-        val legacyActive=NativeResumeEpisode.activeLegacyInput(svc)
-        val legacyFingerprint=NativeResumeEpisode.pendingEdgeFingerprint(svc)
+        val legacyActive=if(reserve)NativeResumeEpisode.activeLegacyInput(svc) else false
+        val legacyFingerprint=runCatching{NativeResumeEpisode.pendingEdgeFingerprint(svc)}.getOrNull()
         val configured=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,chosen).associateWith{chosen.kmOf(it)*1000}
         val broad=(!reserve&&limits==null&&(ingressCaps==null||allowed==configured)&&
             AutoAccessibilityService.admitsGeneralNativeResume(date))
@@ -3137,16 +3137,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 ReserveDay.active==null&&AutoAccessibilityService.nativeTodayScopeDay()==date)
         val native=NativeResumeHandler.Scope(entry,::live)
         fun originalLegacyClearedCurrentInput():Boolean {
-            val activeNow=NativeResumeEpisode.activeLegacyInput(svc)
+            if(reserve&&!legacyActive&&!NativeResumeEpisode.activeLegacyInput(svc))return true
             if(!reserve){
-                val exact=TaskRecoveryJournal.nativeScopeBeforeResume(svc,scope)
-                if(!NativeResumeEpisode.sameProvenCurrentLegacyInput(svc,exact))return true
+                if(!NativeResumeEpisode.mayStillOwnVisiblePrompt(svc,date))return true
+                val checked=TaskRecoveryJournal.nativeScopeBeforeResume(svc,scope)
+                if(checked!=null&&NativeResumeEpisode.disjointKnownLegacyInput(svc,checked))return true
             }
-            if(!legacyActive&&!activeNow)return true
-            // Only a proved distinct scoped native incident excludes a prior recorded edge without a neutral witness.
-            val checked=TaskRecoveryJournal.nativeScopeBeforeResume(svc,scope)
-            if(!reserve&&checked!=null&&NativeResumeEpisode.disjointKnownLegacyInput(svc,checked))return true
-            if(NativeResumeEpisode.pendingEdgeFingerprint(svc)!=legacyFingerprint)return false
+            if(legacyFingerprint==null||runCatching{NativeResumeEpisode.pendingEdgeFingerprint(svc)}.getOrNull()!=legacyFingerprint)
+                return false
             val scene=NativeResumeHandler.read(svc,native)?:return false
             return CurrentOfficialResume.legacyRenewed(CurrentOfficialResumeStore.read(svc),legacyFingerprint,date,
                 CurrentResumeUiConflict.qualifiedNewPrompt(svc,scene))
@@ -3350,14 +3348,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val token=CurrentOfficialResumeStore.measuredQueueToken(svc,own)?:return false
             val returned=CurrentOfficialResumeStore.lastMeasuredList(svc,controller,date,date)?:return false
             val after=System.currentTimeMillis()
-            val legacy=NativeResumeEpisode.pendingEdgeFingerprint(svc)
+            val legacy=if(menuMode)null else NativeResumeEpisode.pendingEdgeFingerprint(svc)
             if(returned.cat !in categories||!engine.acceptCurrentOfficialList(returned){
                     !AutoAccessibilityService.stopRequested&&!blocked()&&TokyoDate.of()==date&&sameHandbackAdmission()&&
                         CheckinRuntime.ownership.owner()==owner
                 })return false
             if(CurrentOfficialResumeStore.measuredQueueToken(svc,own)!=token||
                 CurrentOfficialResumeStore.lastMeasuredList(svc,controller,date,date)!=returned||
-                NativeResumeEpisode.pendingEdgeFingerprint(svc)!=legacy)return false
+                !menuMode&&NativeResumeEpisode.pendingEdgeFingerprint(svc)!=legacy)return false
             if(measuredQueueStoreToken!=token){
                 val closed=closedForHandback
                 val state=CurrentOfficialResumeStore.read(svc)?:return false
@@ -3390,12 +3388,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 else ReliableLedger.challengesForDisplay(svc,date)
                 val newAudit=(0 until saved.length()).map(saved::getJSONObject).filter(::retired)
                     .associate{it.optString("key") to it.toString()}
-                val newAuditMax=MaxBoostCompletionStore.pending(svc,date,readOnly=true)?.let{v->
+                val newAuditMax=if(menuMode)null else MaxBoostCompletionStore.pending(svc,date,readOnly=true)?.let{v->
                     ChallengeStore.find(svc,date,v.key)?.takeIf(::retired)?.let{
                         MaxBoostCompletionStore.retiredWitness(svc,v)
                     }
                 }
-                val candidate=CurrentTravelQueueProof(own,token,owner,newAudit,newAuditMax,legacy,recovered)
+                val candidate=CurrentTravelQueueProof(own,token,owner,newAudit,newAuditMax,legacy,recovered,verifiedToday=menuMode)
                 if(!candidate.live(svc))return false
                 auditBlockers=newAudit
                 auditMax=newAuditMax

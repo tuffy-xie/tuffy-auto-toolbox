@@ -88,4 +88,21 @@ class TodayMenuProofTest {
         replace.page(3,listOf("1|new","2|three"))
         assertFalse(replace.whole())
     }
+
+    @Test fun nativeVerifiedTodayRouteDoesNotDependOnGlobalOldMaxOrUnknownLogs(){
+        val root=listOf(java.io.File("src/main/java/com/anapocket/auto"),java.io.File("app/src/main/java/com/anapocket/auto")).first{it.isDirectory}
+        val max=java.io.File(root,"MaxBoostCoordinator.kt").readText()
+        val begin=max.substringAfter("internal fun beginVerifiedToday").substringBefore("@Synchronized fun begin(")
+        assertTrue(begin.contains("existingDayReviewRow"))
+        assertTrue(begin.contains("exact()"))
+        assertFalse(begin.contains("pending("))
+        val live=max.substringAfter("internal data class CurrentTravelQueueProof").substringBefore("object MaxBoostCompletionStore")
+        assertTrue(live.contains("verifiedToday||NativeResumeEpisode.pendingEdgeFingerprint"))
+        val ch=java.io.File(root,"ChallengeBoost.kt").readText()
+        assertTrue(ch.contains("NativeResumeEpisode.mayStillOwnVisiblePrompt(svc,date)"))
+        assertTrue(ch.contains("CurrentOfficialResume.legacyRenewed"))
+        assertTrue(ch.contains("if(menuMode)null else MaxBoostCompletionStore.pending"))
+        val freshness=java.io.File(root,"ChallengeScanStore.kt").readText()
+        assertTrue(freshness.contains("resumeObservationSession==it.observationSession"))
+    }
 }

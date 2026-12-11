@@ -249,7 +249,7 @@ internal class CurrentNativeBoostWork(
     override suspend fun list():CurrentOfficialResume.ListReturn? {
         val prior=routed?:return null
         val pass=ReserveDay.active?.takeIf{it.target==ticket.scope.target}
-        val fresh=engine.observeSharedCategoryStamp(prior.category,prior.day,::nativeLive,pass)?:return null
+        val fresh=engine.observeSharedCategoryStamp(prior.category,prior.day,::nativeLive,pass,menu=pass==null)?:return null
         return if(fresh==prior)CurrentOfficialResume.ListReturn(fresh.window,fresh.day,fresh.category,fresh.position) else null
     }
 }
