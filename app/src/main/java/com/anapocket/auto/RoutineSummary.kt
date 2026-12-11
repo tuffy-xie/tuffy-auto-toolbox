@@ -30,10 +30,14 @@ object RoutineSummary {
   val s=Prefs.loadBlocking(c);val a=ChallengeStore.rows(c,date);val rows=(0 until a.length()).map{a.getJSONObject(it)}
   val done=mutableListOf<String>();val pending=mutableListOf<String>();val disabled=mutableListOf<String>();val unknown=mutableListOf<String>()
   for(cat in listOf(Cat.WALK,Cat.BIKE,Cat.CAR,Cat.MOV_ANY,Cat.SHINKANSEN,Cat.FLIGHT)){
-   val rr=rows.filter{it.optString("cat")==cat.name};val unresolved=rr.any{!HomeStatusPolicy.rowDone(it,date)}
+   val rr=rows.filter{it.optString("cat")==cat.name}
    // H14 X6 (Codex X5 review b2): the same scope as DayCompletion.inScope — an enabled column, or a reservation handed over.
    if(rr.any{(s.catOn(cat)||ReserveDay.handedOver(it,date))&&ChallengeStore.unconfirmedAd(it)})unknown.add(cat.title+"广告回执")
-   when{!s.catOn(cat)->disabled.add(cat.title);unresolved->pending.add(cat.title);ChallengeScanStore.complete(c,date,cat,s.kmOf(cat))->done.add(cat.title+if(rr.isEmpty())"（可接取列表范围内无候选）" else "（本机记录均5/5）");else->pending.add(cat.title)}
+   when {
+    !s.catOn(cat)->disabled.add(cat.title)
+    ChallengeScanStore.todayMenuComplete(c,date,cat,s.kmOf(cat)*1000)->done.add(cat.title+" (no eligible Today task)")
+    else->pending.add(cat.title)
+   }
   }
   // H14 X5: the shared verdict. Its open items (last evening's unsettled reservations of any category, today's cards
   // below 5/5, every open journal entry — Codex review B5 (1)) are listed by name; open columns are already in `pending`.

@@ -36,26 +36,8 @@ internal object FixedSweepEvidence {
         val ads=!s.adEnabled||dayQuota(day,OfficialAdStore.observation(c,day))
         val login=LoginBonusStore.readForDisplay(c,day)
         val sign=goodLogin(day,login)
-        val rows=ReliableLedger.challengesForDisplay(c,day)
         val scope=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,s)
-        val pendingHandover=HomeStatusPolicy.handoverOpen((0 until rows.length()).map{rows.getJSONObject(it)},day)
-        val yesterdayCertified:Boolean by lazy {tomorrow(c,java.time.LocalDate.parse(day).minusDays(1).toString(),s).complete}
-        val todo=scope.filter{cat->
-            val km=s.kmOf(cat)
-            val scan=ChallengeScanStore.read(c,day,cat)
-            val inScope=(0 until rows.length()).map{rows.getJSONObject(it)}.filter{
-                it.optString("cat")==cat.name&&it.optInt("meters") in 1..km*1000}
-            // Empty lists alone cannot certify the previous day's reservations or previously joined cards.
-            scan==null||scan.optString("date")!=day||scan.optString("cat")!=cat.name||scan.optInt("maxKm")!=km||
-            !ChallengeScanStore.fullSweep(scan)||!ChallengeScanStore.sourceComplete(scan)||!carryover(scan.optString("state"),inScope){yesterdayCertified}||
-            inScope.isEmpty()||pendingHandover.any{it.optString("cat")==cat.name}||ChallengeScanStore.journalOpen(c,day,cat,km)||
-            !ChallengeScanStore.confirmedRows(rows,day,cat,km*1000)||
-            inScope.any{r->ReserveDay.handedOver(r,day)&&
-                (cat.longDistance||!carryover("NO_ELIGIBLE_TASK",listOf(r)){yesterdayCertified}||
-                MaxBoostCompletionStore.phase(c,day,r.optString("key"),readOnly=true)!="ROUTED")}||
-            inScope.any{it.optString("date")!=day||it.opt("joined")!=true||it.optInt("boost")!=5||
-                it.optString("state")!="BOOST_MAX_CONFIRMED"}
-        }
+        val todo=scope.filterNot{cat->ChallengeScanStore.todayMenuComplete(c,day,cat,s.kmOf(cat)*1000)}
         return Facts(ads&&sign&&todo.isEmpty(),!sign&&login!=null&&LoginHistoryPolicy.eligible(login,day),ads,sign,todo,"source_flags")
     }
     /** An old summary without the effective selection is not proof of a newly expanded scope. */

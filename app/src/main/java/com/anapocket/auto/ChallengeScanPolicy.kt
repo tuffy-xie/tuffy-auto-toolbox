@@ -100,6 +100,29 @@ object ColumnSweepPolicy {
 
 /** A complete snapshot of one column: the eligible cards (distance only) and the same-day candidates it could not place. */
 data class ColumnScan<C>(val cards:List<C>,val unclear:List<String> = emptyList())
+
+/** Aggregate observation for one exact TODAY menu scope. Never a per-card receipt or a dispatch permission. */
+internal object TodayMenuProof {
+    enum class State { EMPTY, REMAINING, UNKNOWN }
+    data class Scope(val day:String,val category:Cat,val cap:Int)
+    data class Result(val scope:Scope,val state:State,val fingerprint:String?=null) {
+        val proven get()=state!=State.UNKNOWN&&fingerprint!=null
+    }
+    fun decide(scope:Scope,scan:ColumnScan<ChallengeCard>,full:Boolean,freshDay:Boolean,
+        live:Boolean,emptyTail:Boolean):Result {
+        if(!live||scope.cap<=0||!full||!freshDay||scan.unclear.isNotEmpty()||
+            scan.cards.any{it.cat!=scope.category||it.meters?.let{m->m>0&&m<=scope.cap}!=true})return Result(scope,State.UNKNOWN)
+        if(scan.cards.isEmpty())return if(emptyTail)Result(scope,State.EMPTY,"empty") else Result(scope,State.UNKNOWN)
+        val stable=scan.cards.map{it.key}.distinct().sorted().joinToString("\u0000")
+        val fp=java.security.MessageDigest.getInstance("SHA-256").digest(stable.toByteArray(Charsets.UTF_8))
+            .joinToString(""){"%02x".format(it.toInt() and 255)}
+        return Result(scope,State.REMAINING,fp)
+    }
+    /** Permission to certify continuity, not permission to process a card. Unique overlap across a real forward edge only. */
+    fun overlaps(before:List<String>,after:List<String>):Boolean=before.any{it.isNotBlank()&&
+        before.count{b->b==it}==1&&after.count{a->a==it}==1}
+}
+
 /** Native semantic identity for empty-only evidence; a visible unlabeled or ambiguous selection is not identity. */
 internal object NativeColumnCategory {
     data class Role(val enabled:Boolean,val text:String?,val description:String?)

@@ -28,6 +28,7 @@ object DayCompletion {
         val safetyHold: Boolean,
         val officialSourceVerified: Boolean = false,
         val loginReceiptVerified: Boolean = false,
+        val officialTodayMenu: Boolean = false,
     )
     data class Verdict(val checkin: Boolean, val travel: Boolean, val counter: Boolean, val reward: Boolean,
                        val limited: Boolean, val safety: Boolean, val travelOpen: List<String>) {
@@ -52,7 +53,7 @@ object DayCompletion {
         val receipt=DayReceiptFacts.login(date,loginRecord)
         return Facts(
             today = date,
-            columns = Cat.values().filter { s.catOn(it) }.associate { it.name to ChallengeScanStore.complete(c, date, it, s.kmOf(it), a) },
+            columns = Cat.values().filter { s.catOn(it) }.associate { it.name to ChallengeScanStore.todayMenuComplete(c,date,it,s.kmOf(it)*1000) },
             rows = (0 until a.length()).map { a.getJSONObject(it) },
             // Codex X5 review b1: an unreadable journal holds the day only when travel is in scope (a column on, or a
             // reservation handed over to today); with no travel at all it is not evidence any item needs.
@@ -65,6 +66,7 @@ object DayCompletion {
             rewardOn = s.rewardEnabled, rewardDone = s.rewardEnabled && RewardClaimStore.done(c, date, RewardRange.of(s.rewardRange)),
             limitedHold = LimitedStepReport.dayHold(s.limitedEnabled, LimitedStepReport.rowsNewestFirst(routine, RoutineStore.history(c)), date) != null,
             safetyHold = AccountSafetyStore.pending(c) != null,
+            officialTodayMenu = true,
         )
     }
 
@@ -78,7 +80,8 @@ object DayCompletion {
 
     fun judge(f: Facts): Verdict {
         val openCats = f.columns.filterValues { !it }.keys.mapNotNull { Cat.ofName(it)?.title ?: it }
-        val open = (HomeStatusPolicy.todayOpen(inScope(f), f.today, openCats) + f.journalOpen).distinct()
+        val open = (if(f.officialTodayMenu)HomeStatusPolicy.todayOpen(emptyList(),f.today,openCats)
+            else HomeStatusPolicy.todayOpen(inScope(f), f.today, openCats) + f.journalOpen).distinct()
         return Verdict(
             checkin = f.loginReceiptVerified&&f.login=="REWARD_CONFIRMED",
             travel = open.isEmpty(),

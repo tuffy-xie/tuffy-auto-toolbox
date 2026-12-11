@@ -983,8 +983,35 @@ class AutomationEngine(
     }
     private class MeasuredColumn(val owner:UiOwnership.Token,val window:Int,val current:()->Boolean,
         val observe:suspend ()->SharedChallengeContinuation.ListStamp?,val revision:Long,
-        var terminal:NativeColumnTail?=null)
-    internal data class HandedBackScan(val result:ColumnScan<ChallengeCard>,val terminal:NativeColumnTail?)
+        var terminal:NativeColumnTail?=null,val menu:Boolean=false,
+        var freshBusinessDay:Boolean=false,var continuous:Boolean=true)
+    internal data class HandedBackScan(val result:ColumnScan<ChallengeCard>,val terminal:NativeColumnTail?,
+        val freshBusinessDay:Boolean=false,val continuous:Boolean=false)
+    private data class TodayDatePin(val session:String,val foreign:Long,val window:Int,val day:String,val cat:Cat)
+    private val todayDatePins=mutableMapOf<Cat,TodayDatePin>()
+
+    private fun aggregatePageDate(window:Int):Boolean {
+        val ns=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser&&it.packageName?.toString()==pkg}
+        val list=ns.singleOrNull{it.viewIdResourceName=="$pkg:id/list"}?:return false
+        val dates=ns.filter{it.viewIdResourceName=="$pkg:id/text_name"&&
+            CardOwnershipPolicy.belongsTo(it,list,{n->n.parent},{n->n.windowId==window&&n.packageName?.toString()==pkg})}
+        return dates.any{title->nativeCardFields(title).singleOrNull{n->
+            n.isVisibleToUser&&n.viewIdResourceName=="$pkg:id/text_period"&&n.windowId==window
+        }?.let{DailyCardDeadline.matches(ui.label(it),scanDate)}==true}
+    }
+
+    private fun aggregatePageMarks(window:Int):List<String> {
+        val ns=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser&&it.packageName?.toString()==pkg}
+        val list=ns.singleOrNull{it.viewIdResourceName=="$pkg:id/list"}?:return emptyList()
+        return ns.filter{it.viewIdResourceName=="$pkg:id/text_name"&&
+            CardOwnershipPolicy.belongsTo(it,list,{n->n.parent},{n->n.windowId==window&&n.packageName?.toString()==pkg})}
+            .mapNotNull{title->
+                val period=nativeCardFields(title).singleOrNull{n->n.isVisibleToUser&&n.windowId==window&&
+                    n.viewIdResourceName=="$pkg:id/text_period"}?:return@mapNotNull null
+                val date=ui.label(period)
+                if(DailyCardDeadline.readable(date)) Dist.normalize(ui.label(title)).trim()+"|"+date else null
+            }
+    }
     private fun physicalCurrentQueue(window:Int,category:Cat,live:()->Boolean):Boolean {
         if(!live()||ReserveDay.active!=null||TokyoDate.of()!=scanDate||FocusedOwnedWindow.window(svc,pkg)!=window||
             !CurrentResumeUiConflict.unobstructedList(svc,scanDate,window)||dateControls().singleOrNull()?.let{
@@ -1018,14 +1045,16 @@ class AutomationEngine(
         return cards.takeIf{live()&&CurrentResumeUiConflict.unobstructedList(svc,scanDate,proof.window)&&
             DetailEvents.generation()==generation}.orEmpty()
     }
-    internal suspend fun scanHandedBackColumn(cat:Cat,maxMeters:Int,live:()->Boolean):HandedBackScan {
+    internal suspend fun scanHandedBackColumn(cat:Cat,maxMeters:Int,live:()->Boolean,menu:Boolean=false):HandedBackScan {
         val revision=Prefs.fixedRevision.get()
         check(activeFilteredCategory==cat&&live()&&ReserveDay.active==null&&Prefs.fixedLive(revision)){"current_queue_scope_lost"}
         val owner=CheckinRuntime.ownership.owner()?.takeIf{it.app=="ANA"&&it.run==AutoAccessibilityService.currentRunId}
             ?:error("current_queue_lease_lost")
         val initial=observeSharedCategoryStamp(cat,scanDate,live)?:error("current_queue_native_list_unverified")
+        val openingDay=TodayDatePin(svc.resumeObservationSession,svc.anaForeignWindowSequence.get(),initial.window,scanDate,cat)
+        fun sameEpoch()=svc.resumeObservationSession==openingDay.session&&svc.anaForeignWindowSequence.get()==openingDay.foreign
         fun current()=activeFilteredCategory==cat&&Prefs.fixedLive(revision)&&
-            CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&physicalCurrentQueue(initial.window,cat,live)
+            (!menu||sameEpoch())&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&physicalCurrentQueue(initial.window,cat,live)
         suspend fun observed()=observeSharedCategoryStamp(cat,scanDate,::current)?.takeIf{it.window==initial.window}
         var completeTop=false
         repeat(25){
@@ -1067,9 +1096,10 @@ class AutomationEngine(
             }
         }
         check(completeTop){"current_queue_top_budget_or_proof_missing"}
-        val scope=MeasuredColumn(owner,initial.window,::current,::observed,revision)
+        val scope=MeasuredColumn(owner,initial.window,::current,::observed,revision,menu=menu)
         val result=scanFilteredColumn(cat,maxMeters,scope)
-        return HandedBackScan(result,scope.terminal)
+        if(menu&&current()&&scope.freshBusinessDay)todayDatePins[cat]=openingDay
+        return HandedBackScan(result,scope.terminal,menu&&current()&&todayDatePins[cat]==openingDay,menu&&scope.continuous)
     }
     private fun scanTailFields(stamp:SharedChallengeContinuation.ListStamp):String? {
         if(FocusedOwnedWindow.window(svc,pkg)!=stamp.window)return null
@@ -1172,6 +1202,7 @@ class AutomationEngine(
         check(activeFilteredCategory==cat&&(scope?.current?.invoke()?:ensureListPage())) { "filtered_category_context_lost" }
         val found=linkedMapOf<String,ChallengeCard>();val observedInScan=mutableSetOf<String>();var stable=0;var previous=""
         var emptyEndRefusedLogged=false;var loadingWaitLogged=false
+        var previousEdge:Pair<String,List<String>>?=null
         val until=SystemClock.elapsedRealtime()+60_000L
         repeat(60){page->
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"filtered_scan_cancelled_or_date_changed"}
@@ -1186,6 +1217,13 @@ class AutomationEngine(
             val list=ui.activeNodes(pkg=pkg,foregroundOnly=true).firstOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}
                 ?:error("filtered_native_list_unreadable")
             val signature=dailyPositionSignature()
+            if(scope?.menu==true){
+                if(aggregatePageDate(scope.window))scope.freshBusinessDay=true
+                previousEdge?.let{(oldSignature,oldMarks)->
+                    if(signature==oldSignature||!TodayMenuProof.overlaps(oldMarks,aggregatePageMarks(scope.window)))scope.continuous=false
+                    previousEdge=null
+                }
+            }
             stable=if(signature==previous)stable+1 else 0;previous=signature
             val canForward=list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}
             val officialEmpty=ui.activeLabels(pkg=pkg).any{it=="参加可能なチャレンジはありません"}
@@ -1225,6 +1263,7 @@ class AutomationEngine(
             }
             if(scope!=null){
                 if(canForward){
+                    if(scope.menu)previousEdge=signature to aggregatePageMarks(scope.window)
                     check(list.windowId==scope.window&&ui.ownedNativeListScroll(list,scope.owner,AccessibilityNodeInfo.ACTION_SCROLL_FORWARD){
                         scope.current()&&DetailEvents.generation()==generationAtPage
                     }){"current_queue_native_forward_not_dispatched"}

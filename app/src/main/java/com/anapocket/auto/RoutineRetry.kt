@@ -170,16 +170,15 @@ object RoutineRetry {
     @Volatile var watchdogRun=""
     private fun nowMinute()=Calendar.getInstance(TimeZone.getTimeZone("Asia/Tokyo")).let{it.get(Calendar.HOUR_OF_DAY)*60+it.get(Calendar.MINUTE)}
 
-    /** What a retry could change: travel rows, set-aside attempts, scans complete, official ads, login. */
+    /** Non-authoritative or partial travel reads do not reset the existing no-progress bound. */
     fun progress(c:Context,date:String):String {
-        val s=Prefs.loadBlocking(c);val a=ChallengeStore.rows(c,date)
-        val maxed=(0 until a.length()).count{a.getJSONObject(it).optString("state") in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}
-        val scans=Cat.values().filter{s.catOn(it)}.count{ChallengeScanStore.complete(c,date,it,s.kmOf(it))}
-        // A new task row or a set-aside attempt is progress even when nothing reached max yet.
-        val isolated=(0 until a.length()).count{PendingInitialJoinStore.isolated(a.getJSONObject(it),date)}
-        // 11/19 (Gemini review D): a retry that moved a task from Boost 1/5 to 4/5 is progress too.
-        val boosts=(0 until a.length()).sumOf{a.getJSONObject(it).optInt("boost",0).coerceIn(0,5)}
-        return listOf(maxed,a.length(),isolated,scans,OfficialAdStore.counter(c,date)?:-1,LoginBonusStore.read(c,date)?.optString("state").orEmpty(),boosts).joinToString("|")
+        val s=Prefs.loadBlocking(c)
+        val menu=Cat.values().filter{s.catOn(it)}.joinToString(","){cat->
+            val scope=TodayMenuProof.Scope(date,cat,s.kmOf(cat)*1000)
+            cat.name+":"+scope.cap+":"+(ChallengeScanStore.todayMenuFingerprint(c,scope)?:"?")
+        }
+        return listOf(menu,DayReceiptFacts.counter(c,date).official?:-1,
+            DayReceiptFacts.login(date,LoginBonusStore.readForDisplay(c,date)).displayState).joinToString("|")
     }
 
     /** Called when a routine run ends; schedules the next retry or records why there is none. */
