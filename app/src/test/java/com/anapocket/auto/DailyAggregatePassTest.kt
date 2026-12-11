@@ -12,10 +12,14 @@ class DailyAggregatePassTest {
         var closed=0
         var waits=mutableListOf<Long>()
         var commits=mutableListOf<Int>()
+        var safeReturns=0
         override fun live()=true
         override suspend fun starting()=initial
         override suspend fun watch(before:Int):DailyAggregatePass.Return {
-            val complete=results[started++].first
+            val defined=results[started++].first
+            val playback=DailyAggregatePass.Playback()
+            playback.observe(DailyAggregatePass.Renderer(3,false),0L)
+            if(defined)playback.observe(DailyAggregatePass.Renderer(1,false),2_000L)
             var now=0L
             var read=0
             val receipt=AdInteraction(object:AdInteractionPort {
@@ -32,14 +36,15 @@ class DailyAggregatePassTest {
                     return AdFrame(true,true,if(now<6000L)before else (results[started-1].second?:before))
                 }
             }).awaitReceipt(before)
-            return DailyAggregatePass.Return(true,returning&&receipt.reason!="accessibility_or_keyguard",complete)
+            return DailyAggregatePass.Return(true,returning&&receipt.reason!="accessibility_or_keyguard",
+                playback.observe(DailyAggregatePass.Renderer(null,true),3_100L))
         }
-        override suspend fun counter(graceMs:Long):Int? {
+        override suspend fun counter(before:Int,graceMs:Long):Int? {
             waits.add(graceMs)
-            return if(graceMs>0L)results[started-1].second
-                else commits.lastOrNull()?:initial
+            return results[started-1].second
         }
         override fun settled(value:Int)=true.also{commits.add(value)}
+        override fun safelyReturned()=true.also{safeReturns++}
         override suspend fun cap()=capVerified
     }
 
@@ -53,7 +58,7 @@ class DailyAggregatePassTest {
         assertTrue(runtime.contains("return runDailyAggregate(runId,only.day,request.maxAttempts)"))
         assertTrue(wired.contains("refreshOfficialEntry(runId,date,::roundLive)"))
         assertTrue(wired.contains("clickExactSemanticOwnedAtBoundary"))
-        assertTrue(wired.contains("completedDailyRenderer(window,observed.activity)"))
+        assertTrue(wired.contains("dailyRendererSample(window,observed.activity)"))
         assertTrue(wired.contains("watchSdk(svc)"))
         assertTrue(wired.contains("ownsNativeReturn"))
         assertFalse(wired.contains("OfficialAdStore.reserve"))
@@ -74,7 +79,7 @@ class DailyAggregatePassTest {
         val result=DailyAggregatePass.run(loop,25)
         assertEquals(DailyAggregatePass.TWO_COMPLETED_NO_RISE,result.reason)
         assertEquals(2,loop.started)
-        assertEquals(listOf(0L,15_000L,0L,15_000L),loop.waits)
+        assertEquals(listOf(15_000L,15_000L),loop.waits)
         assertEquals(listOf(12,12),loop.commits)
     }
 
@@ -96,5 +101,32 @@ class DailyAggregatePassTest {
         assertNull(DailyAggregatePass.settleState(raw,edge,18,false))
         assertEquals("RETURNED",DailyAggregatePass.settleState(raw,edge,19,false)?.getString("phase"))
         assertEquals("NO_INPUT",DailyAggregatePass.settleState(raw,edge,null,true)?.getString("phase"))
+    }
+
+    @Test fun terminalRequiresRealCountdownAndNormalProviderRepaintKeepsIdentity(){
+        val a=DailyAggregatePass.Playback()
+        assertFalse(a.observe(DailyAggregatePass.Renderer(null,true),5_000L))
+        assertFalse(a.observe(DailyAggregatePass.Renderer(3,false),6_000L))
+        assertFalse(a.observe(DailyAggregatePass.Renderer(1,false),8_000L))
+        assertFalse(a.observe(DailyAggregatePass.Renderer(null,true),8_500L))
+        assertTrue(a.observe(DailyAggregatePass.Renderer(null,true),9_100L))
+        val bad=DailyAggregatePass.Playback()
+        bad.observe(DailyAggregatePass.Renderer(3,false),0L)
+        bad.observe(DailyAggregatePass.Renderer(1,false),2_000L)
+        bad.observe(DailyAggregatePass.Renderer(null,false,contaminated=true),2_500L)
+        assertFalse(bad.observe(DailyAggregatePass.Renderer(null,true),3_200L))
+        val sdk=StalledAdRestart.WatchSdk(4,"trusted.Player",7L,8L)
+        assertTrue(DailyAggregatePass.sameProvider(sdk,sdk.copy(generation=99L)))
+        assertFalse(DailyAggregatePass.sameProvider(sdk,sdk.copy(window=9)))
+        assertFalse(DailyAggregatePass.sameProvider(sdk,sdk.copy(safety=0L)))
+    }
+
+    @Test fun normallyReturnedButUnknownPlaybackReleasesOnlyPhysicalHold()=runBlocking{
+        val loop=NativeLoop(12,listOf(false to 12))
+        val result=DailyAggregatePass.run(loop,25)
+        assertEquals("daily_renderer_completion_unverified",result.reason)
+        assertEquals(1,loop.safeReturns)
+        assertEquals(listOf(4_000L),loop.waits)
+        assertTrue(loop.commits.isEmpty())
     }
 }

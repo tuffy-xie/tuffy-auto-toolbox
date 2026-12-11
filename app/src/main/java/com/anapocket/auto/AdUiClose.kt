@@ -461,18 +461,25 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             headerOk)}
     }
 
-    /** Attested full renderer end card. A generic X, skip or store frame is not completion. */
-    internal fun completedDailyRenderer(window:Int,activity:String):Boolean {
+    /** Terminal copy alone does not prove this renderer's playback finished. */
+    internal fun dailyRendererSample(window:Int,activity:String):DailyAggregatePass.Renderer? {
         ui.refreshCache()
+        val generation=DetailEvents.generation()
         if(activity!=MBridgePlaybackPolicy.REWARDED_PLAYER||AutoAccessibilityService.foregroundActivity!=activity||
-            !GridOriginalFront.clear(svc,window))return false
-        val native=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==window&&it.packageName?.toString()==pkg}
-        val labels=native.map(ui::label)
-        if(labels.any{it.contains("Skip Ad",ignoreCase=true)}||mbridgeWait(native,labels)||
-            UnityClosePolicy.privacyOverlay(labels)||observedStoreOverlay)return false
-        val ids=native.mapNotNull{it.viewIdResourceName}.toSet()
-        return (MBridgePlaybackPolicy.nativeEndCard(ids)||readCommonMBridgeEndCard()?.window==window)&&
-            GridOriginalFront.clear(svc,window)&&AutoAccessibilityService.foregroundActivity==activity
+            !GridOriginalFront.clear(svc,window))return null
+        val nodes=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==window&&it.packageName?.toString()==pkg}
+        val labels=nodes.map(ui::label)
+        val ids=nodes.mapNotNull{it.viewIdResourceName}.toSet()
+        if("$pkg:id/mbridge_reward_root_container" !in ids)return null
+        val bad=labels.any{it.contains("Skip Ad",ignoreCase=true)}||observedStoreOverlay||
+            MBridgePlaybackPolicy.potentialNativeWarning(pkg,activity,ids,labels)||UnityClosePolicy.privacyOverlay(labels)||
+            ids.any{it in setOf("m-playable-skip","m-playable-close")}
+        val n=MBridgePlaybackPolicy.remaining(labels)
+        val terminal=!bad&&(n==null||n==0)&&
+            (MBridgePlaybackPolicy.nativeEndCard(ids)||readCommonMBridgeEndCard()?.window==window)
+        return DailyAggregatePass.Renderer(n,terminal,bad).takeIf{
+            DetailEvents.generation()==generation&&GridOriginalFront.clear(svc,window)&&AutoAccessibilityService.foregroundActivity==activity
+        }
     }
 
     /** Known web-close subtype in the exact reward activity; suspect twins or a malformed header are still owned
@@ -590,6 +597,24 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
 
     /** Protected original: strictly observe a supported existing close, without invoking the general driver. */
+    internal fun observeOwnedDailyClose(window:Int,activity:String):android.view.accessibility.AccessibilityNodeInfo? {
+        if(!GridOriginalFront.clear(svc,window)||AutoAccessibilityService.foregroundActivity!=activity)return null
+        observeProtectedClose(allowMBridgeWebEndCard=true)?.takeIf{it.windowId==window}?.let{return it}
+        if(activity!=MBridgePlaybackPolicy.REWARDED_PLAYER||!GridOriginalFront.clear(svc,window))return null
+        val visible=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser&&it.packageName?.toString()==pkg}
+        val ids=visible.mapNotNull{it.viewIdResourceName}.toSet()
+        val ls=visible.map(ui::label)
+        if(mbridgeWait(visible,ls)||UnityClosePolicy.privacyOverlay(ls))return null
+        val display=svc.resources.displayMetrics
+        return visible.singleOrNull{n->
+            val bounds=android.graphics.Rect().also(n::getBoundsInScreen)
+            n.isEnabled&&n.actionList.any{it.id==android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK}&&
+                MBridgePlaybackPolicy.endCardCornerClose(ids,n.viewIdResourceName,n.className?.toString().orEmpty(),
+                    n.isClickable,ui.label(n),n.childCount,bounds.left,bounds.top,bounds.width(),bounds.height(),
+                    display.widthPixels,display.heightPixels,display.density,ls)
+        }?.takeIf{GridOriginalFront.clear(svc,window)&&AutoAccessibilityService.foregroundActivity==activity}
+    }
+
     internal fun observeProtectedClose(allowMBridgeWebEndCard:Boolean=false):android.view.accessibility.AccessibilityNodeInfo? {
         verifiedFyberCorner=null;rightStoreAdvance=null;rightStoreEndCross=null;observedAdvanceControl=false
         observedStoreOverlay=false;observedTapOnly=false;canvasControlBounds=null

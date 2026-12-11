@@ -52,7 +52,10 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         val overlay=OverlayKeeper(svc)
         val sweepLinks=UnifiedSweepFacts.Lineage()
         val dailyUi=Ui(svc)
-        fun currentDailyMayOwn()=DailyNativePosition.unresolvedMayOwnCopy(OfficialAdStore.attempts(svc,date,readOnly=true).lastOrNull())
+        fun currentAggregatePending()=DailyAggregatePass.pending(svc,date)!=null
+        fun currentDailyMayOwn()=currentAggregatePending()||runCatching{
+            DailyNativePosition.unresolvedMayOwnCopy(OfficialAdStore.attempts(svc,date,readOnly=true).lastOrNull())
+        }.getOrDefault(false)
         var dailyMayOwn=currentDailyMayOwn()
         val copyVeto=DailyNativePosition.CopyVeto{dailyMayOwn&&NativeDailySurface.unverifiedReceiptCopy(svc,dailyUi)}
         fun passedDailyAtCap():Boolean {
@@ -119,7 +122,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(RoutineRecoveryNavigation.reviewChallengeFirst(challengesOnly,existingChallenge))return RoutineStepResult("DEFERRED","先核对原出行观看及官方续接入口，未启动新的签到广告")
                 if(challengesOnly){val r=startupWithChallengeResume(false);return RoutineStepResult(if(r.ok)"REVIEW_ONLY" else "BLOCKED",if(r.ok)"仅重新核对出行任务；签到记录保留" else r.reason,r.ok)}
                 if(TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date))return RoutineStepResult("DEFERRED","先恢复已记录的出行任务，未启动新的签到广告")
-                startupWaitingForAds=!OfficialAdStore.allResolved(svc,date)&&!passedDailyAtCap()
+                startupWaitingForAds=currentAggregatePending()&&!passedDailyAtCap()
                 if(startupWaitingForAds)
                     return RoutineStepResult("DEFERRED","先核对已预留的每日广告，未重新打开观看")
                 val checked=startupWithChallengeResume(true)
@@ -251,7 +254,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(RewardClaimPolicy.nativeRetained(svc,date))return RewardClaimPolicy.heldStep()
                 val child=sweepLinks.ad("AD"+java.util.UUID.randomUUID().toString())
                 val r=DailyAdTaskController(svc).runDailyAggregate(child,date)
-                DailyAdStore.saveResult(svc,r)
+                runCatching{DailyAdStore.saveResult(svc,r)} // optional display projection
                 dailyMayOwn=currentDailyMayOwn()
                 if(r.blockedReason==DailyNativePosition.COPY_HOLD)copyVeto.hold()
                 if(!copyVeto.clear())return DailyNativePosition.heldStep()
@@ -264,7 +267,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             }
             override suspend fun afterAds(travel:RoutineStepResult?):Map<String,RoutineStepResult>{
                 if(challengesOnly||!settings.adEnabled||(!startupWaitingForAds&&!limitedPageUnopened)||
-                    !DayReceiptFacts.counter(svc,date).complete||(!OfficialAdStore.allResolved(svc,date)&&!passedDailyAtCap()))return emptyMap()
+                    !DayReceiptFacts.counter(svc,date).complete||currentAggregatePending())return emptyMap()
                 val settled=linkedMapOf<String,RoutineStepResult>()
                 fun live()=copyVeto.clear()&&connected()&&!stopped()&&sameDate()&&!LimitedVideoHold.active(svc,date)
                 if(!copyVeto.clear())return mapOf((if(startupWaitingForAds)"STARTUP" else "LIMITED") to DailyNativePosition.heldStep())
@@ -305,6 +308,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(!copyVeto.clear())return DailyNativePosition.heldStep()
                 if(!latest.rewardEnabled)return RoutineStepResult("DISABLED","领取报酬未开启")
                 if(challengesOnly)return RoutineStepResult("UNCHANGED","本次仅处理出行；领取报酬留到下次")
+                if(currentAggregatePending())return RoutineStepResult("DEFERRED","current_daily_watch_outcome_unverified")
                 if(LimitedVideoHold.byRun(svc,date,run))return RoutineStepResult("DEFERRED","限定任务的广告参加未确认收尾，领取报酬留到之后继续")
                 // An open ad, a viewing still in flight or a safety check is never walked away from. A settled stop (11/24: a daily
                 // UNKNOWN kept without replay) no longer defers the rewards: they expire, and that stop lasts the whole day.
@@ -416,7 +420,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 while(legacyApproval==null&&!held&&!nativeReviewOnly&&outcome.state=="BLOCKED"&&!AutoAccessibilityService.stopRequested&&restarts<StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
                     // The stage that stopped, not the last one run: travel can stop while ads still ran after it.
                     // Codex B18 gate (1): no restart loop over a limited video this run left unproven.
-                    if(SharedChallengeContinuation.held(outcome)||NativeResumeEpisode.held(outcome)||DailyNativePosition.waiting(outcome)||
+                    if(currentAggregatePending()||SharedChallengeContinuation.held(outcome)||NativeResumeEpisode.held(outcome)||DailyNativePosition.waiting(outcome)||
                         RewardClaimPolicy.waiting(outcome)||RewardClaimPolicy.nativeRetained(svc,date)||
                         LimitedVideoHold.byRun(svc,date,run))break
                     val stage=if(outcome.detail.contains("MAX_BOOST_"))"MAX_BOOST" else outcome.steps.entries.firstOrNull{it.value.state=="BLOCKED"}?.key?:outcome.steps.keys.lastOrNull()?:break
