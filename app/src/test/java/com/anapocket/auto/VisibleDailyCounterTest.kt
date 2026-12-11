@@ -90,9 +90,10 @@ class VisibleDailyCounterTest {
         assertTrue(native.contains("AccountRiskPolicy.detect("))
         val exactFocusSelection=Regex(
             """val focus=windows\.singleOrNull\{([A-Za-z_][A-Za-z_0-9]*)->\s*"""+
-                """\(\1\.id==id&&\1\.isFocused&&\1\.isActive&&\1\.type==AccessibilityWindowInfo\.TYPE_APPLICATION\)\.also\{[^}\r\n]+\}\s*\}\?:return no\("""
+                """\(\1\.id==id&&\1\.isFocused&&\1\.isActive&&\1\.type==AccessibilityWindowInfo\.TYPE_APPLICATION\)\.also\{if\(it\)matched\+\+\}\s*\}\?:return no\("""
         )
-        assertNotNull(exactFocusSelection.find(focused))
+        val focusReader=focused.substringAfter("    fun window(","").substringBefore("\n    }","")
+        assertEquals(1,exactFocusSelection.findAll(focusReader).count())
         for(source in listOf(a,native,focused))for(s in listOf("ui.tap","ui.click","launchApp","refreshOfficialEntry","DeviceReady.ensure","overlay.show",
             "OfficialAdStore.observe","OfficialAdStore.reserve","OfficialAdStore.finish","hasRecordedReceipt(","AccountSafety.authorize",
             "ReliableLedger.","RoutineRetry.","RoutineStore.","FaultStore.","Evidence.capture"))assertFalse(s,source.contains(s))
