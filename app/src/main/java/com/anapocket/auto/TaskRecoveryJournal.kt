@@ -61,7 +61,7 @@ internal object TaskRecoveryJournal {
     }
     data class Owner(val token:UiOwnership.Token,val day:String,val target:String,val pass:ReserveDay.Pass?)
     data class Surface(val window:Int,val generation:Long,val activity:String,val risk:Long,val provider:Boolean)
-    data class Opening(val id:String,val scope:Owner,val worker:String,val planned:Subject)
+    data class Opening(val id:String,val scope:Owner,val worker:String,val planned:Subject,val ordinaryNonce:String?=null)
     class OpenPanel internal constructor(val open:Opening,internal val surface:Surface,internal val card:CurrentOfficialResume.Card)
     data class OpenPurpose(val worker:String,val expected:Subject,val live:()->Boolean)
     private data class LiveRecovery(val ack:Ack,val reopenedAt:Long,val nativeEvent:ForegroundActivityEvent,
@@ -756,7 +756,8 @@ internal object TaskRecoveryJournal {
         return JSONArray(rows).takeIf{sameSurface(svc,scope,pin)}
     }
 
-    fun beginOpen(svc:AutoAccessibilityService,worker:String,expected:Subject,live:()->Boolean):Opening?=readSafely {
+    fun beginOpen(svc:AutoAccessibilityService,worker:String,expected:Subject,live:()->Boolean,
+        ordinaryTarget:String?=null):Opening?=readSafely {
         fun refused(phase:String):Opening? {
             Logger.w("CARDOPEN","run=$worker phase=$phase")
             return null
@@ -764,11 +765,14 @@ internal object TaskRecoveryJournal {
         val scope=owner(svc)?:return@readSafely refused("ownership_unavailable")
         val pin=surface(svc,scope)?:return@readSafely refused("foreground_not_bound")
         if(pin.provider||worker.isBlank()||!live())return@readSafely refused("open_authority_unavailable")
-        val id=java.util.UUID.randomUUID().toString()
+        val nonce=ordinaryTarget?.let{java.util.UUID.randomUUID().toString()}
+        val id=if(ordinaryTarget!=null) ordinaryKey(scope,expected,ordinaryTarget)
+            ?:return@readSafely refused("ordinary_intent_scope_mismatch") else java.util.UUID.randomUUID().toString()
         val visiblePeers=peers(svc,scope,pin,expected.category)
         val created=ReliableLedger.mutate(svc,AREA,scope.day,id){old->
-            if(old!=null||!sameSurface(svc,scope,pin)||!live())null else JSONObject()
-                .put("state","OPEN_INTENT").put("sourceDay",scope.day).put("targetDay",scope.target)
+            if((if(nonce==null)old!=null else !OrdinaryCardOpen.mayStart(old?.optString("state")))||
+                !sameSurface(svc,scope,pin)||!live())null else JSONObject()
+                .put("nonce",nonce?:JSONObject.NULL).put("state","OPEN_INTENT").put("sourceDay",scope.day).put("targetDay",scope.target)
                 .put("controller",scope.token.run).put("worker",worker).put("planned",expected.json())
                 .put("openedAt",JSONObject.NULL).put("intentAt",System.currentTimeMillis())
                 .put("visiblePeers",visiblePeers?:JSONObject.NULL)
@@ -777,10 +781,101 @@ internal object TaskRecoveryJournal {
         if(ReliableLedger.readForDisplay(svc,AREA,scope.day,id)!=created.toString())
             return@readSafely refused("intent_readback_mismatch")
         Logger.i("CARDOPEN","run=$worker phase=intent_confirmed")
-        Opening(id,scope,worker,expected)
+        Opening(id,scope,worker,expected,nonce)
     }
+
+    private fun ordinaryKey(scope:Owner,subject:Subject,target:String):String? {
+        if(scope.pass!=null||scope.day!=target||scope.target!=target)return null
+        val cat=subject.category?:return null
+        val meters=subject.meters?.takeIf{it>0}?:return null
+        val title=subject.title?.let{Dist.normalize(it).trim()}?.takeIf{it.isNotEmpty()&&it.length<=180}?:return null
+        return OrdinaryCardOpen.episodeKey(scope.token.run,OrdinaryCardOpen.Card(target,cat,title,meters))
+    }
+
+    fun mayRetryOrdinary(svc:AutoAccessibilityService,target:String,card:ChallengeCard):Boolean=readSafely {
+        val scope=owner(svc)?:return@readSafely false
+        val key=ordinaryKey(scope,Subject(card.title,card.meters,category=card.cat),target)?:return@readSafely false
+        val old=ReliableLedger.readForDisplay(svc,AREA,scope.day,key)
+        OrdinaryCardOpen.mayStart(old?.let{JSONObject(it).getString("state")})
+    }==true
+
+    private fun sameOrdinaryIntent(row:JSONObject?,ticket:Opening,stage:String):Boolean =
+        ticket.ordinaryNonce!=null&&row!=null&&row.optString("nonce")==ticket.ordinaryNonce&&
+            row.optString("state")==stage&&row.optString("sourceDay")==ticket.scope.day&&
+            row.optString("targetDay")==ticket.scope.target&&row.optString("controller")==ticket.scope.token.run&&
+            row.optString("worker")==ticket.worker&&row.optJSONObject("planned")?.toString()==ticket.planned.json().toString()
+
+    fun reserveOrdinaryInput(svc:AutoAccessibilityService,ticket:Opening,stillExact:()->Boolean):Boolean=readSafely {
+        val scope=ticket.scope
+        val pin=surface(svc,scope)?.takeUnless{it.provider}?:return@readSafely false
+        val changed=ReliableLedger.mutate(svc,AREA,scope.day,ticket.id){row->
+            row?.takeIf{sameOrdinaryIntent(it,ticket,OrdinaryCardOpen.INTENT)&&sameSurface(svc,scope,pin)&&stillExact()}
+                ?.put("state",OrdinaryCardOpen.IN_FLIGHT)?.put("inputFenceAt",System.currentTimeMillis())
+        }?:return@readSafely false
+        ReliableLedger.readForDisplay(svc,AREA,scope.day,ticket.id)==changed.toString()
+    }==true
+
+    data class OrdinaryDetail(val surface:Surface,val subject:Subject,val dateLabel:String)
+
+    fun ordinaryDetail(svc:AutoAccessibilityService,ticket:Opening,live:()->Boolean):OrdinaryDetail?=readSafely {
+        val scope=ticket.scope
+        if(ticket.ordinaryNonce==null||scope.pass!=null||scope.day!=scope.target||!live())return@readSafely null
+        val pin=surface(svc,scope)?.takeUnless{it.provider}?:return@readSafely null
+        val pkg=StartupPolicy.ANA
+        val ui=Ui(svc)
+        val visible=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==pin.window&&it.packageName?.toString()==pkg}
+        val sheet=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/design_bottom_sheet"}?:return@readSafely null
+        fun field(id:String)=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/$id"&&
+            CardOwnershipPolicy.belongsTo(it,sheet,{n->n.parent},{n->n.windowId==pin.window&&n.packageName?.toString()==pkg})}
+        val title=field("text_name")?.let(ui::label)?:return@readSafely null
+        val date=field("text_date")?.let(ui::label)?:return@readSafely null
+        if(field("close")==null)return@readSafely null
+        val labels=visible.map(ui::label)
+        val ids=visible.mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet()
+        val parsed=Cards.fromTodayTitle(title)?:return@readSafely null
+        if(!HomeNavigationPolicy.nativeDetail(pkg,labels,ids)||"message" in ids||ChallengeSignals.dialog(labels)||
+            !ReserveDay.detailDate(date,labels,scope.target,null))return@readSafely null
+        val expected=OrdinaryCardOpen.Card(scope.target,ticket.planned.category?:return@readSafely null,
+            ticket.planned.title?:return@readSafely null,ticket.planned.meters?:return@readSafely null)
+        if(!OrdinaryCardOpen.matches(expected,OrdinaryCardOpen.Card(scope.target,parsed.cat,title,
+                parsed.meters?:return@readSafely null)))return@readSafely null
+        val counted=field("title_count")?.let(ui::label)
+        val points=field("current_point")?.let(ui::label)?.replace(",","")?.removeSuffix("pt")?.trim()?.toIntOrNull()
+        val ordinal=counted?.let{if(MaxBoostDialogPolicy.hasCopy(listOf(it)))5 else ChallengeSignals.nextBoost(listOf(it))?.minus(1)}
+        val official=ui.officialChallengeIdentity()
+        val actual=Subject(title,parsed.meters,category=parsed.cat,count=ordinal,points=points,
+            mission=official?.missionId,participant=official?.participationId)
+        if(!sameSurface(svc,scope,pin)||!live())return@readSafely null
+        OrdinaryDetail(pin,actual,date)
+    }
+
+    /** One exact OPEN_INTENT -> IN_FLIGHT -> OPENED chain; failed readback cannot produce a Join capability. */
+    fun opened(svc:AutoAccessibilityService,ticket:Opening,detail:OrdinaryDetail,live:()->Boolean):OpenPanel?=readSafely {
+        val scope=ticket.scope
+        val pin=detail.surface
+        val s=detail.subject
+        val title=s.title?:return@readSafely null
+        val meters=s.meters?:return@readSafely null
+        val cat=s.category?:return@readSafely null
+        if(ordinaryDetail(svc,ticket,live)!=detail)return@readSafely null
+        val changed=ReliableLedger.mutate(svc,AREA,scope.day,ticket.id){row->
+            row?.takeIf{sameOrdinaryIntent(it,ticket,OrdinaryCardOpen.IN_FLIGHT)&&sameSurface(svc,scope,pin)&&live()}
+                ?.put("state",OrdinaryCardOpen.OPENED)?.put("openedAt",System.currentTimeMillis())?.put("actual",s.json())
+                ?.put("openWindow",pin.window)?.put("openActivity",pin.activity)?.put("openGeneration",pin.generation)
+                ?.put("detailDay",scope.target)?.put("identifiedAt",System.currentTimeMillis())
+        }?:return@readSafely null
+        if(ReliableLedger.readForDisplay(svc,AREA,scope.day,ticket.id)!=changed.toString()||
+            !sameSurface(svc,scope,pin)||!live())return@readSafely null
+        // Recovery uses the exact opened id from its own acknowledged panel, not a title-only lookup.
+        val card=CurrentOfficialResume.Card(scope.target,cat,title,meters,s.mission,s.participant)
+        liveOpen=RuntimeOpened(ticket,card)
+        Logger.i("CARDOPEN","run=${ticket.worker} phase=ordinary_opened_bound")
+        OpenPanel(ticket,pin,card)
+    }
+
     /** Call only after the same native open operation. Unknown fields are not filled from the plan. */
     fun opened(svc:AutoAccessibilityService,opening:Opening,live:()->Boolean):Boolean=readSafely {
+        if(opening.ordinaryNonce!=null)return@readSafely false // ordinary must use the explicit bound OPENED overload
         val scope=opening.scope
         val pin=surface(svc,scope)?:return@readSafely false
         val measured=evidence(svc,scope,pin)?.takeIf{it.second}?.first?:return@readSafely false

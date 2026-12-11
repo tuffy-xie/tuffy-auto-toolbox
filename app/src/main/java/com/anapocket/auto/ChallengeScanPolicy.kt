@@ -512,6 +512,21 @@ object CardOwnershipPolicy {
     fun <T> exactAction(title:T,item:T,clickable:(T)->Boolean):T? =
         listOf(title,item).distinct().singleOrNull(clickable)
 
+    /** A real list wrapper may be in the native parent chain, but it is never itself a click candidate. */
+    fun <T:Any> belongsTo(item:T,list:T,parent:(T)->T?,valid:(T)->Boolean):Boolean {
+        var cursor=parent(item)
+        repeat(12){
+            val n=cursor?:return false
+            if(!valid(n))return false
+            if(n==list)return true
+            cursor=parent(n)
+        }
+        return false
+    }
+
+    /** Repeated observations of one node do not make two cards; genuinely different matches are unsafe. */
+    fun <T:Any> unique(candidates:List<T>):T?=candidates.distinct().singleOrNull()
+
     fun owner(nodeId:String?,collectionItem:Boolean,subtreeIds:List<String?>,pkg:String):Owner {
         val list="$pkg:id/list"
         if(nodeId==list||subtreeIds.any{it==list})return Owner.NONE

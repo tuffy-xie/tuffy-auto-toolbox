@@ -693,11 +693,20 @@ class Ui(private val svc: AutoAccessibilityService) {
 
     /** One exact local node while the same admitted UI token and the STOP/safety fences still own input. */
     internal fun clickExactSemanticOwned(n:AccessibilityNodeInfo,owner:UiOwnership.Token,mayDispatch:()->Boolean):Boolean=
+        exactSemanticOwned(n,owner,mayDispatch){_,emit->emit()}
+
+    internal fun clickExactSemanticOwnedAtBoundary(n:AccessibilityNodeInfo,owner:UiOwnership.Token,mayDispatch:()->Boolean,
+        atBoundary:(()->Boolean,()->Boolean)->Boolean):Boolean=exactSemanticOwned(n,owner,mayDispatch,atBoundary)
+
+    private fun exactSemanticOwned(n:AccessibilityNodeInfo,owner:UiOwnership.Token,mayDispatch:()->Boolean,
+        atBoundary:(()->Boolean,()->Boolean)->Boolean):Boolean=
         synchronized(ReliableLedger){synchronized(AccountSafetyStore){
             var sent=false
             val owned=CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){
                 if(actionAllowed()&&n.refresh()&&n.isVisibleToUser&&n.isEnabled&&n.isClickable&&inputFenceClear()&&mayDispatch())
-                    sent=ExistingUiInput.send(::inputFenceClear){n.performAction(AccessibilityNodeInfo.ACTION_CLICK)}
+                    sent=ExistingUiInput.send(::inputFenceClear){atBoundary(
+                        {actionAllowed()&&inputFenceClear()&&mayDispatch()},
+                        {n.performAction(AccessibilityNodeInfo.ACTION_CLICK)})}
             }
             owned&&sent
         }}

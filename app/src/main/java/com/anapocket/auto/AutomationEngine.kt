@@ -138,12 +138,81 @@ class AutomationEngine(
         ui.tap(allBounds.centerX(), allBounds.centerY()); delay(1300)
         return discoverAllCards().map { it.card }.filter { it.cat == cat }.distinctBy { it.key }
     }
-    suspend fun openChallenge(card: ChallengeCard): Boolean = openChallenge(card,null)
-    internal suspend fun openChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose?):Boolean {
+    suspend fun openChallenge(card: ChallengeCard): Boolean = seekChallenge(card)
+
+    private suspend fun seekChallenge(card:ChallengeCard,openNative:(suspend (AccessibilityNodeInfo)->Boolean)?=null):Boolean {
         val m = card.meters ?: return false
         val fromCurrentScreen=continueInCategory==card.cat&&todayList(card.cat)!=null
         continueInCategory=null
-        return openCardFromTop(card.cat, m, card.title, applyFilter = false, resetToTop = !fromCurrentScreen,purpose=purpose)
+        return openCardFromTop(card.cat,m,card.title,applyFilter=false,resetToTop=!fromCurrentScreen,openNative=openNative)
+    }
+
+    /** This is the ordinary Today intake only, not the current-resume queue or Tomorrow. */
+    internal suspend fun openOrdinaryChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose):TaskRecoveryJournal.OpenPanel? {
+        val meters=card.meters?:return null
+        if(!TaskRecoveryJournal.mayRetryOrdinary(svc,scanDate,card))return null
+        var admitted:TaskRecoveryJournal.OpenPanel?=null
+        seekChallenge(card){fresh->
+            val window=fresh.windowId
+            val gen=DetailEvents.generation()
+            fun control():MeasuredOpenControl? {
+                if(!purpose.live()||DetailEvents.generation()!=gen||activeFilteredCategory!=card.cat||
+                    !physicalCurrentQueue(window,card.cat,purpose.live))return null
+                val visible=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser&&
+                    it.packageName?.toString()==pkg}
+                val list=CardOwnershipPolicy.unique(visible.filter{it.isEnabled&&it.viewIdResourceName=="$pkg:id/list"})
+                    ?:return null
+                val label=CardOwnershipPolicy.unique(visible.filter{it.isEnabled&&it.viewIdResourceName=="$pkg:id/text_name"&&
+                    sameCardTitle(it,ui.label(it),card.title,meters,card.cat,false)})?:return null
+                val fields=nativeCardFields(label)
+                val item=fields.firstOrNull()?:return null
+                fun inScope(n:AccessibilityNodeInfo)=n.windowId==window&&n.isVisibleToUser&&
+                    n.packageName?.toString()==pkg&&n.className?.toString()?.let{!it.endsWith("WebView")}==true
+                val period=CardOwnershipPolicy.unique(fields.filter{it.viewIdResourceName=="$pkg:id/text_period"&&inScope(it)})
+                    ?:return null
+                if(!inScope(item)||!DailyCardDeadline.matches(ui.label(period),scanDate)||
+                    !CardOwnershipPolicy.belongsTo(item,list,{it.parent},::inScope))return null
+                fun canClick(n:AccessibilityNodeInfo)=inScope(n)&&n.isEnabled&&n.isClickable&&
+                    n.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}
+                val action=CardOwnershipPolicy.exactAction(label,item,::canClick)?:return null
+                val tagFields=fields.filter(::canClick).distinct()
+                if(tagFields.any{it!=action})return null
+                val titleBounds=Rect().also(label::getBoundsInScreen)
+                val itemBounds=Rect().also(item::getBoundsInScreen)
+                val actionBounds=Rect().also(action::getBoundsInScreen)
+                val listBounds=Rect().also(list::getBoundsInScreen)
+                if(titleBounds.isEmpty||itemBounds.isEmpty||actionBounds.isEmpty||
+                    !actionBounds.contains(titleBounds)||!itemBounds.contains(actionBounds)||
+                    !listBounds.contains(itemBounds)||DetailEvents.generation()!=gen)return null
+                return MeasuredOpenControl(label,action,titleBounds,actionBounds)
+            }
+            val exact=control()
+            if(exact==null){
+                Logger.w("CARDOPEN","run=${purpose.worker} phase=exact_list_control_unavailable")
+                return@seekChallenge false
+            }
+            fun stillExact()=control()==exact
+            val result=OrdinaryCardOpen.execute(
+                intend={TaskRecoveryJournal.beginOpen(svc,purpose.worker,purpose.expected,purpose.live,scanDate)},
+                reserve={TaskRecoveryJournal.reserveOrdinaryInput(svc,it,::stillExact)},
+                send={ticket,atBoundary->ui.clickExactSemanticOwnedAtBoundary(exact.parent,ticket.scope.token,::stillExact,atBoundary)},
+                observeAndBind=bind@{ticket->
+                    if(awaitDetailReady(card,DetailVisual()).state!=DetailState.DETAIL_READY)return@bind null
+                    var previous:TaskRecoveryJournal.OrdinaryDetail?=null
+                    repeat(5){
+                        if(!purpose.live())return@bind null
+                        val seen=TaskRecoveryJournal.ordinaryDetail(svc,ticket,purpose.live)
+                        if(seen!=null&&seen==previous)return@bind TaskRecoveryJournal.opened(svc,ticket,seen,purpose.live)
+                        previous=seen
+                        delay(300)
+                    }
+                    null
+                })
+            admitted=result.binding
+            Logger.i("CARDOPEN","run=${purpose.worker} ordinary=${result.result}")
+            admitted!=null
+        }
+        return admitted
     }
 
     private data class MeasuredOpenControl(val title:AccessibilityNodeInfo,val parent:AccessibilityNodeInfo,
@@ -3204,7 +3273,7 @@ class AutomationEngine(
             nativeCardFields(n).singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }?.let { ui.label(it) }
         }
     private suspend fun openCardFromTop(cat: Cat, meters: Int, title: String, applyFilter: Boolean = true,
-        resetToTop: Boolean = true,purpose:TaskRecoveryJournal.OpenPurpose?=null): Boolean {
+        resetToTop: Boolean = true,openNative:(suspend (AccessibilityNodeInfo)->Boolean)?=null): Boolean {
         val (w, h) = screen()
         lastOpenError = "card_open_failed"
         lastDetailObservation = null
@@ -3289,50 +3358,13 @@ class AutomationEngine(
                         tapAttempts++
                         Logger.i("CHAL", "open '$title' at (${r.centerX()},${r.centerY()}) attempt=$tapAttempts")
                         val baseline = DetailVisual() // Native detail identity first; no per-card screenshot allocation.
-                        val mark=purpose?.let{CardOpenObserver.intend(svc,it)?:return false}
-                        val semantic:Boolean
-                        val dispatched:Boolean
-                        if(purpose==null||mark==null){
-                            semantic=ui.clickSemantic(fresh)
-                            dispatched=semantic||ui.tap(r.centerX(),r.centerY())
-                        }else{
-                            fun currentControl(): MeasuredOpenControl? {
-                                val window=FocusedOwnedWindow.window(svc,pkg)?:return null
-                                if(window!=fresh.windowId||!purpose.live()||activeFilteredCategory!=cat)return null
-                                val visible=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser&&it.isEnabled}
-                                val label=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"&&
-                                    sameCardTitle(it,ui.label(it),title,meters,cat,applyFilter)}?:return null
-                                val fields=nativeCardFields(label)
-                                val item=fields.firstOrNull()?:return null
-                                val list=item.parent?.takeIf{it.windowId==window&&it.isVisibleToUser&&
-                                    it.viewIdResourceName=="$pkg:id/list"}?:return null
-                                val action=CardOwnershipPolicy.exactAction(label,item){it.windowId==window&&
-                                    it.packageName?.toString()==pkg&&it.isVisibleToUser&&it.isEnabled&&it.isClickable&&
-                                    it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}}?:return null
-                                val titleBounds=Rect().also(label::getBoundsInScreen)
-                                val actionBounds=Rect().also(action::getBoundsInScreen)
-                                val listBounds=Rect().also(list::getBoundsInScreen)
-                                if(titleBounds.isEmpty||actionBounds.isEmpty||!actionBounds.contains(titleBounds)||
-                                    !listBounds.contains(actionBounds))return null
-                                return MeasuredOpenControl(label,action,titleBounds,actionBounds)
-                            }
-                            val control=currentControl()?:run {
-                                Logger.w("CARDOPEN","run=${purpose.worker} phase=exact_list_control_unavailable")
-                                return false
-                            }
-                            semantic=ui.clickExactSemanticOwned(control.parent,mark.scope.token){currentControl()==control}
-                            dispatched=semantic
-                            if(!dispatched){
-                                Logger.w("CARDOPEN","run=${purpose.worker} phase=exact_native_action_not_accepted")
-                                return false
-                            }
-                        }
+                        if(openNative!=null)return openNative(fresh)
+                        val semantic=ui.clickSemantic(fresh)
+                        val dispatched=semantic||ui.tap(r.centerX(),r.centerY())
                         Logger.i("DETAIL", "tap dispatched=$dispatched semantic=$semantic attempt=$tapAttempts")
                         val target = ChallengeCard(cat, title, meters, title)
                         val obs = awaitDetailReady(target, baseline)
-                        if (obs.state == DetailState.DETAIL_READY)
-                            return if(mark==null||purpose==null)true else CardOpenObserver.observed(svc,purpose,mark)
-                        if(mark!=null)return false // accepted or uncertain card-open has one physical request
+                        if (obs.state == DetailState.DETAIL_READY) return true
                         lastOpenError = when (obs.state) {
                             DetailState.DETAIL_VISIBLE_TREE_MISSING -> "detail_visible_tree_missing"
                             DetailState.WRONG_PAGE -> "detail_wrong_page"
