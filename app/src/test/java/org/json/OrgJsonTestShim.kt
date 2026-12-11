@@ -38,6 +38,24 @@ private object JsonText {
     fun toInt(v:Any?):Int?=when(v){is Int->v;is Number->v.toInt();is String->v.toDoubleOrNull()?.toInt();else->null}
     fun toLong(v:Any?):Long?=when(v){is Long->v;is Number->v.toLong();is String->v.toDoubleOrNull()?.toLong();else->null}
     fun checkDouble(d:Double):Double{if(d.isNaN()||d.isInfinite())throw JSONException("Forbidden numeric value: $d");return d}
+    // Android's Map constructor wraps container values recursively, unlike put(name, null).
+    fun wrapEntry(value:Any?):Any? {
+        if(value==null)return JSONObject.NULL
+        if(value is JSONObject||value is JSONArray||value==JSONObject.NULL)return value
+        return try {
+            when {
+                value is Collection<*>->JSONArray().also{array->value.forEach{array.put(wrapEntry(it))}}
+                value.javaClass.isArray->JSONArray().also{array->
+                    repeat(java.lang.reflect.Array.getLength(value)){array.put(wrapEntry(java.lang.reflect.Array.get(value,it)))}
+                }
+                value is Map<*,*>->JSONObject(value)
+                value is String||value is Boolean||value is Byte||value is Short||value is Int||
+                    value is Long||value is Double||value is Float||value is Char->value
+                value.javaClass.`package`?.name?.startsWith("java.")==true->value.toString()
+                else->null
+            }
+        }catch(_:Exception){null}
+    }
 }
 
 private class JsonParser(private val s:String) {
@@ -96,7 +114,13 @@ private class JsonParser(private val s:String) {
 }
 
 class JSONObject() {
-    private val map=LinkedHashMap<String,Any>()
+    private val map=LinkedHashMap<String,Any?>()
+    constructor(copyFrom:Map<*,*>):this(){
+        copyFrom.forEach{(key,value)->
+            val name=(key?:throw NullPointerException("key == null")) as String
+            map[name]=JsonText.wrapEntry(value)
+        }
+    }
     constructor(json:String):this(){
         val v=JsonParser(json).parse() as? JSONObject?:throw JSONException("Value is not a JSONObject")
         map.putAll(v.map)
@@ -148,6 +172,31 @@ class JSONObject() {
     fun names():JSONArray?=if(map.isEmpty())null else JSONArray().also{a->map.keys.forEach{a.put(it)}}
     override fun toString()="{"+map.entries.joinToString(","){JsonText.quote(it.key)+":"+JsonText.value(it.value)}+"}"
     fun toString(@Suppress("UNUSED_PARAMETER") indentSpaces:Int)=toString()
+}
+
+class OrgJsonMapConstructorTest {
+    @org.junit.Test fun androidMapConstructorPreservesNumbersNullAndNestedContainers(){
+        val child=JSONObject().put("live",true)
+        val mutable=linkedMapOf<String,Any?>("count" to 12,"wide" to 9_000_000_001L,"label" to "Today",
+            "empty" to null,"array" to listOf(mapOf("seen" to true),null,intArrayOf(3,5)),"child" to child)
+        val wrapped=JSONObject(mutable)
+        mutable["count"]=0
+        org.junit.Assert.assertEquals(12,wrapped.getInt("count"))
+        org.junit.Assert.assertEquals(9_000_000_001L,wrapped.getLong("wide"))
+        org.junit.Assert.assertEquals("Today",wrapped.getString("label"))
+        org.junit.Assert.assertTrue(wrapped.has("empty"))
+        org.junit.Assert.assertSame(JSONObject.NULL,wrapped.get("empty"))
+        org.junit.Assert.assertSame(child,wrapped.getJSONObject("child"))
+        val array=wrapped.getJSONArray("array")
+        org.junit.Assert.assertTrue(array.getJSONObject(0).getBoolean("seen"))
+        org.junit.Assert.assertTrue(array.isNull(1))
+        org.junit.Assert.assertEquals(5,array.getJSONArray(2).getInt(1))
+        org.junit.Assert.assertEquals(12,JSONObject(wrapped.toString()).getInt("count"))
+    }
+    @org.junit.Test fun androidMapConstructorRefusesNullAndNonStringKeys(){
+        org.junit.Assert.assertTrue(runCatching{JSONObject(mapOf(null to 1))}.exceptionOrNull() is NullPointerException)
+        org.junit.Assert.assertTrue(runCatching{JSONObject(mapOf(1 to "not a key"))}.exceptionOrNull() is ClassCastException)
+    }
 }
 
 class JSONArray() {

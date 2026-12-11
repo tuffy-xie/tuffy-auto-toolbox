@@ -173,7 +173,7 @@ class NativeDailyLaunchTest {
         live=false;assertFalse(s.current())
         val folder=listOf("src/main/java/com/anapocket/auto","app/src/main/java/com/anapocket/auto").map{java.io.File(it)}.first{it.isDirectory}
         val svc=java.io.File(folder,"AutoAccessibilityService.kt").readText()
-        assertTrue(svc.contains("currentRun=ActiveRun(run,runDay,exitFence);stopRequested=false;stopReason=\"\";isRunning=true"))
+        assertTrue(svc.contains("currentRun=ActiveRun(run,runDay,exitFence,admitsGeneralNativeResume=!mode.challengesOnly);stopRequested=false;stopReason=\"\";isRunning=true"))
         assertTrue(svc.contains("if(scanCurrent() &&"));assertTrue(svc.contains("if(scan.current())runCatching{AccountSafety.authorize"))
         val risk=java.io.File(folder,"AccountSafety.kt").readText()
         assertTrue(risk.contains("eventScope.dispatch(::recordRisk)"));assertTrue(risk.contains("stillCurrent=eventScope?.let{it::current}"))

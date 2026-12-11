@@ -218,7 +218,7 @@ class IndependentRetryCollisionTest {
         assertTrue(actual.contains("if(instance!==this||scope.coroutineContext[kotlinx.coroutines.Job]?.isActive!=true)false"))
         assertTrue(actual.contains("else{publish();true}"))
         assertTrue(fire.contains("admission_debit_committed_service_lost_before_publish no_rearm"))
-        assertTrue(actual.contains("fun publish(){currentRun=ActiveRun(run,runDay,exitFence);stopRequested=false;stopReason=\"\";isRunning=true}"))
+        assertTrue(actual.contains("fun publish(){currentRun=ActiveRun(run,runDay,exitFence,admitsGeneralNativeResume=!mode.challengesOnly);stopRequested=false;stopReason=\"\";isRunning=true}"))
         assertTrue(fire.contains("Admission.EXPIRED->collisionPort(null).withdraw(\"too_late\")"))
         assertTrue(fire.contains("LegacyRetryServiceLoss.beforeDebit(true,p,date,sourceRun,receivedEpoch,enteredWall)"))
         assertTrue(retry.contains("publish:()->Boolean):Admission=synchronized(latch)"))

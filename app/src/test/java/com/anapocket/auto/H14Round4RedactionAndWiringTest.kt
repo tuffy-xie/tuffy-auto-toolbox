@@ -26,8 +26,17 @@ class H14Round4RedactionAndWiringTest {
     private fun source(name:String)=File("src/main/java/com/anapocket/auto/$name").readText()
     private fun body(src:String,signature:String):String {
         val start=src.indexOf(signature);assertTrue("missing $signature",start>=0)
-        val next=Regex("\n    (suspend fun|fun|private fun|private suspend fun|@Synchronized private fun) ").find(src,start+signature.length)
+        val next=Regex("""(?m)^    (?:@\w+(?:\([^\r\n]*\))?[ \t]+)*(?:(?:internal|private|public|suspend|override)[ \t]+)*fun[ \t]+""")
+            .find(src,start+signature.length)
         return src.substring(start,next?.range?.first?:src.length)
+    }
+    private fun ordered(body:String,vararg landmarks:String) {
+        var previous=-1
+        for(mark in landmarks){
+            val found=body.indexOf(mark,previous+1)
+            assertTrue("missing or out of order: $mark",found>previous)
+            previous=found
+        }
     }
 
     /** Source-order check of the device-only wiring (these entries need AccessibilityService and are not JVM-runnable). */
@@ -43,16 +52,58 @@ class H14Round4RedactionAndWiringTest {
             val b=body(src,sig)
             assertTrue("$sig: gate must precede its commit",b.indexOf("AnaRestartSupervision.gate(").let{it>=0&&it<b.indexOf(".commit()")})
         }
-        // Every other removal/reopen goes through reserve()/reserveAgain() first.
-        for(sig in listOf("private suspend fun removeTaskAndRelaunch(","suspend fun recoverBlankDaily(","suspend fun recover(")){
-            val b=body(src,sig);val reserve=Regex("reserve(Again)?\\(svc").find(b)?.range?.first?:-1
-            assertTrue("$sig reserves nothing",reserve>=0)
-            for(action in listOf("ManagedAppCleanup.run(","startActivity("))
-                b.indexOf(action).takeIf{it>=0}?.let{assertTrue("$sig: $action before reserve",reserve<it)}
-        }
+        // Generic recovery delegates its only physical path; it does not gain an unbudgeted second one.
+        val delegated=body(src,"internal suspend fun recover(")
+        ordered(delegated,"if(!allowed&&!loginOffer)return false","return removeTaskAndRelaunch(svc")
+        assertEquals(1,Regex("""removeTaskAndRelaunch\(""").findAll(delegated).count())
+        for(action in listOf("ManagedAppCleanup.run(","startActivity(","launchApp(","recoveryGlobal(","launchAfterVerifiedRemoval("))
+            assertFalse("generic recover bypasses the shared budget: $action",delegated.contains(action))
+
+        val shared=body(src,"private suspend fun removeTaskAndRelaunch(")
+        ordered(shared,"TaskRecoveryJournal.prepare(","StalledAdRestartPolicy.decideAfterClaim(","reserve(svc,date,b,run)",
+            "beforeRecovery()","if(finalProbeAt==null)","return false","ManagedAppCleanup.run(",
+            "if(!cleanup.optBoolean(\"recentTaskRemoved\"))","return false","TaskRecoveryJournal.launchAfterVerifiedRemoval(")
+        assertFalse(shared.contains("startActivity("))
+        assertFalse(shared.contains("launchApp("))
+        val launch=body(source("TaskRecoveryJournal.kt"),"suspend fun launchAfterVerifiedRemoval(")
+        ordered(launch,"if(ack==null||stillRemoved==null)return false","afterVerifiedRemoval(",
+            "removed=stillRemoved","ui.recoveryLaunch(","observeRecoveryLaunch(")
+
+        val blank=body(src,"internal suspend fun recoverBlankDaily(")
+        ordered(blank,"reserve(svc,date,b,run,tries+1)","reserveAgain(svc,date,b,run,tries+1)","ManagedAppCleanup.run(",
+            "if(!cleanup.optBoolean(\"recentTaskRemoved\"))","return false","NativeDailyLaunchRecovery.recordRemoval(",
+            "NativeDailyLaunchRecovery.resume(","TaskRecoveryJournal.launchAfterVerifiedRemoval(")
         // Only a proved owned reward SDK watch, never sheet text after an ambiguous action, can reach this launcher.
         assertEquals(1,Regex("return relaunchForReward\\(").findAll(src).count())
         assertFalse(source("RewardClaim.kt").contains("restartForRewardSheet("))
+    }
+
+    @Test fun sharedRestartStopsOnSupervisorClaimProbeOrRemovalRefusal()=kotlinx.coroutines.runBlocking {
+        suspend fun actualPort(supervisor:Boolean=true,commit:Boolean=true,probe:Boolean=true,removed:Boolean=true):List<String> {
+            val events=mutableListOf<String>()
+            val finalProbe=StalledAdRestartPolicy.decideAfterClaim({true},{
+                StalledAdRestartPolicy.reserve(false,0,12){
+                    events+="supervisor"
+                    supervisor&&commit.also{events+="commit"}
+                }
+            }){
+                events+="final SDK proof"
+                1L.takeIf{probe}
+            }
+            if(finalProbe==null)return events
+            events+="remove ANA card"
+            TaskRecoveryJournal.afterVerifiedRemoval({true},{removed},
+                {current->2L.takeIf{current()}?.also{events+="start ANA launcher"}},
+                {error("fixture supplies its native launch event immediately")},
+                {true.also{events+="observe exact native return"}})
+            return events
+        }
+        assertEquals(listOf("supervisor"),actualPort(supervisor=false))
+        assertEquals(listOf("supervisor","commit"),actualPort(commit=false))
+        assertEquals(listOf("supervisor","commit","final SDK proof"),actualPort(probe=false))
+        assertEquals(listOf("supervisor","commit","final SDK proof","remove ANA card"),actualPort(removed=false))
+        assertEquals(listOf("supervisor","commit","final SDK proof","remove ANA card","start ANA launcher",
+            "observe exact native return"),actualPort())
     }
 
     @Test fun theGenericCheckinWriteConsultsTheGuardBeforeItsCommit() {

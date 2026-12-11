@@ -67,9 +67,15 @@ class ManualTomorrowTest{
         var valid=true;assertFalse(ManualTomorrowPolicy.observedMaxReturn(MaxBoostPage.LIST,{valid},{valid=false;true}))
         assertFalse(ManualTomorrowPolicy.observedMaxReturn(MaxBoostPage.LIST,{true},{throw IllegalStateException("unknown")}))
         val m=listOf(File("src/main/java/com/anapocket/auto/MaxBoostCoordinator.kt"),File("app/src/main/java/com/anapocket/auto/MaxBoostCoordinator.kt")).first{it.exists()}.readText()
-        val branch=m.substringAfter("override suspend fun restoreCategory(").substringBefore("override suspend fun routed()")
+        val bound="private suspend fun finish(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,binding:MaxBoostBinding"
+        assertTrue(m.contains(bound))
+        val producer=m.substringAfter(bound)
+        assertTrue(producer.contains("override suspend fun restoreCategory("))
+        val branch=producer.substringAfter("override suspend fun restoreCategory(").substringBefore("override suspend fun routed()")
         val route="if(manualPass!=null)return ManualTomorrowPolicy.observedMaxReturn(page,::currentManual){engine.manualReturnedCategory(c)}"
-        assertTrue(branch.contains(route));assertTrue(branch.indexOf(route)<branch.indexOf("engine.prepareTomorrowCategory(c)"))
+        val manual=branch.indexOf(route)
+        val ordinary=branch.indexOf("engine.prepareTomorrowCategory(c)")
+        assertTrue(manual>=0&&ordinary>manual)
     }
 
     @Test fun dueBoundaryPendingPassiveAndEveningStayDistinct(){

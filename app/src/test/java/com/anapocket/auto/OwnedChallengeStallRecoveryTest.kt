@@ -152,7 +152,7 @@ class OwnedChallengeStallRecoveryTest {
         }
         assertTrue(P.genericMayUse(false)) // no change for an unrelated ordinary watchdog row
     }
-    @Test fun sameTerminalWatchWiresToCommonExecutorButCanOnlyObserveItsOriginalAfterLaunch() {
+    @Test fun sameTerminalWatchUsesCommonRestartThenOriginalReceiptOrOneAuthorizedNativeContinuation() {
         fun source(name:String)=listOf(File("src/main/java/com/anapocket/auto"),File("app/src/main/java/com/anapocket/auto"))
             .map{File(it,name)}.first{it.isFile}.readText()
         val restart=source("StalledAdRestart.kt")
@@ -173,7 +173,40 @@ class OwnedChallengeStallRecoveryTest {
         assertTrue(handback.contains("MatchedOutcome.OFFICIAL_ADVANCED"))
         assertTrue(handback.contains("matchedFrame(panel,::live)!=first"))
         assertTrue(handback.contains("port.receiptObserved("))
-        assertTrue(handback.contains("if(officialResumePrompt()!=null)throw StalledAdRestartPolicy.OwnedWatchUnverified()"))
+        val exact=watch.indexOf("if(!currentExact(current,latest))return false")
+        val retained=watch.indexOf("priorWatchFrontier=proven")
+        val common=watch.indexOf("StalledAdRestart.recoverOwnedChallengeWatch")
+        assertTrue(exact>=0&&retained>exact&&common>retained)
+        assertTrue(watch.contains("physicalWatchFrontier(recoveryOwner,it,current,previous)"))
+        val modal=handback.indexOf("if(officialResumePrompt()!=null){")
+        val resume=handback.indexOf("resumeFromKnownError(date,row,a,refreshedEngine,priorWatchFrontier)")
+        val plain=handback.indexOf("TaskRecoveryJournal.navigationOnlyReturn")
+        assertTrue(modal>=0&&resume>modal&&plain>resume)
+        val native=boost.substringAfter("private suspend fun resumeFromKnownError(")
+            .substringBefore("/**")
+        assertTrue(native.contains("NativeResumeHandler.Entry.KNOWN_CHALLENGE"))
+        assertTrue(native.contains("ingressCaps=if(pass==null)activeTravelIngress else null,frontier=frontier"))
+        assertTrue(native.contains("if(current==CurrentOfficialResume.Outcome.ROUTED)"))
+        assertTrue(native.contains("throw CurrentOfficialResume.RoutedCurrentWork()"))
+        assertTrue(native.contains("throw NativeResumeEpisode.PendingOutcome()"))
+        val exactAdmission=boost.substringAfter("internal suspend fun resumeCurrentOfficial(")
+            .substringBefore("suspend fun resumeAtRoutineStartup(")
+        assertTrue(exactAdmission.contains("owner.run==controller"))
+        assertTrue(exactAdmission.contains("TokyoDate.of()==date&&AutoAccessibilityService.currentRunId==controller"))
+        assertTrue(exactAdmission.contains("beforeInput=::validInput"))
+        assertTrue(exactAdmission.contains("edgeProof=::inLedgerEdge,frontier=frontier"))
+        val handler=source("NativeResumeHandler.kt")
+        assertTrue(handler.contains("if(!input.live()||!AccountSafety.authorize(svc,\"current_official_native_resume\"))return"))
+        val control=handler.substringAfter("fun control(").substringBefore("suspend fun prepare(")
+        assertTrue(control.contains("scope.entry==Entry.OBSERVE_ONLY||!current(svc,scope,scene)||read(svc,scope)!=scene"))
+        assertTrue(control.contains("if(AdSignals.limit(labels)||AdSignals.error(labels))return null"))
+        assertTrue(control.contains("findAccessibilityNodeInfosByViewId(\"android:id/button1\").singleOrNull"))
+        assertTrue(control.contains("it.windowId==scene.window"))
+        assertTrue(control.contains("it.isEnabled&&it.isClickable"))
+        assertTrue(control.contains("a.id==AccessibilityNodeInfo.ACTION_CLICK"))
+        val policy=source("CurrentOfficialResume.kt")
+        assertTrue(policy.contains("!ownedWatchAllowsOrdinal(old,ticket,offer)"))
+        assertTrue(policy.contains("kind==\"WATCH\"&&outcome==\"EDGE\"&&!ownedWatchAllowsOrdinal(old,ticket,offer)"))
         listOf("recoverOpaque(","awaitResumedBoost(","tapSent(","watch("," boost(").forEach{assertFalse(it,it in handback)}
     }
 }

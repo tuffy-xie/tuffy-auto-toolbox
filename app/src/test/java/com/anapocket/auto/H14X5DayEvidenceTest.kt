@@ -160,7 +160,7 @@ class H14X5DayEvidenceTest {
         val svc = src("AutoAccessibilityService.kt")
         val routine = svc.substringAfter("fun startDailyRoutine(").substringBefore("kotlinx.coroutines.delay(ROUTINE_WATCHDOG_MS)")
         assertTrue(routine.contains("runDay:String=TokyoDate.of()"))
-        assertTrue(routine.contains("currentRun=ActiveRun(run,runDay,exitFence)"))
+        assertTrue(routine.contains("currentRun=ActiveRun(run,runDay,exitFence,admitsGeneralNativeResume=!mode.challengesOnly)"))
         for (call in listOf("controllerStarting(this@AutoAccessibilityService,run,mode,runDay)",
                 "defer(this@AutoAccessibilityService,\"foreground_start_temporarily_disallowed\",runDay)",
                 "deferUnstarted(this@AutoAccessibilityService,run,runDay)",
@@ -178,8 +178,13 @@ class H14X5DayEvidenceTest {
             val body = rec.substringAfter("fun $fn").substringBefore("\n    fun ").substringBefore("\n    suspend fun ")
             assertFalse("$fn re-reads the wall-clock day", body.contains("val date=TokyoDate.of()"))
         }
-        val main = src("DailyRoutine.kt").substringAfter("suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false,date:String=TokyoDate.of())")
-        assertFalse(main.substringBefore("val port=").contains("val date=TokyoDate.of()"))
+        val runEntry="internal suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false,date:String=TokyoDate.of(),"
+        val mainSrc=src("DailyRoutine.kt")
+        assertTrue(mainSrc.contains(runEntry))
+        val main=mainSrc.substringAfter(runEntry)
+        val port=main.indexOf("val port=")
+        assertTrue("the assertion must inspect the actual routine before creating its port",port>0)
+        assertFalse(main.substring(0,port).contains("val date=TokyoDate.of()"))
     }
 
     @Test fun oneShownThresholdForAllThreeIncludingTheFinalState() {
