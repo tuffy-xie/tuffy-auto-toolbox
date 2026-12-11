@@ -43,12 +43,18 @@ object MaxBoostDialogPolicy {
      * The native detail sheet's ids (same set as [HomeNavigationPolicy.nativeDetail]) showing the bound card's own title
      * as a visible label, with no system dialog over it.
      */
-    fun boundDetailShape(ids:Set<String>,labels:List<String>,fields:Map<String,String>,binding:MaxBoostBinding):Boolean {
+    fun boundDetailShape(ids:Set<String>,labels:List<String>,fields:Map<String,String>,binding:MaxBoostBinding):Boolean =
+        boundDetailShape(ids,labels,fields,binding.title)
+    private fun boundDetailShape(ids:Set<String>,labels:List<String>,fields:Map<String,String>,title:String):Boolean {
         val localIds=ids.map{it.substringAfterLast('/')}.toSet()
         return localIds.containsAll(setOf("design_bottom_sheet","text_name","text_date","close"))&&!localIds.contains("image_close")&&
             ids.none{it=="android:id/message"||it.startsWith("android:id/button")}&&
-            !AdSignals.receipt(labels)&&sameTitle(fields,binding)&&labels.any{Cards.sameListTitle(it,binding.title)}
+            !AdSignals.receipt(labels)&&fields["text_name"]?.let{Cards.sameListTitle(it,title)}==true&&
+            labels.any{Cards.sameListTitle(it,title)}
     }
+    internal fun exactTodayDetailShape(ids:Set<String>,labels:List<String>,fields:Map<String,String>,card:CurrentOfficialResume.Card)=
+        boundDetailShape(ids,labels,fields,card.title)&&AnaCalendarDate.same(fields["text_date"],card.day)&&
+            Cards.fromTodayTitle(fields["text_name"])?.let{it.cat==card.cat&&it.meters==card.meters}==true
     fun resumeIdentity(fields:Map<String,String>,binding:MaxBoostBinding)=
         sameTitle(fields,binding)&&AnaCalendarDate.same(fields["text_date"],binding.date)&&
             ChallengeDetailReceipt.attendedOn(fields["text_attended"],binding.date)

@@ -198,6 +198,16 @@ object MaxBoostCompletionStore {
             entry
         }
     }
+    internal fun verifiedRouteState(old:JSONObject?,v:MaxBoostBinding,live:()->Boolean):JSONObject? {
+        val current=old?:return null
+        if(!live()||runCatching{decode(current.getJSONObject("binding"))}.getOrNull()!=v)return null
+        if(!live())return null
+        return JSONObject(current.toString()).put("phase","ROUTED")
+    }
+    @Synchronized internal fun routedVerified(c:android.content.Context,v:MaxBoostBinding,live:()->Boolean):Boolean =
+        ReliableLedger.mutate(c,AREA,v.date,v.key){old->
+            verifiedRouteState(old,v){runCatching{live()}.getOrDefault(false)}
+        }!=null
     @Synchronized fun update(c:android.content.Context,v:MaxBoostBinding,change:(JSONObject)->Unit){
         ReliableLedger.mutate(c,AREA,v.date,v.key){old->
             check(old!=null&&decode(old.getJSONObject("binding"))==v){"MAX_BOOST_DIALOG_DISMISS_FAILED:journal_missing_or_changed"}
@@ -220,7 +230,7 @@ private class MaxBoostUi(private val svc:AutoAccessibilityService) {
         }
         return false
     }
-    fun capture(binding:MaxBoostBinding?=null):MaxBoostUiSnapshot {
+    fun capture(binding:MaxBoostBinding?=null,exactToday:CurrentOfficialResume.Card?=null):MaxBoostUiSnapshot {
         ui.refreshCache();val root=svc.rootInActiveWindow
         val rootId=root?.windowId?:-1
         val window=root?.let{r->svc.windows.singleOrNull{it.id==r.windowId&&(it.isActive||it.isFocused)}}
@@ -246,7 +256,10 @@ private class MaxBoostUi(private val svc:AutoAccessibilityService) {
         // same day, 2 min) is taken as LIST/HOME even while the last event class is still our stale MainActivity.
         val staleClean=classified==MaxBoostPage.OTHER&&same&&binding!=null&&AutoAccessibilityService.foregroundActivity=="com.anapocket.auto.MainActivity"&&
             ReserveHandover.acceptsStaleCleanWindow(rootId,ids,labels)
-        val page=if(!staleClean)classified else if(HomeNavigationPolicy.nativeHome(pkg,labels))MaxBoostPage.HOME else MaxBoostPage.LIST
+        val explicitToday=exactToday!=null&&home&&classified !in setOf(MaxBoostPage.RESUME_PROMPT,MaxBoostPage.MAX_DIALOG)&&
+            MaxBoostDialogPolicy.exactTodayDetailShape(ids,labels,fields,exactToday)
+        val page=if(explicitToday)MaxBoostPage.DETAIL else if(!staleClean)classified
+            else if(HomeNavigationPolicy.nativeHome(pkg,labels))MaxBoostPage.HOME else MaxBoostPage.LIST
         val signature="$page:${root?.windowId}:$rect:${ok.size}:$reward:${fields["text_name"]}:${fields["text_date"]}"
         val trusted=if(page==MaxBoostPage.MAX_DIALOG)core else same&&(home||page==MaxBoostPage.DETAIL||staleClean)
         val frame=MaxBoostFrame(page,root?.windowId?:-1,signature,trusted,ok.size,controlReady&&MaxBoostDialogPolicy.nativeShape(root?.packageName?.toString(),AutoAccessibilityService.foregroundActivity,same,ids,labels),reward)
@@ -301,7 +314,7 @@ object MaxBoostCoordinator {
         before!=null&&now!=null&&before.pkg==StartupPolicy.ANA&&now.pkg==before.pkg&&
             before.component==now.component&&MaxBoostDialogPolicy.nativeHost(now.component)&&
             (now==before||now.sequence==before.sequence+1&&now.atUptime>before.atUptime)
-    private suspend fun uncertainDetail(svc:AutoAccessibilityService,screen:MaxBoostUi,ui:Ui,
+    private suspend fun uncertainDetail(svc:AutoAccessibilityService,capture:()->MaxBoostUiSnapshot,ui:Ui,
         original:MaxBoostUiSnapshot,title:String,day:String,expected:OfficialChallengeIdentity?,
         sameOwner:()->Boolean):(() -> Boolean)? {
         if(expected?.participationId==null||original.frame.page!=MaxBoostPage.DETAIL||!original.frame.trusted)return null
@@ -316,7 +329,7 @@ object MaxBoostCoordinator {
                 AccountSafetyStore.changeSerial!=safety||activity.pkg!=StartupPolicy.ANA||
                 !MaxBoostDialogPolicy.nativeHost(activity.component)||
                 FocusedOwnedWindow.window(svc,StartupPolicy.ANA)!=original.frame.windowId)return false
-            val measured=screen.capture()
+            val measured=capture()
             return measured.frame==original.frame&&nativeFive(measured)&&DetailEvents.generation()==generation&&
                 svc.activityEvent==activity&&sameOwner()
         }
@@ -346,6 +359,8 @@ object MaxBoostCoordinator {
         var edgeForeign=-1L;var edgeSession="";var sentActivity="";var sentEvent:ForegroundActivityEvent?=null
         var exactUncertainReturn:(()->Boolean)?=null
         var list:SharedChallengeContinuation.ListStamp?=null
+        fun captureMaxReturn()=screen.capture(exactToday=offer.card.takeIf{scope.rail==CurrentOfficialResume.Rail.TODAY&&
+            currentEdge==MaxBoostEdge.OWN_ENTERED_UNCERTAIN})
         fun allowed()=live()&&AccountSafetyStore.pending(svc)==null
         suspend fun sameDetail(snap:MaxBoostUiSnapshot):Boolean {
             if(!snap.frame.trusted||snap.frame.page!=MaxBoostPage.DETAIL||
@@ -361,7 +376,7 @@ object MaxBoostCoordinator {
             override fun allowed()=live()&&AccountSafetyStore.pending(svc)==null
             override suspend fun ensureDurableBinding(){check(offer.max&&offer.valid(scope)&&exactMax())}
             override fun persistedAttempts()=attempts
-            override suspend fun frame()=screen.capture().frame.let{f->
+            override suspend fun frame()=captureMaxReturn().frame.let{f->
                 // These are the only two real postconditions. A HOME launch is not return to the filtered list.
                 if(f.page==MaxBoostPage.HOME||f.page==MaxBoostPage.DETAIL&&attempts==0)f.copy(trusted=false) else f}
             override suspend fun reserveAttempt(number:Int){
@@ -395,7 +410,7 @@ object MaxBoostCoordinator {
                     currentEdge?.postProved(DetailEvents.generation()>edgeGeneration,allowed()&&
                         svc.anaForeignWindowSequence.get()==edgeForeign&&svc.resumeObservationSession==edgeSession,true)==true)&&
                     SharedChallengeContinuation.returnToMeasuredList(page,{
-                    val snap=screen.capture()
+                    val snap=captureMaxReturn()
                     if(ackAccepted){if(!sameDetail(snap))return@returnToMeasuredList false}
                     else{
                         val m=offer.card.mission?:return@returnToMeasuredList false
@@ -403,7 +418,7 @@ object MaxBoostCoordinator {
                         fun continuous()=allowed()&&DetailEvents.generation()>edgeGeneration&&
                             svc.anaForeignWindowSequence.get()==edgeForeign&&svc.resumeObservationSession==edgeSession&&
                             AutoAccessibilityService.foregroundActivity==sentActivity&&stillNativeHost(sentEvent,svc.activityEvent)
-                        exactUncertainReturn=uncertainDetail(svc,screen,ui,snap,offer.card.title,scope.target,
+                        exactUncertainReturn=uncertainDetail(svc,::captureMaxReturn,ui,snap,offer.card.title,scope.target,
                             OfficialChallengeIdentity(m,p,5),::continuous)?:return@returnToMeasuredList false
                     }
                     val n=ui.foregroundNodes().singleOrNull{it.windowId==snap.frame.windowId&&
@@ -413,7 +428,7 @@ object MaxBoostCoordinator {
                     val epoch=DetailEvents.generation()
                     if(dispatch("DETAIL",n){allowed()&&(ackAccepted||exactUncertainReturn?.invoke()==true)&&DetailEvents.generation()==epoch&&
                             FocusedOwnedWindow.window(svc,MaxBoostDialogPolicy.PACKAGE)==snap.frame.windowId&&
-                            screen.capture().frame==snap.frame}!=MaxBoostEdge.ACCEPTED)return@returnToMeasuredList false
+                            captureMaxReturn().frame==snap.frame}!=MaxBoostEdge.ACCEPTED)return@returnToMeasuredList false
                     delay(1300L);true
                 },{
                     list=engine.observeSharedCategoryStamp(offer.card.cat,scope.target,::allowed,pass,menu=pass==null&&scope.rail==CurrentOfficialResume.Rail.TODAY)
@@ -656,7 +671,7 @@ object MaxBoostCoordinator {
                 if(action!=MaxBoostEdge.OWN_ENTERED_UNCERTAIN||f.page!=MaxBoostPage.DETAIL||!sameOwner())return f.copy(trusted=false)
                 val existing=uncertainPost
                 if(existing?.first==f&&existing.second())return f
-                val proof=uncertainDetail(svc,screen,Ui(svc),snap,binding.title,binding.date,queueIdentity,::sameOwner)
+                val proof=uncertainDetail(svc,{screen.capture(binding)},Ui(svc),snap,binding.title,binding.date,queueIdentity,::sameOwner)
                     ?:return f.copy(trusted=false)
                 uncertainPost=f to proof
                 return f
@@ -839,10 +854,8 @@ object MaxBoostCoordinator {
             override suspend fun routed(){
                 fun still()=liveNow()&&(todayPhysical!=MaxBoostEdge.OWN_ENTERED_UNCERTAIN||verifiedTodayList?.invoke()==true)
                 check(still()){"MAX_BOOST_CATEGORY_RESTORE_FAILED:actual_owned_list_no_longer_same"}
-                MaxBoostCompletionStore.update(svc,binding){
-                    check(still()){"MAX_BOOST_CATEGORY_RESTORE_FAILED:actual_owned_list_no_longer_same"}
-                    it.put("phase","ROUTED")
-                }
+                if(!MaxBoostCompletionStore.routedVerified(svc,binding,::still))
+                    throw MaxBoostCompletionFailure("MAX_BOOST_CATEGORY_RESTORE_FAILED","actual_owned_list_no_longer_same")
                 issuedTodayMax?.let{(key,nonce)->TodayMaxInput.routed(svc,key,nonce,::still)}
                 Logger.i("MAXBOOST","run=$run key=${binding.key} category=${binding.cat} today_verified=true continue_scan=true")
             }

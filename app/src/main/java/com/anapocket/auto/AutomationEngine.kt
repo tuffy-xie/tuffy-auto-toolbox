@@ -1193,7 +1193,7 @@ class AutomationEngine(
             ui.refreshCache()
             if(!owned()||!physicalCurrentQueue(stamp.window,stamp.category,::owned,menu=true)||
                 nativeTailSelection(stamp.window)?.let{it!=stamp.category}==true)return null
-            if(!stamp.position.startsWith("VERIFIED_NATIVE_EMPTY:")&&dailyPositionSignature()!=stamp.position)return null
+            if(!SharedChallengeContinuation.sameNativePosition(stamp,{scanTailFields(stamp)},::dailyPositionSignature))return null
             val nodes=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==stamp.window&&it.packageName?.toString()==pkg}
             if(nodes.isEmpty())return null
             return nodes.joinToString("\u0001"){n->listOf(n.viewIdResourceName,n.className,n.text,n.contentDescription,

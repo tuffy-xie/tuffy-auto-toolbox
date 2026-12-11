@@ -83,4 +83,34 @@ class TodayMaxPhysicalRouteTest {
         MaxBoostCompletionFlow(500,"WALK",port).run()
         assertEquals(1,sends);assertEquals(1,reconsiderations);assertTrue(handedBack)
     }
+    @Test fun measuredRouteLosingLiveProofReturnsNoWriteWithoutThrowing(){
+        val date="2026-12-12";val v=MaxBoostBinding(date,"WALK|徒歩で5km","WALK","徒歩で5km",5000,"CH-live",6,7,350,"hash")
+        val original=org.json.JSONObject().put("binding",MaxBoostCompletionStore.json(v)).put("phase","DISMISS_PENDING")
+        var senses=0
+        assertNull(MaxBoostCompletionStore.verifiedRouteState(original,v){++senses==1})
+        assertEquals("DISMISS_PENDING",original.getString("phase"))
+        val other=v.copy(key="WALK|徒歩で4km")
+        val own=org.json.JSONObject().put("binding",MaxBoostCompletionStore.json(other)).put("phase","DISMISS_PENDING")
+        assertEquals("ROUTED",MaxBoostCompletionStore.verifiedRouteState(own,other){true}?.getString("phase"))
+    }
+
+    @Test fun sampledOfficialEmptyCannotBeRepinnedAfterTheRealListFills(){
+        val empty=SharedChallengeContinuation.ListStamp(21,"2026-12-12",Cat.WALK,"VERIFIED_NATIVE_EMPTY:WALK:今日")
+        var actualEmpty=true
+        fun pin()=SharedChallengeContinuation.sameNativePosition(empty,{empty.position.takeIf{actualEmpty}},
+            {error("populated signature cannot authorize an empty stamp")})
+        assertTrue(pin())
+        actualEmpty=false
+        assertFalse(pin())
+    }
+
+    @Test fun exactTaggedTodayDetailUsesOwnScopedCardShape(){
+        val date="2026-12-12";val title="【ボーナス】徒歩で5kmチャレンジしよう！"
+        val card=CurrentOfficialResume.Card(date,Cat.WALK,title,5000,41,52)
+        val native=setOf("design_bottom_sheet","text_name","text_date","close")
+        val fields=mapOf("text_name" to title,"text_date" to "2026/12/12")
+        assertTrue(MaxBoostDialogPolicy.exactTodayDetailShape(native,listOf(title),fields,card))
+        assertFalse(MaxBoostDialogPolicy.exactTodayDetailShape(native+ "android:id/button1",listOf(title),fields,card))
+        assertFalse(MaxBoostDialogPolicy.exactTodayDetailShape(native,listOf(title),fields,card.copy(cat=Cat.CAR)))
+    }
 }

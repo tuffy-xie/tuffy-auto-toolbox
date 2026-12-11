@@ -27,6 +27,8 @@ internal object SharedChallengeContinuation {
         return observe()
     }
     data class ListStamp(val window:Int,val day:String,val category:Cat,val position:String)
+    internal fun sameNativePosition(stamp:ListStamp,emptyBody:()->String?,ordinaryPosition:()->String?):Boolean =
+        (if(stamp.position.startsWith("VERIFIED_NATIVE_EMPTY:"))emptyBody() else ordinaryPosition())==stamp.position
     suspend fun stableList(day:String,category:Cat,live:()->Boolean,sample:suspend ()->ListStamp?,pause:suspend (Long)->Unit):Boolean {
         if(!live())return false
         val first=sample()?:return false
