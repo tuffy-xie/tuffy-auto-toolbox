@@ -191,4 +191,23 @@ class DailyAggregatePassTest {
         assertFalse(DailyAggregatePass.retryObservedGain(13,5))
         assertFalse(DailyAggregatePass.retryObservedGain(null,13))
     }
+    @Test fun pendingRealCurrentAdvanceUsesNoTabOrWatchAndKeepsUnverifiedScopeUnsettled()=runBlocking{
+        val d="2026-12-12";val edge=DailyAggregatePass.Edge(d,"AD-current",12,"nonce")
+        var settled=0;var caps=0
+        suspend fun run(sample:DailyAggregatePass.PureCounter?,owns:Boolean=true,capProved:Boolean=true,
+            heldEdge:DailyAggregatePass.Edge=edge)=DailyAggregatePass.observePending(heldEdge,{sample},{owns},
+            {settled++;true},{caps++;capProved})
+        val stable=DailyAggregatePass.PureCounter(d,21,13,true)
+        assertEquals(13,run(stable).count);assertEquals(1,settled);assertEquals(0,caps)
+        assertNull(run(stable.copy(count=11)).count);assertNull(run(stable.copy(count=12)).count)
+        assertNull(run(stable.copy(day="2026-12-11")).count);assertNull(run(stable.copy(sameDayAnchor=false)).count)
+        assertNull(run(stable,owns=false).count);assertEquals(1,settled)
+        val atCap=heldEdge(edge,24)
+        assertTrue(run(stable.copy(count=25),heldEdge=atCap).done)
+        assertEquals(1,caps);assertEquals(2,settled)
+        assertFalse(run(stable.copy(count=25,sameDayAnchor=false),heldEdge=atCap).done)
+        assertFalse(run(stable.copy(count=25),capProved=false,heldEdge=atCap).done)
+        assertEquals(2,caps)
+    }
+    private fun heldEdge(e:DailyAggregatePass.Edge,before:Int)=e.copy(before=before)
 }

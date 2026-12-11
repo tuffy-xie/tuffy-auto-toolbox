@@ -68,6 +68,42 @@ internal object DailyAggregatePass {
     }
 
     data class Edge(val day:String,val run:String,val before:Int,val nonce:String)
+    data class PureCounter(val day:String,val window:Int,val count:Int,val sameDayAnchor:Boolean)
+    suspend fun observePending(edge:Edge,sample:suspend ()->PureCounter?,
+        exact:(PureCounter)->Boolean,settle:(PureCounter)->Boolean,cap:(PureCounter)->Boolean):Outcome {
+        val seen=sample()?.takeIf{it.day==edge.day&&it.window>=0&&it.sameDayAnchor&&it.count in edge.before+1..DAILY_AD_LIMIT}
+            ?:return Outcome(null,0,false,"daily_current_watch_waiting_for_fresh_unattributed_progress")
+        if(!exact(seen)||!settle(seen))return Outcome(null,0,false,"daily_current_watch_settlement_unverified")
+        if(seen.count==DAILY_AD_LIMIT){
+            return if(cap(seen))Outcome(seen.count,0,true,"official_limit")
+                else Outcome(null,0,false,"official_full_counter_unverified")
+        }
+        return Outcome(seen.count,0,false,"official_daily_advanced_no_input_until_scheduled_retry")
+    }
+    private data class LiveDeparture(val edge:Edge,val session:String,val foreign:Long,val safety:Long,
+        val before:ForegroundActivityEvent,val enteredAt:Long,val sdk:ForegroundActivityEvent)
+    @Volatile private var latestDeparture:LiveDeparture?=null
+    fun rememberDeparture(edge:Edge,s:AutoAccessibilityService,foreign:Long,safety:Long,
+        before:ForegroundActivityEvent,enteredAt:Long,sdk:ForegroundActivityEvent){
+        latestDeparture=LiveDeparture(edge,s.resumeObservationSession,foreign,safety,before,enteredAt,sdk)
+    }
+    fun currentCausalReturn(s:AutoAccessibilityService,edge:Edge,event:ForegroundActivityEvent?)=
+        latestDeparture?.let{proof->proof.edge==edge&&s.resumeObservationSession==proof.session&&
+            s.anaForeignWindowSequence.get()==proof.foreign&&AccountSafetyStore.changeSerial==proof.safety&&
+            DailyNativePosition.actualNativeReturn(proof.before,proof.enteredAt,proof.sdk,event)}==true
+    private fun sameEdge(old:JSONObject?,edge:Edge)=old!=null&&old.optString("phase")=="EDGE"&&
+        old.optString("nonce")==edge.nonce&&old.optString("run")==edge.run&&old.optString("day")==edge.day&&
+        old.optInt("before",-1)==edge.before
+    // Only two stable owned native samples after a true SDK return can carry day/counter proof
+    // into a replacement controller; this records no individual viewing/receipt or reward.
+    fun recordPositiveReturn(c:android.content.Context,edge:Edge,count:Int,live:()->Boolean):Boolean=
+        ReliableLedger.mutate(c,EFFECT_AREA,edge.day,ID){old->
+            if(!live()||!sameEdge(old,edge)||count !in edge.before+1..DAILY_AD_LIMIT)return@mutate null
+            old?.put("verifiedNativeReturnPosition",count)?.put("verifiedNativeReturnDay",edge.day)
+        }!=null
+    fun verifiedReturnPosition(c:android.content.Context,edge:Edge):Int?=
+        read(c,edge.day)?.takeIf{sameEdge(it,edge)&&it.optString("verifiedNativeReturnDay")==edge.day}
+            ?.optInt("verifiedNativeReturnPosition")?.takeIf{it in edge.before+1..DAILY_AD_LIMIT}
     data class Renderer(val seconds:Int?,val terminal:Boolean,val contaminated:Boolean=false)
     class Playback {
         private var start:Pair<Int,Long>?=null
