@@ -1,0 +1,56 @@
+package com.anapocket.auto
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class TodayMaxPhysicalRouteTest {
+    @Test fun exactMaxPhysicalEdgeIsSharedAcrossCanonicalAliasAndContinuation() {
+        val day="2026-12-12"
+        val keys=mutableSetOf<TodayMaxInput.Key>();var inputs=0
+        fun press(m:Long,p:Long,ack:Boolean)=TodayMaxInput.fire(TodayMaxInput.Key.of(day,m,p)!!,
+            {true},keys::add,keys::remove){inputs++;ack}
+        // An actual false receiver is uncertain, not a license for the next route to send.
+        assertEquals(TodayMaxInput.Result.HELD_OR_UNCERTAIN,press(41,52,false))
+        assertEquals(TodayMaxInput.Result.HELD_OR_UNCERTAIN,press(41,52,true))
+        assertEquals(1,inputs)
+        assertEquals(TodayMaxInput.Result.ACCEPTED,press(41,53,true))
+        assertEquals(2,inputs)
+    }
+    @Test fun sameNonceProvenZeroCanBeSafelyReconsideredButOnlyOnceInRealFlow()=runBlocking {
+        val key=TodayMaxInput.Key.of("2026-12-12",41,52)!!
+        val keys=mutableSetOf<TodayMaxInput.Key>();var checks=0;var sends=0;var now=0L;var attempts=0
+        var reconsiderations=0;var cycles=0;var completed=false;var handedBack=false
+        val port=object:MaxBoostCompletionPort {
+            override fun now()=now
+            override fun allowed()=true
+            override suspend fun ensureDurableBinding(){}
+            override fun persistedAttempts()=attempts
+            override suspend fun frame()=if(completed)MaxBoostFrame(MaxBoostPage.LIST,7,"list",controls=0)
+                else MaxBoostFrame(MaxBoostPage.MAX_DIALOG,7,"max",reward=500)
+            override suspend fun reserveAttempt(number:Int){assertEquals(1,number);attempts=number}
+            override suspend fun click(frame:MaxBoostFrame,number:Int):MaxBoostClick {
+                val absent=cycles++==0
+                val actual=TodayMaxInput.fire(key,{!absent||++checks==1},keys::add,keys::remove){
+                    sends++;completed=true;true
+                }
+                return MaxBoostClick(if(actual==TodayMaxInput.Result.KNOWN_ZERO)"NONE" else "NATIVE_ACTION_CLICK",
+                    actual==TodayMaxInput.Result.ACCEPTED,null)
+            }
+            override suspend fun actionResult(number:Int,result:MaxBoostClick){}
+            override suspend fun reconsiderUnsent(number:Int,result:MaxBoostClick):Boolean {
+                if(result.method!="NONE")return false
+                reconsiderations++;attempts=0;return true
+            }
+            override suspend fun dismissed(page:MaxBoostPage){}
+            override suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean {
+                handedBack=cat=="WALK"&&page==MaxBoostPage.LIST;return handedBack
+            }
+            override suspend fun routed(){}
+            override suspend fun failure(code:String,detail:String){fail("$code: $detail")}
+            override suspend fun pause(ms:Long){now+=ms}
+        }
+        MaxBoostCompletionFlow(500,"WALK",port).run()
+        assertEquals(1,sends);assertEquals(1,reconsiderations);assertTrue(handedBack)
+    }
+}

@@ -101,11 +101,11 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
     private fun normal():Boolean=ui.currentPackage()==pkg && labels().let{ls->!StartupPolicy.loginContext(pkg,ls)&&
         (ls.any{it in setOf("ホーム","ためる","参加可能","広告視聴")} && !AdSignals.receipt(ls) || HomeNavigationPolicy.nativeDetail(ui.currentPackage(),ls,ids()))}
     /** [recordLogin]=false (H14 R5 evening pass): navigation only, today's login record is never written. */
-    suspend fun prepare(run:String, launch:Boolean=true,allowLoginSubmission:Boolean=true,recordLogin:Boolean=true):StartupResult =
+    suspend fun prepare(run:String, launch:Boolean=true,allowLoginSubmission:Boolean=true,recordLogin:Boolean=true,checkLegacyHandover:Boolean=true):StartupResult =
         // H14 X3 (Codex X1 review a1): while an evening reservation pass is active, every caller — including the home and
         // relaunch recovery paths that do not pass the flags — navigates only: no login submission, no login record.
-        ReserveDay.active.let{p->prepareGated(run,launch,allowLoginSubmission&&p==null,recordLogin&&p==null)}
-    private suspend fun prepareGated(run:String, launch:Boolean,allowLoginSubmission:Boolean,recordLogin:Boolean):StartupResult {
+        ReserveDay.active.let{p->prepareGated(run,launch,allowLoginSubmission&&p==null,recordLogin&&p==null,checkLegacyHandover)}
+    private suspend fun prepareGated(run:String, launch:Boolean,allowLoginSubmission:Boolean,recordLogin:Boolean,checkLegacyHandover:Boolean):StartupResult {
         val date=sourceDay()
         fun loginRow()=if(ReserveDay.active!=null)LoginBonusStore.readForDisplay(svc,date) else LoginBonusStore.read(svc,date)
         if(TokyoDate.of()!=date)return StartupResult(false,"BLOCKED",0,"手机日期已变化")
@@ -136,7 +136,7 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
         }
         // R5b review 3: before today's check-in, a Boost dialog left by last evening's reservation (bound by ANA's own ids)
         // is only closed; anything it cannot bind is left to the flow below exactly as before.
-        val handover=recordLogin&&ReserveDay.active==null&&ChallengeStore.rows(svc,date).let{a->(0 until a.length()).any{ReserveDay.handedOver(a.getJSONObject(it))}}
+        val handover=checkLegacyHandover&&recordLogin&&ReserveDay.active==null&&ChallengeStore.rows(svc,date).let{a->(0 until a.length()).any{ReserveDay.handedOver(a.getJSONObject(it))}}
         var closed=0;var stable=0;var googleSeen=0;var googleBacks=0
         if(handover){delay(1200);val r=ReserveHandover.closeLeftover(svc,run,::existingAllowed)
             if(r!=ReserveHandover.Close.NOT_OURS)closed++

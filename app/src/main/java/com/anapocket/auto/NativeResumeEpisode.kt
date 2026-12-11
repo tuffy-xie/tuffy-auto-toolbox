@@ -350,7 +350,7 @@ internal object NativeResumeEpisode {
         val p=pending(c)
         val ticket=p?.let(::ticket)
         p!=null&&ticket!=null&&ticket.token.isNotBlank()&&ticket.started>0L&&
-            p.optInt("sessionSchema")==CURRENT_SCHEMA&&ticket.day==day&&p.optBoolean("edge")&&
+            p.optInt("sessionSchema")==CURRENT_SCHEMA&&runCatching{java.time.LocalDate.parse(ticket.day)}.getOrNull()!=null&&p.optBoolean("edge")&&
             activeLegacyInput(c)
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
     catch(_:RuntimeException){false}
@@ -376,8 +376,11 @@ internal object NativeResumeEpisode {
             val p=pending(c)
             val t=p?.let(::ticket)
             val snap=if(p!=null&&t!=null)matched(p,t) else null
-            snap!=null&&snap.mission!=null&&snap.participant!=null&&
-                (t?.day!=current.day||snap.mission!=current.mission||snap.participant!=current.participant)
+            val fromMatch=snap?.mission?.let{m->snap.participant?.let{m to it}}
+            val fromAdapter=p?.let(::adapterOwner)?.takeIf{it.day==t?.day&&it.mission>0&&it.participant>0}
+                ?.let{it.mission to it.participant}
+            val owners=listOfNotNull(fromMatch,fromAdapter).distinct()
+            owners.singleOrNull()?.let{it.first!=current.mission||it.second!=current.participant}==true
         }
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
     catch(_:RuntimeException){false}

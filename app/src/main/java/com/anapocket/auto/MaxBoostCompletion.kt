@@ -95,6 +95,7 @@ interface MaxBoostCompletionPort {
     suspend fun reserveAttempt(number:Int)
     suspend fun click(frame:MaxBoostFrame,number:Int):MaxBoostClick
     suspend fun actionResult(number:Int,result:MaxBoostClick)
+    suspend fun reconsiderUnsent(number:Int,result:MaxBoostClick):Boolean=false
     suspend fun resumeFinalDialog():Boolean = false
     /** Codex review A4: the last refusal was the shared 再開 quota or another card's open interruption, not identity. */
     fun resumeHeldByQuota():Boolean = false
@@ -112,7 +113,7 @@ class MaxBoostCompletionFlow(private val reward:Int,private val category:String,
     suspend fun run():MaxBoostCompletionResult {
         port.ensureDurableBinding() // A failed durable save must prevent every click.
         var attempts=port.persistedAttempts();val start=port.now()
-        var signature="";var stableSince=start;var lastClick=-10_000L;var otherSince:Long?=null;var resumed=port.persistedResumeRequested()
+        var signature="";var stableSince=start;var lastClick=-10_000L;var otherSince:Long?=null;var resumed=port.persistedResumeRequested();var reconsidered=false
         while(port.now()-start<MaxBoostDialogPolicy.DISMISS_MS){
             if(!port.allowed())fail("MAX_BOOST_DIALOG_DISMISS_FAILED","stopped_date_permission_or_safety_changed")
             val f=port.frame()
@@ -127,6 +128,9 @@ class MaxBoostCompletionFlow(private val reward:Int,private val category:String,
                         if(port.now()-start>MaxBoostDialogPolicy.DISMISS_MS-3500)fail("MAX_BOOST_DIALOG_DISMISS_FAILED","insufficient_time_for_bounded_gesture")
                         attempts++;port.reserveAttempt(attempts)
                         val outcome=port.click(f,attempts);port.actionResult(attempts,outcome)
+                        if(!reconsidered&&outcome.method=="NONE"&&port.reconsiderUnsent(attempts,outcome)){
+                            reconsidered=true;attempts=port.persistedAttempts()
+                        }
                         // Dispatch/callback success is only telemetry. The next native page is the postcondition.
                         lastClick=port.now();signature=""
                     }

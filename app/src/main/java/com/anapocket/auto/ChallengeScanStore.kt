@@ -27,12 +27,12 @@ object ChallengeScanStore {
         lastWholeMenu[scope]?.takeIf{scope.day==TokyoDate.of()&&Prefs.fixedLive(it.revision)&&AutoAccessibilityService.instance?.resumeObservationSession==it.observationSession}
             ?.evidence?.fingerprint
     /** Same-process exact native observations only. Unknown invalidates completion; no disk fallback after restart. */
-    internal fun rememberTodayMenu(witness:TodayMenuProof.Result,revision:Long){
+    internal fun rememberTodayMenu(witness:TodayMenuProof.Result,revision:Long,svc:AutoAccessibilityService,session:String){
         val scope=witness.scope
+        if(AutoAccessibilityService.instance!==svc||svc.resumeObservationSession!=session)return
         currentMenu.keys.filter{it.day!=scope.day}.forEach{currentMenu.remove(it)}
         lastWholeMenu.keys.filter{it.day!=scope.day}.forEach{lastWholeMenu.remove(it)}
         if(scope.day!=TokyoDate.of()||!Prefs.fixedLive(revision))return
-        val session=AutoAccessibilityService.instance?.resumeObservationSession?:return
         val sample=MenuSample(revision,session,witness)
         if(witness.proven)lastWholeMenu[scope]=sample
         currentMenu[scope]=sample

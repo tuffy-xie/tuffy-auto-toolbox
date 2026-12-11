@@ -319,14 +319,19 @@ object MaxBoostCoordinator {
             override suspend fun click(frame:MaxBoostFrame,number:Int):MaxBoostClick {
                 if(number!=1||!exactMax())return MaxBoostClick("NONE",false,null,"current_official_max_changed")
                 val epoch=DetailEvents.generation()
-                val n=screen.exactCurrentOk(frame)
-                val sent=n!=null&&dispatch("MAX",n){
+                val n=screen.exactCurrentOk(frame)?:return MaxBoostClick("NONE",false,null,"current_official_MAX_OK_missing")
+                val sent=dispatch("MAX",n){
                     allowed()&&frame.windowId==offer.window&&DetailEvents.generation()==epoch&&screen.exactCurrentOk(frame)==n
                 }
                 ackAccepted=sent
                 return MaxBoostClick("NATIVE_ACTION_CLICK",sent,null,"current_official_max_postcondition_required")
             }
             override suspend fun actionResult(number:Int,result:MaxBoostClick){}
+            override suspend fun reconsiderUnsent(number:Int,result:MaxBoostClick):Boolean {
+                if(scope.rail!=CurrentOfficialResume.Rail.TODAY||pass!=null||number!=1||attempts!=1||
+                    result.method!="NONE"||!allowed())return false
+                attempts=0;return true
+            }
             override suspend fun dismissed(page:MaxBoostPage){}
             override suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean =
                 ackAccepted&&SharedChallengeContinuation.returnToMeasuredList(page,{
@@ -342,7 +347,7 @@ object MaxBoostCoordinator {
                             screen.capture().frame==snap.frame})return@returnToMeasuredList false
                     delay(1300L);true
                 },{
-                    list=engine.observeSharedCategoryStamp(offer.card.cat,scope.target,::allowed,pass)
+                    list=engine.observeSharedCategoryStamp(offer.card.cat,scope.target,::allowed,pass,menu=pass==null&&scope.rail==CurrentOfficialResume.Rail.TODAY)
                     list!=null
                 })
             override suspend fun routed(){}
@@ -506,7 +511,7 @@ object MaxBoostCoordinator {
         val strictOwner=todayOwner?:currentQueue?.owner
         val strictSession=currentQueue?.session?:todayOwner?.let{owner->owner.run+":"+todayRow?.optString("ordinaryLiveJoinNonce")}
         val queueIdentity=if(strictOwner==null)null else{
-            val row=ChallengeStore.find(svc,binding.date,binding.key)
+            val row=(todayRow?:ChallengeStore.find(svc,binding.date,binding.key))
                 ?:throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","current_q_saved_row_missing")
             val last=row.optJSONArray("ads")?.optJSONObject(binding.adIndex-1)
                 ?:throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","current_q_saved_receipt_missing")
@@ -593,9 +598,20 @@ object MaxBoostCoordinator {
                     if(number!=1||!allowed()||!currentQueueMax(frame)||!safeMeasuredFrame(frame,generation,safety))
                         return MaxBoostClick("NONE",false,null,"current_queue_max_changed")
                     val node=screen.exactCurrentOk(frame)?:return MaxBoostClick("NONE",false,null,"current_native_OK_missing")
-                    val sent=Ui(svc).clickExactSemanticOwned(node,strictOwner){
-                        safeMeasuredFrame(frame,generation,safety)&&screen.exactCurrentOk(frame)==node
+                    fun exact()=safeMeasuredFrame(frame,generation,safety)&&screen.exactCurrentOk(frame)==node
+                    val ui=Ui(svc)
+                    if(todayOwner!=null||currentQueue?.verifiedToday==true){
+                        val same=queueIdentity?:return MaxBoostClick("NONE",false,null,"current_native_MAX_identity_missing")
+                        val key=TodayMaxInput.Key.of(binding.date,same.missionId,same.participationId)
+                            ?:return MaxBoostClick("NONE",false,null,"current_native_MAX_identity_missing")
+                        var edge=TodayMaxInput.Result.KNOWN_ZERO
+                        val sent=ui.clickExactSemanticOwnedAtBoundary(node,strictOwner,::exact){live,emit->
+                            edge=TodayMaxInput.send(svc,key,live,emit);edge==TodayMaxInput.Result.ACCEPTED
+                        }
+                        return MaxBoostClick(if(edge==TodayMaxInput.Result.KNOWN_ZERO)"NONE" else "NATIVE_ACTION_CLICK",
+                            sent,null,"current_native_max_"+edge.name.lowercase())
                     }
+                    val sent=ui.clickExactSemanticOwned(node,strictOwner,::exact)
                     return MaxBoostClick("NATIVE_ACTION_CLICK",sent,null,"fresh_official_postcondition_still_required")
                 }
                 if(shared==null)return screen.click(binding,frame,number)
@@ -608,10 +624,27 @@ object MaxBoostCoordinator {
             }
             override suspend fun actionResult(number:Int,result:MaxBoostClick){
                 MaxBoostCompletionStore.update(svc,binding){j->
-                    val action=j.getJSONArray("actions").getJSONObject(number-1)
+                    val actions=j.getJSONArray("actions")
+                    val action=actions.getJSONObject(if(todayOwner!=null||currentQueue?.verifiedToday==true)actions.length()-1 else number-1)
                     action.put("method",result.method).put("dispatched",result.dispatched).put("completed",result.completed?:JSONObject.NULL).put("detail",result.detail).put("result","OBSERVED")
                 }
                 Logger.i("MAXBOOST","run=$run key=${binding.key} attempt=$number outcome=$result")
+            }
+            override suspend fun reconsiderUnsent(number:Int,result:MaxBoostClick):Boolean {
+                if((todayOwner==null&&currentQueue?.verifiedToday!=true)||strictSession==null||number!=1||
+                    result.method!="NONE"||!allowed())return false
+                var cleared=false
+                MaxBoostCompletionStore.update(svc,binding){j->
+                    val actions=j.optJSONArray("actions")?:return@update
+                    val last=actions.optJSONObject(actions.length()-1)?:return@update
+                    if(allowed()&&MaxBoostCompletionStore.measuredSession(j)==strictSession&&j.optInt("attempts")==1&&
+                        last.optString("result")=="OBSERVED"&&last.optString("method")=="NONE"&&
+                        !last.optBoolean("dispatched")&&last.optInt("attempt")==1&&
+                        (0 until actions.length()-1).none{actions.optJSONObject(it)?.optString("result")=="KNOWN_ZERO"}){
+                        last.put("result","KNOWN_ZERO");j.put("attempts",0);cleared=true
+                    }
+                }
+                return cleared&&MaxBoostCompletionStore.read(svc,binding)?.optInt("attempts")==0
             }
             override suspend fun resumeFinalDialog():Boolean {
                 if(shared!=null||manualPass!=null||currentQueue!=null)return false

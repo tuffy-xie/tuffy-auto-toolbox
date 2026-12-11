@@ -87,9 +87,9 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(legacyApproval==null)AnaProcessRecovery.routineProgress(svc,RoutineStore.read(svc,date))
                 Logger.i("ROUTINE","run=$run stage=$stage state="+result.state+" "+result.detail)
             }
-            private suspend fun startupWithChallengeResume(allowLogin:Boolean, gateRun:String=run, launch:Boolean=true):StartupResult {
+            private suspend fun startupWithChallengeResume(allowLogin:Boolean, gateRun:String=run, launch:Boolean=true,checkLegacyHandover:Boolean=true):StartupResult {
                 val flow=StartupFlow(svc,copyVeto::clear)
-                val result=flow.prepare(gateRun,launch=launch,allowLoginSubmission=allowLogin)
+                val result=flow.prepare(gateRun,launch=launch,allowLoginSubmission=allowLogin,checkLegacyHandover=checkLegacyHandover)
                 if(result.reason==DailyNativePosition.COPY_HOLD)copyVeto.hold()
                 if(result.reason!=StartupAdSequence.CHALLENGE_RESUME)return result
                 Logger.i("ROUTINE","run=$run startup_challenge_resume_pending")
@@ -119,12 +119,12 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(!checkinFirst&&(MaxBoostCoordinator.visible(svc)||!clearToday&&MaxBoostCoordinator.hasPending(svc,date)))return RoutineStepResult("DEFERRED","先完成已升满挑战的确认和分类恢复，不重新观看广告")
                 val existingChallenge=!clearToday&&(TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date))
                 if(RoutineRecoveryNavigation.reviewChallengeFirst(challengesOnly,existingChallenge))return RoutineStepResult("DEFERRED","先核对原出行观看及官方续接入口，未启动新的签到广告")
-                if(challengesOnly){val r=startupWithChallengeResume(false);return RoutineStepResult(if(r.ok)"REVIEW_ONLY" else "BLOCKED",if(r.ok)"仅重新核对出行任务；签到记录保留" else r.reason,r.ok)}
+                if(challengesOnly){val r=startupWithChallengeResume(false,checkLegacyHandover=!clearToday);return RoutineStepResult(if(r.ok)"REVIEW_ONLY" else "BLOCKED",if(r.ok)"仅重新核对出行任务；签到记录保留" else r.reason,r.ok)}
                 if(existingChallenge)return RoutineStepResult("DEFERRED","先恢复已记录的出行任务，未启动新的签到广告")
                 startupWaitingForAds=!OfficialAdStore.allResolved(svc,date)&&!passedDailyAtCap()
                 if(startupWaitingForAds)
                     return RoutineStepResult("DEFERRED","先核对已预留的每日广告，未重新打开观看")
-                val checked=startupWithChallengeResume(true)
+                val checked=startupWithChallengeResume(true,checkLegacyHandover=!clearToday)
                 if(realTravelHandback!=null)return RoutineStepResult("DEFERRED","current_official_list_verified_travel_first")
                 val result=if(checked.ok&&checked.loginState=="UNCONFIRMED"&&StartupFlow(svc).reconcileLoginHistory(run,date))
                     checked.copy(loginState="REWARD_CONFIRMED") else checked

@@ -81,9 +81,25 @@ internal class CurrentNativeBoostWork(
         val after=NativeResumeHandler.runPreparedPhysicalEdge(
             {alive()&&current()&&CurrentOfficialResumeStore.armNative(svc,ticket,offer,kind,::nativeLive)},
             {current()&&CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,kind,"EDGE",::nativeLive)},
-            {NativeResumeHandler.dispatchEdge(permit={
-                if(current()&&nativeLive()){beforeEmit();true}else false
-            }){guard->ui.clickExactSemanticOwned(n,owner,guard)}},
+            {
+                val key=if(kind=="MAX"&&ticket.scope.rail==CurrentOfficialResume.Rail.TODAY)
+                    TodayMaxInput.Key.of(ticket.scope.day,offer.card.mission,offer.card.participant) else null
+                if(key==null)NativeResumeHandler.dispatchEdge(permit={
+                    if(current()&&nativeLive()){beforeEmit();true}else false
+                }){guard->ui.clickExactSemanticOwned(n,owner,guard)}
+                else{
+                    var physical=TodayMaxInput.Result.KNOWN_ZERO
+                    ui.clickExactSemanticOwnedAtBoundary(n,owner,{current()&&nativeLive()}){live,emit->
+                        physical=TodayMaxInput.send(svc,key,live){beforeEmit();emit()}
+                        physical==TodayMaxInput.Result.ACCEPTED
+                    }
+                    when(physical){
+                        TodayMaxInput.Result.KNOWN_ZERO->NativeResumeHandler.Dispatch.NOT_SENT
+                        TodayMaxInput.Result.HELD_OR_UNCERTAIN->NativeResumeHandler.Dispatch.INPUT_UNCERTAIN
+                        TodayMaxInput.Result.ACCEPTED->NativeResumeHandler.Dispatch.SENT
+                    }
+                }
+            },
             {entered->if(entered)CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,kind,"NOT_ENTERED")},
             {sent->CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,kind,
                 if(sent==NativeResumeHandler.Dispatch.SENT)"ACCEPTED" else "UNCERTAIN")})

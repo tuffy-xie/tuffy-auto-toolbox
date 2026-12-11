@@ -3299,13 +3299,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val attemptedKeys=mutableSetOf<String>()
         val independentlyEmpty=mutableMapOf<Cat,TaskRecoveryJournal.EmptyColumn>()
         val menuRead=mutableMapOf<Cat,TodayMenuProof.Result>()
+        val menuObservationSession=svc.resumeObservationSession
         val direct=AutoAccessibilityService.nativeDirectLimits()
         val actualIngress=TravelSelectionPolicy.queue(categories,settings).filter{direct==null||it in direct}
             .associateWith{minOf(settings.kmOf(it)*1000,direct?.get(it)?:Int.MAX_VALUE)}
         val admissionFits=actualIngress.all{(cat,cap)->admittedPrefs.catOn(cat)&&cap in 1..(admittedPrefs.kmOf(cat)*1000)}
         if(menuMode&&admissionFits&&Prefs.fixedLive(admissionRevision))actualIngress.forEach{(cat,cap)->
             ChallengeScanStore.rememberTodayMenu(TodayMenuProof.Result(TodayMenuProof.Scope(date,cat,cap),
-                TodayMenuProof.State.UNKNOWN),admissionRevision)
+                TodayMenuProof.State.UNKNOWN),admissionRevision,svc,menuObservationSession)
         }
         val actualClear=menuMode&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date)
         if(!actualClear&&officialResumePrompt()==null&&!CurrentResumeUiConflict.possibleIndependent(svc,date))
@@ -3429,7 +3430,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(!menuMode)ReliableLedger.put(svc,"acquisition",date,"last_run",JSONObject().put("date",date).put("runId",runId).put("outcomes",outcomes).toString())
             Logger.i("ACQUIRE","run=$runId key=${card.key} result=$outcome reason=${reason.take(160)}")
         }
-        fun live()=!AutoAccessibilityService.stopRequested&&!blocked()&&TokyoDate.of()==date
+        fun live()=!AutoAccessibilityService.stopRequested&&!blocked()&&TokyoDate.of()==date&&
+            (!menuMode||AutoAccessibilityService.instance===svc&&svc.resumeObservationSession==menuObservationSession)
         suspend fun independentPage():Boolean {
             ui.refreshCache()
             if(!live()||!cleanIsolationPage()||MaxBoostCoordinator.visible(svc)||
@@ -3747,7 +3749,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     if(menuMode){
                         val start=TodayMenuProof.Result(menuScope,TodayMenuProof.State.UNKNOWN)
                         menuRead[cat]=start
-                        ChallengeScanStore.rememberTodayMenu(start,admissionRevision)
+                        ChallengeScanStore.rememberTodayMenu(start,admissionRevision,svc,menuObservationSession)
                     }
                     else {
                         ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,ChallengeScanStatus.SCANNING)
@@ -3907,7 +3909,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 }
                             }
                             if(currentTravelQueue!=null)record(card,"INSPECTING") else runCatching{record(card,"INSPECTING")}
-                            var actualKey:String?=if(examineSameTitle==null)card.key else null
+                            var actualKey:String?=if(!menuMode&&examineSameTitle==null)card.key else null
+                             fun observedRow(key:String):JSONObject?=if(menuMode){
+                                 runCatching{ReliableLedger.existingDayReviewRow(svc,date,key)}.getOrNull()
+                             } else ChallengeStore.find(svc,date,key)
                             try{
                                 if(categoryEpoch!=navigationEpoch){
                                     if(returning!=null){
@@ -3919,11 +3924,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     categoryEpoch=navigationEpoch
                                 }
                                 if(processChallenge(engine,runId,date,card,adBudget,pilot,rejoin,examineSameTitle){actualKey=it}){
-                                    record(card,"JOINED",observedRow=actualKey?.let{ChallengeStore.find(svc,date,it)})
+                                    record(card,"JOINED",observedRow=actualKey?.let(::observedRow))
                                     pilotResult=RoutineStepResult("PARTIALLY_COMPLETED","试运行："+card.title+" 接取确认，Boost待验证")
                                     return@process CardStep.STOP_COLUMN
                                 }
-                                val saved=actualKey?.let{ChallengeStore.find(svc,date,it)}
+                                val saved=actualKey?.let(::observedRow)
                                 if(examineSameTitle!=null&&actualKey==null)
                                     record(card,"UNCERTAIN","current_same_title_identity_unverified_no_dispatch",instanceUnbound=true)
                                 else record(card,if(saved?.optBoolean("joined")==true)"JOINED" else "SKIPPED",
@@ -3931,14 +3936,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             }catch(t:Exception){
                                 if(t is kotlinx.coroutines.CancellationException)throw t
                                 if(t is CurrentOfficialResume.RoutedCurrentWork){
-                                    val kept=actualKey?.let{ChallengeStore.find(svc,date,it)}
+                                    val kept=actualKey?.let(::observedRow)
                                     record(card,"UNCERTAIN","legacy_receipt_unverified_current_native_returned",observedRow=kept)
                                     // Escape the captured candidate list completely. There is no next card in this discarded plan.
                                     throw t
                                 }
                                 if(t is StalledAdRestartPolicy.OwnedWatchUnverified)throw t
                                 if(t is NativeResumeEpisode.PendingOutcome||pendingAdapter!=null)throw NativeResumeEpisode.PendingOutcome()
-                                val row=actualKey?.let{ChallengeStore.find(svc,date,it)}
+                                val row=actualKey?.let(::observedRow)
                                 val submitted= row?.let{ChallengeStore.unconfirmedAd(it)}==true
                                 if(submitted&&cleanIsolationPage())isolateSubmittedUnknowns(engine,runId,date,listOf(row!!))
                                 // Durable/identity errors, a live SDK, Boost modal or unisolated ad remain global.
@@ -3999,7 +4004,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         val witness=menuRead[cat]?.takeIf{live()&&sameHandbackAdmission()&&result.verdict!=null}
                             ?:TodayMenuProof.Result(menuScope,TodayMenuProof.State.UNKNOWN)
                         menuRead[cat]=witness
-                        ChallengeScanStore.rememberTodayMenu(witness,admissionRevision)
+                        ChallengeScanStore.rememberTodayMenu(witness,admissionRevision,svc,menuObservationSession)
                         if(witness.state==TodayMenuProof.State.EMPTY)scopedEmpty?.let{independentlyEmpty[cat]=it}
                         Logger.i("CHSWEEP","run=${runId} category=${cat} native_today=${witness.state} cap=${menuScope.cap}")
                         continue
@@ -4072,7 +4077,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     // Codex review B5 (4): a failed column never keeps a coverage written before the failure.
                     if(menuMode){
                         val failed=TodayMenuProof.Result(TodayMenuProof.Scope(date,cat,actualIngress[cat]?:0),TodayMenuProof.State.UNKNOWN)
-                        menuRead[cat]=failed;ChallengeScanStore.rememberTodayMenu(failed,admissionRevision)
+                        menuRead[cat]=failed;ChallengeScanStore.rememberTodayMenu(failed,admissionRevision,svc,menuObservationSession)
                     }else{
                         ChallengeStore.setCoverage(svc,date,cat,0)
                         ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,ChallengeScanStatus.SCAN_FAILED,reason=t.message.orEmpty())

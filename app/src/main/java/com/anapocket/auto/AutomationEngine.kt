@@ -632,11 +632,15 @@ class AutomationEngine(
         if(allowed.isEmpty()||!live()||ReserveDay.active!==pass)return null
         val window=ManualTomorrow.nativeShape(svc,pass!=null,list=true)?:return null
         val epoch=DetailEvents.generation()
-        val tiles=try{tomorrowTiles().second}catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(_:RuntimeException){return null}
-        val picked=tiles.singleOrNull{it.kind==TomorrowCategoryStart.Kind.SELECTED}?.cat?.takeIf{it in allowed}?:return null
-        if(TomorrowCategoryStart.decide(picked,tiles).action!=TomorrowCategoryStart.Action.ACCEPT||
-            DetailEvents.generation()!=epoch||ManualTomorrow.nativeShape(svc,pass!=null,list=true)!=window)return null
+        val named=if(pass==null)nativeTailSelection(window) else null
+        val picked=if(named!=null)named.takeIf{it in allowed}?:return null else {
+            val tiles=try{tomorrowTiles().second}catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(_:RuntimeException){return null}
+            val selected=tiles.singleOrNull{it.kind==TomorrowCategoryStart.Kind.SELECTED}?.cat?.takeIf{it in allowed}?:return null
+            if(TomorrowCategoryStart.decide(selected,tiles).action!=TomorrowCategoryStart.Action.ACCEPT)return null
+            selected
+        }
+        if(DetailEvents.generation()!=epoch||ManualTomorrow.nativeShape(svc,pass!=null,list=true)!=window)return null
         val measured=observeSharedCategoryStamp(picked,target,live,pass,menu=pass==null)?:return null
         return CurrentOfficialResume.ListReturn(measured.window,measured.day,measured.category,measured.position)
             .takeIf{live()&&measured.window==window&&DetailEvents.generation()==epoch}
@@ -686,11 +690,13 @@ class AutomationEngine(
         if(!canUseExistingInput())return false
         wakeScreen(); ensureForeground()
         if(MaxBoostCoordinator.visible(svc))MaxBoostCoordinator.refuseGenericNavigation(svc)
-        check(StartupFlow(svc,existingInputFence).prepare("NAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok) { "startup_popup_blocks_category_navigation" }
+        val clearToday=dayOffset==0&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,scanDate)
+        check(StartupFlow(svc,existingInputFence).prepare("NAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin,checkLegacyHandover=!clearToday).ok) { "startup_popup_blocks_category_navigation" }
         clearCategoryOverlays()
         check(ensureListPage() && ensureChallengeTab()) { "filtered_list_unreachable" }
         clearCategoryOverlays()
-        check(StartupFlow(svc,existingInputFence).prepare("CATNAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok){"category_popup_blocks_navigation"}
+        val currentToday=dayOffset==0&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,scanDate)
+        check(StartupFlow(svc,existingInputFence).prepare("CATNAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin,checkLegacyHandover=!currentToday).ok){"category_popup_blocks_navigation"}
         }
         // A selected joinable tab does not expand its collapsed header when tapped again.
         check(scrollToTop()) { "filtered_navigation_top_not_verified" }
