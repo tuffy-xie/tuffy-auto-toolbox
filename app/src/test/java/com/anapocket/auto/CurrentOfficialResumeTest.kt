@@ -591,7 +591,8 @@ class CurrentOfficialResumeTest {
                         measured=CurrentOfficialResume.prepareState(measured,t,null,newerPrompt)!!
                         measured=CurrentOfficialResume.edgeState(measured,t)!!
                         measured=CurrentOfficialResume.dispatchState(measured,t,true)!!
-                        faults[incidentC]=readFault(incidentC)!!.put("currentSession",t.token).toString()
+                        if(!change.startsWith("official-unlinked"))
+                            faults[incidentC]=readFault(incidentC)!!.put("currentSession",t.token).toString()
                         started+="native-RESUME"
                         return NativeResumeHandler.Dispatch.SENT
                     }
@@ -620,9 +621,13 @@ class CurrentOfficialResumeTest {
                         return true
                     }
                     override fun rememberRouted(at:CurrentOfficialResume.ListReturn):Boolean {
-                        val pair=TaskRecoveryJournal.measuredRouteRecords(measured,readFault(incidentC)!!,incidentC,t,panel.card,at,500L)!!
-                        measured=pair.first
-                        faults[incidentC]=pair.second.toString()
+                        if(change.startsWith("official-unlinked")){
+                            measured=CurrentOfficialResume.routeState(measured,t,at,500L)!!
+                        }else{
+                            val pair=TaskRecoveryJournal.measuredRouteRecords(measured,readFault(incidentC)!!,incidentC,t,panel.card,at,500L)!!
+                            measured=pair.first
+                            faults[incidentC]=pair.second.toString()
+                        }
                         return true
                     }
                 })
@@ -676,7 +681,8 @@ class CurrentOfficialResumeTest {
                                 "official-wrong-owner"->faults[incidentC]=readFault(incidentC)!!.put("controller","other owner").toString()
                                 "official-unverified-max"->measured.getJSONObject("active").getJSONObject("nativeActions")
                                     .getJSONObject("MAX_5").put("phase","UNCERTAIN")
-                                "official-no-old-row"->official.remove(c.key)
+                                "official-no-old-row","official-unlinked"->official.remove(c.key)
+                                "official-unlinked-active-C"->official[c.key]=readRow(c.key)!!.put("state","AD_PLAYING").toString()
                             }
                             throw CurrentOfficialResume.RoutedCurrentWork()
                         }
@@ -684,7 +690,13 @@ class CurrentOfficialResumeTest {
                     },recheck={error("discarded route cannot recheck")})
             }
             assertEquals(change in setOf("modified-B","official-changed-B"),official[b.key]!=bRaw)
-            if(change !in setOf("changed-live-C","official-changed-C","official-no-old-row"))assertEquals(cRaw,official[c.key])
+            if(change !in setOf("changed-live-C","official-changed-C","official-no-old-row","official-unlinked",
+                    "official-unlinked-active-C"))assertEquals(cRaw,official[c.key])
+            if(change.startsWith("official-unlinked")){
+                val unlinked=readFault(incidentC)!!
+                assertEquals("PROTECTED_PENDING",unlinked.optString("state"))
+                assertFalse(unlinked.has("verifiedMaxAndListAt"))
+            }
             assertFalse(readRow(b.key)!!.getJSONArray("ads").getJSONObject(1).has("officialReceiptIdentity"))
             if(change=="unsettled-incident")assertEquals("PROTECTED_PENDING",readFault(incidentB)!!.optString("state"))
             return started
@@ -696,9 +708,91 @@ class CurrentOfficialResumeTest {
         val nativeCompleted=listOf("C","native-RESUME","native-Boost-3","native-Boost-4","native-Boost-5","native-MAX")
         assertEquals(nativeCompleted+"D",scenario("official-ok"))
         assertEquals(nativeCompleted+"D",scenario("official-no-old-row"))
+        assertEquals(nativeCompleted+"D",scenario("official-unlinked"))
         for(conflict in listOf("official-changed-C","official-changed-B","official-wrong-native-list",
-            "official-wrong-owner","official-unverified-max"))
+            "official-wrong-owner","official-unverified-max","official-unlinked-active-C"))
             assertEquals(conflict,nativeCompleted,scenario(conflict))
+    }
+
+    @Test fun actualUnconfirmedOrdinalCannotReplayAfterARealNativeResumeButLaterOrDifferentWorkCanContinue()=runBlocking{
+        val owner=TaskRecoveryJournal.Owner(UiOwnership.Token("ANA",scope.owner,1L,99_000L),day,day,null)
+        val worker="CH5159bd31-2d72-4d9c-b5e8-fd6dbd5683a0"
+        val key="CAR|owned exact C"
+        val edge=TaskRecoveryJournal.ChallengeEdge(Cat.CAR,key,worker,4,3_000L)
+        val incident="808a05a4-e677-44b1-839c-d78bcfe41030"
+        val nativeC=proof.copy(mission=66L,participant=88L)
+        val binding=OfficialChallengeBinding.reserve(OfficialChallengeIdentity(66L,88L,2),day,key,worker,4,3_000L,
+            scope.owner,2,150,false,2_900L)
+        val ad=JSONObject().put("state","UNCONFIRMED").put("runId",worker).put("index",4).put("startedAt",3_000L)
+            .put("finishedAt",3_700L).put("offeredBefore",150).put("dispatchPhase","DISPATCHED")
+            .put("adDepartureObserved",true).put("officialBinding",binding)
+        val raw=JSONObject().put("key",key).put("cat","CAR").put("date",day).put("boost",2)
+            .put("state","UNCONFIRMED").put("ads",org.json.JSONArray().put(ad)).toString()
+        fun capture(record:String,ordinal:Int=3)=TaskRecoveryJournal.physicalWatchFrontier(owner,incident,edge,JSONObject(record),ordinal)
+        val frontier=capture(raw)!!
+        assertNull(capture(raw,2))
+        val notSent=JSONObject(raw)
+        notSent.getJSONArray("ads").getJSONObject(0).put("dispatchPhase","NOT_DISPATCHED")
+        assertNull(capture(notSent.toString()))
+        val otherOwner=owner.copy(token=owner.token.copy(run="different RT"))
+        assertNull(TaskRecoveryJournal.physicalWatchFrontier(otherOwner,incident,edge,JSONObject(raw),3))
+        suspend fun run(first:CurrentOfficialResume.Offer):Pair<CurrentOfficialResume.Outcome,List<String>>{
+            val t=ticket().copy(openedAt=4_000L,ownedWatchFrontier=frontier)
+            var state=JSONObject()
+            var pane=first
+            var maximized=false
+            val actual=mutableListOf<String>()
+            fun send(o:CurrentOfficialResume.Offer,kind:String):Boolean {
+                state=CurrentOfficialResume.nativeActionState(state,t,o,kind)?:return false
+                state=CurrentOfficialResume.nativeOutcomeState(state,t,o,kind,"EDGE")?:return false
+                actual+="$kind-"+(if(kind=="WATCH")o.count+1 else o.count)
+                state=CurrentOfficialResume.nativeOutcomeState(state,t,o,kind,"ACCEPTED")!!
+                return true
+            }
+            val result=CurrentOfficialResume.run(scope,object:CurrentOfficialResume.Port{
+                override fun live()=true
+                override suspend fun action():NativeResumeHandler.Dispatch {
+                    state=CurrentOfficialResume.prepareState(null,t,null)!!
+                    state=CurrentOfficialResume.edgeState(state,t)!!
+                    actual+="native-RESUME"
+                    state=CurrentOfficialResume.dispatchState(state,t,true)!!
+                    return NativeResumeHandler.Dispatch.SENT
+                }
+                override suspend fun nativeOffer()=pane
+                override suspend fun watch(offer:CurrentOfficialResume.Offer):CurrentOfficialResume.Offer? {
+                    if(!send(offer,"WATCH"))return null
+                    pane=this@CurrentOfficialResumeTest.offer(offer.count+1,offer.card)
+                    return pane
+                }
+                override suspend fun finishMax(offer:CurrentOfficialResume.Offer)=send(offer,"MAX").also{maximized=it}
+                override suspend fun nativeList()=CurrentOfficialResume.ListReturn(53,day,pane.card.cat,"exact list").takeIf{maximized}
+                override suspend fun pause(ms:Long){}
+                override fun rememberBaseline(offer:CurrentOfficialResume.Offer):Boolean {
+                    state=CurrentOfficialResume.baselineState(state,t,offer)!!
+                    return true
+                }
+                override fun rememberReceipt(before:CurrentOfficialResume.Offer,after:CurrentOfficialResume.Offer):Boolean {
+                    state=CurrentOfficialResume.receiptState(state,t,before,after)!!
+                    return true
+                }
+                override fun rememberRouted(at:CurrentOfficialResume.ListReturn):Boolean {
+                    state=CurrentOfficialResume.routeState(state,t,at,5_000L)!!
+                    return true
+                }
+            })
+            val last=JSONObject(raw).getJSONArray("ads").getJSONObject(0)
+            assertEquals("UNCONFIRMED",last.optString("state"))
+            assertFalse(last.has("officialReceiptIdentity"))
+            return result to actual
+        }
+        val held=CurrentOfficialResume.Outcome.HELD to listOf("native-RESUME")
+        val routed=CurrentOfficialResume.Outcome.ROUTED
+        assertEquals(held,run(offer(2,nativeC)))
+        assertEquals(held,run(offer(2,nativeC.copy(mission=null,participant=null))))
+        assertEquals(routed to listOf("native-RESUME","WATCH-4","WATCH-5","MAX-5"),run(offer(3,nativeC)))
+        assertEquals(routed to listOf("native-RESUME","WATCH-3","WATCH-4","WATCH-5","MAX-5"),
+            run(offer(2,nativeC.copy(mission=67L,participant=99L))))
+        assertEquals(routed to listOf("native-RESUME","MAX-5"),run(offer(5,nativeC)))
     }
 
     @Test fun nativeEmptyWitnessNeedsTheActualCategoryNameNotTheSameScreenSlot(){

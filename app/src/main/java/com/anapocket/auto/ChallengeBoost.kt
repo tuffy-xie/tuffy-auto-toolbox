@@ -1162,14 +1162,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         if(officialResumePrompt()!=null){
                             // Bind the old immutable physical input while its own fresh launcher ACK still lives.
                             // The native task can legitimately take much longer to reach verified MAX/list.
-                            val physical=if(watchReserve==null&&ingress!=null&&ack!=null&&exact!=null&&
-                                exact.category in ingress&&exact.matches(row,a)&&TaskRecoveryJournal.hasLiveNormalReopen(svc,ack))
+                            val original=if(ack!=null&&exact!=null&&exact.matches(row,a)&&TaskRecoveryJournal.hasLiveNormalReopen(svc,ack))
                                 ReliableLedger.existingDayReviewRow(svc,date,exact.key)?.takeIf(exact::matchesTerminal)
-                                    ?.let{ClosedForHandback(ack,it.toString())}
                             else null
+                            val frontier=if(original!=null&&ack!=null)TaskRecoveryJournal.ownedWatchFrontier(svc,ack,original,previous) else null
+                            val physical=if(watchReserve==null&&ingress!=null&&ack!=null&&exact!=null&&exact.category in ingress&&original!=null)
+                                ClosedForHandback(ack,original.toString()) else null
                             active=null;activeRow=null
                             val refreshedEngine=AutomationEngine(svc,Prefs.loadBlocking(svc))
-                            resumeFromKnownError(date,row,a,refreshedEngine){
+                            resumeFromKnownError(date,row,a,refreshedEngine,frontier){
                                 if(physical!=null)closedForHandback=physical
                             }
                         }
@@ -1431,13 +1432,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     }
 
     private suspend fun resumeFromKnownError(date:String,old:JSONObject,ad:JSONObject,engine:AutomationEngine,
-        onRouted:()->Unit={}):Nothing{
+        frontier:CurrentOfficialResume.OwnedWatchFrontier?=null,onRouted:()->Unit={}):Nothing{
         val pass=ReserveDay.active?.takeIf{it.target==date}
         val oldId=OfficialChallengeBinding.participation(old,ad)
         val audit=CurrentOfficialResume.Audit(date,old.optString("title"),old.optInt("meters").takeIf{it>0},
             oldId?.missionId,oldId?.participationId,ResumeQuota.attemptOf(ad),ad.optString("reason"))
         val current=resumeCurrentOfficial(pass?.runDay?:date,engine,NativeResumeHandler.Entry.KNOWN_CHALLENGE,
-            pass,listOf(audit),ingressCaps=if(pass==null)activeTravelIngress else null)
+            pass,listOf(audit),ingressCaps=if(pass==null)activeTravelIngress else null,frontier=frontier)
         if(current==CurrentOfficialResume.Outcome.ROUTED){
             onRouted()
             throw CurrentOfficialResume.RoutedCurrentWork()
@@ -2944,7 +2945,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
      * Only an undisposed input edge or a genuinely live ad/watch is a conflicting operation. */
     internal suspend fun resumeCurrentOfficial(date:String,engine:AutomationEngine,entry:NativeResumeHandler.Entry,
         pass:ReserveDay.Pass?=null,alsoAudit:List<CurrentOfficialResume.Audit> = emptyList(),
-        ingressCaps:Map<Cat,Int>?=null,mayProceed:()->Boolean={true}):CurrentOfficialResume.Outcome {
+        ingressCaps:Map<Cat,Int>?=null,frontier:CurrentOfficialResume.OwnedWatchFrontier?=null,
+        mayProceed:()->Boolean={true}):CurrentOfficialResume.Outcome {
         val owner=CheckinRuntime.ownership.owner()?:return CurrentOfficialResume.Outcome.NOT_SENT
         val controller=AutoAccessibilityService.currentRunId
         val target=pass?.target?:date
@@ -2996,14 +2998,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(!validInput())return CurrentOfficialResume.Outcome.NOT_SENT
         val worker=CurrentNativeBoostWork(svc,ui,engine,::canWatch)
         val audit=NativeResumeEpisode.historicalAudit(svc)+alsoAudit
-        val first=NativeResumeHandler.resumeCurrent(svc,ui,native,scope,worker,audit,beforeInput=::validInput,edgeProof=::inLedgerEdge)
+        val first=NativeResumeHandler.resumeCurrent(svc,ui,native,scope,worker,audit,beforeInput=::validInput,
+            edgeProof=::inLedgerEdge,frontier=frontier)
         if(first!=CurrentOfficialResume.Outcome.HELD||!validInput())return first
         val rebound=NativeResumeHandler.read(svc,native)?:return first
         val reissue=worker.provenReissue(rebound)?:return first
         // One bounded, positively witnessed physical recovery. The new session still checks no-replay ordinal
         // proof and can perform no further recovery dispatch if the evidence did not materialize.
         val next=NativeResumeHandler.resumeCurrent(svc,ui,native,scope,
-            CurrentNativeBoostWork(svc,ui,engine,::canWatch),audit,reissue,::validInput,::inLedgerEdge)
+            CurrentNativeBoostWork(svc,ui,engine,::canWatch),audit,reissue,::validInput,::inLedgerEdge,frontier)
         return if(next==CurrentOfficialResume.Outcome.NOT_SENT)first else next
     }
 

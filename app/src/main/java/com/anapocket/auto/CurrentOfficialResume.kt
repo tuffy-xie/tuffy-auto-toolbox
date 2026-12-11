@@ -32,10 +32,19 @@ internal object CurrentOfficialResume {
     data class Prompt(val window:Int,val activity:String,val generation:Long,val oneEnabledNativeControl:Boolean){
         fun valid()=window>=0&&activity.isNotBlank()&&generation>=0&&oneEnabledNativeControl
     }
+    /** A previously dispatched physical watch in this current recovery, not an old audit/receipt. */
+    data class OwnedWatchFrontier internal constructor(val source:String,val target:String,val owner:String,
+        val category:Cat,val mission:Long,val participant:Long,val ordinal:Int,val incident:String) {
+        fun validFor(scope:Scope)=source==scope.day&&target==scope.target&&owner==scope.owner&&
+            mission>0&&participant>0&&ordinal in 1..5&&incident.isNotBlank()
+        internal fun json()=JSONObject().put("day",target).put("category",category.name).put("mission",mission)
+            .put("participant",participant).put("ordinal",ordinal).put("incident",incident)
+    }
     data class Ticket(val token:String,val scope:Scope,val prompt:Prompt,val openedAt:Long,
-        val actualCardBefore:Card?=null){
+        val actualCardBefore:Card?=null,val ownedWatchFrontier:OwnedWatchFrontier?=null){
         fun valid()=token.isNotBlank()&&scope.valid()&&prompt.valid()&&openedAt>0&&
-            (actualCardBefore==null||actualCardBefore.validFor(scope))
+            (actualCardBefore==null||actualCardBefore.validFor(scope))&&
+            (ownedWatchFrontier==null||ownedWatchFrontier.validFor(scope))
     }
     /** Only a verified, causal transition out of an earlier accepted prompt can prove its UI is no longer in flight.
      * A newer window id, clock, task restart or inaccessible SDK is not that proof. */
@@ -172,6 +181,7 @@ internal object CurrentOfficialResume {
             .put("generation",ticket.prompt.generation).put("openedAt",ticket.openedAt).put("phase",Phase.PREPARED.name)
             .put("accepted",false).put("admission",mode).put("futureOrdinals",JSONArray())
             .put("currentCardBeforeInput",ticket.actualCardBefore?.json()?:JSONObject.NULL)
+            .put("ownedWatchFrontier",ticket.ownedWatchFrontier?.json()?:JSONObject.NULL)
             .put("replaces",prior?.optString("token")?:JSONObject.NULL))
     }
     internal fun edgeState(old:JSONObject,ticket:Ticket):JSONObject? =
@@ -266,10 +276,28 @@ internal object CurrentOfficialResume {
             active.put("offer",offerJson(after))
         }
     }
+    internal fun ownedWatchAllowsOrdinal(state:JSONObject,ticket:Ticket,offer:Offer):Boolean {
+        val live=state.optJSONObject("active")?:return false
+        if(live.optString("token")!=ticket.token)return false
+        val current=offer.card
+        val own=live.optJSONObject("ownedWatchFrontier")
+        if(own?.toString()!=ticket.ownedWatchFrontier?.json()?.toString())return false
+        fun sameIds(f:JSONObject)=current.mission!=null&&current.participant!=null&&
+            current.mission==f.optLong("mission")&&current.participant==f.optLong("participant")
+        if(own!=null&&own.optString("day")==current.day&&offer.count<own.optInt("ordinal")){
+            val distinct=current.mission!=null&&current.participant!=null&&!sameIds(own)
+            // For this causal recovery only, the same category with unreadable IDs is not a different task.
+            // A contradictory category cannot override a positive exact M/P match.
+            if(sameIds(own)||!distinct&&current.cat.name==own.optString("category"))return false
+        }
+        val history=state.optJSONObject("history")?:return true
+        return history.keys().asSequence().mapNotNull{history.optJSONObject(it)?.optJSONObject("ownedWatchFrontier")}
+            .none{f->f.optString("day")==current.day&&offer.count<f.optInt("ordinal")&&sameIds(f)}
+    }
     internal fun nativeActionState(old:JSONObject,ticket:Ticket,offer:Offer,kind:String):JSONObject? {
         if(!offer.valid(ticket.scope)||kind !in setOf("WATCH","MAX","DETAIL")||
             old.optJSONObject("active")?.optJSONObject("offer")?.toString()!=offerJson(offer).toString()||
-            (if(kind=="WATCH")!offer.nextAllowed() else !offer.max))return null
+            (if(kind=="WATCH")!offer.nextAllowed()||!ownedWatchAllowsOrdinal(old,ticket,offer) else !offer.max))return null
         val actionId=kind+"_"+offer.count
         if(old.optJSONObject("active")?.optJSONObject("nativeActions")?.has(actionId)==true)return null
         return change(old,ticket,Phase.SENT){active->
@@ -280,7 +308,8 @@ internal object CurrentOfficialResume {
     }
     internal fun nativeOutcomeState(old:JSONObject,ticket:Ticket,offer:Offer,kind:String,outcome:String):JSONObject? {
         val id=kind+"_"+offer.count
-        if(outcome !in setOf("EDGE","NOT_ENTERED","ACCEPTED","UNCERTAIN"))return null
+        if(outcome !in setOf("EDGE","NOT_ENTERED","ACCEPTED","UNCERTAIN")||
+            kind=="WATCH"&&outcome=="EDGE"&&!ownedWatchAllowsOrdinal(old,ticket,offer))return null
         val oldAction=old.optJSONObject("active")?.optJSONObject("nativeActions")?.optJSONObject(id)?:return null
         val expected=if(outcome=="EDGE")"ARMED" else "EDGE"
         if(oldAction.optString("phase")!=expected)return null

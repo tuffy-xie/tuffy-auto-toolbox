@@ -106,7 +106,7 @@ internal object NativeResumeHandler {
     suspend fun resumeCurrent(svc:AutoAccessibilityService,ui:Ui,scope:Scope,workScope:CurrentOfficialResume.Scope,
         work:CurrentWork,previous:List<CurrentOfficialResume.Audit> = emptyList(),
         departure:CurrentOfficialResume.Departure?=null,beforeInput:()->Boolean={true},
-        edgeProof:()->Boolean={true}):CurrentOfficialResume.Outcome {
+        edgeProof:()->Boolean={true},frontier:CurrentOfficialResume.OwnedWatchFrontier?=null):CurrentOfficialResume.Outcome {
         val owner=CheckinRuntime.ownership.owner()?:return CurrentOfficialResume.Outcome.NOT_SENT
         fun live()=workScope.valid()&&owner.app=="ANA"&&owner.run==workScope.owner&&scope.live()&&
             AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==owner.run&&
@@ -125,7 +125,7 @@ internal object NativeResumeHandler {
         if(!input.live()||!AccountSafety.authorize(svc,"current_official_native_resume"))return CurrentOfficialResume.Outcome.NOT_SENT
         val ticket=CurrentOfficialResume.Ticket(java.util.UUID.randomUUID().toString(),workScope,
             CurrentOfficialResume.Prompt(scene.window,scene.activity,scene.generation,true),System.currentTimeMillis(),
-            TaskRecoveryJournal.nativeScopeBeforeResume(svc,workScope))
+            TaskRecoveryJournal.nativeScopeBeforeResume(svc,workScope),frontier)
         work.begin(ticket,owner,exact.live)
         var currentCard:CurrentOfficialResume.Card?=null
         var linked:TaskRecoveryJournal.Ack?=null

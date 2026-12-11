@@ -244,6 +244,23 @@ internal object TaskRecoveryJournal {
         val state=liveRecovery?:return false
         return state.ack===ack&&owned(svc,ack.scope)&&System.currentTimeMillis()-state.reopenedAt in 0..60_000L
     }
+    fun ownedWatchFrontier(svc:AutoAccessibilityService,ack:Ack,original:JSONObject,ordinal:Int):CurrentOfficialResume.OwnedWatchFrontier? {
+        if(!hasLiveNormalReopen(svc,ack))return null
+        return physicalWatchFrontier(ack.scope,ack.key,ack.challenge?:return null,original,ordinal)
+    }
+    internal fun physicalWatchFrontier(owner:Owner,incident:String,edge:ChallengeEdge,original:JSONObject,
+        ordinal:Int):CurrentOfficialResume.OwnedWatchFrontier? {
+        if(owner.token.app!="ANA"||ordinal !in 1..5||!edge.matchesTerminal(original)||
+            original.optString("date")!=owner.target||original.optInt("boost")!=ordinal-1)return null
+        val ads=original.optJSONArray("ads")?:return null
+        val ad=ads.optJSONObject(ads.length()-1)?:return null
+        val binding=ad.optJSONObject("officialBinding")?:return null
+        if(ad.optBoolean("initialJoin")||ad.optBoolean("officialNoGain")||ad.has("officialReceiptIdentity")||
+            binding.optString("controllerRun")!=owner.token.run||binding.optInt("boostBefore",-1)!=ordinal-1)return null
+        val exact=OfficialChallengeBinding.participation(original,ad)?:return null
+        return CurrentOfficialResume.OwnedWatchFrontier(owner.day,owner.target,owner.token.run,edge.category,
+            exact.missionId,exact.participationId?:return null,ordinal,incident)
+    }
     /** Arm linkage at the real resumed native prompt before its next action; no attachment from later title resemblance. */
     fun attachCurrent(svc:AutoAccessibilityService,scope:CurrentOfficialResume.Scope,token:String,prompt:NativeResumeHandler.Scene):Ack?=readSafely{
         val link=liveRecovery?:return@readSafely null
@@ -402,23 +419,27 @@ internal object TaskRecoveryJournal {
             route.optString("owner")==scope.owner&&route.optString("sourceDay")==scope.day&&
             route.optString("targetDay")==scope.target&&route.optString("listDay")==scope.target&&
             route.optString("queueKey")==scope.queueKey()&&route.optString("phase")==CurrentOfficialResume.Phase.ROUTED.name
-        fun officialRoute(route:JSONObject,saved:JSONObject,incident:String):Boolean {
-            val offer=route.optJSONObject("offer")?:return false
-            val card=offer.optJSONObject("card")?:return false
-            val category=Cat.ofName(card.optString("cat"))?:return false
-            val answer=route.optLong("routedAt")
+        fun nativeRoutedCard(route:JSONObject):JSONObject? {
+            val offer=route.optJSONObject("offer")?:return null
+            val card=offer.optJSONObject("card")?:return null
+            val category=Cat.ofName(card.optString("cat"))?:return null
             val opened=route.optLong("openedAt")
-            return !route.optBoolean("navigationOnly")&&route.optString("rail")==scope.rail.name&&
-                route.optBoolean("accepted")&&opened>0L&&answer>=opened&&offer.optInt("count")==5&&offer.optBoolean("max")&&
+            return card.takeIf{!route.optBoolean("navigationOnly")&&route.optString("rail")==scope.rail.name&&
+                route.optBoolean("accepted")&&opened>0L&&route.optLong("routedAt")>=opened&&offer.optInt("count")==5&&offer.optBoolean("max")&&
                 route.optJSONObject("nativeActions")?.optJSONObject("MAX_5")?.optString("phase")=="ACCEPTED"&&
                 route.optString("listCategory")==category.name&&card.optString("day")==scope.target&&
                 card.optString("title").isNotBlank()&&scope.allowedCard(category,card.optInt("meters"))&&
-                route.optString("listPosition").isNotBlank()&&route.optInt("listWindow",-1)>=0&&
-                saved.optString("incidentKey")==incident&&saved.optString("controller")==scope.owner&&
+                route.optString("listPosition").isNotBlank()&&route.optInt("listWindow",-1)>=0}
+        }
+        fun officialRoute(route:JSONObject,saved:JSONObject,incident:String):Boolean {
+            val card=nativeRoutedCard(route)?:return false
+            return saved.optString("incidentKey")==incident&&saved.optString("controller")==scope.owner&&
                 saved.optString("sourceDay")==scope.day&&saved.optString("targetDay")==scope.target&&
-                saved.optString("currentSession")==route.optString("token")&&saved.optLong("normalReopenAt") in 1..opened&&
-                saved.optLong("verifiedMaxAndListAt")==answer&&saved.optString("verifiedListDay")==scope.target&&
-                saved.optString("verifiedListCategory")==category.name&&saved.optInt("verifiedListWindow",-1)==route.optInt("listWindow")&&
+                saved.optString("currentSession")==route.optString("token")&&
+                saved.optLong("normalReopenAt") in 1..route.optLong("openedAt")&&
+                saved.optLong("verifiedMaxAndListAt")==route.optLong("routedAt")&&saved.optString("verifiedListDay")==scope.target&&
+                saved.optString("verifiedListCategory")==card.optString("cat")&&
+                saved.optInt("verifiedListWindow",-1)==route.optInt("listWindow")&&
                 saved.optString("verifiedListPosition")==route.optString("listPosition")&&
                 saved.optJSONObject("currentOfficialCard")?.toString()==card.toString()&&
                 (saved.optString("state")=="PROTECTED_PENDING"||saved.optString("state")=="WORK_RETURNED"&&
@@ -462,9 +483,11 @@ internal object TaskRecoveryJournal {
         }
         val fresh=newWatch?.takeIf{it.routeToken==token&&proof(it,active)}
         val linked=CurrentOfficialResume.realIncidentId(active)
-        val nativeContinuation=fresh!=null||routeOf(active,token)&&linked!=null&&
-            active.optString("admission")=="AFTER_VERIFIED_ROUTE"&&
-            fault(linked)?.let{officialRoute(active,it,linked)}==true
+        // A genuinely completed native episode does not need a local incident to preserve earlier read-only
+        // navigation proof. A present bad link is not "no link", and only a properly linked Ack can add a fresh witness.
+        val nativeContinuation=fresh!=null||routeOf(active,token)&&active.optString("admission")=="AFTER_VERIFIED_ROUTE"&&
+            (if(linked!=null)fault(linked)?.let{officialRoute(active,it,linked)}==true
+             else active.isNull("linkedIncident")&&nativeRoutedCard(active)!=null)
         if(!nativeContinuation)return emptyMap()
         val inherited=if(previousToken!=null&&previousToken!=token&&active.optString("replaces")==previousToken&&
             routeOf(history?.optJSONObject(previousToken),previousToken))
