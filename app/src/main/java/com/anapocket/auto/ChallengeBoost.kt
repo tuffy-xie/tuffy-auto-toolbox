@@ -1086,7 +1086,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             },{
                                 if(call!=null)TaskRecoveryJournal.zeroOrdinaryRejoin(svc,call)
                             },{
-                                if(call==null)emit() else {
+                                if(call==null){
+                                     val mission=a.optJSONObject("officialBinding")?.optLong("missionId")?:0L
+                                     if(!OrdinaryCardOpen.currentJoinEdges.enter(svc.resumeObservationSession,date,mission))false
+                                     else emit()
+                                 }else {
                                     val exactProof=checkNotNull(proof)
                                     rejoinEntered=true // next synchronous call is the original Android dispatchGesture
                                     OrdinaryCardOpen.emitThenPublish(emit){
@@ -2710,23 +2714,29 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             else withTimeoutOrNull(45_000L){engine.openCurrentQueueCard(card,purpose,queue)}==true){
             "target_detail_unverified_"+card.cat
         }
-        if(queue==null){
-            val saved=ChallengeStore.find(svc,date,card.key)
-            if(FixedPlainJoin.held(svc,date,card)||saved?.let{ReserveDay.handedOver(it)}==true)return false
-            if(saved?.optJSONArray("ads")?.length()?.let{it>0}==true){
-                rejoin=OrdinaryCardOpen.verifiedRejoin(saved,date,card)
-                if(rejoin==null||ordinaryPanel?.card?.mission!=rejoin.mission){
-                    Logger.i("ACQUIRE","run=$runId ordinary_detail_observed_older_attempt_unchanged")
-                    return false
-                }
-            }
-        }
         // 12/06 Codex review C: the detail title's distance is read like the scan read it (a tag's own number is not it).
         // Codex review B3: the node's text is compared as the full normalized title (a tagged or full-width title included).
         check(nodes().any { Cards.sameListTitle(ui.label(it),card.title) && Cards.fromTodayTitle(ui.label(it))?.meters==card.meters }) { "detail_identity_mismatch" }
         check(labels().any { AnaCalendarDate.same(it, date) }) { "detail_date_mismatch" }
         var identityKey=card.key
         var distinctMission:Long?=null
+        if(ordinaryPanel!=null){
+            // Actual Join, not opening the detail, needs current official identity. No lookup of an old title row.
+            val observed=ui.officialChallengeIdentity()
+            if(!currentOpen()||!TaskRecoveryJournal.sameOrdinaryPanel(svc,ordinaryPanel))return false
+            if(observed==null||observed.participationId!=null||
+                OrdinaryCardOpen.currentJoinEdges.seen(svc.resumeObservationSession,date,observed.missionId)){
+                val close=TaskRecoveryJournal.ordinaryClose(svc,ordinaryPanel)?:return false
+                if(!ui.clickExactSemanticOwned(close,ordinaryPanel.open.scope.token){
+                        currentOpen()&&TaskRecoveryJournal.ordinaryClose(svc,ordinaryPanel)==close
+                    })return false
+                delay(650);ui.refreshCache()
+                return false // Postcondition/current menu is re-read by the existing sweep.
+            }
+            distinctMission=observed.missionId
+            // An independent new attempt must not replace a historical row whose title may happen to agree.
+            identityKey=card.cat.name+"|ANA-TODAY|"+observed.missionId+"|"+ordinaryPanel.open.ordinaryNonce
+        }
         if(oldTitleAlias!=null){
             val generation=DetailEvents.generation()
             val activity=AutoAccessibilityService.foregroundActivity
@@ -3053,7 +3063,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(allowed.isEmpty()||!Prefs.fixedLive(admissionRevision))return CurrentOfficialResume.Outcome.NOT_SENT
         val scope=CurrentOfficialResume.Scope(date,target,owner.run,
             if(reserve)CurrentOfficialResume.Rail.TOMORROW else CurrentOfficialResume.Rail.TODAY,true,allowed)
-        val legacyActive=NativeResumeEpisode.activeLegacyInput(svc)
+        val legacyActive=if(reserve)NativeResumeEpisode.activeLegacyInput(svc) else NativeResumeEpisode.activeLegacyInputOnDay(svc,date)
         val legacyFingerprint=NativeResumeEpisode.pendingEdgeFingerprint(svc)
         val configured=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,chosen).associateWith{chosen.kmOf(it)*1000}
         val broad=(!reserve&&limits==null&&(ingressCaps==null||allowed==configured)&&
@@ -3074,6 +3084,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 ReserveDay.active==null&&AutoAccessibilityService.nativeTodayScopeDay()==date)
         val native=NativeResumeHandler.Scope(entry,::live)
         fun originalLegacyClearedCurrentInput():Boolean {
+            if(!legacyActive&&!reserve)return !NativeResumeEpisode.activeLegacyInputOnDay(svc,date)
             if(NativeResumeEpisode.pendingEdgeFingerprint(svc)!=legacyFingerprint)return false
             if(!legacyActive)return true
             val scene=NativeResumeHandler.read(svc,native)?:return false
@@ -3319,7 +3330,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             queueHandoff=returned
             return currentTravelQueue?.live(svc)==true&&!challengeBlocks()&&!maxBlocks()
         }
-        val previousJournal=ReliableLedger.read(svc,"acquisition",date,"last_run"){null}?.let{JSONObject(it)}
+        val menuMode=allCards&&AutoAccessibilityService.nativeTodayScopeDay()==date
+        val previousJournal=if(menuMode)null else ReliableLedger.read(svc,"acquisition",date,"last_run"){null}?.let{JSONObject(it)}
         val outcomes=JSONArray().also{o->PreviousPendingPolicy.open(previousJournal?.optJSONArray("outcomes")).forEachIndexed{i,r->
             val previousRun=previousJournal?.optString("runId").orEmpty()
             val copy=JSONObject(r.toString()).put("carriedFromRun",previousRun)
@@ -3342,7 +3354,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 entry.put(PreviousPendingPolicy.OBSERVATION_ID,runId+":"+outcomes.length())
             outcomes.put(entry)
             // Short existing FULL transaction; no UI action runs inside it, no advertisement row is written.
-            ReliableLedger.put(svc,"acquisition",date,"last_run",JSONObject().put("date",date).put("runId",runId).put("outcomes",outcomes).toString())
+            if(!menuMode)ReliableLedger.put(svc,"acquisition",date,"last_run",JSONObject().put("date",date).put("runId",runId).put("outcomes",outcomes).toString())
             Logger.i("ACQUIRE","run=$runId key=${card.key} result=$outcome reason=${reason.take(160)}")
         }
         fun live()=!AutoAccessibilityService.stopRequested&&!blocked()&&TokyoDate.of()==date

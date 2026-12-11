@@ -144,6 +144,22 @@ internal object OrdinaryCardOpen {
      * run within the native owned dispatch lock. A failed final proof can restore only our exact own pre-input write. */
     fun emitThenPublish(emit:()->Boolean,publish:()->Unit):Boolean=try{emit()}finally{publish()}
 
+    /** In-memory fact about a real Join edge in this live service, not a card diary.
+     * A false/throw from Android has still entered. A real scope mismatch or refusal enters nothing. */
+    class JoinEdges {
+        private var liveDay:String?=null
+        private var liveSession:String?=null
+        private val entered=mutableSetOf<Long>()
+        @Synchronized fun seen(session:String,day:String,mission:Long):Boolean =
+            liveSession==session&&liveDay==day&&mission in entered
+        @Synchronized fun enter(session:String,day:String,mission:Long):Boolean {
+            if(session.isBlank()||day.isBlank()||mission<=0L)return false
+            if(liveSession!=session||liveDay!=day){liveSession=session;liveDay=day;entered.clear()}
+            return entered.add(mission)
+        }
+    }
+    val currentJoinEdges=JoinEdges()
+
     class JoinBasisGate<B:Any>(private val basis:B,private val refresh:()->B?) {
         fun matches()=refresh()==basis
         fun atEdge(allowed:()->Boolean,prepare:()->Boolean,cancel:()->Unit,emit:()->Boolean):Boolean {

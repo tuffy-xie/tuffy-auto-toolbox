@@ -153,6 +153,21 @@ internal object CurrentOfficialResume {
         if(predecessor!=null)keep.put("active",predecessor)
         return keep
     }
+    private fun previousBusinessDay(prior:JSONObject,current:Scope):Boolean {
+        val earlierSource=runCatching{LocalDate.parse(prior.optString("sourceDay"))}.getOrNull()?:return false
+        val earlierTarget=runCatching{LocalDate.parse(prior.optString("targetDay"))}.getOrNull()?:return false
+        val now=runCatching{LocalDate.parse(current.day)}.getOrNull()?:return false
+        return earlierSource<now&&earlierTarget<now
+    }
+    private fun disjointLiveCard(prior:JSONObject,ticket:Ticket):Boolean {
+        val card=ticket.actualCardBefore?.takeIf{it.validFor(ticket.scope)}?:return false
+        val mission=card.mission?.takeIf{it>0}?:return false
+        val participant=card.participant?.takeIf{it>0}?:return false
+        val old=prior.optJSONObject("offer")?.optJSONObject("card")
+            ?:prior.optJSONObject("currentCardBeforeInput")?:return false
+        return old.optString("day")==card.day&&old.optLong("mission")>0&&old.optLong("participant")>0&&
+            (old.optLong("mission")!=mission||old.optLong("participant")!=participant)
+    }
     internal fun prepareState(old:JSONObject?,ticket:Ticket,departure:Departure?,renewed:NativeRenewal?=null):JSONObject? {
         if(!ticket.valid())return null
         val prior=old?.optJSONObject("active")
@@ -161,6 +176,8 @@ internal object CurrentOfficialResume {
                 (!prior.optBoolean("navigationOnly")||navRenewed(prior,ticket,renewed))
             when{
                 routeClosed->"AFTER_VERIFIED_ROUTE"
+                previousBusinessDay(prior,ticket.scope)->"AFTER_OLDER_BUSINESS_DAY"
+                disjointLiveCard(prior,ticket)->"AFTER_INDEPENDENT_CURRENT_CARD"
                 sameNeutralPrompt(old,prior,ticket,renewed)->"AFTER_INDEPENDENT_NATIVE_NEUTRAL"
                 departure?.provesNewPrompt(prior,ticket)==true->"AFTER_CONTROLLED_CURRENT_REOPEN"
                 else->return null

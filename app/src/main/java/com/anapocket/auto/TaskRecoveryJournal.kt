@@ -901,7 +901,7 @@ internal object TaskRecoveryJournal {
             AccountSafetyStore.changeSerial==edge.risk&&FocusedOwnedWindow.window(svc,StartupPolicy.ANA)!=null
 
     data class OrdinaryDetail(val surface:Surface,val subject:Subject,val dateLabel:String,
-        val join:android.view.accessibility.AccessibilityNodeInfo?)
+        val join:android.view.accessibility.AccessibilityNodeInfo?,val close:android.view.accessibility.AccessibilityNodeInfo)
 
     fun ordinaryDetail(svc:AutoAccessibilityService,ticket:Opening,edge:OrdinaryCardOpen.Edge,
         live:()->Boolean):OrdinaryDetail?=readSafely {
@@ -936,7 +936,8 @@ internal object TaskRecoveryJournal {
         }
         val title=field("text_name")?.let(ui::label)?:return@readSafely null
         val date=field("text_date")?.let(ui::label)?:return@readSafely null
-        if(field("close")==null||children.any{it.viewIdResourceName=="$pkg:id/text_attended"})return@readSafely null
+        val close=field("close")?:return@readSafely null
+        if(children.any{it.viewIdResourceName=="$pkg:id/text_attended"})return@readSafely null
         val labels=children.map(ui::label)
         val ids=children.mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet()
         val parsed=OrdinaryCardOpen.detailCard(scope.target,title,date,labels)?:return@readSafely null
@@ -950,7 +951,7 @@ internal object TaskRecoveryJournal {
         val ordinal=counted?.let{if(MaxBoostDialogPolicy.hasCopy(listOf(it)))5 else ChallengeSignals.nextBoost(listOf(it))?.minus(1)}
         val actual=Subject(title,parsed.meters,category=parsed.cat,count=ordinal,points=points)
         if(!sameSurface(svc,scope,pin)||!live())return@readSafely null
-        OrdinaryDetail(pin,actual,date,field("button_join_boost")?.takeIf{it.isEnabled})
+        OrdinaryDetail(pin,actual,date,field("button_join_boost")?.takeIf{it.isEnabled},close)
     }
 
 
@@ -960,11 +961,9 @@ internal object TaskRecoveryJournal {
         detail:OrdinaryDetail,live:()->Boolean):OrdinaryOpenPanel? {
         val edge=accepted.edge
         if(ordinaryDetail(svc,ticket,edge,live)!=detail)return null
-        val official=try{Ui(svc).officialChallengeIdentity()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:RuntimeException){null}
-        if(ordinaryDetail(svc,ticket,edge,live)!=detail)return null
         val item=detail.subject
         val card=CurrentOfficialResume.Card(ticket.scope.target,item.category?:return null,item.title?:return null,
-            item.meters?:return null,official?.missionId,official?.participationId)
+            item.meters?:return null)
         val cap=OrdinaryOpenPanel(ticket,detail.surface,card,edge)
         if(!sameOrdinaryPanel(svc,cap)||!live())return null
         liveOpen=RuntimeOpened(ticket,card)
@@ -972,6 +971,9 @@ internal object TaskRecoveryJournal {
     }
 
     fun sameOrdinaryPanel(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel):Boolean=readOrdinaryPanel(svc,cap)!=null
+
+    fun ordinaryClose(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel):android.view.accessibility.AccessibilityNodeInfo? =
+        readOrdinaryPanel(svc,cap)?.close?.takeIf{it.isEnabled&&it.isClickable}
 
     data class OrdinaryJoinBasis(val node:android.view.accessibility.AccessibilityNodeInfo,val bounds:android.graphics.Rect)
     fun readJoinBasis(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel):OrdinaryJoinBasis? {
@@ -1076,6 +1078,18 @@ internal object TaskRecoveryJournal {
                 it.optString("controller")==scope.token.run&&
                 (task?.started?.let{began->it.optLong("openedAt") in 1..began}?:true)
         }
+        // A proved real WATCH owns its live nonce even if the optional OPEN history never existed.
+        val current=liveOpen
+        val edge=ChallengeEdge.from(task)
+        val subject=task?.subject
+        val runtimeLink=prior==null&&reason==Reason.AD_CANNOT_CLOSE&&action==Action.RECENTS&&edge!=null&&
+            current!=null&&current.opened.ordinaryNonce!=null&&current.opened.id==openId&&
+            current.opened.scope==scope&&current.opened.worker==edge.worker&&subject!=null&&current.card.day==scope.target&&
+            current.card.cat==edge.category&&subject.meters==current.card.meters&&
+            subject.title?.let{Cards.sameListTitle(it,current.card.title)}==true&&
+            current.card.mission!=null&&subject.mission==current.card.mission&&
+            current.card.participant!=null&&subject.participant==current.card.participant
+        val linked=openId?.takeIf{prior!=null||runtimeLink}
         val near=peers(svc,scope,pin,shown?.category?:task?.subject?.category)
         if(!sameSurface(svc,scope,pin)||!live())return@readSafely null
         val key=java.util.UUID.randomUUID().toString()
@@ -1089,7 +1103,7 @@ internal object TaskRecoveryJournal {
                 .put("current",shown?.json()?:JSONObject.NULL).put("task",task?.json()?:JSONObject.NULL)
                 .put("lastOpened",prior?.let(OrdinaryCardOpen::observedOpenFacts)?:JSONObject.NULL)
                 .put("lastOpenedAt",prior?.optLong("openedAt")?.takeIf{it>0}?:JSONObject.NULL)
-                .put("linkedOpenId",openId?.takeIf{prior!=null}?:JSONObject.NULL)
+                .put("linkedOpenId",linked?:JSONObject.NULL)
                 .put("related",near?:prior?.optJSONArray("visiblePeers")?:JSONArray())
                 .put("relatedSource",when{near!=null->"LIVE_SAME_SCOPE_LIST"
                     prior?.optJSONArray("visiblePeers")!=null->"OLDER_VISIBLE_LIST_BEFORE_LINKED_OPEN"
@@ -1099,7 +1113,7 @@ internal object TaskRecoveryJournal {
         if(ReliableLedger.readForDisplay(svc,AREA,scope.day,key)!=next.toString()||!sameSurface(svc,scope,pin)||!live())
             return@readSafely null
         Logger.i("RECOVERY","private_task_snapshot_committed incident=$key reason=${reason.name} action=${action.name}")
-        Ack(key,scope,pin,openId?.takeIf{prior!=null},if(reason==Reason.AD_CANNOT_CLOSE&&action==Action.RECENTS)
+        Ack(key,scope,pin,linked,if(reason==Reason.AD_CANNOT_CLOSE&&action==Action.RECENTS)
             ChallengeEdge.from(task) else null)
     }
     fun dailyTask(a:AdAttempt)=ClosingTask(worker=a.runId,index=a.index,started=a.startedAt,

@@ -15,6 +15,23 @@ class CurrentOfficialResumeTest {
     private fun ticket(n:Int=1)=CurrentOfficialResume.Ticket("token-$n",scope,
         CurrentOfficialResume.Prompt(3+n,"android.app.AlertDialog",8+n.toLong(),true),110L+n)
 
+
+    @Test fun olderBusinessDateOrProvenDifferentCurrentParticipationDoesNotVetoOfficialResume(){
+        val here=ticket(2).copy(actualCardBefore=proof.copy(mission=55L,participant=91L))
+        fun old(source:String,target:String,mission:Long,participant:Long)=JSONObject().put("active",
+            JSONObject().put("token","prior").put("sourceDay",source).put("targetDay",target).put("phase","INPUT_UNCERTAIN")
+                .put("currentCardBeforeInput",proof.copy(day=target,mission=mission,participant=participant).json()))
+        val yesterday=old("2026-12-10","2026-12-10",55L,91L)
+        val prior=yesterday.toString()
+        val fresh=CurrentOfficialResume.prepareState(yesterday,here,null)!!
+        assertEquals("AFTER_OLDER_BUSINESS_DAY",fresh.getJSONObject("active").getString("admission"))
+        assertEquals(prior,yesterday.toString())
+        assertNull(CurrentOfficialResume.prepareState(old("2026-12-10",day,55L,91L),here,null))
+        assertNull(CurrentOfficialResume.prepareState(old(day,day,55L,91L),here,null))
+        assertNull(CurrentOfficialResume.prepareState(old(day,day,55L,0L),here,null))
+        assertNotNull(CurrentOfficialResume.prepareState(old(day,day,56L,92L),here,null))
+    }
+
     @Test fun currentNativeOfferIsNotOwnedByAnUnrelatedHistoricalResumeReceipt()=runBlocking{
         val legacy=JSONObject().put("title","徒歩で1km移動しよう！").put("date","2026-12-10")
             .put("oldOrdinal",5).put("oldFinish","UNCONFIRMED")

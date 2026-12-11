@@ -344,6 +344,15 @@ internal object NativeResumeEpisode {
         }
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
      catch(_:RuntimeException){emptyList()}
+    /** A legacy v1 edge with confirmed previous business day can never own today's genuine prompt.
+     * Missing day/other causal details are not negative evidence of an active same-day edge. */
+    internal fun activeLegacyInputOnDay(c:Context,day:String):Boolean=try{
+        val source=pending(c)?.optString("day")?.let{runCatching{java.time.LocalDate.parse(it)}.getOrNull()}
+        val today=java.time.LocalDate.parse(day)
+        (source==null||source>=today)&&activeLegacyInput(c)
+    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+    catch(_:RuntimeException){true}
+
     /** Only an opaque fingerprint crosses into the new event witness. The v1 row itself is unchanged. */
     internal fun pendingEdgeFingerprint(c:Context):String? = pending(c)?.takeIf{
         it.optBoolean("edge")&&it.optString("token").isNotBlank()

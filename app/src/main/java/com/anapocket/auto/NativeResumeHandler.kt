@@ -161,7 +161,11 @@ internal object NativeResumeHandler {
                 val ack=linked
                 if(ack==null)return CurrentOfficialResumeStore.routed(svc,ticket,at,exact.live)
                 val card=currentCard?:return false
-                return TaskRecoveryJournal.commitMeasuredRoute(svc,ack,ticket,card,at,exact.live)
+                if(TaskRecoveryJournal.commitMeasuredRoute(svc,ack,ticket,card,at,exact.live))return true
+                // Exact live route was measured separately. Failure to attribute an older incident is not
+                // a false credit or a reason to discard the official 5/MAX and two stable list frames.
+                Logger.i("CHRESUME","run=${owner.run} current_route_proved prior_incident_not_attributed")
+                return CurrentOfficialResumeStore.routed(svc,ticket,at,exact.live)
             }
         })
     }

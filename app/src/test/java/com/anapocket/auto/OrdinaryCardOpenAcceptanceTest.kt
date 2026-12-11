@@ -219,6 +219,18 @@ class OrdinaryCardOpenAcceptanceTest {
         assertEquals(1,watched)
     }
 
+
+    @Test fun ordinaryJoinOnlyCountsRealCurrentMissionEdges(){
+        val edges=OrdinaryCardOpen.JoinEdges()
+        assertFalse(edges.seen("service",day,8L))
+        assertFalse(edges.enter("service",day,0L))
+        assertTrue(edges.enter("service",day,8L))
+        assertTrue(edges.seen("service",day,8L))
+        assertFalse(edges.enter("service",day,8L))
+        assertTrue(edges.enter("service",day,9L))
+        assertFalse(edges.seen("service","2026-12-12",8L))
+    }
+
     @Test fun acceptedEdgeRequiresFreshFocusNativeHostAndGeneration(){
         val home=MaxBoostDialogPolicy.ACTIVITY
         val edge=OrdinaryCardOpen.Edge(7,11,1,2,15,100L,"svc")
