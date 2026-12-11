@@ -386,7 +386,8 @@ internal object TaskRecoveryJournal {
     fun nextAccepted(svc:AutoAccessibilityService,row:JSONObject,ad:JSONObject,
         edge:CurrentOfficialResume.WatchEdge?=null,witness:ForegroundActivityEvent?=null){
         val scope=owner(svc)?:return
-        val measured=ad.optBoolean("measuredQueueWatch")
+        val measured=requiresCausalDeparture(ad)
+        if(scope.pass!=null&&!ad.optBoolean("tmCausalWatch"))return
         val key=row.optString("key")
         fun sameCausalEvent():Boolean {
             val sdk=StalledAdRestart.watchSdk(svc)
@@ -403,15 +404,16 @@ internal object TaskRecoveryJournal {
                 val entries=stored?.optJSONArray("ads")
                 val latest=entries?.optJSONObject(entries.length()-1)
                 latest!=null&&ResumeQuota.attemptOf(latest)==ResumeQuota.attemptOf(ad)&&
-                    latest.optBoolean("measuredQueueWatch")&&latest.optLong("dispatchCompletedAt")==acceptedAt&&
+                    requiresCausalDeparture(latest)&&latest.optLong("dispatchCompletedAt")==acceptedAt&&
                     latest.optJSONObject("officialBinding")?.toString()==ad.optJSONObject("officialBinding")?.toString()&&
                     latest.optString("state")==AdState.AD_PLAYING.name&&latest.optBoolean("adDepartureObserved")&&sameCausalEvent()
             }
         }
     }
+    private fun requiresCausalDeparture(ad:JSONObject)=ad.optBoolean("measuredQueueWatch")||ad.optBoolean("tmCausalWatch")
     internal fun nextDeparture(ad:JSONObject,edge:CurrentOfficialResume.WatchEdge?,event:ForegroundActivityEvent?,
         sdk:StalledAdRestart.WatchSdk?,witness:ForegroundActivityEvent?=null):Boolean =
-        if(ad.optBoolean("measuredQueueWatch"))witness!=null&&witness==event&&edge?.ownsProvider(witness,sdk)==true else sdk!=null
+        if(requiresCausalDeparture(ad))witness!=null&&witness==event&&edge?.ownsProvider(witness,sdk)==true else sdk!=null
     internal fun actualNextWatchEvidence(row:JSONObject,ad:JSONObject,target:String,controller:String,verifiedSdk:Boolean):JSONObject? {
         val proof=ad.optJSONObject("officialBinding")?:return null
         val mission=proof.optLong("missionId")

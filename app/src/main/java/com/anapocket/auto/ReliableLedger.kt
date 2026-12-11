@@ -8,6 +8,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Small private rollback journal. FULL synchronous transactions acknowledge durable writes before UI actions. */
+/** Synchronous validation reads inside a FULL SQLite transaction must reuse its live connection.
+ * Missing results are not a reason to open a second connection. Thread-local state is always restored. */
+internal class LedgerTransactionReads<D:Any> {
+    private val writer=ThreadLocal<D>()
+    fun begin(db:D):D?=writer.get().also{writer.set(db)}
+    fun end(prior:D?){if(prior==null)writer.remove() else writer.set(prior)}
+    fun <R> read(query:(D)->R,open:((D)->R)->R?):R? {
+        val exact=writer.get()
+        return if(exact!=null)query(exact) else open(query)
+    }
+}
+
 object ReliableLedger {
     private const val DB_NAME="tuffy_ledger_v14.db"
     private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,DB_NAME,null,1){
@@ -20,6 +32,7 @@ object ReliableLedger {
     }
     @Volatile private var helper:Db?=null
     @Volatile private var failed=false
+    private val transactionReads=LedgerTransactionReads<SQLiteDatabase>()
     private fun db(c:Context):SQLiteDatabase {
         check(!failed){"durable_ledger_unavailable_restart_required"}
         return try{(helper?:synchronized(this){helper?:Db(c).also{helper=it}}).writableDatabase}
@@ -27,8 +40,12 @@ object ReliableLedger {
     }
     private inline fun <T> transaction(c:Context,body:(SQLiteDatabase)->T):T {
         val d=db(c)
-        try{d.beginTransaction();try{val value=body(d);d.setTransactionSuccessful();return value}finally{d.endTransaction()}}
-        catch(t:Exception){failed=true;throw IllegalStateException("durable_ledger_commit_failed",t)}
+        try{
+            d.beginTransaction()
+            val previous=transactionReads.begin(d)
+            try{val value=body(d);d.setTransactionSuccessful();return value}
+            finally{try{d.endTransaction()}finally{transactionReads.end(previous)}}
+        }catch(t:Exception){failed=true;throw IllegalStateException("durable_ledger_commit_failed",t)}
     }
     @Synchronized private fun importChallenges(c:Context,date:String){
         val d=db(c)
@@ -65,11 +82,12 @@ object ReliableLedger {
         }
         return rows
     }
-    private inline fun <T> readExisting(c:Context,read:(SQLiteDatabase)->T):T? {
+    private fun <T> readExisting(c:Context,read:(SQLiteDatabase)->T):T? {
         check(!failed){"durable_ledger_unavailable_restart_required"}
-        val path=c.getDatabasePath(DB_NAME)
-        if(!path.exists())return null
-        return SQLiteDatabase.openDatabase(path.path,null,SQLiteDatabase.OPEN_READONLY).use(read)
+        return transactionReads.read(read){exact->
+            val path=c.getDatabasePath(DB_NAME)
+            if(!path.exists())null else SQLiteDatabase.openDatabase(path.path,null,SQLiteDatabase.OPEN_READONLY).use(exact)
+        }
     }
     @Synchronized fun challengesForDisplay(c:Context,date:String):JSONArray =
         readExisting(c){if(challengesImported(it,date))queryChallenges(it,date) else null}?:legacyChallenges(c,date)

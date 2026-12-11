@@ -548,8 +548,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 }
             }
         }
-        fun measuredSdk():StalledAdRestart.WatchSdk? {
-            if(measuredQueue?.live(svc)!=true||a.optString("dispatchPhase")!="DISPATCHED")return null
+        fun causalSdk(ownerStillLive:Boolean):StalledAdRestart.WatchSdk? {
+            if(!ownerStillLive||a.optString("dispatchPhase")!="DISPATCHED")return null
             val sdk=StalledAdRestart.watchSdk(svc)?:return null
             val event=svc.activityEvent?:return null
             if(measuredInput?.ownsProvider(event,sdk)!=true||!sdk.current(svc))return null
@@ -558,6 +558,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(before==null)measuredDeparture=event
             return sdk
         }
+        fun measuredSdk()=causalSdk(measuredQueue?.live(svc)==true)
         if(recovering==null){
             if(!sharedFront())return false
             val official=ui.officialChallengeIdentity()?:error("official_challenge_identity_unavailable_before_dispatch")
@@ -627,6 +628,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val watchReserve=ReserveDay.active
         fun primaryWatch(pass:ReserveDay.Pass)=ReserveDay.active===pass&&
             StalledAdRestartPolicy.primaryReservationWatch(pass,date,TokyoDate.of(),TomorrowClock.nowMinute(),watchController)
+        val primaryCausal=watchReserve?.takeIf{recovering==null&&shared==null&&primaryWatch(it)}
+        fun primaryCausalLive()=primaryCausal?.let{pass->
+            primaryWatch(pass)&&watchOwner!=null&&watchOwner.run==pass.run&&watchOwner.app=="ANA"&&
+                CheckinRuntime.ownership.valid(watchOwner,android.os.SystemClock.elapsedRealtime())&&
+                !AutoAccessibilityService.stopRequested&&!blocked()
+        }==true
         fun ownsStallLane()=ownedGrid==null&&freshOriginalError&&!initial&&
             (if(watchReserve==null)ReserveDay.active==null else primaryWatch(watchReserve))&&
             (strictWatch||closeDriver.sharedEndCardOwnsWatch())
@@ -677,6 +684,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 if(!AccountSafety.authorize(svc,"challenge_ad"))return AdFrame(ui.currentPackage()==pkg,false,manualRequired=true)
                 if(!stillOriginal()||measuredQueue?.live(svc)==false)return AdFrame(false,false,blocked=true)
                 val causalSdk=if(measuredQueue!=null)measuredSdk() else null
+                if(primaryCausal!=null)causalSdk(primaryCausalLive()) // Only for linked next evidence, not TM watch permissions.
                 if(ownedGrid==null&&!strictWatch)closeDriver.restoreAdAfterStore()
                 val ls = labels()
                 val next = ChallengeSignals.nextBoost(ls)
@@ -988,6 +996,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // Persist before the gesture: a process death after this fence is never treated as unsubmitted.
             AdDispatchProtocol.dispatch({phase->
                 a.put("dispatchPhase",phase).put(if(phase=="ARMED")"dispatchArmedAt" else "dispatchCompletedAt",System.currentTimeMillis())
+                if(primaryCausal!=null)a.put("tmCausalWatch",true)
                 ChallengeStore.save(svc,date,row)
             },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&sharedFront()&&
                 // R5b review 2/5: a reservation taps the control it re-verified just before writing, after cheap checks only.
@@ -995,7 +1004,23 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     if(shared!=null)return@let ReserveDay.active?.gridQuick?.invoke()!=false&&
                         reserveTapKey(date,row,initial,previous,rewardBefore,k.windowId)!=null&&sharedTap()
                     val fast=ReserveDay.active?.gridQuick
-                    if(fast==null)reserveTapKey(date,row,initial,previous,rewardBefore,k.windowId)?.let{tap(it)}
+                    if(fast==null)reserveTapKey(date,row,initial,previous,rewardBefore,k.windowId)?.let reservationInput@{target->
+                        if(primaryCausal==null)tap(target) else {
+                            val owner=watchOwner?:return@reservationInput false
+                            val rect=Rect().also(target::getBoundsInScreen)
+                            if(rect.isEmpty)return@reservationInput false
+                            ui.tapObservedOwned(rect.centerX(),rect.centerY(),owner){
+                                val fresh=reserveTapKey(date,row,initial,previous,rewardBefore,k.windowId)
+                                if(!primaryCausalLive()||measuredInput!=null||fresh!=target||!target.refresh()||
+                                    !target.isVisibleToUser||!target.isEnabled||Rect().also(target::getBoundsInScreen)!=rect)false
+                                else {
+                                    val floor=svc.activityEvent
+                                    measuredInput=CurrentOfficialResume.WatchEdge(k.windowId,floor?.sequence?:0L,android.os.SystemClock.uptimeMillis())
+                                    true
+                                }
+                            }.completed==true
+                        }
+                    }
                     else {
                         val seq=svc.fixedEventSeq.get()
                         val currentIdentity=ui.officialChallengeIdentity()
@@ -3208,6 +3233,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 if(resumeCurrentOfficial(date,engine,NativeResumeHandler.Entry.ORDINARY_ROUTINE,ingressCaps=actualIngress)!=CurrentOfficialResume.Outcome.ROUTED||
                     !receiveCurrentList())return NativeResumeEpisode.hold()
             }
+            var pending=emptyList<JSONObject>()
+            try {
             if(queueHandoff==null&&TaskRecoveryJournal.adoptAfterMeasuredReturn(svc,engine,actualIngress,::live)&&!receiveCurrentList())return NativeResumeEpisode.hold()
             if(queueHandoff==null)try{MaxBoostCoordinator.recover(svc,engine,runId,date,allowLogin)}catch(t:MaxBoostCompletionFailure){
                 // Codex review A5: Max refused the final 「再開する」 by quota or ownership (never a sixth tap, never another
@@ -3237,7 +3264,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 })
                 prior=ChallengeStore.rows(svc,date)
             }
-            val pending = (0 until prior.length()).map { prior.getJSONObject(it) }
+            pending = (0 until prior.length()).map { prior.getJSONObject(it) }
                 .filter { it.optString("state") in setOf("AD_OPENING", "UNCONFIRMED", "JOINED")||ChallengeStore.navigationBlockingAd(it) }
                 .filterNot{PendingInitialJoinStore.isolated(it,date)||ReserveDay.handedOver(it)}.filter { row->TravelSelection.enabled(svc,Cat.ofName(row.optString("cat"))!!) || row.optString("state") in setOf("AD_OPENING","UNCONFIRMED") }
             // Codex review A5: a card held aside in this process holds only itself; it is never re-entered here today.
@@ -3450,8 +3477,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 check(!ChallengeStore.blocksIndependentNavigation(svc,date)){"unconfirmed_challenge_requires_evidence_review"}
                 leaveLeftoverBudgetPrompt(runId,date)
             }else if(!receiveCurrentList())return NativeResumeEpisode.hold()
+            }catch(_:CurrentOfficialResume.RoutedCurrentWork){
+                // A watch in the pending-onramp can physically return to the verified list too.
+                // Discard the rest of the old pending/recovery loop; do not run another earlier UI action.
+                if(!allCards||!receiveCurrentList())return NativeResumeEpisode.hold()
+            }
             Evidence.write(svc,"challenge_"+runId+"_settings.json",settings.toJson())
-            var partial=pending.isNotEmpty()
+            var partial=pending.isNotEmpty()||closedForHandback!=null
             val seenInPlans=mutableSetOf<String>()
             /** Per card/column: what this run leaves unfinished or 待核实 (12/06 acceptance ③), shown in the summary. */
             val pendingLines=mutableListOf<String>()
@@ -3475,17 +3507,17 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 try{
                     ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,ChallengeScanStatus.SCANNING)
                     ChallengeStore.setCoverage(svc,date,cat,0)
-                    val returning=queueHandoff?.takeIf{it.cat==cat}
-                    if(returning!=null){
-                        if(!engine.acceptCurrentOfficialList(returning,live=::live))return NativeResumeEpisode.hold()
-                    }else check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false)){"category_filter_unreachable_"+cat}
+                    fun thisRoute():RebasedColumnSweep.Route<CurrentOfficialResume.ListReturn>? =
+                        queueHandoff?.takeIf{it.cat==cat}?.let{list->
+                            measuredQueueStoreToken?.let{RebasedColumnSweep.Route(it,list)}
+                        }
+                    if(queueHandoff?.cat==cat&&thisRoute()==null)return NativeResumeEpisode.hold()
                     var categoryEpoch=navigationEpoch
                     // 12/06 user acceptance + Codex review D: the shared ColumnSweepRunner (the acceptance tests run the same one):
                     // complete joinable snapshot → process → complete re-scan until nothing actionable remains. Local records
                     // never gate the column; ANA's joinable list does. Pilot (!allCards) keeps one card of one snapshot.
                     var lastPlan=emptyList<ChallengeCard>()
-                    var currentViewportPending=returning!=null
-                    var completeCurrentQueueScan=returning==null
+                    var completeCurrentQueueScan=false
                     val provisional=mutableListOf<ChallengeCard>()
                     fun provisionalUnplaced(t:String){
                         val card=ChallengeCard(cat,t,Dist.parse(t)?.meters,t)
@@ -3498,7 +3530,21 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     // Codex review B5 (1): an unplaced title is written the moment the read finds it (single-card path included),
                     // before the scan returns, so a stop or an error later in the read never loses it.
                     engine.onUnplaced={t->provisionalUnplaced(t)}
-                    sweep=ColumnSweepRunner<ChallengeCard>{it.key}.run(allCards,attemptedKeys,
+                    sweep=RebasedColumnSweep.run(allCards,thisRoute(),fresh={
+                        if(receiveCurrentList()&&queueHandoff?.cat==cat)thisRoute() else null
+                    }){route->
+                    val returning=route?.list
+                    if(returning!=null){
+                        if(!engine.acceptCurrentOfficialList(returning,live=::live))throw NativeResumeEpisode.PendingOutcome()
+                    }else check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false)){"category_filter_unreachable_"+cat}
+                    // Only the current plan/position may certify coverage. Keep real attempts/ledger, never reuse its old candidates.
+                    scanned=false
+                    lastPlan=emptyList()
+                    provisional.clear()
+                    var currentViewportPending=returning!=null
+                    completeCurrentQueueScan=returning==null
+                    categoryEpoch=navigationEpoch
+                    ColumnSweepRunner<ChallengeCard>{it.key}.run(allCards,attemptedKeys,
                         scan={
                             val cap=if(queueHandoff==null)settings.kmOf(cat)*1000 else actualIngress[cat]?:0
                             val visible=if(currentViewportPending){
@@ -3552,7 +3598,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             var actualKey:String?=if(examineSameTitle==null)card.key else null
                             try{
                                 if(categoryEpoch!=navigationEpoch){
-                                    check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false)){"category_filter_after_sdk_recovery_unreachable_"+cat}
+                                    if(returning!=null){
+                                        val latestList=engine.measureCurrentOfficialList(setOf(cat),date,live=::live)
+                                            ?:throw NativeResumeEpisode.PendingOutcome()
+                                        if(!engine.acceptCurrentOfficialList(latestList,live=::live))throw NativeResumeEpisode.PendingOutcome()
+                                    }else check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false)){
+                                        "category_filter_after_sdk_recovery_unreachable_"+cat}
                                     categoryEpoch=navigationEpoch
                                 }
                                 if(processChallenge(engine,runId,date,card,adBudget,pilot,rejoinRow,examineSameTitle){actualKey=it}){
@@ -3570,9 +3621,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 if(t is CurrentOfficialResume.RoutedCurrentWork){
                                     val kept=actualKey?.let{ChallengeStore.find(svc,date,it)}
                                     record(card,"UNCERTAIN","legacy_receipt_unverified_current_native_returned",observedRow=kept)
-                                    if(!receiveCurrentList()||queueHandoff?.cat!=cat)throw NativeResumeEpisode.PendingOutcome()
-                                    categoryEpoch=++navigationEpoch
-                                    return@process CardStep.NEXT
+                                    // Escape the captured candidate list completely. There is no next card in this discarded plan.
+                                    throw t
                                 }
                                 if(t is StalledAdRestartPolicy.OwnedWatchUnverified)throw t
                                 if(t is NativeResumeEpisode.PendingOutcome||pendingAdapter!=null)throw NativeResumeEpisode.PendingOutcome()
@@ -3628,6 +3678,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 }
                             }
                         })
+                    }
                     // Codex review B6 (1): the pilot's early return still lists every open card of today's journal.
                     pilotResult?.let{p->val open=runCatching{ChallengeScanStore.journalOpenTitles(svc,date)}.getOrElse{listOf("接取记录无法读取，状态待核实")}
                         return RoutineStepResult(p.state,p.detail+(if(open.isEmpty())"" else "\n未完成/待核实：\n"+open.distinct().joinToString("\n")),p.continueRun)}

@@ -367,7 +367,8 @@ internal object CurrentOfficialResume {
     /** Uptime and last observed Android state captured inside the truly owned semantic WATCH edge. */
     internal data class WatchEdge(val entryWindow:Int,val sequence:Long,val uptime:Long) {
         fun ownsProvider(event:ForegroundActivityEvent?,sdk:StalledAdRestart.WatchSdk?):Boolean =
-            event!=null&&sdk!=null&&entryWindow>=0&&uptime>0L&&event.sequence>sequence&&event.atUptime>uptime&&
+            // A later SDK alone cannot hide intermediate activity while only the latest raw event is retained.
+            event!=null&&sdk!=null&&entryWindow>=0&&uptime>0L&&event.sequence==sequence+1L&&event.atUptime>uptime&&
                 event.pkg==StartupPolicy.ANA&&event.window==sdk.window&&event.component==sdk.activity&&
                 event.window>=0&&AdSdkWindows.contains(event.component)
         fun ownsNativeReturn(event:ForegroundActivityEvent?,provider:ForegroundActivityEvent?,window:Int):Boolean =

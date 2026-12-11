@@ -104,6 +104,27 @@ data class ColumnScan<C>(val cards:List<C>,val unclear:List<String> = emptyList(
 data class ColumnSweepResult(val verdict:ColumnSweepPolicy.Verdict?,val pendingReview:List<String>,val passes:Int,val firstAttempts:Int)
 enum class CardStep { NEXT, STOP_COLUMN }
 
+/** An actual exceptional UI handback discards the previous runner, not merely its next index. */
+internal object RebasedColumnSweep {
+    data class Route<T>(val token:String,val list:T)
+    suspend fun <T,R> run(allCards:Boolean,initial:Route<T>?,fresh:suspend ()->Route<T>?,
+        runPlan:suspend (Route<T>?)->R):R {
+        var current=initial
+        val used=mutableSetOf<String>()
+        initial?.let{used.add(it.token)}
+        while(true){
+            try{return runPlan(current)}
+            catch(_:CurrentOfficialResume.RoutedCurrentWork){
+                // A pilot already consumed its one eligible submission opportunity.
+                if(!allCards)throw NativeResumeEpisode.PendingOutcome()
+                val next=fresh()?:throw NativeResumeEpisode.PendingOutcome()
+                if(next.token.isBlank()||!used.add(next.token))throw NativeResumeEpisode.PendingOutcome()
+                current=next
+            }
+        }
+    }
+}
+
 /**
  * The production column loop (ChallengeBoost.run) and the acceptance tests share this runner (Codex review 12/06 D):
  * scan → process → re-scan until [ColumnSweepPolicy] stops it. [allCards]=false keeps the pilot path: the first fresh

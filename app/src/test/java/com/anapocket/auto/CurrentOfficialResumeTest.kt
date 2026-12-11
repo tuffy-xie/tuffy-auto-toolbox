@@ -282,6 +282,76 @@ class CurrentOfficialResumeTest {
         assertEquals(oldMaxRaw,witness.journal)
     }
 
+    @Test fun realColumnRunnerAbandonsItsOldCandidatesAndOpensOnlyOnTheNewMeasuredFrame()=runBlocking{
+        suspend fun scenario(allCards:Boolean,lateWrongFrame:Boolean):List<String> {
+            val actions=mutableListOf<String>()
+            val attempted=mutableSetOf<String>()
+            val result=runCatching {
+                RebasedColumnSweep.run<String,ColumnSweepResult>(allCards,null,fresh={
+                    actions+="same-owned-reopen-measured"
+                    RebasedColumnSweep.Route("new-causal-list","fresh-native-list")
+                }){plan->
+                    val original=plan==null
+                    ColumnSweepRunner<String>{it}.run(allCards,attempted,
+                        scan={
+                            if(original){
+                                actions+="ordinary-scan"
+                                ColumnScan(listOf("B","stale-queue-entry"))
+                            }else{
+                                actions+="scoped-scan:"+plan!!.list
+                                ColumnScan(listOf("fresh-C"))
+                            }
+                        },mayRetry={false},exempt={false},live={true},process={card->
+                            if(card=="B"){
+                                actions+="opened:B"
+                                throw CurrentOfficialResume.RoutedCurrentWork()
+                            }
+                            var actual=plan?.list=="fresh-native-list"
+                            val pressed=CurrentOfficialResume.dispatchMeasuredOpen({actual}){before->
+                                if(lateWrongFrame)actual=false
+                                before().also{if(it)actions+="opened:"+card}
+                            }
+                            if(!pressed)actions+="refused_changed_native_scene"
+                            CardStep.STOP_COLUMN
+                        },recheck={actions+="obsolete-recheck"})
+                }
+            }
+            if(!allCards)assertTrue(result.exceptionOrNull() is NativeResumeEpisode.PendingOutcome)
+            else assertNull(result.getOrThrow().verdict) // No full-scan coverage from a discarded plan.
+            assertEquals(1,actions.count{it=="ordinary-scan"})
+            assertFalse("opened:stale-queue-entry" in actions)
+            assertFalse("obsolete-recheck" in actions)
+            return actions
+        }
+        assertEquals(listOf("ordinary-scan","opened:B","same-owned-reopen-measured",
+            "scoped-scan:fresh-native-list","opened:fresh-C"),scenario(true,false))
+        assertEquals(listOf("ordinary-scan","opened:B","same-owned-reopen-measured",
+            "scoped-scan:fresh-native-list","refused_changed_native_scene"),scenario(true,true))
+        assertEquals(listOf("ordinary-scan","opened:B"),scenario(false,false))
+    }
+
+    @Test fun reliableLedgerValidatorsUseTheTransactionConnectionEvenWhenTheRowIsMissing(){
+        val routing=LedgerTransactionReads<String>()
+        var secondOpens=0
+        fun lookup(found:Boolean):String?=routing.read({connection->connection.takeIf{found}}){query->
+            secondOpens++
+            query("separate-readonly")
+        }
+        assertEquals("separate-readonly",lookup(true))
+        val outer=routing.begin("active-write")
+        try{
+            assertEquals("active-write",lookup(true))
+            assertNull(lookup(false))
+            val inner=routing.begin("nested-same-thread")
+            try{assertEquals("nested-same-thread",lookup(true))}
+            finally{routing.end(inner)}
+            assertEquals("active-write",lookup(true))
+            assertEquals(1,secondOpens)
+        }finally{routing.end(outer)}
+        assertEquals("separate-readonly",lookup(true))
+        assertEquals(2,secondOpens)
+    }
+
     @Test fun normalListUsesOrdinaryOrderButAnExactRecoveredChallengeMayHandBackWithoutItsReceipt(){
         val limits=scope.copy(limits=mapOf(Cat.CAR to 12_000))
         // Absence of old business data is acceptable with real recovery, not a synthetic shortcut for ordinary work.
@@ -611,6 +681,12 @@ class CurrentOfficialResumeTest {
                                 val other=ForegroundActivityEvent.fromWindowState(nextComponent,StartupPolicy.ANA,69,207L){9L}!!
                                 assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,other,otherSdk,fresh))
                                 assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,fresh.copy(sequence=10L,atUptime=210L),sdk,fresh))
+                                val skippedEvent=fresh.copy(sequence=9L,atUptime=209L)
+                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,skippedEvent,sdk,skippedEvent))
+                                val tm=JSONObject().put("tmCausalWatch",true)
+                                assertFalse(TaskRecoveryJournal.nextDeparture(tm,null,fresh,sdk,fresh))
+                                assertFalse(TaskRecoveryJournal.nextDeparture(tm,edge,other,otherSdk,fresh))
+                                assertTrue(TaskRecoveryJournal.nextDeparture(tm,edge,fresh,sdk,fresh))
                                 val verifiedSdk=TaskRecoveryJournal.nextDeparture(ad,edge,fresh,sdk,fresh)
                                 assertTrue(verifiedSdk)
                                 ad.put("adDepartureObserved",verifiedSdk)
