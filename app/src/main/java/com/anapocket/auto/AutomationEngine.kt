@@ -1,5 +1,7 @@
 package com.anapocket.auto
 
+import com.anapocket.auto.OrdinaryOpenRejectionDiagnostics.Gate as OpenGate
+
 import android.content.Context
 import android.graphics.Rect
 import android.os.PowerManager
@@ -155,52 +157,88 @@ class AutomationEngine(
         seekChallenge(card){fresh->
             val window=fresh.windowId
             val gen=DetailEvents.generation()
-            val expected=OrdinaryCardOpen.Card(scanDate,card.cat,card.title,meters)
-            fun control():MeasuredOpenControl? {
-                if(!purpose.live()||DetailEvents.generation()!=gen||ReserveDay.active!=null||
-                    AutoAccessibilityService.foregroundActivity!=MaxBoostDialogPolicy.ACTIVITY||
-                    FocusedOwnedWindow.window(svc,pkg)!=window||todayList(card.cat)==null)return null
+            val meterExpected=OrdinaryCardOpen.Card(scanDate,card.cat,card.title,meters)
+            val controller=AutoAccessibilityService.currentRunId
+            fun describe(stage:OrdinaryOpenRejectionDiagnostics.Stage,sample:OrdinaryOpenRejectionDiagnostics.Sample?):String =
+                if(sample!=null&&OrdinaryOpenRejectionDiagnostics.messages.allow(controller,stage,card.cat,sample.gate))
+                    sample.fields(stage,card.cat) else ""
+            fun control(record:(OrdinaryOpenRejectionDiagnostics.Sample)->Unit):MeasuredOpenControl? {
+                var lists=-1
+                var titles=-1
+                var matching=-1
+                var roleClicks=-1
+                var allClicks=-1
+                fun reject(gate:OpenGate):MeasuredOpenControl? {
+                    record(OrdinaryOpenRejectionDiagnostics.Sample(gate,lists,titles,matching,roleClicks,allClicks))
+                    return null
+                }
+                if(!purpose.live())return reject(OpenGate.SCOPE_NOT_LIVE)
+                if(DetailEvents.generation()!=gen)return reject(OpenGate.GENERATION_CHANGED)
+                if(ReserveDay.active!=null)return reject(OpenGate.RESERVATION_ACTIVE)
+                if(AutoAccessibilityService.foregroundActivity!=MaxBoostDialogPolicy.ACTIVITY)return reject(OpenGate.WRONG_NATIVE_ACTIVITY)
+                if(FocusedOwnedWindow.window(svc,pkg)!=window)return reject(OpenGate.FOCUSED_WINDOW_NOT_OWNED)
+                if(todayList(card.cat)==null)return reject(OpenGate.TODAY_LIST_UNPROVEN)
                 val visible=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser&&
                     it.packageName?.toString()==pkg}
-                val list=CardOwnershipPolicy.unique(visible.filter{it.isEnabled&&it.viewIdResourceName=="$pkg:id/list"})
-                    ?:return null
+                val listNodes=visible.filter{it.isEnabled&&it.viewIdResourceName=="$pkg:id/list"}
+                lists=listNodes.size
+                val list=CardOwnershipPolicy.unique(listNodes)?:return reject(OpenGate.LIST_NOT_UNIQUE)
                 if(visible.any{it.viewIdResourceName=="android:id/message"||it.viewIdResourceName=="$pkg:id/design_bottom_sheet"}||
-                    ChallengeSignals.dialog(visible.map(ui::label)))return null
+                    ChallengeSignals.dialog(visible.map(ui::label)))return reject(OpenGate.VISIBLE_MODAL)
                 val labels=visible.filter{it.isEnabled&&it.viewIdResourceName=="$pkg:id/text_name"}
-                val label=OrdinaryCardOpen.uniqueTodayTarget(expected,labels,ui::label){node->
+                titles=labels.size
+                matching=0
+                val label=OrdinaryCardOpen.uniqueTodayTarget(meterExpected,labels,ui::label){node->
+                    matching++
                     nativeCardFields(node).singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"&&
                         it.isVisibleToUser&&it.windowId==window}?.let(ui::label)
-                }?:return null
+                }?:return reject(OpenGate.TITLE_OR_DAY_NOT_UNIQUE)
                 val fields=nativeCardFields(label)
-                val item=fields.firstOrNull()?:return null
+                val item=fields.firstOrNull()?:return reject(OpenGate.CARD_ITEM_UNPROVEN)
                 fun inScope(n:AccessibilityNodeInfo)=n.windowId==window&&n.isVisibleToUser&&
                     n.packageName?.toString()==pkg&&NativeDailyRewardHandoff.nativeViewClass(n.className)&&
                     !ChallengeScanPolicy.adContainer(n.viewIdResourceName)
                 val period=CardOwnershipPolicy.unique(fields.filter{it.viewIdResourceName=="$pkg:id/text_period"&&inScope(it)})
-                    ?:return null
-                if(fields.any{it.isVisibleToUser&&!inScope(it)}||!inScope(item)||!DailyCardDeadline.matches(ui.label(period),scanDate)||
-                    !CardOwnershipPolicy.belongsTo(item,list,{it.parent},::inScope))return null
+                    ?:return reject(OpenGate.CARD_PERIOD_NOT_UNIQUE)
+                if(fields.any{it.isVisibleToUser&&!inScope(it)})return reject(OpenGate.CONFLICTING_CARD_FIELD)
+                if(!inScope(item))return reject(OpenGate.CARD_ITEM_OUT_OF_SCOPE)
+                if(!DailyCardDeadline.matches(ui.label(period),scanDate))return reject(OpenGate.CARD_DAY_MISMATCH)
+                if(!CardOwnershipPolicy.belongsTo(item,list,{it.parent},::inScope))return reject(OpenGate.CARD_NOT_OWNED_BY_LIST)
                 fun canClick(n:AccessibilityNodeInfo)=inScope(n)&&n.isEnabled&&n.isClickable&&
                     n.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}
-                val action=CardOwnershipPolicy.exactAction(label,item,::canClick)?:return null
+                roleClicks=0
+                val action=CardOwnershipPolicy.exactAction(label,item){n->canClick(n).also{if(it)roleClicks++}}
+                    ?:return reject(if(roleClicks>1)OpenGate.MULTIPLE_NATIVE_ACTIONS else OpenGate.NO_EXACT_NATIVE_ACTION)
                 val tagFields=fields.filter(::canClick).distinct()
-                if(tagFields.any{it!=action})return null
+                allClicks=tagFields.size
+                if(tagFields.any{it!=action})return reject(OpenGate.DIFFERENT_CLICKABLE_FIELD)
                 val titleBounds=Rect().also(label::getBoundsInScreen)
                 val itemBounds=Rect().also(item::getBoundsInScreen)
                 val actionBounds=Rect().also(action::getBoundsInScreen)
                 val listBounds=Rect().also(list::getBoundsInScreen)
-                if(titleBounds.isEmpty||itemBounds.isEmpty||actionBounds.isEmpty||
-                    !actionBounds.contains(titleBounds)||!itemBounds.contains(actionBounds)||
-                    !listBounds.contains(actionBounds)||!listBounds.contains(titleBounds)||
-                    DetailEvents.generation()!=gen||FocusedOwnedWindow.window(svc,pkg)!=window)return null
+                if(titleBounds.isEmpty||itemBounds.isEmpty||actionBounds.isEmpty)return reject(OpenGate.EMPTY_BOUNDS)
+                if(!actionBounds.contains(titleBounds))return reject(OpenGate.ACTION_DOES_NOT_CONTAIN_TITLE)
+                if(!itemBounds.contains(actionBounds))return reject(OpenGate.ITEM_DOES_NOT_CONTAIN_ACTION)
+                if(!listBounds.contains(actionBounds)||!listBounds.contains(titleBounds))return reject(OpenGate.OUTSIDE_LIST_BOUNDS)
+                if(DetailEvents.generation()!=gen)return reject(OpenGate.GENERATION_CHANGED)
+                if(FocusedOwnedWindow.window(svc,pkg)!=window)return reject(OpenGate.FOCUSED_WINDOW_NOT_OWNED)
                 return MeasuredOpenControl(label,action,titleBounds,actionBounds)
             }
-            val exact=control()
+            var initial:OrdinaryOpenRejectionDiagnostics.Sample?=null
+            val exact=control{if(initial==null)initial=it}
             if(exact==null){
-                Logger.w("CARDOPEN","run=${purpose.worker} phase=exact_list_control_unavailable")
+                Logger.w("CARDOPEN","run=${purpose.worker} phase=exact_list_control_unavailable"+
+                    describe(OrdinaryOpenRejectionDiagnostics.Stage.INITIAL,initial))
                 return@seekChallenge false
             }
-            fun stillExact()=control()==exact
+            var final:OrdinaryOpenRejectionDiagnostics.Sample?=null
+            fun remember(s:OrdinaryOpenRejectionDiagnostics.Sample){if(final==null)final=s}
+            fun stillExact():Boolean {
+                val current=control(::remember)
+                if(current==exact)return true
+                if(current!=null)remember(OrdinaryOpenRejectionDiagnostics.Sample(OpenGate.EXACT_PROOF_CHANGED))
+                return false
+            }
             val result=OrdinaryCardOpen.observe(
                 owner={TaskRecoveryJournal.beginOrdinaryObservation(svc,purpose,scanDate)},
                 ownsExactUi={stillExact()},
@@ -217,6 +255,12 @@ class AutomationEngine(
                     }
                     null
                 },audit={Logger.i("CARDOPEN","run=${purpose.worker} observational_open=$it")})
+            if(OrdinaryOpenRejectionDiagnostics.isPreInputRefusal(result.result)){
+                val reason=describe(OrdinaryOpenRejectionDiagnostics.Stage.FINAL_RECHECK,final)
+                if(reason.isNotEmpty())runCatching{
+                    Logger.w("CARDOPEN","run=${purpose.worker} phase=exact_list_control_recheck_unavailable"+reason)
+                }
+            }
             admitted=result.binding
             admitted!=null
         }
