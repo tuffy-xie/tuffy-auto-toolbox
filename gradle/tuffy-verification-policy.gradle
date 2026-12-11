@@ -1,0 +1,42 @@
+// Applied only by the explicit verification-only lane. These checks are also exercised in a plain Groovy fixture.
+def roots = [
+    ":app:testDebugUnitTest", ":app:testReleaseUnitTest", ":app:lintDebug", ":app:lintRelease",
+    ":app:compileReleaseKotlin", ":app:compileReleaseJavaWithJavac"
+] as Set
+def manifestSha = "b2b660bbe163cd0804254aa30217028c2acf5f69a27d42f97e334d6117494baf"
+def requireProof = { boolean ok, String reason ->
+    if (!ok) throw new IllegalArgumentException("Tuffy verification-only: " + reason)
+}
+def artifactName = { String path ->
+    path ==~ /(?i):app:(?:assemble.*|package(?:Debug|Release)(?:AndroidTest)?|bundle(?:Debug|Release)(?:Aab)?|(?:sign|validateSigning|install|uninstall|connected|publish|zipalign).*)/
+}
+def artifactType = { String name ->
+    name ==~ /(?i).*(?:PackageAndroidArtifact|PackageApplication|PackageAndroidTest|PackageBundle|BundleAar|SignBundle|ValidateSigning|InstallVariant|UninstallTask|DeviceProviderInstrumentTest|PublishToMavenRepository).*/
+}
+def artifactFile = { String name ->
+    name ==~ /(?i).*\.(?:apk|aab|apks|idsig)(?:\.tmp)?/
+}
+ext.tuffyVerificationPolicy = [
+    requireInvocation: { Map request ->
+        requireProof(request.properties == [tuffyVerificationOnly: "true"], "only the explicit verification property is allowed")
+        requireProof(request.tasks.size() == roots.size() && request.tasks.toSet() == roots,
+            "requires exactly the six fully qualified verification roots")
+        requireProof(request.exclusions.empty && request.initScripts.empty, "task exclusions and Gradle init scripts are forbidden")
+        requireProof(request.rootBuild && request.includedBuilds.empty && !request.customFiles,
+            "composite builds and custom settings/build files are forbidden")
+        requireProof(request.version == "8.9" && request.offline && request.rerun && request.continueOnFailure &&
+            !request.configurationCache && !request.buildCache && !request.parallel && request.workers == 1,
+            "requires Gradle 8.9, offline, one worker, no caches, rerun-tasks and continue")
+    },
+    requireGraph: { List<String> expected, List<String> actual, boolean noIncludedBuilds ->
+        def hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest((expected.join("\n") + "\n").getBytes("UTF-8")).encodeHex().toString()
+        requireProof(expected.size() == 74 && expected.toSet().size() == 74 && hash == manifestSha,
+            "verification task manifest is not the reviewed graph")
+        requireProof(noIncludedBuilds && actual.size() == 74 && actual.toSet() == expected.toSet() &&
+            actual.every { it.startsWith(":app:") && !artifactName(it) },
+            "actual task graph is not the reviewed non-artifact graph")
+    },
+    artifactTaskType: artifactType,
+    artifactFile: artifactFile
+]

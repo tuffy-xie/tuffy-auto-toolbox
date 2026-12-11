@@ -3,22 +3,57 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// An explicit, non-artifact quality invocation is a different lane from production signing.
+def tuffyStart = gradle.startParameter
+def tuffyVerificationOnly = tuffyStart.projectProperties.containsKey("tuffyVerificationOnly")
+def tuffyVerifiedGraph = new java.util.concurrent.atomic.AtomicBoolean(false)
+if (tuffyVerificationOnly) {
+    apply from: rootProject.file("gradle/tuffy-verification-policy.gradle")
+    def policy = project.ext.tuffyVerificationPolicy
+    policy.requireInvocation([
+        properties: tuffyStart.projectProperties, tasks: tuffyStart.taskNames,
+        exclusions: tuffyStart.excludedTaskNames, initScripts: tuffyStart.allInitScripts,
+        includedBuilds: tuffyStart.includedBuilds, rootBuild: gradle.parent == null,
+        customFiles: tuffyStart.settingsFile != null || tuffyStart.buildFile != null,
+        configurationCache: tuffyStart.isConfigurationCacheRequested(), buildCache: tuffyStart.buildCacheEnabled,
+        rerun: tuffyStart.rerunTasks, offline: tuffyStart.offline, continueOnFailure: tuffyStart.continueOnFailure,
+        parallel: tuffyStart.parallelProjectExecutionEnabled, workers: tuffyStart.maxWorkerCount,
+        version: gradle.gradleVersion
+    ])
+    // Fail before reading any signing file, or configuring a signer, when this lane was not launched isolated.
+    if (rootProject.file("keystore.properties").exists() ||
+        System.getenv().keySet().any { it.toUpperCase(java.util.Locale.ROOT).startsWith("TUFFY_") }) {
+        throw new GradleException("Tuffy verification-only requires a working tree and process without signing inputs")
+    }
+    def allowed = rootProject.file("gradle/tuffy-verification-task-paths.txt").readLines("UTF-8")
+    gradle.taskGraph.whenReady { graph ->
+        def actualTasks = graph.allTasks
+        policy.requireGraph(allowed, actualTasks.collect { it.path }, gradle.includedBuilds.empty)
+        if (actualTasks.any { task -> policy.artifactTaskType(task.class.simpleName) ||
+            task.outputs.files.files.any { output -> policy.artifactFile(output.name) } }) {
+            throw new GradleException("Tuffy verification-only refuses artifact-producing task outputs")
+        }
+        tuffyVerifiedGraph.set(true)
+        logger.lifecycle("Tuffy verification-only verified 74 non-artifact tasks; no signing inputs are available")
+    }
+}
+
 // Private signing material is supplied locally; never commit credentials or the keystore.
 def tuffySigningProperties = new Properties()
 def tuffySigningPropertiesFile = rootProject.file("keystore.properties")
-if (tuffySigningPropertiesFile.exists()) {
+if (!tuffyVerificationOnly && tuffySigningPropertiesFile.exists()) {
     tuffySigningPropertiesFile.withInputStream { tuffySigningProperties.load(it) }
 }
 def tuffySigningValue = { propertyName, environmentName ->
     System.getenv(environmentName) ?: tuffySigningProperties.getProperty(propertyName)
 }
-def tuffyPrivateSigning = [
+def tuffyPrivateSigning = tuffyVerificationOnly ? [:] : [
     storeFile: tuffySigningValue("storeFile", "TUFFY_KEYSTORE_FILE"),
     storePassword: tuffySigningValue("storePassword", "TUFFY_STORE_PASSWORD"),
     keyAlias: tuffySigningValue("keyAlias", "TUFFY_KEY_ALIAS"),
     keyPassword: tuffySigningValue("keyPassword", "TUFFY_KEY_PASSWORD")
 ]
-def tuffyHasPrivateSigner = tuffyPrivateSigning.values().every { it } &&
+def tuffyHasPrivateSigner = !tuffyVerificationOnly && tuffyPrivateSigning.values().every { it } &&
     rootProject.file(tuffyPrivateSigning.storeFile).exists()
 
 android {
@@ -36,26 +71,30 @@ android {
         versionName "22.0.14-R47-DayGrid3"
     }
 
-    signingConfigs {
-        release {
-            if (tuffyHasPrivateSigner) {
-                storeFile rootProject.file(tuffyPrivateSigning.storeFile)
-                storePassword tuffyPrivateSigning.storePassword
-                keyAlias tuffyPrivateSigning.keyAlias
-                keyPassword tuffyPrivateSigning.keyPassword
+    if (!tuffyVerificationOnly) {
+        signingConfigs {
+            release {
+                if (tuffyHasPrivateSigner) {
+                    storeFile rootProject.file(tuffyPrivateSigning.storeFile)
+                    storePassword tuffyPrivateSigning.storePassword
+                    keyAlias tuffyPrivateSigning.keyAlias
+                    keyPassword tuffyPrivateSigning.keyPassword
+                }
             }
         }
     }
 
     buildTypes {
         debug {
-            if (tuffyHasPrivateSigner) signingConfig signingConfigs.release
+            if (tuffyVerificationOnly) signingConfig null
+            else if (tuffyHasPrivateSigner) signingConfig signingConfigs.release
             minifyEnabled false
             // 仅 debug 变体包含外部调试入口（DebugReceiver 位于 src/debug）
         }
         release {
             minifyEnabled false
-            if (tuffyHasPrivateSigner) signingConfig signingConfigs.release
+            if (tuffyVerificationOnly) signingConfig null
+            else if (tuffyHasPrivateSigner) signingConfig signingConfigs.release
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
@@ -89,5 +128,11 @@ dependencies {
 
 // A formal artifact must never silently use a debug or missing signer.
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {
-    doFirst { if (!tuffyHasPrivateSigner) throw new GradleException("Formal signer required: local keystore.properties or TUFFY_* environment variables") }
+    doFirst {
+        if (tuffyVerificationOnly) {
+            if (!tuffyVerifiedGraph.get()) throw new GradleException("Tuffy verification-only has no approved task graph")
+        } else if (!tuffyHasPrivateSigner) {
+            throw new GradleException("Formal signer required: local keystore.properties or TUFFY_* environment variables")
+        }
+    }
 }
