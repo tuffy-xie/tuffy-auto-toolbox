@@ -362,6 +362,43 @@ class AutomationEngine(
         return dailyPositionSignature().takeIf{it.isNotEmpty()}
     }
 
+    /** Observation only; a fresh engine has no selected-category cache and may not navigate to establish it. */
+    internal suspend fun observeSharedToday(cat:Cat,day:String,owner:()->Boolean):Boolean {
+        val deadline=android.os.SystemClock.elapsedRealtime()+6500L
+        fun live()=owner()&&!stop&&scanDate==day&&TokyoDate.of()==day&&android.os.SystemClock.elapsedRealtime()<=deadline
+        fun stamp():SharedChallengeContinuation.ListStamp? {
+            if(!live())return null
+            val window=ManualTomorrow.nativeShape(svc,false,list=true)?:return null
+            val ns=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.windowId==window&&it.isVisibleToUser}
+            if(ns.count{it.viewIdResourceName=="$pkg:id/list"}!=1||
+                ns.count{it.viewIdResourceName=="$pkg:id/category_filter_compose_view"}!=1)return null
+            val ctl=dateControls().singleOrNull()?:return null
+            if(ctl.windowId!=window||ui.label(ctl)!="今日")return null
+            val cards=ns.filter{it.viewIdResourceName=="$pkg:id/text_name"}
+            if(cards.isEmpty()||cards.any{Cards.fromTodayTitle(ui.label(it))?.cat!=cat})return null
+            val host=svc.windows.singleOrNull{it.id==window}?:return null
+            if(android.os.Build.VERSION.SDK_INT<30||host.displayId!=android.view.Display.DEFAULT_DISPLAY)return null
+            val regions=(cards+ctl+ns.single{it.viewIdResourceName=="$pkg:id/category_filter_compose_view"}).map{
+                Rect().also(it::getBoundsInScreen)
+            }
+            if(regions.any{it.isEmpty}||svc.windows.any{other->other.id!=window&&other.layer>=host.layer&&
+                    Rect().let{r->other.getBoundsInScreen(r);regions.any{Rect.intersects(it,r)}}})return null
+            val signature=dailyPositionSignature().takeIf{it.isNotBlank()}?:return null
+            return if(live())SharedChallengeContinuation.ListStamp(window,day,cat,signature) else null
+        }
+        suspend fun sample():SharedChallengeContinuation.ListStamp? {
+            val epoch=DetailEvents.generation()
+            val before=stamp()?:return null
+            val decision=try{TomorrowCategoryStart.decide(cat,tomorrowTiles().second).action}
+                catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(_:Exception){return null}
+            return before.takeIf{decision==TomorrowCategoryStart.Action.ACCEPT&&stamp()==before&&DetailEvents.generation()==epoch}
+        }
+        return kotlinx.coroutines.withTimeoutOrNull(6500L){
+            SharedChallengeContinuation.stableList(day,cat,::live,::sample){delay(it)}
+        }==true
+    }
+
     /** Keep a proven native joinable list in place after closing the task's final Boost dialog. */
     suspend fun keepTodayCategory(cat:Cat):Boolean {
         val position=todayList(cat)?:return false

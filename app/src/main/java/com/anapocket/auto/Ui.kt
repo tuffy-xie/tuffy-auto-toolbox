@@ -631,16 +631,18 @@ class Ui(private val svc: AutoAccessibilityService) {
     }
 
     data class ObservedTapResult(val dispatched:Boolean,val completed:Boolean?,val detail:String)
-    suspend fun tapObserved(x:Int,y:Int):ObservedTapResult {
+    suspend fun tapObserved(x:Int,y:Int,mayDispatch:(()->Boolean)?=null):ObservedTapResult {
         if(!actionAllowed())return ObservedTapResult(false,false,"account_safety_blocked")
         val gesture=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply{moveTo(x.toFloat(),y.toFloat())},0,60)).build()
         var accepted=false
         return withTimeoutOrNull(3000L){
             suspendCancellableCoroutine<ObservedTapResult>{cont->
-                accepted=svc.dispatchGesture(gesture,object:AccessibilityService.GestureResultCallback(){
+                fun send()=svc.dispatchGesture(gesture,object:AccessibilityService.GestureResultCallback(){
                     override fun onCompleted(d:GestureDescription?){refreshCache();if(cont.isActive)cont.resume(ObservedTapResult(true,true,"onCompleted"))}
                     override fun onCancelled(d:GestureDescription?){refreshCache();if(cont.isActive)cont.resume(ObservedTapResult(true,false,"onCancelled"))}
                 },null)
+                accepted=if(mayDispatch==null)send()
+                    else synchronized(ReliableLedger){mayDispatch()&&send()}
                 if(!accepted&&cont.isActive)cont.resume(ObservedTapResult(false,false,"dispatch_rejected"))
             }
         }?:ObservedTapResult(accepted,null,"callback_timeout")

@@ -377,6 +377,43 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
     var observedAdvanceControl=false
         private set
+    /** Protected original: strictly observe a supported existing native close, without invoking the general driver. */
+    internal fun observeProtectedClose():android.view.accessibility.AccessibilityNodeInfo? {
+        verifiedFyberCorner=null;rightStoreAdvance=null;rightStoreEndCross=null;observedAdvanceControl=false
+        observedStoreOverlay=false;observedTapOnly=false;canvasControlBounds=null
+        val root=ui.root()?:return null
+        val activity=AutoAccessibilityService.foregroundActivity
+        if(!GridOriginalFront.clear(svc,root.windowId)||isNativeChallengeReceipt())return null
+        val active=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==root.windowId}
+        val labels=active.map{ui.label(it)}
+        val warning=(mbridgeSurface()&&MBridgePlaybackPolicy.mustWait(labels))||
+            GoogleNativeClosePolicy.scrollToClose(activity,labels)||
+            UnityClosePolicy.privacyOverlay(labels)
+        return SharedChallengeContinuation.oneNativeClose(ui.currentPackage(),activity,warning,active){n->
+            if(!n.isEnabled||!n.isClickable)return@oneNativeClose false
+            val r=android.graphics.Rect();n.getBoundsInScreen(r)
+            if(r.isEmpty)return@oneNativeClose false
+            val name=ui.label(n)
+            val type=n.className?.toString().orEmpty()
+            val id=n.viewIdResourceName
+            val sdk=svc.resources.displayMetrics
+            val mbridgeClose=mbridgeSurface()&&name.isBlank()&&id?.substringBeforeLast('/')==pkg+":id"&&
+                id.substringAfterLast('/') in setOf("mbridge_full_iv_close","mbridge_full_rl_close","mbridge_interstitial_iv_close",
+                    "mbridge_iv_close","mbridge_iv_vastclose","mbridge_order_view_iv_close","mbridge_vec_iv_close","mbridge_windwv_close")
+            val oguryClose=ogurySurface()&&OguryClosePolicy.control(pkg,activity,active.mapNotNull{it.viewIdResourceName}.toSet(),
+                labels,id,name,type,r.width()/sdk.density,r.height()/sdk.density)
+            val fyberRealClose=fyberSurface()&&id==pkg+":id/ia_clickable_close_button"&&n.childCount==1&&
+                n.getChild(0)?.takeIf{it.isVisibleToUser&&it.childCount==1}?.let{frame->
+                    val inner=frame.getChild(0)?.takeIf{it.isVisibleToUser}?:return@let false
+                    val innerBounds=android.graphics.Rect();inner.getBoundsInScreen(innerBounds)
+                    AdCloseIcon.isFyberNativeCloseWrapper(activity,type,frame.viewIdResourceName,inner.viewIdResourceName,
+                        inner.windowId==root.windowId&&innerBounds==r,r.top<sdk.heightPixels*.18&&r.right>sdk.widthPixels*.8)
+                }==true
+            mbridgeClose||oguryClose||fyberRealClose||
+                GoogleNativeClosePolicy.matches(activity,type,name,n.isVisibleToUser,n.isEnabled,n.isClickable)
+        }
+    }
+
     suspend fun identifyClose(allowUnityRightPlayableAdvance:Boolean=false): android.view.accessibility.AccessibilityNodeInfo? {
         verifiedFyberCorner=null
         rightStoreAdvance=null;rightStoreEndCross=null

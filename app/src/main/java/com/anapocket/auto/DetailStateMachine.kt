@@ -79,8 +79,11 @@ object DetailEvents {
     private val lastWindow = AtomicLong(0)
     private val lastContent = AtomicLong(0)
 
-    fun onWindowEvent() = lastWindow.set(System.currentTimeMillis())
-    fun onContentEvent() = lastContent.set(System.currentTimeMillis())
+    private val sameNativeGeneration=AtomicLong(0)
+    fun generation():Long=sameNativeGeneration.get()
+
+    fun onWindowEvent() {sameNativeGeneration.incrementAndGet();lastWindow.set(System.currentTimeMillis())}
+    fun onContentEvent() {sameNativeGeneration.incrementAndGet();lastContent.set(System.currentTimeMillis())}
 
     fun windowAge(): Long = lastWindow.get().let {
         if (it == 0L) -1 else System.currentTimeMillis() - it

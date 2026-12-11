@@ -92,7 +92,7 @@ object ChallengeStore {
                 (if (reward >= 0) " · 达成后奖励 ${reward}pt" else "") +
                 (r.optJSONArray("ads")?.let { ads -> (0 until ads.length()).count { ads.getJSONObject(it).optString("state") == AdState.FAILED.name } } ?: 0).let {
                     if (it > 0) " · 失败 $it" else ""
-                }
+                } + (if(BoundChallengeDisplayError.pending(r))" · ANA 广告显示失败（原任务待核实）" else "")
         }
     }
 }
@@ -389,7 +389,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
 
     /** Per-card binding is established before the first ad; anonymous dialogs are never adopted after restart. */
     private suspend fun watch(runId: String, date: String, row: JSONObject, button: AccessibilityNodeInfo?, initial: Boolean,
-        recovering: JSONObject? = null, reservedContinuation:Boolean=false): Boolean {
+        recovering: JSONObject? = null, reservedContinuation:Boolean=false,
+        shared:SharedChallengeContinuation.Original?=null, sharedLive:(()->Boolean)?=null): Boolean {
         if(ReserveDay.active?.manualUnit!=null&&(recovering!=null||!ReserveDay.beforeNewUnit(date)))return false
         val ads = row.getJSONArray("ads")
         val previous = if (initial) 0 else row.getInt("boost") + 1
@@ -408,8 +409,30 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             check(initialSteps.size == 5) { "initial_boost_table_missing" }
             a.put("expectedJoinReward", point).put("initialBoostSteps", JSONArray(initialSteps))
         }
+        fun sharedFront()=shared==null||sharedLive?.invoke()==true&&button!=null&&
+            GridOriginalFront.clear(svc,button.windowId)&&MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)
+        suspend fun sharedTap():Boolean {
+            val original=shared?:return false
+            val priorButton=button?:return false
+            val generation=DetailEvents.generation()
+            if(!sharedFront())return false
+            val official=ui.officialChallengeIdentity()?:return false
+            if(!original.acceptsDispatch(row,a,official)||DetailEvents.generation()!=generation||!sharedFront())return false
+            val fresh=nodes().singleOrNull{n->n.windowId==priorButton.windowId&&n.isEnabled&&
+                n.viewIdResourceName==priorButton.viewIdResourceName&&ui.label(n).contains("動画を見て報酬をブースト")}?:return false
+            val r=Rect();fresh.getBoundsInScreen(r)
+            if(r.isEmpty||!fresh.refresh()||!fresh.isVisibleToUser||!fresh.isEnabled)return false
+            val rechecked=Rect();fresh.getBoundsInScreen(rechecked)
+            if(r!=rechecked||!ui.label(fresh).contains("動画を見て報酬をブースト"))return false
+            // This is the same already-authorized Boost ordinal's original tap, not a resume or a replacement.
+            return ui.tapObserved(r.centerX(),r.centerY()){
+                DetailEvents.generation()==generation&&!AutoAccessibilityService.stopRequested&&sharedFront()
+            }.completed==true
+        }
         if(recovering==null){
+            if(!sharedFront())return false
             val official=ui.officialChallengeIdentity()?:error("official_challenge_identity_unavailable_before_dispatch")
+            if(shared!=null&&(!sharedFront()||!shared.acceptsOffer(row,official)))return false
             val observedAt=System.currentTimeMillis()
             if(initial){
                 check(byId("text_name")?.let{Cards.sameListTitle(ui.label(it),row.optString("title"))}==true&&
@@ -457,20 +480,26 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         RunForegroundService.start(svc,(Cat.ofName(row.optString("cat"))?.title?:"出行任务")+" · "+(if(initial)"观看接取广告" else "Boost第"+previous+"次"))
         evidence(runId, "${row.getString("cat")}_${a.getInt("index")}_${if (recovering == null) "start" else "recover_existing"}", row.toString())
         var closeNode: AccessibilityNodeInfo? = null
+        var protectedCloseGeneration=-1L
+        var protectedCloseActivity=""
         val evidenceAttempt = row.getString("cat")+"_"+a.getInt("index")
         val incident = FaultStore.recoveryId(a.getString("runId"),"challenge",evidenceAttempt)
         var savedCloseScene = false
         val ownedGrid=ReserveDay.active?.takeIf{it.gridContinue!=null}
         fun stillOriginal()=ownedGrid==null||ReserveDay.active===ownedGrid&&ownedGrid.gridContinue?.invoke()==true&&
             svc.rootInActiveWindow?.let{it.packageName?.toString()==pkg&&GridOriginalFront.clear(svc,it.windowId)}==true
+        val freshOriginalError=recovering==null&&!reservedContinuation
+        fun liveError()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&stillOriginal()&&
+            ui.currentPackage()==pkg&&MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)
         val port = object : AdInteractionPort {
             override fun now() = android.os.SystemClock.elapsedRealtime()
-            override fun stopped() = AutoAccessibilityService.stopRequested || !ReserveDay.live(date)||!stillOriginal()
+            override fun stopped() = AutoAccessibilityService.stopRequested || !ReserveDay.live(date)||!stillOriginal()||
+                shared!=null&&sharedLive?.invoke()!=true
             override fun stopReason() = if (!ReserveDay.live(date)) (if(ReserveDay.reserving(date))"tomorrow_reserve_window_closed" else "phone_jst_date_changed") else "user_stopped"
             override suspend fun frame(): AdFrame {
                 if(!AccountSafety.authorize(svc,"challenge_ad"))return AdFrame(ui.currentPackage()==pkg,false,manualRequired=true)
                 if(!stillOriginal())return AdFrame(false,false,blocked=true)
-                if(ownedGrid==null)closeDriver.restoreAdAfterStore()
+                if(ownedGrid==null&&shared==null)closeDriver.restoreAdAfterStore()
                 val ls = labels()
                 val next = ChallengeSignals.nextBoost(ls)
                 val offered = ChallengeSignals.offeredReward(ls)
@@ -480,9 +509,17 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     else if (!initial && offered == expectedReward &&
                         (next == previous + 1 || previous == 5 && next == null)) previous + 1 else null
                 if(confirmedSerial==previous+1)return AdFrame(true,true,confirmedSerial,true)
-                closeNode = closeDriver.identifyClose(allowUnityRightPlayableAdvance=true)
+                val candidateGeneration=DetailEvents.generation()
+                val candidateActivity=AutoAccessibilityService.foregroundActivity
+                closeNode = if(shared==null)closeDriver.identifyClose(allowUnityRightPlayableAdvance=true)
+                    else closeDriver.observeProtectedClose().takeIf{
+                        DetailEvents.generation()==candidateGeneration&&AutoAccessibilityService.foregroundActivity==candidateActivity
+                    }
+                if(shared!=null&&closeNode!=null){
+                    protectedCloseGeneration=candidateGeneration;protectedCloseActivity=candidateActivity
+                }
                 // R5b review: no canvas probe touch during a reservation; an ad that needs it ends UNCONFIRMED (pass stops).
-                if (closeNode == null && !ReserveDay.reserving(date) && closeDriver.revealIfNeeded())
+                if (closeNode == null && shared==null && !ReserveDay.reserving(date) && closeDriver.revealIfNeeded())
                     closeNode = closeDriver.identifyClose(allowUnityRightPlayableAdvance=true)
                 if (closeDriver.observedStoreOverlay && !a.optBoolean("storeSheetObserved")) {
                     a.put("storeSheetObserved", true); ChallengeStore.save(svc, date, row)
@@ -502,11 +539,22 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     advanceControl=closeDriver.observedAdvanceControl,
                     animatedPlayable=ad&&closeDriver.isAnimatedVideoPlayable(),
                     closeControl=closeNode?.let{n->Rect().let{r->n.getBoundsInScreen(r);AdCloseControl(n.windowId,r.left,r.top,r.right,r.bottom)}},
-                    verifiedFyberCorner=closeDriver.verifiedFyberCorner!=null)
+                    verifiedFyberCorner=closeDriver.verifiedFyberCorner!=null,
+                    nativeChallengeDisplayError=if(!ad&&AdSignals.loadFailure(ls)&&
+                        BoundChallengeDisplayError.currentOrigin(freshOriginalError,liveError())){
+                        val controller=AutoAccessibilityService.currentRunId
+                        val window=ui.root()?.windowId
+                        if(window==null||!MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)||
+                            !GridOriginalFront.clear(svc,window))null else {
+                            val messages=nodes().filter{it.windowId==window&&it.viewIdResourceName=="android:id/message"}.map{ui.label(it)}
+                            if(!liveError()||!GridOriginalFront.clear(svc,window)||AutoAccessibilityService.currentRunId!=controller)null
+                            else BoundChallengeDisplayError.observe(window,controller,System.currentTimeMillis(),messages)
+                        }
+                    }else null)
             }
             override suspend fun close(): Boolean {
                 val n = closeNode ?: return false
-                if (ChallengeSignals.dialog(labels())||!stillOriginal()) return false
+                if (ChallengeSignals.dialog(labels())||!stillOriginal()||shared!=null&&sharedLive?.invoke()!=true) return false
                 if(ownedGrid!=null){
                     // A secondary slot never enters a store, taps canvas/coordinates, sends Back, or restores an app.
                     val seq=svc.fixedEventSeq.get();val at=android.os.SystemClock.elapsedRealtime()
@@ -533,13 +581,26 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 if(fyberCorner!=null&&(ui.currentPackage()!=pkg||ui.root()?.windowId!=fyberCorner.window||
                     fyberCorner!=AdCloseControl(n.windowId,r.left,r.top,r.right,r.bottom)))return false
                 Logger.i("CHCLOSE", "run=$runId store=${closeDriver.observedStoreOverlay} bounds=$r")
-                val sent=closeDriver.dispatchUnityRightStoreAction(n) ?:
-                    if (closeDriver.observedTapOnly) ui.tap(r.centerX(), r.centerY()) else ui.click(n)
+                val sent=if(shared==null){
+                    closeDriver.dispatchUnityRightStoreAction(n)?:
+                        if(closeDriver.observedTapOnly)ui.tap(r.centerX(),r.centerY()) else ui.click(n)
+                }else{
+                    fun stillNative()=sharedLive?.invoke()==true&&DetailEvents.generation()==protectedCloseGeneration&&
+                        AutoAccessibilityService.foregroundActivity==protectedCloseActivity&&GridOriginalFront.clear(svc,n.windowId)
+                    if(!stillNative()||!n.refresh()||!n.isVisibleToUser||!n.isEnabled||!n.isClickable||
+                        closeDriver.controlBounds(n)!=r)return false
+                    ui.clickSemanticSent(n,::stillNative)
+                }
                 if(fyberCorner!=null)Logger.i("CHCLOSE","run=$runId fyber_corner_gesture_completed=$sent bounds=$r")
                 return sent
             }
             override suspend fun receiptObserved(frame:AdFrame,before:Int) {
                 check(stillOriginal()&&frame.anaForeground&&frame.receipt&&frame.watched==before+1&&ReserveDay.live(date)){"receipt_identity_not_verified"}
+                val gen=DetailEvents.generation()
+                val receiptWindow=if(shared==null)null else ui.root()?.windowId
+                fun liveReceipt()=shared==null||sharedLive?.invoke()==true&&receiptWindow!=null&&
+                    GridOriginalFront.clear(svc,receiptWindow)&&DetailEvents.generation()==gen
+                check(liveReceipt()){"shared_original_receipt_window_unverified"}
                 val current=ChallengeStore.find(svc,date,row.getString("key"))?:error("receipt_identity_missing")
                 val persisted=current.getJSONArray("ads").getJSONObject(current.getJSONArray("ads").length()-1)
                 check(persisted.getString("runId")==a.getString("runId")&&persisted.getInt("index")==a.getInt("index")&&persisted.getLong("startedAt")==a.getLong("startedAt")){"receipt_attempt_changed"}
@@ -553,6 +614,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     official=ui.officialChallengeIdentity()
                 }
                 check(OfficialChallengeBinding.matches(row,persisted,official)){"official_receipt_participation_mismatch"}
+                val recognized=checkNotNull(official)
+                check(shared==null||shared.acceptsReceipt(current,persisted,recognized,before)&&liveReceipt()){
+                    "shared_original_receipt_ordinal_or_identity_unverified"
+                }
                 val freshLabels=labels()
                 check(!closeDriver.isAdSurface()&&(if(initial)InitialJoinReceiptPolicy.matches(a.getInt("expectedJoinReward"),
                     (0 until a.getJSONArray("initialBoostSteps").length()).map{a.getJSONArray("initialBoostSteps").getInt(it)},freshLabels,ReserveDay.reserving(date))
@@ -562,7 +627,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             (!(ReserveDay.reserving(date)||ReserveDay.handedOver(row,date))||MaxBoostDialogPolicy.hasCopy(freshLabels))))){"official_receipt_progress_changed_during_identity_read"}
                 // R5b review 3: the identity read may cross 23:30; nothing is written for a reservation outside its window.
                 check(ReserveDay.live(date)&&stillOriginal()){"receipt_after_reserve_window"}
-                val recognized=checkNotNull(official);val stamp=System.currentTimeMillis()
+                val stamp=System.currentTimeMillis()
                 fun mark(dst:JSONObject,act:JSONObject){
                     act.put("officialReceiptIdentity",JSONObject().put("missionId",recognized.missionId).put("participationId",recognized.participationId)
                         .put("observedAt",stamp).put("source",OfficialChallengeBinding.SOURCE))
@@ -573,11 +638,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         .put("offeredReward",act.getInt("offeredAfter")).put("rewardMeaning","offered_on_real_challenge_completion_not_account_credit")
                     dst.remove("error")
                 }
-                if(ownedGrid==null){mark(row,a);ChallengeStore.save(svc,date,row)}
+                if(ownedGrid==null&&shared==null){mark(row,a);ChallengeStore.save(svc,date,row)}
                 else{
                     val copy=JSONObject(row.toString());val copyAd=copy.getJSONArray("ads").getJSONObject(a.getInt("index")-1);mark(copy,copyAd)
-                    check(ChallengeStore.scopedCommit({ReserveDay.active===ownedGrid&&ownedGrid.gridContinue?.invoke()==true&&svc.fixedEventSeq.get()==gridReceiptSeq},
-                        {ChallengeStore.save(svc,date,copy);mark(row,a)})){"original_grid_receipt_changed"}
+                    check(ChallengeStore.scopedCommit({
+                        if(shared==null)ReserveDay.active===ownedGrid&&ownedGrid?.gridContinue?.invoke()==true&&svc.fixedEventSeq.get()==gridReceiptSeq
+                        else liveReceipt()&&ChallengeStore.find(svc,date,row.getString("key"))?.let{
+                            shared.acceptsReceipt(it,persisted,recognized,before)
+                        }==true&&liveReceipt()
+                    },{ChallengeStore.save(svc,date,copy);mark(row,a)})){"original_scoped_receipt_changed"}
                 }
             }
             override suspend fun dismissReceipt() {} // preserve official Boost panel for the next verified action
@@ -597,7 +666,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // known, otherwise the node-tree digest, so AppLovin playables get their frozen proof inside this attempt.
             override suspend fun stallProgressKey()=(if(closeDriver.isStallReviewSurface())closeDriver.stallProgressKey() else null)?:closeDriver.stallTreeKey()
             override suspend fun stallBack(animated:Boolean):Boolean {
-                if(ownedGrid!=null)return false
+                if(ownedGrid!=null||shared!=null)return false
                 // 12/06 (user): the reservation pass uses today's approved single Back too (R5b review 2's refusal removed after
                 // a playable stuck the whole evening); every guard below is unchanged and the result is never a receipt.
                 ui.refreshCache()
@@ -647,7 +716,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             AdDispatchProtocol.dispatch({phase->
                 a.put("dispatchPhase",phase).put(if(phase=="ARMED")"dispatchArmedAt" else "dispatchCompletedAt",System.currentTimeMillis())
                 ChallengeStore.save(svc,date,row)
-            },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&
+            },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&sharedFront()&&
                 // R5b review 2/5: a reservation taps the control it re-verified just before writing, after cheap checks only.
                 (if(ReserveDay.reserving(date))freshKey?.let{k->
                     val fast=ReserveDay.active?.gridQuick
@@ -674,6 +743,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         }
                     }
                 }==true
+                 else if(shared!=null)sharedTap()
                  else tap(button))})
         }else !dispatchRequired
         val result = try{if(!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&dispatched)
@@ -681,7 +751,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }finally{closeNode=null;closeDriver.releaseVisualCache()}
         // R5b review: a reservation counts only the receipt that passed [receiptObserved] (bound participation + fresh copy).
         val reserving=ReserveDay.reserving(date)
-        val verified = a.optBoolean("confirmed") || !reserving && result.completed && result.reward && ChallengeSignals.verifiedAdvance(previous, result.after)
+        val verified = a.optBoolean("confirmed") ||
+            shared==null&&!reserving&&result.completed&&result.reward&&ChallengeSignals.verifiedAdvance(previous,result.after)
         if(!a.optBoolean("confirmed"))a.put("finishedAt",System.currentTimeMillis()).put("state",result.state.name)
             .put("confirmed",verified).put("reason",result.reason).put("afterSerial",result.after)
             .put("offeredAfter",ChallengeSignals.offeredReward(labels())?:JSONObject.NULL)
@@ -691,12 +762,16 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 .put("rewardMeaning", "offered_on_real_challenge_completion_not_account_credit")
             row.remove("error")
         } else row.put("state", "UNCONFIRMED").put("error", result.reason)
+        if(!verified)result.nativeChallengeDisplayError?.let{seen->
+            BoundChallengeDisplayError.record(row,a,seen,freshOriginalError,
+                liveError()&&AutoAccessibilityService.currentRunId==seen.controller&&GridOriginalFront.clear(svc,seen.window))
+        }
         ChallengeStore.save(svc, date, row)
         active = null;activeRow=null
         if(!verified)FaultStore.capture(svc,runId,"challenge",result.reason,row.getString("cat")+"_"+a.getInt("index"))
         evidence(runId, "${row.getString("cat")}_${a.getInt("index")}_result", row.toString())
         // R5b review: no late-receipt, blank-Google, opaque or 再開する recovery for a reservation; UNKNOWN stays UNKNOWN.
-        if(reserving)return verified
+        if(reserving||shared!=null)return verified /* no generic recovery of an unproven protected ordinal */
         return verified || reconcilePangleLateAdvance(runId, date, row, a) || recoverBlankGoogle(runId,date,row,a) || recoverOpaque(runId, date, row, a)
     }
 
@@ -1365,7 +1440,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private fun resumeAbandoned(row:JSONObject):Boolean{val a=row.optJSONArray("ads")?:return false
         return a.length()>0&&a.optJSONObject(a.length()-1)?.optBoolean("resumeAbandoned")==true}
 
-    private suspend fun boost(runId: String, date: String, row: JSONObject, adBudget: Int, engine:AutomationEngine, startupHandover:Boolean=false,manualPass:ReserveDay.Pass?=null) {
+    private suspend fun boost(runId: String, date: String, row: JSONObject, adBudget: Int, engine:AutomationEngine,
+        startupHandover:Boolean=false,manualPass:ReserveDay.Pass?=null,
+        shared:SharedChallengeContinuation.Original?=null,sharedLive:(()->Boolean)?=null) {
         val selectedCat=Cat.ofName(row.optString("cat"))?:error("category_missing")
         while (row.getInt("boost") < 5 && row.getJSONArray("ads").length() < minOf(adBudget + (startLimit(row)-6).coerceAtLeast(0), startLimit(row))) {
             check(!AutoAccessibilityService.stopRequested && !blocked() && ReserveDay.live(date)) { "stopped_or_date_changed" }
@@ -1379,7 +1456,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             delay(2500) // Let the SDK replenish after the previous verified receipt, without refreshing the page.
             if(ReserveDay.reserving(date)&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute())){Logger.i("CHBOOST","run=$runId reserve_boost_window_closed_after_wait boost="+row.getInt("boost"));break}
             val adsBefore=row.getJSONArray("ads").length()
-            val watched=watch(runId,date,row,button,false)
+            val before=row.getInt("boost")
+            val watched=watch(runId,date,row,button,false,shared=shared,sharedLive=sharedLive)
+            if(shared!=null&&(!watched||!shared.madeProgress(before,row)))return
             // R5b review 4: watch wrote nothing because 23:23 passed during its id read: same exit as the check above.
             if(!watched&&ReserveDay.reserving(date)&&row.getJSONArray("ads").length()==adsBefore&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))break
             if(!watched&&!TravelSelection.enabled(svc,selectedCat)){TravelSelection.audit(svc,date,runId,selectedCat);return}
@@ -1387,6 +1466,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(!watched&&heldAside(row)){Logger.w("CHBOOST","run=$runId resume_abandoned_card_set_aside key="+row.getString("key"));break}
             check(watched) { "boost_not_confirmed_${row.getString("cat")}_$next" }
         }
+        // An exact in-progress shared continuation may not dismiss its partial offer or move to a different card.
+        if(shared!=null&&(sharedLive?.invoke()!=true||row.getInt("boost")!=5||!shared.canStart(row)))return
         row.put("state", if (row.getInt("boost") == 5) "BOOST_MAX_CONFIRMED" else "AD_BUDGET_REACHED")
         // Codex review A7 (6): written with the 5/5 state, before the Max journal exists: until that journal routes the final
         // dialog, this card may own ANA's anonymous prompt (a crash in between never leaves it unowned).
@@ -1400,7 +1481,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 check(ReserveDay.handedOver(row,date)&&ReserveHandover.closeLeftover(svc,runId)==ReserveHandover.Close.CLOSED){
                     "startup_handover_max_close_not_verified"
                 }
-            }else MaxBoostCoordinator.finish(svc,engine,runId,row,manualPass)
+            }else MaxBoostCoordinator.finish(svc,engine,runId,row,manualPass,shared,sharedLive)
         }
     }
 
@@ -2169,9 +2250,26 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 val candidates = (recoverablePending + deferred).distinctBy { it.getString("key") }.filter {
                     eligibleForSharedResume(it) && it.optBoolean("joined") && it.optInt("boost") in 0..4
                 }
+                val owner=CheckinRuntime.ownership.owner()
+                val controller=AutoAccessibilityService.currentRunId
+                fun originalLive()=owner!=null&&owner.app=="ANA"&&owner.run==controller&&
+                    controller==AutoAccessibilityService.currentRunId&&CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&
+                    live()&&ReserveDay.active==null&&AccountSafetyStore.pending(svc)==null&&!LimitedVideoHold.active(svc,date)
                 val row = openUnassignedResume(runId,date,candidates,diagnostic=ResumeGuardEvidence.Route.SHARED_CHALLENGES) { openResumeRows(date) + candidates }
                     ?: error("shared_resume_prompt_owner_unproven")
-                boost(runId,date,row,adBudget,engine)
+                // This branch is scoped only after the existing resolver returns a positively bound native panel.
+                val completed=try{
+                    SharedChallengeContinuation.finishOriginal(date,row,::originalLive,
+                        advance={boost(runId,date,row,adBudget,engine,shared=it,sharedLive=::originalLive)},
+                        read={ChallengeStore.find(svc,date,it)},
+                        routed={MaxBoostCompletionStore.routedExactly(svc,it)})
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){
+                    Logger.w("CHBOOST","run=$runId shared_original_completion_unverified "+e.javaClass.simpleName)
+                    false
+                }
+                if(!completed)return SharedChallengeContinuation.hold()
+                Logger.i("CHBOOST","run=$runId shared_original_max_routed=true")
             } else if (recoverablePending.isNotEmpty()) {
                 // Codex review A6: several recoverable rows under ANA's anonymous prompt: the prompt's sole open owner (if
                 // exactly one interruption may own it) is recovered first; otherwise the shared modal is reported by name.

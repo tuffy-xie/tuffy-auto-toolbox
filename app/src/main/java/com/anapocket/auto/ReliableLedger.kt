@@ -85,7 +85,7 @@ object ReliableLedger {
     }
     @Synchronized fun saveChallenge(c:Context,date:String,row:JSONObject){
         importChallenges(c,date);check(row.getString("date")==date){"challenge_date_mismatch"}
-        val key=row.getString("key");val payload=row.toString();val previous=challenge(c,date,key)
+        val key=row.getString("key");val previous=challenge(c,date,key)
         if(previous!=null){
             val old=previous.getJSONArray("ads");val next=row.getJSONArray("ads");check(next.length()>=old.length()){"ad_history_truncated"}
             for(i in 0 until old.length()){
@@ -93,8 +93,10 @@ object ReliableLedger {
                 check(a.getString("runId")==n.getString("runId")&&a.getInt("index")==n.getInt("index")&&a.getLong("startedAt")==n.getLong("startedAt")){"ad_identity_replaced"}
                 check(!a.optBoolean("confirmed")||n.optBoolean("confirmed")){"confirmed_receipt_regressed"}
                 check(OfficialChallengeBinding.unchanged(a,n)){"official_ad_binding_replaced_or_added_late"}
+                BoundChallengeDisplayError.preserve(a,n)
             }
         }
+        val payload=row.toString()
         transaction(c){sql->
             val ordinal=sql.rawQuery("SELECT ordinal FROM records WHERE area='challenge' AND scope=? AND identity=?",arrayOf(date,key)).use{if(it.moveToFirst())it.getInt(0) else -1}
             if(ordinal>=0)sql.execSQL("UPDATE records SET payload=? WHERE area='challenge' AND scope=? AND identity=?",arrayOf(payload,date,key))

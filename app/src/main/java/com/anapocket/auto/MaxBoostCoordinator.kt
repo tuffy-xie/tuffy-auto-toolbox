@@ -26,6 +26,12 @@ object MaxBoostCompletionStore {
     fun read(c:android.content.Context,v:MaxBoostBinding):JSONObject?=ReliableLedger.read(c,AREA,v.date,v.key){null}?.let{JSONObject(it)}
     /** The row's final max dialog was closed and its page verified (journal phase ROUTED). */
     fun routed(c:android.content.Context,date:String,key:String)=ReliableLedger.read(c,AREA,date,key){null}?.let{JSONObject(it).optString("phase")=="ROUTED"}==true
+    /** Only the exact durable final receipt's journal, not a prior same-key ROUTED entry. */
+    internal fun routedExactly(c:android.content.Context,v:MaxBoostBinding):Boolean =
+        isExactlyRouted(read(c,v),v)
+    internal fun isExactlyRouted(journal:JSONObject?,v:MaxBoostBinding):Boolean =
+        try{journal?.let{it.optString("phase")=="ROUTED"&&it.optJSONObject("binding")?.let(::decode)==v}==true}
+        catch(_:org.json.JSONException){false}
     /** The row's max journal phase, or null when it has none (Codex review A5: an unrouted 5/5 may own a prompt). */
     private fun payload(c:android.content.Context,date:String,key:String,readOnly:Boolean)=
         FixedReadPath.choose(readOnly,{ReliableLedger.readForDisplay(c,AREA,date,key)},{ReliableLedger.read(c,AREA,date,key){null}})
@@ -112,7 +118,7 @@ private class MaxBoostUi(private val svc:AutoAccessibilityService) {
         val trace="activity=${AutoAccessibilityService.foregroundActivity};window=${root?.windowId};active=${window?.isActive};focused=${window?.isFocused};page=$page;trusted=$trusted;OKs=${ok.size};bounds=$rect;ready=$controlReady;reward=$reward;button_no_clickable=${container?.isClickable};OK_clickable=${ok.singleOrNull()?.isClickable};text_bounds=$textRect;title_count=${fields["title_count"]};button_class=${container?.className};OK_class=${ok.singleOrNull()?.className};native_boost_list=${pkg+":id/boost_list" in ids}"
         return MaxBoostUiSnapshot(frame,fields,trace)
     }
-    suspend fun click(binding:MaxBoostBinding,expected:MaxBoostFrame,number:Int):MaxBoostClick {
+    suspend fun click(binding:MaxBoostBinding,expected:MaxBoostFrame,number:Int,mayDispatch:(()->Boolean)?=null):MaxBoostClick {
         val latest=capture(binding)
         if(latest.frame!=expected||!latest.frame.ready)return MaxBoostClick("NONE",false,null,"fresh_window_or_bounds_changed")
         if(!MaxBoostCompletionStore.valid(svc,binding))return MaxBoostClick("NONE",false,null,"durable_binding_changed")
@@ -134,10 +140,11 @@ private class MaxBoostUi(private val svc:AutoAccessibilityService) {
             // This native click bypasses Ui, so it takes the same stop and account-safety boundary itself.
             if(UiStopGate.refuses(AutoAccessibilityService.isRunning,AutoAccessibilityService.stopRequested)||!AccountSafety.authorize(svc,"max_boost_ok"))
                 return MaxBoostClick("NONE",false,null,"stop_or_account_safety_before_action")
-            val sent=target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val sent=if(mayDispatch==null)target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                else synchronized(ReliableLedger){mayDispatch()&&target.performAction(AccessibilityNodeInfo.ACTION_CLICK)}
             return MaxBoostClick("NATIVE_ACTION_CLICK",sent,null,"actual_page_change_still_required")
         }
-        val result=ui.tapObserved(rect.centerX(),rect.centerY())
+        val result=ui.tapObserved(rect.centerX(),rect.centerY(),mayDispatch)
         return MaxBoostClick("FRESH_BOUNDS_GESTURE",result.dispatched,result.completed,result.detail)
     }
 }
@@ -267,18 +274,32 @@ object MaxBoostCoordinator {
         Evidence.write(svc,"late_max_dialog_"+run+".txt","key="+key+";reward="+frame.reward+";JST="+TokyoDate.time()+"\n"+snapshot.trace+"\n"+saved)
         return MaxBoostCompletionStore.fromRow(saved,date)
     }
-    suspend fun finish(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,row:JSONObject,manualPass:ReserveDay.Pass?=null){
-        val binding=MaxBoostCompletionStore.fromRow(row,ReserveDay.ledgerDay())
+    internal suspend fun finish(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,row:JSONObject,manualPass:ReserveDay.Pass?=null,
+        shared:SharedChallengeContinuation.Original?=null,sharedLive:(()->Boolean)?=null){
+        val binding=(if(shared==null)MaxBoostCompletionStore.fromRow(row,ReserveDay.ledgerDay()) else shared.completedBinding(row))
             ?:throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","saved_boost5_receipt_not_bound")
-        finish(svc,engine,run,binding,manualPass)
+        finish(svc,engine,run,binding,manualPass,shared,sharedLive)
     }
-    private suspend fun finish(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,binding:MaxBoostBinding,manualPass:ReserveDay.Pass?=null){
+    private suspend fun finish(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,binding:MaxBoostBinding,manualPass:ReserveDay.Pass?=null,
+        shared:SharedChallengeContinuation.Original?=null,sharedLive:(()->Boolean)?=null){
         val screen=MaxBoostUi(svc)
+        val protectedFrame=if(shared==null)null else screen.capture(binding).frame
+        suspend fun exactSharedMax(frame:MaxBoostFrame):Boolean {
+            val original=shared?:return true
+            if(protectedFrame?.windowId!=frame.windowId||!frame.trusted||frame.page!=MaxBoostPage.MAX_DIALOG||
+                sharedLive?.invoke()!=true||!GridOriginalFront.clear(svc,frame.windowId))return false
+            val official=Ui(svc).officialChallengeIdentity()?:return false
+            return official.boostCount==5&&original.identity.sameParticipation(official)&&
+                sharedLive?.invoke()==true&&screen.capture(binding).frame==frame
+        }
+        if(protectedFrame!=null&&!exactSharedMax(protectedFrame))
+            throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","shared_original_max_identity_unverified")
         suspend fun currentManual()=manualPass!=null&&ReserveDay.active===manualPass&&binding.date==manualPass.target&&
             ReserveDay.beforeNewUnit(binding.date)&&ReserveDay.active===manualPass
         val port=object:MaxBoostCompletionPort {
             override fun now()=SystemClock.elapsedRealtime()
-            override fun allowed()=!AutoAccessibilityService.stopRequested&&ReserveDay.live(binding.date)&&AutoAccessibilityService.isConnected()&&
+            override fun allowed()=(shared==null||sharedLive?.invoke()==true)&&
+                !AutoAccessibilityService.stopRequested&&ReserveDay.live(binding.date)&&AutoAccessibilityService.isConnected()&&
                 !(svc.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"max_boost_completion")
             override suspend fun ensureDurableBinding(){MaxBoostCompletionStore.begin(svc,binding)}
             override fun persistedAttempts()=MaxBoostCompletionStore.read(svc,binding)!!.optInt("attempts")
@@ -300,7 +321,13 @@ object MaxBoostCoordinator {
             }
             override suspend fun click(frame:MaxBoostFrame,number:Int):MaxBoostClick {
                 if(manualPass!=null&&!currentManual())throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","manual_authority_expired")
-                return screen.click(binding,frame,number)
+                if(shared==null)return screen.click(binding,frame,number)
+                val generation=DetailEvents.generation()
+                if(!exactSharedMax(frame)||DetailEvents.generation()!=generation)
+                    throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","shared_original_max_identity_changed")
+                return screen.click(binding,frame,number){
+                    allowed()&&DetailEvents.generation()==generation&&GridOriginalFront.clear(svc,frame.windowId)
+                }
             }
             override suspend fun actionResult(number:Int,result:MaxBoostClick){
                 MaxBoostCompletionStore.update(svc,binding){j->
@@ -312,6 +339,7 @@ object MaxBoostCoordinator {
             var quotaHeld=false
             override fun resumeHeldByQuota()=quotaHeld
             override suspend fun resumeFinalDialog():Boolean {
+                if(shared!=null)return false // this continuation grants no second reopen from an anonymous MAX scene
                 // R5b review 2: a reservation's final dialog is never resumed (no 再開する), during the pass or after it.
                 if(ChallengeStore.find(svc,binding.date,binding.key)?.optString("reserveSource")==ReserveDay.SOURCE)return false
                 // Codex review round 4: the same 「再開する」 quota as every other entry: a prompt another card's open
@@ -373,6 +401,25 @@ object MaxBoostCoordinator {
             override suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean {
                 val c=Cat.ofName(cat)?:return false
                 if(manualPass!=null)return ManualTomorrowPolicy.observedMaxReturn(page,::currentManual){engine.manualReturnedCategory(c)}
+                if(shared!=null){
+                    return SharedChallengeContinuation.returnToMeasuredList(page,{
+                        val actual=screen.capture(binding).frame
+                        val generation=DetailEvents.generation()
+                        if(!actual.trusted||actual.page!=MaxBoostPage.DETAIL||!allowed()||
+                            !GridOriginalFront.clear(svc,actual.windowId))return@returnToMeasuredList false
+                        val ui=Ui(svc)
+                        val official=ui.officialChallengeIdentity()?:return@returnToMeasuredList false
+                        fun exactDetail()=allowed()&&DetailEvents.generation()==generation&&
+                            GridOriginalFront.clear(svc,actual.windowId)&&screen.capture(binding).frame==actual
+                        if(!shared.identity.sameParticipation(official)||!exactDetail())return@returnToMeasuredList false
+                        val close=ui.foregroundNodes().singleOrNull{it.windowId==actual.windowId&&
+                            it.viewIdResourceName==MaxBoostDialogPolicy.PACKAGE+":id/close"&&
+                            it.isVisibleToUser&&it.isEnabled&&it.isClickable}?:return@returnToMeasuredList false
+                        if(!ui.clickSemanticSent(close,::exactDetail))return@returnToMeasuredList false
+                        delay(1300)
+                        true
+                    },{engine.observeSharedToday(c,binding.date,::allowed)})
+                }
                 var attempt=0
                 while(true){
                     if(!allowed()||visible(svc))return false
@@ -414,6 +461,7 @@ object MaxBoostCoordinator {
         try{MaxBoostCompletionFlow(binding,port).run()}
         catch(t:MaxBoostCompletionFailure){throw t}
         catch(t:Exception){
+            if(shared!=null&&t is kotlinx.coroutines.CancellationException)throw t
             FaultStore.maxBoostFailure(svc,run,"MAX_BOOST_DIALOG_DISMISS_FAILED:"+t.javaClass.simpleName,screen.capture(binding).trace)
             throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED",t.message?:t.javaClass.simpleName)
         }

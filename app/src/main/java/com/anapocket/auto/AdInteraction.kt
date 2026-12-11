@@ -100,7 +100,8 @@ data class AdFrame(
     val closeControl:AdCloseControl?=null,
     val verifiedFyberCorner:Boolean=false,
     val nativeLoadingWindow:Int?=null,
-    val unityRightPlayable:Boolean=false
+    val unityRightPlayable:Boolean=false,
+    val nativeChallengeDisplayError:NativeChallengeDisplayError?=null
 )
 
 /** This observation lives only in the active routine's call chain. Never restore it from evidence or the ledger. */
@@ -110,7 +111,8 @@ data class NativeLoadingObservation(val windowId:Int,val observedAtElapsed:Long)
 
 data class AdReceipt(
     val state: AdState, val completed: Boolean = false, val reward: Boolean = false,
-    val after: Int = -1, val reason: String = "", val nativeLoadingObservation:NativeLoadingObservation?=null
+    val after: Int = -1, val reason: String = "", val nativeLoadingObservation:NativeLoadingObservation?=null,
+    val nativeChallengeDisplayError:NativeChallengeDisplayError?=null
 )
 
 /** Transport is injected for controlled integration tests; production uses Accessibility only. */
@@ -265,7 +267,8 @@ class AdInteraction(private val port: AdInteractionPort) {
                     reason=if(observedPart==null||observedPart!!.total==1)"ad_timeout_95s" else "ad_part_timeout_95s")
             }
             if (f.blocked) return AdReceipt(AdState.BLOCKED, reward = reward, reason = "accessibility_or_keyguard")
-            if (f.error && f.anaForeground) return AdReceipt(AdState.FAILED, reward = reward, reason = "official_error_dialog")
+            if (f.error && f.anaForeground) return AdReceipt(AdState.FAILED, reward = reward, reason = "official_error_dialog",
+                nativeChallengeDisplayError=f.nativeChallengeDisplayError?.takeIf{!leftEntry&&!reward&&!f.adSurface&&!f.storeOverlay})
             if (f.adSurface && !f.entry && !f.receipt) {
                 leftEntry = true
                 emit(AdState.AD_PLAYING)

@@ -149,6 +149,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                         if(partialReuse)"完整扫描已保存；隔离项仍UNKNOWN，未重复扫描或观看" else "已开启的交通任务范围已处理，未重复观看"))
                 }
                 var result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=!challengesOnly,allowLogin=!challengesOnly)
+                // This specific in-progress original may not fall through to late login, daily ads or rewards.
+                if(SharedChallengeContinuation.held(result))return result
                 // 11/24 00:03: ANA stayed open across midnight, STARTUP saw no login offer for 23 s, then the offer appeared and
                 // blocked the travel scan. The ADS gate later handled the same offer; do that here once and scan again.
                 if(LateLoginPolicy.retry(result.detail,LoginBonusStore.read(svc,date)?.optString("state"),
@@ -157,6 +159,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     Logger.i("ROUTINE","run=$run late_login_offer ok="+gate.ok+" login="+gate.loginState+" "+gate.reason)
                     if(gate.ok)result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=true,allowLogin=!challengesOnly)
                 }
+                if(SharedChallengeContinuation.held(result))return result // a second CH entry after late login is equally scoped
                 val maxBoost=MaxBoostDialogPolicy.blocksRoutine(result.detail,MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc))
                 val independent=ChallengeStore.blocksIndependentNavigation(svc,date)
                 if(!result.continueRun||independent||maxBoost)
@@ -298,7 +301,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 while(!held&&!nativeReviewOnly&&outcome.state=="BLOCKED"&&!AutoAccessibilityService.stopRequested&&restarts<StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
                     // The stage that stopped, not the last one run: travel can stop while ads still ran after it.
                     // Codex B18 gate (1): no restart loop over a limited video this run left unproven.
-                    if(LimitedVideoHold.byRun(svc,date,run))break
+                    if(SharedChallengeContinuation.held(outcome)||LimitedVideoHold.byRun(svc,date,run))break
                     val stage=if(outcome.detail.contains("MAX_BOOST_"))"MAX_BOOST" else outcome.steps.entries.firstOrNull{it.value.state=="BLOCKED"}?.key?:outcome.steps.keys.lastOrNull()?:break
                     if(!StalledAdRestart.recoverBlankDaily(svc,date,run,nativeLoadingProof)){
                         val continuation=if(challengesOnly)NativeDailyLaunch.Result.NONE else NativeDailyLaunchRecovery.resume(svc,date,run)
