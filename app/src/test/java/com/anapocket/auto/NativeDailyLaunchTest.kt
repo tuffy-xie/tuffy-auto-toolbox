@@ -135,9 +135,33 @@ class NativeDailyLaunchTest {
         events.observe(pkg,launcher,-1);assertFalse(home(-1))
         val folder=listOf("src/main/java/com/anapocket/auto","app/src/main/java/com/anapocket/auto").map{java.io.File(it)}.first{it.isDirectory}
         val svc=java.io.File(folder,"AutoAccessibilityService.kt").readText().substringAfter("override fun onAccessibilityEvent(")
-        val event=svc.indexOf("nativeHomeEvents.observe(event.packageName?.toString().orEmpty(),component,event.windowId)")
-        assertTrue(event in 0 until svc.indexOf("if (component.contains(\"Activity\")"))
+        val stateGuard="if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {"
+        assertEquals(2,svc.split(stateGuard).size)
+        val state=svc.substringAfter(stateGuard).substringBefore("val source=currentRun")
+        val rawHome=state.indexOf("nativeHomeEvents.observe(event.packageName?.toString().orEmpty(),component,event.windowId)")
+        val typed=state.indexOf("ForegroundActivityEvent.fromWindowState(component,event.packageName?.toString().orEmpty(),")
+        val stamp=state.indexOf("foregroundStamp=observed.stamp()")
+        val published=state.indexOf("activityEvent=observed")
+        assertTrue(rawHome in 0 until typed);assertTrue(typed in 0 until stamp);assertTrue(stamp in 0 until published)
+        assertTrue(state.contains("event.windowId,event.eventTime,activityEventSequence::incrementAndGet"))
         assertTrue(java.io.File(folder,"NativeDailyLaunchRecovery.kt").readText().contains("svc.nativeHomeEvents.activityFor(root.windowId)"))
+
+        var sequence=0L
+        fun stateEvent(c:String,w:Int,at:Long):ForegroundActivityEvent? {
+            // Same real split: raw window-state goes to the Home observer, then eligible Activity to the typed event.
+            events.observe(pkg,c,w)
+            return ForegroundActivityEvent.fromWindowState(c,pkg,w,at){++sequence}
+        }
+        assertNull(stateEvent(launcher,81,120L))
+        assertTrue(home(81));assertFalse(home(82))
+        val homeStamp=events.stampFor(81)
+        assertNull(stateEvent("android.widget.FrameLayout",81,125L));assertEquals(0L,sequence)
+        assertEquals(homeStamp,events.stampFor(81))
+        val recentsClass="com.miui.home.recents.RecentsActivity"
+        val recents=stateEvent(recentsClass,81,130L)!!
+        assertEquals(1L,recents.sequence);assertEquals(Triple(recentsClass,pkg,81),recents.stamp())
+        assertFalse(AdSdkWindows.contains(recents.component))
+        assertFalse(home(81));assertFalse(home(82));assertTrue(events.systemContradiction(81))
     }
     @Test fun passiveEventQueueAndStaleActiveScanCannotCreateEffectsInLaterRun(){
         var run=Any();val captured=run;var live=true;val f=RoutineExitFence(preflightPending=true)
