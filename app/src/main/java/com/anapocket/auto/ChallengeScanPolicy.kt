@@ -105,6 +105,8 @@ data class ColumnScan<C>(val cards:List<C>,val unclear:List<String> = emptyList(
 internal object TodayMenuProof {
     enum class State { EMPTY, REMAINING, UNKNOWN }
     data class Scope(val day:String,val category:Cat,val cap:Int)
+    fun inEffectiveRange(cap:Int?,settingsCap:Int?,meters:Int?):Boolean =
+        meters!=null&&meters>0&&cap!=null&&settingsCap!=null&&meters<=minOf(cap,settingsCap)
     data class Result(val scope:Scope,val state:State,val fingerprint:String?=null) {
         val proven get()=state!=State.UNKNOWN&&fingerprint!=null
     }
@@ -113,14 +115,25 @@ internal object TodayMenuProof {
         if(!live||scope.cap<=0||!full||!freshDay||scan.unclear.isNotEmpty()||
             scan.cards.any{it.cat!=scope.category||it.meters?.let{m->m>0&&m<=scope.cap}!=true})return Result(scope,State.UNKNOWN)
         if(scan.cards.isEmpty())return if(emptyTail)Result(scope,State.EMPTY,"empty") else Result(scope,State.UNKNOWN)
-        val stable=scan.cards.map{it.key}.distinct().sorted().joinToString("\u0000")
-        val fp=java.security.MessageDigest.getInstance("SHA-256").digest(stable.toByteArray(Charsets.UTF_8))
-            .joinToString(""){"%02x".format(it.toInt() and 255)}
-        return Result(scope,State.REMAINING,fp)
+        // Opaque elements only; distinct stable qualifying items can disappear even when total count does not move.
+        val hashes=scan.cards.map{card->
+            java.security.MessageDigest.getInstance("SHA-256").digest(card.key.toByteArray(Charsets.UTF_8))
+                .joinToString(""){"%02x".format(it.toInt() and 255)}
+        }.distinct().sorted()
+        if(hashes.size!=scan.cards.size)return Result(scope,State.UNKNOWN)
+        return Result(scope,State.REMAINING,hashes.joinToString("+"))
     }
-    /** Permission to certify continuity, not permission to process a card. Unique overlap across a real forward edge only. */
-    fun overlaps(before:List<String>,after:List<String>):Boolean=before.any{it.isNotBlank()&&
-        before.count{b->b==it}==1&&after.count{a->a==it}==1}
+    /** The next native page must start with the same ordered suffix, once on both pages. */
+    fun overlaps(before:List<String>,after:List<String>):Boolean =
+        before.isNotEmpty()&&after.isNotEmpty()&&before.all{it.isNotBlank()}&&after.all{it.isNotBlank()}&&
+            before.size==before.distinct().size&&after.size==after.distinct().size&&
+            (1..minOf(before.size,after.size)).any{n->before.takeLast(n)==after.take(n)}
+    fun disappeared(before:String?,after:String?):Boolean {
+        if(before==null||after==null||before=="empty")return false
+        fun ids(s:String)=s.split("+").filter{it.length==64&&it.all{c->c in "0123456789abcdef"}}.toSet()
+        val old=ids(before)
+        return old.isNotEmpty()&&(after=="empty"||ids(after).isNotEmpty()&&old.any{it !in ids(after)})
+    }
 }
 
 /** Native semantic identity for empty-only evidence; a visible unlabeled or ambiguous selection is not identity. */

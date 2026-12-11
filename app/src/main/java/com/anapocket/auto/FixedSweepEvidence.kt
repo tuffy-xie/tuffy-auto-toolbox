@@ -37,7 +37,7 @@ internal object FixedSweepEvidence {
         val login=LoginBonusStore.readForDisplay(c,day)
         val sign=goodLogin(day,login)
         val scope=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,s)
-        val todo=scope.filterNot{cat->ChallengeScanStore.todayMenuComplete(c,day,cat,s.kmOf(cat)*1000)}
+        val todo=scope.filterNot{cat->ChallengeScanStore.todayMenuComplete(day,cat,s.kmOf(cat)*1000)}
         return Facts(ads&&sign&&todo.isEmpty(),!sign&&login!=null&&LoginHistoryPolicy.eligible(login,day),ads,sign,todo,"source_flags")
     }
     /** An old summary without the effective selection is not proof of a newly expanded scope. */

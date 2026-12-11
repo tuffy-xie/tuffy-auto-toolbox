@@ -48,4 +48,26 @@ class TodayMenuProofTest {
         assertNotEquals(fingerprint(item(5000,"first")),fingerprint(item(5000,"second")))
         assertNotNull(fingerprint(item(5000)))
     }
+
+    @Test fun actualConfiguredAndAdmittedCapNoWideningDuringWork() {
+        assertTrue(TodayMenuProof.inEffectiveRange(5000,10000,5000))
+        assertFalse(TodayMenuProof.inEffectiveRange(5000,10000,5001))
+        assertFalse(TodayMenuProof.inEffectiveRange(5000,10000,7000))
+        assertFalse(TodayMenuProof.inEffectiveRange(5000,3000,5000))
+        assertFalse(TodayMenuProof.inEffectiveRange(null,10000,5000))
+    }
+
+    @Test fun orderAndVerifiedDisappearanceNotCountChangeControlRetryStreak() {
+        assertFalse(TodayMenuProof.overlaps(listOf("a","b","c"),listOf("a","d")))
+        assertTrue(TodayMenuProof.overlaps(listOf("a","b","c"),listOf("b","c","d")))
+        val a="a".repeat(64)
+        val b="b".repeat(64)
+        fun snap(dist:Int=5000,ids:String)= "menu-v1|WALK:"+dist+":"+ids+"|12|?"
+        assertFalse(RoutineRetry.nativeProgress(snap(ids=a),snap(ids=a+"+"+b)))
+        assertFalse(RoutineRetry.nativeProgress(snap(ids=a),snap(ids="?")))
+        assertFalse(RoutineRetry.nativeProgress(snap(ids=a),snap(10000,ids="empty")))
+        assertTrue(RoutineRetry.nativeProgress(snap(ids=a),snap(ids=b)))
+        assertTrue(RoutineRetry.nativeProgress(snap(ids=a),snap(ids="empty")))
+        assertNull(RoutineRetryPolicy.nextDelay("BLOCKED","Today menu unverified",false,3,2,90,false,true))
+    }
 }

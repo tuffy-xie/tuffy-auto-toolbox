@@ -173,12 +173,24 @@ object RoutineRetry {
     /** Non-authoritative or partial travel reads do not reset the existing no-progress bound. */
     fun progress(c:Context,date:String):String {
         val s=Prefs.loadBlocking(c)
-        val menu=Cat.values().filter{s.catOn(it)}.joinToString(","){cat->
+        val menu=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,s).joinToString(","){cat->
             val scope=TodayMenuProof.Scope(date,cat,s.kmOf(cat)*1000)
-            cat.name+":"+scope.cap+":"+(ChallengeScanStore.todayMenuFingerprint(c,scope)?:"?")
+            cat.name+":"+scope.cap+":"+(ChallengeScanStore.todayMenuFingerprint(scope)?:"?")
         }
-        return listOf(menu,DayReceiptFacts.counter(c,date).official?:-1,
+        return listOf("menu-v1",menu,DayReceiptFacts.counter(c,date).official?:-1,
             DayReceiptFacts.login(date,LoginBonusStore.readForDisplay(c,date)).displayState).joinToString("|")
+    }
+
+    internal fun nativeProgress(previous:String,current:String):Boolean {
+        val old=previous.split("|");val new=current.split("|")
+        if(old.size!=4||new.size!=4||old[0]!="menu-v1"||new[0]!="menu-v1")return false
+        fun columns(v:String)=v.split(",").mapNotNull{x->
+            val parts=x.split(":");if(parts.size==3)(parts[0]+":"+parts[1]) to parts[2] else null
+        }.toMap()
+        val a=columns(old[1]);val b=columns(new[1])
+        if(a.keys==b.keys&&a.any{(k,value)->TodayMenuProof.disappeared(value,b[k])})return true
+        val before=old[2].toIntOrNull()?:-1;val after=new[2].toIntOrNull()?:-1
+        return (before>=0&&after>before)||(old[3]!="REWARD_CONFIRMED"&&new[3]=="REWARD_CONFIRMED")
     }
 
     /** Called when a routine run ends; schedules the next retry or records why there is none. */
@@ -192,7 +204,7 @@ object RoutineRetry {
             val attempts=p.getInt("count_$date",0)
             // The first stop of the day has nothing to compare with; later ones count only when nothing moved.
             // Maintenance never counts as a stall, and resets the run of stalls before it.
-            val stalls=if(maintenance)0 else if(last!=null&&last==fp)p.getInt("stall_$date",0)+1 else 0
+            val stalls=if(maintenance)0 else if(last!=null&&!nativeProgress(last,fp))p.getInt("stall_$date",0)+1 else 0
             val selection=Prefs.retrySettingsBlocking(c);val safety=AccountSafetyStore.pending(c)!=null;val on=selection.selected;val userStopped=AnaProcessRecovery.userStoppedRun(c)==run
             val normal=RoutineRetryPolicy.nextDelay(state,detail,watchdogRun==run,attempts,stalls,nowMinute(),safety,on,userStopped)
             val reward=RewardClaimStore.read(c,date)

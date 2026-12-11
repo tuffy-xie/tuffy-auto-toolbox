@@ -105,6 +105,21 @@ object ReliableLedger {
         val legacy=legacyChallenges(c,date)
         return (0 until legacy.length()).mapNotNull{legacy.optJSONObject(it)}.singleOrNull{it.optString("key")==key}
     }
+    /** Delete only the just-created nonce-owned reservation while the synchronous caller knows zero actual input. */
+    @Synchronized internal fun discardOrdinaryZeroInput(c:Context,date:String,row:JSONObject,nonce:String):Boolean {
+        val key=row.optString("key")
+        if(nonce.isBlank()||key.isBlank())return false
+        return transaction(c){sql->
+            val exact=queryPayload(sql,"challenge",date,key)?:return@transaction false
+            val stored=JSONObject(exact)
+            val ads=stored.optJSONArray("ads")
+            val attempt=ads?.optJSONObject(0)
+            if(exact!=row.toString()||stored.optString("ordinaryLiveJoinNonce")!=nonce||ads?.length()!=1||
+                attempt==null||!attempt.optBoolean("initialJoin")||attempt.optBoolean("confirmed")||
+                attempt.has("ordinaryPhysicalJoinEdge")||attempt.optString("dispatchPhase")=="DISPATCHED")return@transaction false
+            sql.delete("records","area=? AND scope=? AND identity=? AND payload=?",arrayOf("challenge",date,key,exact))==1
+        }
+    }
     @Synchronized internal fun saveNewChallengeSlot(c:Context,date:String,row:JSONObject,live:()->Boolean):Boolean {
         val key=row.optString("key")
         if(key.isBlank()||row.optString("date")!=date||!live()||challengeSlotForDisplay(c,date,key)!=null||!live())return false

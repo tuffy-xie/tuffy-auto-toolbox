@@ -46,21 +46,19 @@ object DayCompletion {
 
     /** The stores read once for [judge] (same reads the three callers made before; no write of its own). */
     fun facts(c: android.content.Context,date:String,s:AppSettings,
-        a:JSONArray=ReliableLedger.challengesForDisplay(c,date),
+        a:JSONArray=JSONArray(),
         loginRecord:JSONObject?=LoginBonusStore.readForDisplay(c,date)): Facts {
         val routine = RoutineStore.read(c, date)
         val count=DayReceiptFacts.counter(c,date)
         val receipt=DayReceiptFacts.login(date,loginRecord)
         return Facts(
             today = date,
-            columns = Cat.values().filter { s.catOn(it) }.associate { it.name to ChallengeScanStore.todayMenuComplete(c,date,it,s.kmOf(it)*1000) },
+            columns = TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,s).associate { it.name to ChallengeScanStore.todayMenuComplete(date,it,s.kmOf(it)*1000) },
             rows = (0 until a.length()).map { a.getJSONObject(it) },
             // Codex X5 review b1: an unreadable journal holds the day only when travel is in scope (a column on, or a
             // reservation handed over to today); with no travel at all it is not evidence any item needs.
             // Codex X6 review b1: journalOpenTitles already turns a read failure into this one line, so it is filtered here.
-            journalOpen = (runCatching { ChallengeScanStore.journalOpenTitles(c, date) }.getOrElse { listOf(JOURNAL_UNREADABLE) }).let { l ->
-                val handover = (0 until a.length()).any { i -> ReserveDay.handedOver(a.getJSONObject(i), date) }
-                journalInScope(l, Cat.values().any { s.catOn(it) } || handover) },
+            journalOpen = emptyList(), // historical rows are not current menu evidence
             adsOn = s.adEnabled, official = count.observed, officialSourceVerified = count.official!=null,
             login=receipt.displayState, loginReceiptVerified=receipt==DayReceiptFacts.LoginSource.CONFIRMED_NATIVE_OR_HISTORY,
             rewardOn = s.rewardEnabled, rewardDone = s.rewardEnabled && RewardClaimStore.done(c, date, RewardRange.of(s.rewardRange)),

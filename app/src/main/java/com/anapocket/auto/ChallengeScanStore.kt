@@ -17,36 +17,27 @@ object ChallengeScanStore {
         return if(state==ChallengeScanStatus.SCANNING&&!AutoAccessibilityService.isRunning)ChallengeScanStatus.SCAN_FAILED else state
     }
     private val FINISHED=setOf(ChallengeScanStatus.COMPLETED,ChallengeScanStatus.NO_ELIGIBLE_TASK)
-    private val currentMenu=java.util.concurrent.ConcurrentHashMap<TodayMenuProof.Scope,TodayMenuProof.Result>()
-    private val lastWholeMenu=java.util.concurrent.ConcurrentHashMap<TodayMenuProof.Scope,String>()
-    private fun nativeMenuKey(scope:TodayMenuProof.Scope)="native_today_v1:"+scope.day+":"+scope.category.name+":"+scope.cap
-    private fun menuRaw(c:Context,scope:TodayMenuProof.Scope):JSONObject?=runCatching{
-        sp(c).getString(nativeMenuKey(scope),null)?.let(::JSONObject)?.takeIf{
-            it.optString("day")==scope.day&&it.optString("category")==scope.category.name&&it.optInt("cap")==scope.cap
-        }
-    }.getOrNull()
-    internal fun todayMenu(c:Context,scope:TodayMenuProof.Scope):TodayMenuProof.State =
-        currentMenu[scope]?.state?:runCatching{
-            TodayMenuProof.State.valueOf(menuRaw(c,scope)?.optString("state").orEmpty())
-        }.getOrDefault(TodayMenuProof.State.UNKNOWN)
-    internal fun todayMenuFingerprint(c:Context,scope:TodayMenuProof.Scope):String?=
-        lastWholeMenu[scope]?:menuRaw(c,scope)?.optString("lastProven")?.takeIf{it.isNotBlank()}
-    /** A same-process native proof decides now even if optional cross-consumer projection cannot persist. */
-    internal fun rememberTodayMenu(c:Context,witness:TodayMenuProof.Result){
+    private data class MenuSample(val revision:Long,val evidence:TodayMenuProof.Result)
+    private val currentMenu=java.util.concurrent.ConcurrentHashMap<TodayMenuProof.Scope,MenuSample>()
+    private val lastWholeMenu=java.util.concurrent.ConcurrentHashMap<TodayMenuProof.Scope,MenuSample>()
+    internal fun todayMenu(scope:TodayMenuProof.Scope):TodayMenuProof.State =
+        currentMenu[scope]?.takeIf{scope.day==TokyoDate.of()&&Prefs.fixedLive(it.revision)}
+            ?.evidence?.state?:TodayMenuProof.State.UNKNOWN
+    internal fun todayMenuFingerprint(scope:TodayMenuProof.Scope):String?=
+        lastWholeMenu[scope]?.takeIf{scope.day==TokyoDate.of()&&Prefs.fixedLive(it.revision)}
+            ?.evidence?.fingerprint
+    /** Same-process exact native observations only. Unknown invalidates completion; no disk fallback after restart. */
+    internal fun rememberTodayMenu(witness:TodayMenuProof.Result,revision:Long){
         val scope=witness.scope
         currentMenu.keys.filter{it.day!=scope.day}.forEach{currentMenu.remove(it)}
         lastWholeMenu.keys.filter{it.day!=scope.day}.forEach{lastWholeMenu.remove(it)}
-        val prior=todayMenuFingerprint(c,scope)
-        witness.fingerprint?.let{lastWholeMenu[scope]=it}
-        currentMenu[scope]=witness
-        runCatching {
-            val raw=JSONObject().put("day",scope.day).put("category",scope.category.name).put("cap",scope.cap)
-                .put("state",witness.state.name).put("lastProven",witness.fingerprint?:prior.orEmpty())
-            sp(c).edit().putString(nativeMenuKey(scope),raw.toString()).commit()
-        }
+        if(scope.day!=TokyoDate.of()||!Prefs.fixedLive(revision))return
+        val sample=MenuSample(revision,witness)
+        if(witness.proven)lastWholeMenu[scope]=sample
+        currentMenu[scope]=sample
     }
-    internal fun todayMenuComplete(c:Context,date:String,cat:Cat,meters:Int)=
-        todayMenu(c,TodayMenuProof.Scope(date,cat,meters))==TodayMenuProof.State.EMPTY
+    internal fun todayMenuComplete(date:String,cat:Cat,meters:Int)=
+        todayMenu(TodayMenuProof.Scope(date,cat,meters))==TodayMenuProof.State.EMPTY
     /** Codex review B8 (1): this row's own run committed it ([commit]). */
     fun committed(row:JSONObject?)=row!=null&&row.optString("committedRun").let{it.isNotBlank()&&it==row.optString("runId")}
     /** Codex review B8 (1): the column's coverage counts only behind its own committed scan row (read by TaskExit). */

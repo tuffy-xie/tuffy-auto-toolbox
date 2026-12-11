@@ -545,7 +545,7 @@ class AutomationEngine(
     internal suspend fun observeSharedCategory(cat:Cat,day:String,owner:()->Boolean,pass:ReserveDay.Pass?=null):Boolean =
         observeSharedCategoryStamp(cat,day,owner,pass)!=null
 
-    internal suspend fun observeSharedCategoryStamp(cat:Cat,day:String,owner:()->Boolean,pass:ReserveDay.Pass?=null):SharedChallengeContinuation.ListStamp? {
+    internal suspend fun observeSharedCategoryStamp(cat:Cat,day:String,owner:()->Boolean,pass:ReserveDay.Pass?=null,menu:Boolean=false):SharedChallengeContinuation.ListStamp? {
         val deadline=android.os.SystemClock.elapsedRealtime()+6500L
         val expectedClock=pass?.runDay?:day
         val expectedPage=if(pass==null)"今日" else "明日"
@@ -573,7 +573,7 @@ class AutomationEngine(
             }
             val empty=ns.singleOrNull{n->ui.label(n)=="参加可能なチャレンジはありません"&&belongs(n)}
             if(cards.isEmpty()&&empty==null||cards.isNotEmpty()&&empty!=null||
-                cards.any{!belongs(it)||Cards.fromTodayTitle(ui.label(it))?.cat!=cat})return null
+                cards.any{!belongs(it)||!menu&&Cards.fromTodayTitle(ui.label(it))?.cat!=cat})return null
             val host=svc.windows.singleOrNull{it.id==window}?:return null
             if(android.os.Build.VERSION.SDK_INT<30||host.displayId!=android.view.Display.DEFAULT_DISPLAY)return null
             val regions=(cards+listOfNotNull(empty)+ctl+ns.single{it.viewIdResourceName=="$pkg:id/category_filter_compose_view"}).map{
@@ -742,7 +742,27 @@ class AutomationEngine(
                 val b = Rect(); matches.single().getBoundsInScreen(b)
                 dumpUi("category_" + cat.name + "_observed_before")
                 Logger.i("CHQUEUE", "category=" + cat + " actualIconBounds=" + b + " strip=" + strip + " scan=" + scan)
-                check(ui.clickSemantic(matches.single())){"category_icon_semantic_dispatch_failed"}; delay(900)
+                val reloadOwner=CheckinRuntime.ownership.owner()
+                val reloadWindow=FocusedOwnedWindow.window(svc,pkg)
+                val reloadBefore=DetailEvents.generation()
+                val reloadForeign=svc.anaForeignWindowSequence.get()
+                fun reloadLive():Boolean=dayOffset==0&&reloadOwner!=null&&reloadOwner.app=="ANA"&&reloadOwner.run==AutoAccessibilityService.currentRunId&&
+                    CheckinRuntime.ownership.valid(reloadOwner,SystemClock.elapsedRealtime())&&
+                    svc.anaForeignWindowSequence.get()==reloadForeign&&TokyoDate.of()==scanDate&&
+                    reloadWindow!=null&&FocusedOwnedWindow.window(svc,pkg)==reloadWindow&&!stop
+                check(ui.clickSemantic(matches.single())){"category_icon_semantic_dispatch_failed"}
+                var actualLoad=false
+                repeat(6){
+                    delay(150)
+                    if(reloadLive()&&DetailEvents.generation()>reloadBefore&&dateControls().singleOrNull()?.let{ui.label(it)}=="\u4eca\u65e5"){
+                        ui.refreshCache()
+                        val ns=ui.foregroundNodes().filter{it.windowId==reloadWindow&&it.isVisibleToUser&&it.packageName?.toString()==pkg}
+                        actualLoad=actualLoad||ChallengeScanPolicy.listLoading(ns.map{n->
+                            val r=Rect().also(n::getBoundsInScreen)
+                            ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)
+                        })
+                    }
+                }
                 repeat(10) {
                     val freshStrip = Rect(); (categoryRow() ?: error("category_strip_missing_after_selection")).getBoundsInScreen(freshStrip)
                     val isSelected = inspectCategory { selected -> ui.activeNodes(pkg = pkg,foregroundOnly=true).any { n ->
@@ -758,6 +778,8 @@ class AutomationEngine(
                         delay(700)
                         seenDailyTitles.clear(); observedDailyTitles=0
                         activeFilteredCategory = cat
+                        if(actualLoad&&reloadLive()&&reloadWindow!=null)
+                            todayDatePins[cat]=TodayDatePin(svc.resumeObservationSession,reloadForeign,reloadWindow,scanDate,cat)
                         dumpUi("category_" + cat.name + "_verified")
                         Logger.i("CHQUEUE", "category=" + cat + " iconSelected=true visibleDaily=" + cards.map { it.title })
                         return true
@@ -1009,10 +1031,11 @@ class AutomationEngine(
                 val period=nativeCardFields(title).singleOrNull{n->n.isVisibleToUser&&n.windowId==window&&
                     n.viewIdResourceName=="$pkg:id/text_period"}?:return@mapNotNull null
                 val date=ui.label(period)
-                if(DailyCardDeadline.readable(date)) Dist.normalize(ui.label(title)).trim()+"|"+date else null
+                val ordinal=nativeCardFields(title).firstOrNull()?.collectionItemInfo?.rowIndex?.takeIf{it>=0}
+                if(DailyCardDeadline.readable(date)&&ordinal!=null) ordinal.toString()+"|"+Dist.normalize(ui.label(title)).trim()+"|"+date else null
             }
     }
-    private fun physicalCurrentQueue(window:Int,category:Cat,live:()->Boolean):Boolean {
+    private fun physicalCurrentQueue(window:Int,category:Cat,live:()->Boolean,menu:Boolean=false):Boolean {
         if(!live()||ReserveDay.active!=null||TokyoDate.of()!=scanDate||FocusedOwnedWindow.window(svc,pkg)!=window||
             !CurrentResumeUiConflict.unobstructedList(svc,scanDate,window)||dateControls().singleOrNull()?.let{
                 it.windowId==window&&ui.label(it)=="今日"
@@ -1033,7 +1056,7 @@ class AutomationEngine(
         val titles=nodes.filter{it.viewIdResourceName=="$pkg:id/text_name"}
         val empty=nodes.singleOrNull{ui.label(it)=="参加可能なチャレンジはありません"&&inList(it)}
         return live()&&(if(titles.isEmpty())empty!=null else empty==null&&titles.all{
-            inList(it)&&Cards.fromTodayTitle(ui.label(it))?.cat==category
+            inList(it)&&(menu||Cards.fromTodayTitle(ui.label(it))?.cat==category)
         })
     }
     internal suspend fun visibleHandedBackCards(cat:Cat,maxMeters:Int,live:()->Boolean):List<ChallengeCard> {
@@ -1050,12 +1073,12 @@ class AutomationEngine(
         check(activeFilteredCategory==cat&&live()&&ReserveDay.active==null&&Prefs.fixedLive(revision)){"current_queue_scope_lost"}
         val owner=CheckinRuntime.ownership.owner()?.takeIf{it.app=="ANA"&&it.run==AutoAccessibilityService.currentRunId}
             ?:error("current_queue_lease_lost")
-        val initial=observeSharedCategoryStamp(cat,scanDate,live)?:error("current_queue_native_list_unverified")
+        val initial=observeSharedCategoryStamp(cat,scanDate,live,menu=menu)?:error("current_queue_native_list_unverified")
         val openingDay=TodayDatePin(svc.resumeObservationSession,svc.anaForeignWindowSequence.get(),initial.window,scanDate,cat)
         fun sameEpoch()=svc.resumeObservationSession==openingDay.session&&svc.anaForeignWindowSequence.get()==openingDay.foreign
         fun current()=activeFilteredCategory==cat&&Prefs.fixedLive(revision)&&
-            (!menu||sameEpoch())&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&physicalCurrentQueue(initial.window,cat,live)
-        suspend fun observed()=observeSharedCategoryStamp(cat,scanDate,::current)?.takeIf{it.window==initial.window}
+            (!menu||sameEpoch())&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&physicalCurrentQueue(initial.window,cat,live,menu)
+        suspend fun observed()=observeSharedCategoryStamp(cat,scanDate,::current,menu=menu)?.takeIf{it.window==initial.window}
         var completeTop=false
         repeat(25){
             if(completeTop)return@repeat
@@ -1064,6 +1087,18 @@ class AutomationEngine(
             check(current()&&DetailEvents.generation()==measuredEpoch){"current_queue_native_list_changed"}
             val nodes=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==initial.window}
             val list=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/list"}?:error("current_queue_list_unreadable")
+            fun completeCompact(n:AccessibilityNodeInfo):Boolean {
+                if(!menu||n.isScrollable)return false
+                val rowCount=n.collectionInfo?.rowCount?.takeIf{it in 1..64}?:return false
+                val expected=(0 until rowCount).toSet()
+                val actual=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==initial.window&&
+                    it.viewIdResourceName=="$pkg:id/text_name"}.mapNotNull{title->
+                    nativeCardFields(title).firstOrNull()?.takeIf{item->CardOwnershipPolicy.belongsTo(item,n,{it.parent}){
+                        it.windowId==initial.window&&it.packageName?.toString()==pkg
+                    }}?.collectionItemInfo?.rowIndex
+                }
+                return actual.size==rowCount&&actual.toSet()==expected
+            }
             val action=list.actionList.map{it.id}.toSet()
             val back=when{
                 AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id in action->
@@ -1081,14 +1116,14 @@ class AutomationEngine(
             }else{
                 val hasForward=AccessibilityNodeInfo.ACTION_SCROLL_FORWARD in action
                 val trulyEmpty=measured.position.startsWith("VERIFIED_NATIVE_EMPTY:")
-                check(ChallengeScanPolicy.verifiedCurrentListTop(trulyEmpty,list.isScrollable,hasForward,false)){
+                check(ChallengeScanPolicy.verifiedCurrentListTop(trulyEmpty,list.isScrollable,hasForward,false)||(!hasForward&&completeCompact(list))){
                     "current_queue_top_not_proven"}
                 val generation=DetailEvents.generation()
                 delay(350);ui.refreshCache()
                 val checked=ui.foregroundNodes().singleOrNull{it.isVisibleToUser&&it.windowId==initial.window&&
                     it.viewIdResourceName=="$pkg:id/list"}
                 check(current()&&checked==list&&DetailEvents.generation()==generation&&dailyPositionSignature()==sig&&
-                    (trulyEmpty||checked?.let{it.isScrollable&&it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}}==true)&&
+                    (trulyEmpty||checked?.let{it.isScrollable&&it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}||completeCompact(it)}==true)&&
                     checked?.actionList.orEmpty().none{it.id==AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD||
                         it.id==AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id}){"current_queue_top_unstable"}
                 check(observed()?.position==measured.position){"current_queue_day_category_or_top_changed"}
@@ -1188,10 +1223,10 @@ class AutomationEngine(
             DetailEvents.generation()==tail.generation&&Prefs.fixedLive(tail.revision)
     }
 
-    internal suspend fun confirmScannedEmpty(tail:NativeColumnTail,cat:Cat,maxMeters:Int,live:()->Boolean):Boolean {
+    internal suspend fun confirmScannedEmpty(tail:NativeColumnTail,cat:Cat,maxMeters:Int,live:()->Boolean,menu:Boolean=false):Boolean {
         if(!live()||tail.stamp.category!=cat||tail.stamp.day!=scanDate||
             !tail.matches(tail.stamp,DetailEvents.generation(),Prefs.fixedRevision.get(),scanTailFields(tail.stamp)))return false
-        val current=observeSharedCategoryStamp(cat,scanDate,live)?:return false
+        val current=observeSharedCategoryStamp(cat,scanDate,live,menu=menu)?:return false
         if(!tail.matches(current,DetailEvents.generation(),Prefs.fixedRevision.get(),scanTailFields(current))||
             !CurrentResumeUiConflict.unobstructedList(svc,scanDate,current.window))return false
         val visible=CategoryRunSelection.plan(visibleDailyCards(cat,tail=true),maxMeters)

@@ -27,15 +27,12 @@ object RoutineSummary {
   else text
  }
  fun build(c:Context,date:String,outcome:RoutineOutcome,runId:String):String{
-  val s=Prefs.loadBlocking(c);val a=ChallengeStore.rows(c,date);val rows=(0 until a.length()).map{a.getJSONObject(it)}
+  val s=Prefs.loadBlocking(c);val active=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,s)
   val done=mutableListOf<String>();val pending=mutableListOf<String>();val disabled=mutableListOf<String>();val unknown=mutableListOf<String>()
   for(cat in listOf(Cat.WALK,Cat.BIKE,Cat.CAR,Cat.MOV_ANY,Cat.SHINKANSEN,Cat.FLIGHT)){
-   val rr=rows.filter{it.optString("cat")==cat.name}
-   // H14 X6 (Codex X5 review b2): the same scope as DayCompletion.inScope — an enabled column, or a reservation handed over.
-   if(rr.any{(s.catOn(cat)||ReserveDay.handedOver(it,date))&&ChallengeStore.unconfirmedAd(it)})unknown.add(cat.title+"广告回执")
    when {
-    !s.catOn(cat)->disabled.add(cat.title)
-    ChallengeScanStore.todayMenuComplete(c,date,cat,s.kmOf(cat)*1000)->done.add(cat.title+" (no eligible Today task)")
+    cat !in active->disabled.add(cat.title)
+    ChallengeScanStore.todayMenuComplete(date,cat,s.kmOf(cat)*1000)->done.add(cat.title+" (no eligible Today task)")
     else->pending.add(cat.title)
    }
   }

@@ -138,6 +138,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             }
             override suspend fun challenges():RoutineStepResult{
                 val latest=Prefs.loadBlocking(svc)
+                val menuMode=AutoAccessibilityService.nativeTodayScopeDay()==date
                 val current=realTravelHandback
                 if(current!=null){
                     val choices=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,latest)
@@ -151,6 +152,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     return observed
                 }
                 fun openHandover(): List<JSONObject> {
+                    if(menuMode)return emptyList() // prior-day receipts belong to reservation diagnostics, not Today participation
                     val rows = ChallengeStore.rows(svc, date)
                     return HomeStatusPolicy.handoverOpen((0 until rows.length()).map { rows.getJSONObject(it) }, date)
                 }
@@ -168,10 +170,11 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 fun includeHandover(result: RoutineStepResult): RoutineStepResult =
                     if(handoverLeft.isEmpty() || result.state !in setOf("DONE","ALREADY_DONE","PARTIALLY_COMPLETED")) result
                     else result.copy(state="PARTIALLY_COMPLETED",detail=result.detail+"；预约交接待核对 "+handoverLeft.size+" 张")
-                val completionPending=MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc)
+                val cleanNative=menuMode&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date)
+                val completionPending=MaxBoostCoordinator.visible(svc)||!cleanNative&&MaxBoostCoordinator.hasPending(svc,date)
                 val configured=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,latest)
-                val pending=completionPending||ChallengeStore.blocksIndependentNavigation(svc,date)
-                val proofs=configured.associateWith{ChallengeScanStore.resumeState(svc,date,it,latest.kmOf(it))}
+                val pending=completionPending||!cleanNative&&ChallengeStore.blocksIndependentNavigation(svc,date)
+                val proofs=if(menuMode)emptyMap() else configured.associateWith{ChallengeScanStore.resumeState(svc,date,it,latest.kmOf(it))}
                 val reused=configured.filter{cat->
                     RoutinePolicy.reuseChallenges(TokyoDate.of()==date,!challengesOnly&&latest.dayToday&&!latest.dayTomorrow,
                         proofs[cat]!=null,pending)
@@ -201,8 +204,10 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     if(gate.ok)result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=true,allowLogin=!challengesOnly)
                 }
                 if(SharedChallengeContinuation.held(result)||NativeResumeEpisode.held(result))return result // a second CH entry after late login is equally scoped
-                val maxBoost=MaxBoostDialogPolicy.blocksRoutine(result.detail,MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc))
-                val independent=ChallengeStore.blocksIndependentNavigation(svc,date)
+                val verifiedExit=menuMode&&result.continueRun&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date)
+                val maxBoost=MaxBoostDialogPolicy.blocksRoutine(result.detail,MaxBoostCoordinator.visible(svc)||
+                    !verifiedExit&&MaxBoostCoordinator.hasPending(svc,date))
+                val independent=!verifiedExit&&ChallengeStore.blocksIndependentNavigation(svc,date)
                 if(!result.continueRun||independent||maxBoost)
                     return RoutineStepResult("BLOCKED",result.detail,
                         RoutinePolicy.adsAfterBlockedTravel(TravelSelection.hasUnresolvedAd(svc,date),independent,maxBoost,latest.adEnabled))

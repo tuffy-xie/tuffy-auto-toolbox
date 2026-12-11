@@ -250,8 +250,7 @@ internal object CurrentOfficialResume {
             val m=original?.optLong("mission")?:0L;val p=original?.optLong("participant")?:0L
             // After a positive native replacement, unknown old attribution is audit only. Exact old actual same
             // action stays protected by its observed SDK evidence, safeNewOrdinal and the live watch frontier.
-            val sdkEntered=first?.optLong("observedSdkUptime",0L)?.let{it>0}==true
-            if(replacement&&current.mission!=null&&current.participant!=null&&(!sdkEntered||m<=0||p<=0))
+            if(replacement&&current.mission!=null&&current.participant!=null&&(m<=0||p<=0))
                 return@none false
             // No historical absence infers that a positively matching UI belongs to a different run.
             !(m>0&&p>0&&current.mission!=null&&current.participant!=null&&

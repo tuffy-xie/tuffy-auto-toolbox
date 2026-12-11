@@ -175,6 +175,22 @@ internal object OrdinaryCardOpen {
             initial.optJSONObject("officialBinding")?.optLong("missionId")==mission&&OfficialChallengeBinding.valid(row,initial)
     }
     val currentJoinEdges=JoinEdges()
+    private const val LIVE_EFFECT="current_today_join_effect_v1"
+    fun durableJoinPending(c:android.content.Context,day:String,mission:Long):Boolean =
+        ReliableLedger.readForDisplay(c,LIVE_EFFECT,day,"TODAY:"+mission)?.let(::JSONObject)?.optString("phase")=="EDGE"
+    fun armJoinEffect(c:android.content.Context,day:String,mission:Long,nonce:String,live:()->Boolean):Boolean {
+        if(mission<=0L||nonce.isBlank())return false
+        return ReliableLedger.mutate(c,LIVE_EFFECT,day,"TODAY:"+mission){row->
+            if(!live()||row?.optString("phase")=="EDGE")null else JSONObject().put("phase","EDGE").put("nonce",nonce)
+        }!=null
+    }
+    fun finishJoinEffect(c:android.content.Context,day:String,mission:Long,nonce:String,confirmed:Boolean) {
+        if(mission<=0L||nonce.isBlank())return
+        ReliableLedger.mutate(c,LIVE_EFFECT,day,"TODAY:"+mission){row->
+            row?.takeIf{it.optString("phase")=="EDGE"&&it.optString("nonce")==nonce}
+                ?.put("phase",if(confirmed)"CONFIRMED" else "NO_INPUT")
+        }
+    }
 
     class JoinBasisGate<B:Any>(private val basis:B,private val refresh:()->B?) {
         fun matches()=refresh()==basis

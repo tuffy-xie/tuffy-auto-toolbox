@@ -43,6 +43,17 @@ internal object CurrentResumeUiConflict {
             neutral(svc,day)!=null
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
      catch(_:RuntimeException){false}
+    /** Genuine current native navigable menu or home, not a verdict about old business receipts. */
+    suspend fun stableTodayTravelAnchor(svc:AutoAccessibilityService,day:String):Boolean {
+        val owner=CheckinRuntime.ownership.owner()?:return false
+        val epoch=svc.anaForeignWindowSequence.get()
+        fun sample()=neutral(svc,day)?.takeIf{it.shape in setOf("NATIVE_LIST","NATIVE_HOME")&&
+            live(svc,day,owner)&&ReserveDay.active==null&&AutoAccessibilityService.nativeTodayScopeDay()==day&&
+            svc.anaForeignWindowSequence.get()==epoch}
+        val first=sample()?:return false
+        delay(350L)
+        return sample()==first
+    }
     fun unobstructedList(svc:AutoAccessibilityService,day:String,window:Int)=
         neutral(svc,day)?.let{it.shape=="NATIVE_LIST"&&it.window==window}==true
     fun witnessedNeutralList(svc:AutoAccessibilityService,day:String,window:Int):CurrentOfficialResume.Neutral? =
