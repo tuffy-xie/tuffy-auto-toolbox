@@ -148,7 +148,8 @@ internal object CurrentOfficialResume {
         if(!ticket.valid())return null
         val prior=old?.optJSONObject("active")
         val mode=if(prior==null)"FRESH_NATIVE" else{
-            val routeClosed=prior.optString("phase")==Phase.ROUTED.name&&prior.optLong("routedAt") in 1 until ticket.openedAt
+            val routeClosed=prior.optString("phase")==Phase.ROUTED.name&&prior.optLong("routedAt") in 1 until ticket.openedAt&&
+                (!prior.optBoolean("navigationOnly")||navRenewed(prior,ticket,renewed))
             when{
                 routeClosed->"AFTER_VERIFIED_ROUTE"
                 sameNeutralPrompt(old,prior,ticket,renewed)->"AFTER_INDEPENDENT_NATIVE_NEUTRAL"
@@ -214,8 +215,11 @@ internal object CurrentOfficialResume {
         val history=state.optJSONObject("history")?:return true
         val current=baseline.card
         return history.keys().asSequence().mapNotNull{history.optJSONObject(it)}.none{past->
-            if(past.optString("targetDay")!=ticket.scope.target||past.optJSONObject("offer")!=null||
-                past.optJSONObject("firstProvider")?.has("endedUnknown")!=true)return@none false
+            if(past.optString("targetDay")!=ticket.scope.target||past.optJSONObject("offer")!=null)return@none false
+            val first=past.optJSONObject("firstProvider")
+            val activeNativeWasAlreadyAccepted=past.optString("phase")==Phase.SENT.name&&past.optBoolean("accepted")
+            if(first?.has("endedUnknown")!=true&&first?.optLong("observedSdkUptime",0L)?.let{it>0}!=true&&
+                !activeNativeWasAlreadyAccepted)return@none false
             val limit=past.optJSONObject("limits")
             if(limit!=null&&limit.length()>0&&limit.optInt(current.cat.name,0)<current.meters)return@none false
             val original=past.optJSONObject("currentCardBeforeInput")
@@ -283,6 +287,16 @@ internal object CurrentOfficialResume {
             active.getJSONObject("nativeActions").getJSONObject(id).put("phase",outcome)
         }
     }
+    internal fun observedFirstProvider(old:JSONObject,ticket:Ticket,window:Int,activity:String,
+        event:Long):JSONObject? {
+        val act=old.optJSONObject("active")?:return null
+        if(window<0||event<=0||activity.isBlank()||!act.optBoolean("accepted")||
+            act.optLong("acceptedAt")<=0L||act.has("offer")||act.has("firstProvider"))return null
+        return change(old,ticket,Phase.SENT){it.put("firstProvider",JSONObject().put("phase","ACCEPTED")
+            .put("at",act.optLong("acceptedAt")).put("observedSdkWindow",window)
+            .put("observedSdkActivity",activity.take(150)).put("observedSdkUptime",event))}
+    }
+
     internal fun watchEndedState(old:JSONObject,ticket:Ticket,offer:Offer,reason:String):JSONObject? {
         val key="WATCH_"+offer.count
         val oldAction=old.optJSONObject("active")?.optJSONObject("nativeActions")?.optJSONObject(key)?:return null
@@ -294,9 +308,11 @@ internal object CurrentOfficialResume {
     }
     internal fun resumedProviderEnded(old:JSONObject,ticket:Ticket,reason:String):JSONObject? {
         val active=old.optJSONObject("active")?:return null
-        if(active.has("firstProvider")||active.has("offer")||!active.optBoolean("accepted")||active.optLong("acceptedAt")<=0)return null
-        return change(old,ticket,Phase.SENT){it.put("firstProvider",JSONObject().put("phase","ACCEPTED")
-            .put("at",active.getLong("acceptedAt")).put("endedUnknown",reason).put("finishedAt",System.currentTimeMillis()))}
+        val first=active.optJSONObject("firstProvider")?:return null
+        if(active.has("offer")||!active.optBoolean("accepted")||first.optLong("observedSdkUptime")<=0L||
+            first.optLong("at")!=active.optLong("acceptedAt")||first.has("endedUnknown"))return null
+        return change(old,ticket,Phase.SENT){it.getJSONObject("firstProvider")
+            .put("endedUnknown",reason).put("finishedAt",System.currentTimeMillis())}
     }
     internal fun recoveredWatchState(old:JSONObject,ticket:Ticket,offer:Offer?,incident:String,at:Long):JSONObject? {
         val active=old.optJSONObject("active")?:return null
@@ -319,6 +335,40 @@ internal object CurrentOfficialResume {
             .put("listDay",list.day).put("listCategory",list.cat.name).put("listPosition",list.position).put("listWindow",list.id)}
     }
 
+    internal fun navRenewed(prior:JSONObject,ticket:Ticket,seen:NativeRenewal?):Boolean {
+        val native=prior.optJSONObject("navigationListEvidence")?:return false
+        return seen!=null&&native.optString("sourceDay")==ticket.scope.day&&newerThanList(native,seen)&&
+            seen.window==ticket.prompt.window&&seen.activity==ticket.prompt.activity
+    }
+    private fun newerThanList(native:JSONObject,seen:NativeRenewal)=
+        native.optString("observationSession")==seen.observationSession&&seen.sequence>native.optLong("sequence")&&
+            seen.atUptime>native.optLong("elapsed")
+    /** Audit-only exemption after the independently proven clear original list. Only these exact prior
+     * untouched bytes are excluded; a new B, later rewrite, or a current worker's record remains active. */
+    internal fun retiredOnMeasuredList(row:JSONObject,controller:String,worker:String,witnessedAt:Long):Boolean {
+        val ads=row.optJSONArray("ads")?:return false
+        val tail=ads.optJSONObject(ads.length()-1)?:return false
+        val recordedController=tail.optJSONObject("officialBinding")?.optString("controllerRun").orEmpty()
+        val started=tail.optLong("startedAt")
+        val finished=tail.optLong("finishedAt")
+        if(controller.isBlank()||worker.isBlank()||recordedController==controller||
+            tail.optString("runId")==worker||row.optString("runId")==worker||
+            started<=0L||finished !in started..witnessedAt)return false
+        return tail.optString("state") in setOf("UNCONFIRMED","FAILED","REWARD_CONFIRMED","AD_FINISHED")&&
+            (tail.optString("dispatchPhase") in setOf("DISPATCHED","NOT_DISPATCHED")||
+                tail.optBoolean("confirmed")||tail.optBoolean("officialNoGain"))
+    }
+    internal fun officialAliasKey(canonical:String,oldMission:Long?,newMission:OfficialChallengeIdentity?):String? =
+        newMission?.let{fresh->
+            fresh.missionId.takeIf{canonical.isNotBlank()&&oldMission!=null&&oldMission>0&&it>0&&
+                it!=oldMission&&fresh.participationId==null}?.let{"$canonical|CURRENT_OFFICIAL_MISSION:$it"}
+        }
+    internal fun unchangedAudit(rows:List<JSONObject>,baseline:Map<String,String>)=
+        rows.none{baseline[it.optString("key")]!=it.toString()}
+    internal fun realIncidentId(state:JSONObject?):String? =
+        (state?.opt("linkedIncident") as? String)?.takeIf{
+            runCatching{java.util.UUID.fromString(it).toString()==it}.getOrDefault(false)
+        }
     internal fun canAdoptSafeList(prior:JSONObject?,owner:String,verifiedReopen:Boolean):Boolean {
         prior?:return true
         if(prior.optString("owner")!=owner)return true
@@ -327,11 +377,13 @@ internal object CurrentOfficialResume {
     }
     /** This is physical navigation proof, not official completion. Preserve the entire old episode independently. */
     internal fun navigationReturned(old:JSONObject?,scope:Scope,list:ListReturn,
-        token:String,at:Long,expectedActive:String?,incident:String?=null,reopenAt:Long?=null):JSONObject? {
+        token:String,at:Long,expectedActive:String?,incident:String?=null,reopenAt:Long?=null,neutral:Neutral?=null):JSONObject? {
         val limits=scope.limits?:return null
         if(!scope.valid()||list.day!=scope.target||list.cat !in limits||list.id<0||list.position.isBlank()||
             token.isBlank()||at<=0||expectedActive!=old?.optJSONObject("active")?.toString()||
-            (incident==null)!=(reopenAt==null)||reopenAt?.let{it !in 1..at}==true)return null
+            (incident==null)!=(reopenAt==null)||reopenAt?.let{it !in 1..at}==true||
+            neutral?.let{it.sourceDay!=scope.day||it.window!=list.id||it.shape!="NATIVE_LIST"||
+                it.atUptime<=0||it.sequence<=0||it.observationSession.isBlank()}==true)return null
         val state=old?.let{JSONObject(it.toString())}?:JSONObject()
         val predecessor=state.optJSONObject("active")
         if(!canAdoptSafeList(predecessor,scope.owner,incident!=null))return null
@@ -346,7 +398,10 @@ internal object CurrentOfficialResume {
             .put("queueKey",scope.queueKey()).put("limits",JSONObject(limits.mapKeys{it.key.name}))
             .put("listDay",list.day).put("listCategory",list.cat.name).put("listWindow",list.id).put("listPosition",list.position)
             .put("routedAt",at).put("navigationOnly",true).put("officialBusinessResult","UNVERIFIED")
-            .put("linkedIncident",incident?:JSONObject.NULL).put("navigationReopenAt",reopenAt?:JSONObject.NULL)
+            .put("linkedIncident",incident).put("navigationReopenAt",reopenAt)
+            .put("navigationListEvidence",neutral?.let{JSONObject().put("sourceDay",it.sourceDay).put("window",it.window)
+                .put("shape",it.shape).put("sequence",it.sequence).put("elapsed",it.atUptime)
+                .put("observationSession",it.observationSession)})
             .put("replaces",predecessor?.optString("token")?:JSONObject.NULL))
     }
 
@@ -462,10 +517,10 @@ internal object CurrentOfficialResumeStore {
     }==true
     fun navigationReturn(c:android.content.Context,scope:CurrentOfficialResume.Scope,list:CurrentOfficialResume.ListReturn,
         token:String,at:Long,old:String?,incident:String?,reopenAt:Long?,
-        legacyWitness:Pair<String,CurrentOfficialResume.Neutral>?,live:()->Boolean)=update(c,live){
-        val routed=CurrentOfficialResume.navigationReturned(it,scope,list,token,at,old,incident,reopenAt)
+        neutral:CurrentOfficialResume.Neutral,legacy:String?,live:()->Boolean)=update(c,live){
+        val routed=CurrentOfficialResume.navigationReturned(it,scope,list,token,at,old,incident,reopenAt,neutral)
             ?:return@update null
-        if(legacyWitness==null)routed else CurrentOfficialResume.parkLegacyNeutral(routed,legacyWitness.first,legacyWitness.second)
+        if(legacy==null)routed else CurrentOfficialResume.parkLegacyNeutral(routed,legacy,neutral)
     }
     fun markQueue(c:android.content.Context,expected:String,owner:String,at:Long,kind:String,witness:JSONObject,live:()->Boolean)=
         update(c,live){CurrentOfficialResume.queueDoneState(it,expected,owner,at,kind,witness)}
@@ -498,6 +553,8 @@ internal object CurrentOfficialResumeStore {
     fun nativeOutcome(c:android.content.Context,t:CurrentOfficialResume.Ticket,offer:CurrentOfficialResume.Offer,
         kind:String,state:String,live:()->Boolean={true})=
         update(c,live){it?.let{old->CurrentOfficialResume.nativeOutcomeState(old,t,offer,kind,state)}}
+    fun firstProviderObserved(c:android.content.Context,t:CurrentOfficialResume.Ticket,window:Int,activity:String,event:Long,
+        live:()->Boolean)=update(c,live){old->old?.let{CurrentOfficialResume.observedFirstProvider(it,t,window,activity,event)}}
     fun endedWatch(c:android.content.Context,t:CurrentOfficialResume.Ticket,offer:CurrentOfficialResume.Offer?,
         reason:String,live:()->Boolean)=update(c,live){it?.let{old->
             if(offer==null)CurrentOfficialResume.resumedProviderEnded(old,t,reason)

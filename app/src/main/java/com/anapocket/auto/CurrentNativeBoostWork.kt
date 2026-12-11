@@ -44,7 +44,13 @@ internal class CurrentNativeBoostWork(
         val until=SystemClock.elapsedRealtime()+25_000L
         while(alive()&&SystemClock.elapsedRealtime()<until){
             offer()?.let{return it}
-            if(currentSdk(resumeEdgeAt)!=null){
+            val sdk=currentSdk(resumeEdgeAt)
+            if(sdk!=null){
+                val event=svc.activityEvent?.takeIf{it.pkg==StartupPolicy.ANA&&it.window==sdk.window&&
+                    it.component==sdk.activity&&it.atUptime>resumeEdgeAt}?:return null
+                if(!CurrentOfficialResumeStore.firstProviderObserved(svc,ticket,sdk.window,sdk.activity,event.atUptime){
+                        alive()&&svc.activityEvent==event&&sdk.current(svc)
+                    })return null
                 // Continue the viewer already shown by the true official resume action. No ad offer is
                 // sent while the previous segment might be alive, and this return never credits old viewing.
                 return awaitOwnedViews(null,resumeEdgeAt)

@@ -47,6 +47,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     private var promptRestarts = 0
     private val inspectedResumeWindows = mutableMapOf<Int, Int>()
     private var restartedAfterAd = false
+    private var recoveredForThisList:Pair<Cat,TaskRecoveryJournal.Ack>?=null
     private val RESUME_MESSAGE = "ブーストが中断されているチャレンジが存在します。ブーストを再開しますか？"
     /**
      * 12/06 22:25 real run: a pass stopped by the user mid-Boost left ANA's own 「2回目のブーストをしますか？」 prompt open, and every
@@ -92,9 +93,11 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             val settings=Prefs.loadBlocking(ctx)
             val allowed=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,settings).filterNot{it.longDistance}
                 .associateWith{settings.kmOf(it)*1000}
-            val list=TaskRecoveryJournal.navigationOnlyReturn(ctx,e,allowed,expected=cat,onlyRecovery=true){!stopped()}
+            val linked=recoveredForThisList?.takeIf{it.first==cat}?.second
+            val list=TaskRecoveryJournal.navigationOnlyReturn(ctx,e,allowed,expected=cat,onlyRecovery=true,
+                callerRecovery=linked){!stopped()}
                 ?:return false
-            return e.acceptCurrentOfficialList(list,pass){!stopped()}
+            return e.acceptCurrentOfficialList(list,pass){!stopped()}.also{if(it&&linked!=null)recoveredForThisList=null}
         }
         resumed()?.let{return it}
         if(retainedRealList()){failed=failedBefore;return true}
@@ -153,6 +156,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         if(!out.optBoolean("recentTaskRemoved")||stopped())return false
         kotlinx.coroutines.delay(1500)
         if(!TaskRecoveryJournal.launchAfterVerifiedRemoval(ctx,ui,saved,stillRemoved){!stopped()})return false
+        saved?.let{recoveredForThisList=cat to it}
         resumed()?.let{return it}
         if(retainedRealList()){failed=failedBefore;return true}
         val again = guarded("prepare $cat after_prompt_restart", false) { e.prepareTomorrowCategory(cat) }
@@ -327,6 +331,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         if(!reopened&&live())Notifier.recoveryNeedsReview(ctx,incident,"TOMORROW")
         Logger.w("TOMORROW","run=$run untrusted_restart n=${restartedAttempts.size} removed=$removed verified_reopen=$reopened key="+row.getString("key"))
         restartedAfterAd=reopened
+        if(reopened)saved?.let{recoveredForThisList=category to it}
         reopened
     }
 }

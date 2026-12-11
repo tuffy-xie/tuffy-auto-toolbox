@@ -457,8 +457,11 @@ class CurrentOfficialResumeTest {
             val actual=observed?:error("actual next did not enter provider playback")
             assertTrue(TaskRecoveryJournal.nextWitnessValid(TaskRecoveryJournal.Return.Next.ELIGIBLE_IN_SAME_QUEUE,
                 actual,1500L,JSONObject(),1600L))
-            sealed=CurrentOfficialResume.queueDoneState(sealed,"verified-native-list",lane.owner,1600L,
-                "ELIGIBLE_IN_SAME_QUEUE",actual)!!
+            assertTrue(TaskRecoveryJournal.completeMeasuredQueue(sealed.getJSONObject("active"),independent={
+                sealed=CurrentOfficialResume.queueDoneState(sealed,"verified-native-list",lane.owner,1600L,
+                    "ELIGIBLE_IN_SAME_QUEUE",actual)!!
+                true
+            },onlyLinked={error("unassociated native route never touches an incident")}))
             assertEquals("ACCEPTED_NEXT_OFFICIAL_INPUT",sealed.getJSONObject("active").getJSONObject("queueEvidence")
                 .getJSONObject("witness").getString("kind"))
             assertEquals(snapshot,raw?.toString())
@@ -473,6 +476,73 @@ class CurrentOfficialResumeTest {
         assertEquals(0,verify(null,list.copy(day="2026-12-12")))
         assertEquals(0,verify(null,list.copy(cat=Cat.WALK)))
         assertEquals(0,verify(null,list.copy(id=99)))
+    }
+
+    @Test fun optionalIncidentHandlingSupportsPersistedAndroidNullButTouchesOnlyOneRealKey(){
+        val uuid="119aae8c-8429-48d1-8aa7-146a0d60bc27"
+        for(raw in listOf(JSONObject(),JSONObject().put("linkedIncident",JSONObject.NULL),
+                JSONObject().put("linkedIncident","null"))){
+            assertTrue(TaskRecoveryJournal.completeMeasuredQueue(JSONObject(raw.toString()),{true}){error("unknown incident is not a key")})
+        }
+        assertTrue(TaskRecoveryJournal.completeMeasuredQueue(JSONObject().put("linkedIncident",uuid),
+            {error("no generic write for a linked case")}){it==uuid})
+    }
+
+    @Test fun historicRowWithNoControllerStillNeedsEndedPhysicalShapeAndMustRemainByteIdentical(){
+        val old=JSONObject().put("key","same-title").put("runId","CH-finished")
+            .put("ads",org.json.JSONArray().put(JSONObject().put("runId","CH-finished").put("index",2)
+                .put("startedAt",301L).put("finishedAt",800L).put("state","UNCONFIRMED").put("dispatchPhase","DISPATCHED")))
+        val controller="RT-current"
+        assertTrue(CurrentOfficialResume.retiredOnMeasuredList(old,controller,"CH-current",1100L))
+        val snapshot=mapOf(old.getString("key") to old.toString())
+        assertTrue(CurrentOfficialResume.unchangedAudit(listOf(old),snapshot))
+        val new=JSONObject(old.toString()).put("runId","CH-current")
+        new.getJSONArray("ads").getJSONObject(0).put("state","AD_PLAYING").put("finishedAt",0L)
+        assertFalse(CurrentOfficialResume.retiredOnMeasuredList(new,controller,"CH-current",1100L))
+        assertFalse(CurrentOfficialResume.unchangedAudit(listOf(old,new),snapshot))
+        assertFalse(CurrentOfficialResume.unchangedAudit(listOf(JSONObject(old.toString()).put("revision",2)),snapshot))
+    }
+
+    @Test fun cleanPhysicalNavigationRequiresLaterActualNativeWindowStateBeforeNewResume(){
+        val lane=scope.copy(limits=mapOf(Cat.CAR to 12_000))
+        val list=CurrentOfficialResume.ListReturn(27,day,Cat.CAR,"measured")
+        val witnessed=CurrentOfficialResume.Neutral("observer",day,8L,701L,27,"NATIVE_LIST")
+        val raw=CurrentOfficialResume.navigationReturned(null,lane,list,"native-return",900L,null,neutral=witnessed)!!
+        val next=ticket().let{it.copy(scope=lane,openedAt=1001L)}
+        val seen=CurrentOfficialResume.NativeRenewal("observer",9L,702L,next.prompt.window,next.prompt.activity)
+        assertNull(CurrentOfficialResume.prepareState(raw,next,null))
+        assertNull(CurrentOfficialResume.prepareState(raw,next,null,seen.copy(atUptime=701L)))
+        assertNull(CurrentOfficialResume.prepareState(raw,next,null,seen.copy(observationSession="restarted-owner")))
+        assertNotNull(CurrentOfficialResume.prepareState(raw,next,null,seen))
+    }
+
+    @Test fun firstObservedProviderSurvivesAnInterruptedWorkerBeforeAnyTimeoutOrReward(){
+        val t=ticket()
+        val armed=CurrentOfficialResume.prepareState(null,t,null)!!
+        val entered=CurrentOfficialResume.edgeState(armed,t)!!
+        assertNull(CurrentOfficialResume.observedFirstProvider(entered,t,82,"sample.sdk.Activity",301L))
+        val sent=CurrentOfficialResume.dispatchState(entered,t,true)!!
+        val observed=CurrentOfficialResume.observedFirstProvider(sent,t,82,"sample.sdk.Activity",301L)!!
+        val interrupted=JSONObject(observed.toString()).getJSONObject("active")
+        assertFalse(interrupted.getJSONObject("firstProvider").has("endedUnknown"))
+        assertFalse(interrupted.has("offer"))
+        val fresh=JSONObject().put("history",JSONObject().put(t.token,interrupted))
+        val next=ticket(2)
+        assertFalse(CurrentOfficialResume.firstProviderDoesNotReplay(fresh,next,offer(2)))
+        assertTrue(CurrentOfficialResume.firstProviderDoesNotReplay(fresh,next,offer(5)))
+        assertNull(CurrentOfficialResume.observedFirstProvider(observed,t,82,"sample.sdk.Activity",301L))
+    }
+
+    @Test fun partialViewportAtEndIsNeverTheWholeOriginalQueueAndDistinctTitleAliasIsNeverHistory(){
+        assertFalse(ChallengeScanPolicy.verifiedCurrentListTop(false,true,true,true))
+        assertFalse(ChallengeScanPolicy.verifiedCurrentListTop(false,true,false,false))
+        assertTrue(ChallengeScanPolicy.verifiedCurrentListTop(false,true,true,false))
+        assertTrue(ChallengeScanPolicy.verifiedCurrentListTop(true,false,false,false))
+        assertNull(CurrentOfficialResume.officialAliasKey("CAR|alias",null,OfficialChallengeIdentity(2L,null,null)))
+        assertNull(CurrentOfficialResume.officialAliasKey("CAR|alias",2L,OfficialChallengeIdentity(2L,null,null)))
+        assertNull(CurrentOfficialResume.officialAliasKey("CAR|alias",2L,OfficialChallengeIdentity(3L,5L,0)))
+        assertEquals("CAR|alias|CURRENT_OFFICIAL_MISSION:3",CurrentOfficialResume.officialAliasKey("CAR|alias",2L,
+            OfficialChallengeIdentity(3L,null,null)))
     }
 
     @Test fun twoCardsInOneWorkerWithSameOrdinalDoNotShareALinkedRecoveryOutcome(){

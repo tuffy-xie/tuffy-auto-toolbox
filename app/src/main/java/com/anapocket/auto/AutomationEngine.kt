@@ -794,10 +794,12 @@ class AutomationEngine(
     /** Complete native joinable discovery before any acquisition. No participating-list scan. */
     suspend fun scanFilteredChallenges(cat:Cat,maxMeters:Int):List<ChallengeCard> = scanFilteredColumn(cat,maxMeters).cards
     /** The complete joinable read of one column: eligible cards plus same-day candidates it could not place (待核实). */
-    suspend fun scanFilteredColumn(cat:Cat,maxMeters:Int):ColumnScan<ChallengeCard> {
+    suspend fun scanFilteredColumn(cat:Cat,maxMeters:Int):ColumnScan<ChallengeCard> =
+        scanFilteredColumn(cat,maxMeters,scope=null)
+    private suspend fun scanFilteredColumn(cat:Cat,maxMeters:Int,scope:MeasuredColumn?):ColumnScan<ChallengeCard> {
         columnMaxMeters=maxMeters;columnTrace=ScanInstanceTrace();columnFrame=0
         try{
-            val cards=scanFilteredCards(cat,maxMeters)
+            val cards=scanFilteredCards(cat,maxMeters,scope)
             // Codex review B6 (2): per instance within this scan only; a title seen in the list but never read is kept too.
             val unclear=columnTrace.stillUnclear{t->Cards.fromTodayTitle(t)?.let{c->c.meters==null||c.meters<=maxMeters}?:
                 UnknownDailyCardPolicy.mustReview(t,true,1)}
@@ -805,14 +807,72 @@ class AutomationEngine(
             return ColumnScan(cards,unclear)
         }finally{columnMaxMeters=null}
     }
-    private suspend fun scanFilteredCards(cat:Cat,maxMeters:Int):List<ChallengeCard> {
-        check(activeFilteredCategory==cat&&ensureListPage()) { "filtered_category_context_lost" }
+    private class MeasuredColumn(val owner:UiOwnership.Token,val window:Int,val current:()->Boolean)
+    internal suspend fun visibleHandedBackCards(cat:Cat,maxMeters:Int,live:()->Boolean):List<ChallengeCard> {
+        if(activeFilteredCategory!=cat||!live()||ReserveDay.active!=null)return emptyList()
+        val proof=observeSharedCategoryStamp(cat,scanDate,live)?:return emptyList()
+        if(!CurrentResumeUiConflict.unobstructedList(svc,scanDate,proof.window))return emptyList()
+        val generation=DetailEvents.generation()
+        val cards=CategoryRunSelection.plan(visibleDailyCards(cat,tail=true),maxMeters)
+        return cards.takeIf{live()&&CurrentResumeUiConflict.unobstructedList(svc,scanDate,proof.window)&&
+            DetailEvents.generation()==generation}.orEmpty()
+    }
+    internal suspend fun scanHandedBackColumn(cat:Cat,maxMeters:Int,live:()->Boolean):ColumnScan<ChallengeCard> {
+        check(activeFilteredCategory==cat&&live()&&ReserveDay.active==null){"current_queue_scope_lost"}
+        val owner=CheckinRuntime.ownership.owner()?.takeIf{it.app=="ANA"&&it.run==AutoAccessibilityService.currentRunId}
+            ?:error("current_queue_lease_lost")
+        val initial=observeSharedCategoryStamp(cat,scanDate,live)?:error("current_queue_native_list_unverified")
+        fun current()=live()&&activeFilteredCategory==cat&&ReserveDay.active==null&&
+            CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&
+            FocusedOwnedWindow.window(svc,pkg)==initial.window&&CurrentResumeUiConflict.unobstructedList(svc,scanDate,initial.window)
+        var completeTop=false
+        repeat(25){
+            if(completeTop)return@repeat
+            check(current()){"current_queue_native_list_changed"}
+            val nodes=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==initial.window}
+            val list=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/list"}?:error("current_queue_list_unreadable")
+            val action=list.actionList.map{it.id}.toSet()
+            val back=when{
+                AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id in action->
+                    AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD in action->AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                else->null
+            }
+            val sig=dailyPositionSignature()
+            if(back!=null){
+                val generation=DetailEvents.generation()
+                check(ui.ownedNativeListScroll(list,owner,back){current()&&DetailEvents.generation()==generation}){
+                    "current_queue_native_previous_page_not_dispatched"}
+                delay(650);ui.refreshCache()
+                check(current()&&dailyPositionSignature()!=sig){"current_queue_native_previous_page_unverified"}
+            }else{
+                val hasForward=AccessibilityNodeInfo.ACTION_SCROLL_FORWARD in action
+                val trulyEmpty=initial.position.startsWith("VERIFIED_NATIVE_EMPTY:")
+                check(ChallengeScanPolicy.verifiedCurrentListTop(trulyEmpty,list.isScrollable,hasForward,false)){
+                    "current_queue_top_not_proven"}
+                val generation=DetailEvents.generation()
+                delay(350);ui.refreshCache()
+                val checked=ui.foregroundNodes().singleOrNull{it.isVisibleToUser&&it.windowId==initial.window&&
+                    it.viewIdResourceName=="$pkg:id/list"}
+                check(current()&&checked==list&&DetailEvents.generation()==generation&&dailyPositionSignature()==sig&&
+                    (trulyEmpty||checked?.let{it.isScrollable&&it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}}==true)&&
+                    checked?.actionList.orEmpty().none{it.id==AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD||
+                        it.id==AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id}){"current_queue_top_unstable"}
+                completeTop=true
+            }
+        }
+        check(completeTop){"current_queue_top_budget_or_proof_missing"}
+        return scanFilteredColumn(cat,maxMeters,MeasuredColumn(owner,initial.window,::current))
+    }
+    private suspend fun scanFilteredCards(cat:Cat,maxMeters:Int,scope:MeasuredColumn?):List<ChallengeCard> {
+        check(activeFilteredCategory==cat&&(scope?.current?.invoke()?:ensureListPage())) { "filtered_category_context_lost" }
         val found=linkedMapOf<String,ChallengeCard>();val observedInScan=mutableSetOf<String>();var stable=0;var previous=""
         var emptyEndRefusedLogged=false;var loadingWaitLogged=false
         val until=SystemClock.elapsedRealtime()+60_000L
         repeat(60){page->
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"filtered_scan_cancelled_or_date_changed"}
             check(SystemClock.elapsedRealtime()<until){"filtered_scan_time_budget_exhausted_"+cat}
+            check(scope?.current?.invoke()!=false){"current_queue_native_list_changed"}
             val cards=visibleDailyCards(cat)
             seenDailyTitles.addAll(cards.map{it.key});observedDailyTitles=seenDailyTitles.size;observedInScan.addAll(cards.map{it.key})
             CategoryRunSelection.plan(cards,maxMeters).forEach{found[it.key]=it}
@@ -844,10 +904,21 @@ class AutomationEngine(
                 // Codex review B5–B6: the tail below the band was read above, before the end was judged.
                 check(observedInScan.isNotEmpty()||officialEmpty||onlyNonDaily){"empty_scan_without_native_official_proof"}
                 Logger.i("CHPLAN","category=$cat pages=${page+1} complete=true eligible=${found.size} source=JOINABLE")
+                check(scope?.current?.invoke()!=false){"current_queue_native_list_changed_at_end"}
                 return found.values.toList()
             }
-            val moved=ui.scopedScroll(list,AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(650)
-            if(!moved||dailyPositionSignature()==signature){val(w,h)=screen();swipeListWithFallback(w,h,false)}
+            if(scope!=null){
+                if(canForward){
+                    val generation=DetailEvents.generation()
+                    check(list.windowId==scope.window&&ui.ownedNativeListScroll(list,scope.owner,AccessibilityNodeInfo.ACTION_SCROLL_FORWARD){
+                        scope.current()&&DetailEvents.generation()==generation
+                    }){"current_queue_native_forward_not_dispatched"}
+                }
+                delay(650)
+            }else{
+                val moved=ui.scopedScroll(list,AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(650)
+                if(!moved||dailyPositionSignature()==signature){val(w,h)=screen();swipeListWithFallback(w,h,false)}
+            }
         }
         error("filtered_scan_budget_exhausted_"+cat)
     }

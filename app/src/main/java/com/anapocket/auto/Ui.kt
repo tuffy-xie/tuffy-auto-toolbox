@@ -836,6 +836,20 @@ class Ui(private val svc: AutoAccessibilityService) {
             owned&&sent
         }}
 
+    /** An existing native list's own semantic scroll. No Back, gesture, parent or launch fallback. */
+    internal fun ownedNativeListScroll(node:AccessibilityNodeInfo,owner:UiOwnership.Token,action:Int,
+        verifiedScene:()->Boolean):Boolean = synchronized(ReliableLedger){synchronized(AccountSafetyStore){
+        var sent=false
+        val held=CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){
+            if(action in setOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,
+                    AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id)&&actionAllowed()&&verifiedScene()&&
+                node.refresh()&&node.isVisibleToUser&&node.isEnabled&&node.packageName?.toString()==StartupPolicy.ANA&&
+                node.viewIdResourceName==StartupPolicy.ANA+":id/list"&&node.actionList.any{it.id==action}&&verifiedScene())
+                sent=node.performAction(action)
+        }
+        held&&sent
+    }}
+
     /** Standard launcher intent only; exact recovery ownership and verified Recents are checked at emission. */
     internal fun recoveryLaunch(owner:UiOwnership.Token,intent:Intent,verifiedRecents:()->Boolean):Long? =
         synchronized(ReliableLedger){synchronized(AccountSafetyStore){

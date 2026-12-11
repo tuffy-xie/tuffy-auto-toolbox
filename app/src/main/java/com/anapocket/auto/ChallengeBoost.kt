@@ -499,6 +499,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(shared!=null&&(!sharedFront()||!shared.acceptsOffer(row,official)))return false
             val observedAt=System.currentTimeMillis()
             if(initial){
+                check(!row.has("independentOfficialAliasMission")||row.optLong("independentOfficialAliasMission")==official.missionId){
+                    "independent_official_alias_identity_changed_before_dispatch"}
                 check(byId("text_name")?.let{Cards.sameListTitle(ui.label(it),row.optString("title"))}==true&&
                     ReserveDay.detailDate(byId("text_date")?.let{ui.label(it)},labels(),date)&&byId("text_attended")==null&&
                     joinKeyMatches(date)){"official_unjoined_detail_identity_changed"}
@@ -2445,11 +2447,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     }
 
     private suspend fun processChallenge(engine: AutomationEngine, runId: String, date: String, card: ChallengeCard,
-        adBudget: Int, pilot: Boolean, rejoinRow: JSONObject? = null): Boolean {
+        adBudget: Int,pilot:Boolean,rejoinRow:JSONObject?=null,oldTitleAlias:JSONObject?=null,
+        actualRowKey:((String)->Unit)?=null):Boolean {
         if(!TravelSelection.enabled(svc,card.cat)){TravelSelection.audit(svc,date,runId,card.cat);return false}
         // A durable ordinary native enrolment (even interrupted before its last tap) is never replayed by the primary.
         if(FixedPlainJoin.held(svc,date,card)){Logger.i("CHPLAN","fixed_plain_already_dispatched no_new_join");return false}
-        if (rejoinRow==null&&ChallengeStore.find(svc,date,card.key)?.optJSONArray("ads")?.length()?.let{it>0}==true) return false
+        if(rejoinRow==null&&oldTitleAlias==null&&ChallengeStore.find(svc,date,card.key)?.optJSONArray("ads")?.length()?.let{it>0}==true)return false
         check(!AutoAccessibilityService.stopRequested && !blocked() && ReserveDay.live(date)) { "stopped_or_date_changed" }
         fun currentOpen()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&TravelSelection.enabled(svc,card.cat)
         check(withTimeoutOrNull(20_000L){engine.openChallenge(card,TaskRecoveryJournal.OpenPurpose(runId,
@@ -2460,11 +2463,47 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         // Codex review B3: the node's text is compared as the full normalized title (a tagged or full-width title included).
         check(nodes().any { Cards.sameListTitle(ui.label(it),card.title) && Cards.fromTodayTitle(ui.label(it))?.meters==card.meters }) { "detail_identity_mismatch" }
         check(labels().any { AnaCalendarDate.same(it, date) }) { "detail_date_mismatch" }
-        val join = byId("button_join_boost")?.takeIf{it.isVisibleToUser&&it.isEnabled}
-            ?: error("observed_video_join_button_missing")
+        var identityKey=card.key
+        var distinctMission:Long?=null
+        if(oldTitleAlias!=null){
+            val generation=DetailEvents.generation()
+            val activity=AutoAccessibilityService.foregroundActivity
+            val w=FocusedOwnedWindow.window(svc,pkg)?:throw NativeResumeEpisode.PendingOutcome()
+            val own=CheckinRuntime.ownership.owner()?.takeIf{it.app=="ANA"&&it.run==AutoAccessibilityService.currentRunId}
+                ?:throw NativeResumeEpisode.PendingOutcome()
+            fun sameDetail()=currentOpen()&&FocusedOwnedWindow.window(svc,pkg)==w&&
+                DetailEvents.generation()==generation&&AutoAccessibilityService.foregroundActivity==activity&&
+                byId("text_name")?.let{it.windowId==w&&Cards.sameListTitle(ui.label(it),card.title)}==true&&
+                ReserveDay.detailDate(byId("text_date")?.let{ui.label(it)},labels(),date)
+            val oldTail=lastMatchedAd(oldTitleAlias)
+            val oldMission=oldTail?.takeIf{OfficialChallengeBinding.valid(oldTitleAlias,it)}
+                ?.optJSONObject("officialBinding")?.optLong("missionId")
+            val unknown=ui.officialChallengeIdentity()
+            val alternative=CurrentOfficialResume.officialAliasKey(card.key,oldMission,unknown)
+            if(!sameDetail())throw NativeResumeEpisode.PendingOutcome()
+            if(alternative==null||ChallengeStore.find(svc,date,alternative)!=null){
+                // Read-only header verification did not give authorization to open an ad on this particular card.
+                // An independently usable later card may proceed only after this actual detail is safely returned.
+                val close=nodes().singleOrNull{it.windowId==w&&it.isVisibleToUser&&it.isEnabled&&it.isClickable&&
+                    it.viewIdResourceName=="$pkg:id/close"&&it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}}
+                    ?:throw NativeResumeEpisode.PendingOutcome()
+                if(!ui.clickExactSemanticOwned(close,own,::sameDetail))throw NativeResumeEpisode.PendingOutcome()
+                val list=engine.measureCurrentOfficialList(setOf(card.cat),date,live=::currentOpen)
+                    ?:throw NativeResumeEpisode.PendingOutcome()
+                if(!engine.acceptCurrentOfficialList(list,live=::currentOpen))throw NativeResumeEpisode.PendingOutcome()
+                Logger.i("ACQUIRE","run=$runId current_same_title_card_unverified; no_input=business; old_receipt_unchanged=true")
+                return false
+            }
+            identityKey=alternative
+            distinctMission=unknown?.missionId
+            Logger.i("ACQUIRE","run=$runId independently_verified_same_title_new_official_mission; old_receipt_unchanged=true")
+        }
+        val join=byId("button_join_boost")?.takeIf{it.isVisibleToUser&&it.isEnabled}?:error("observed_video_join_button_missing")
         currentTaskOpen=card.meters?.let{TaskRecoveryJournal.exactOpening(svc,date,card.cat,card.title,it)}
-        val row = rejoinRow ?: JSONObject().put("key", card.key).put("date", date).put("cat", card.cat.name).put("title", card.title)
-            .put("meters", card.meters).put("runId", runId).put("joined", false).put("boost", 0).put("state", "READY").put("ads", JSONArray())
+        val row=rejoinRow?:JSONObject().put("key",identityKey).put("date",date).put("cat",card.cat.name).put("title",card.title)
+            .put("meters",card.meters).put("runId",runId).put("joined",false).put("boost",0).put("state","READY").put("ads",JSONArray())
+        if(distinctMission!=null)row.put("independentOfficialAliasMission",distinctMission)
+        actualRowKey?.invoke(identityKey)
         val joined=watch(runId,date,row,join,true)
         if(!joined&&!TravelSelection.enabled(svc,card.cat)){TravelSelection.audit(svc,date,runId,card.cat);return false}
         check(joined) { "join_not_confirmed_" + card.cat }
@@ -2923,12 +2962,16 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         var auditBlockers:Map<String,String>?=null
         var auditMax:Pair<MaxBoostBinding,String>?=null
         var measuredQueueStoreToken:String?=null
-        fun canUseAuditFence():Boolean = queueHandoff!=null&&
-            !CurrentOfficialResumeStore.queueDone(svc,AutoAccessibilityService.currentRunId,date,date)
+        fun canUseAuditFence():Boolean {
+            if(queueHandoff==null||measuredQueueStoreToken==null)return false
+            val scope=CurrentOfficialResume.Scope(date,date,AutoAccessibilityService.currentRunId,
+                CurrentOfficialResume.Rail.TODAY,true,actualIngress)
+            return CurrentOfficialResumeStore.measuredQueueToken(svc,scope)==measuredQueueStoreToken
+        }
         fun challengeBlocks():Boolean {
             if(!canUseAuditFence())return ChallengeStore.blocksIndependentNavigation(svc,date)
             val audited=auditBlockers?:return true
-            return ChallengeStore.navigationBlockers(svc,date).any{audited[it.optString("key")]!=it.toString()}
+            return !CurrentOfficialResume.unchangedAudit(ChallengeStore.navigationBlockers(svc,date),audited)
         }
         fun maxBlocks():Boolean {
             val current=MaxBoostCompletionStore.pending(svc,date,readOnly=true)?:return false
@@ -2946,13 +2989,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 })return false
             val token=CurrentOfficialResumeStore.measuredQueueToken(svc,own)?:return false
             if(measuredQueueStoreToken!=token){
-                fun retired(row:JSONObject):Boolean {
-                    val tail=lastMatchedAd(row)?:return false
-                    val origin=tail.optJSONObject("officialBinding")?.optString("controllerRun").orEmpty()
-                    return origin.isNotBlank()&&origin!=controller&&tail.optLong("finishedAt")>0L&&
-                        NativeResumeEpisode.noInputInFlight(row,controller)
-                }
-                auditBlockers=ChallengeStore.navigationBlockers(svc,date).filter(::retired)
+                val witnessedAt=System.currentTimeMillis()
+                fun retired(row:JSONObject)=CurrentOfficialResume.retiredOnMeasuredList(row,controller,runId,witnessedAt)
+                val saved=ReliableLedger.challengesForDisplay(svc,date)
+                auditBlockers=(0 until saved.length()).map(saved::getJSONObject).filter(::retired)
                     .associate{it.optString("key") to it.toString()}
                 auditMax=MaxBoostCompletionStore.pending(svc,date,readOnly=true)?.let{v->
                     ChallengeStore.find(svc,date,v.key)?.takeIf(::retired)?.let{v to it.toString()}
@@ -2993,6 +3033,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             ui.refreshCache()
             if(!live()||!cleanIsolationPage()||maxBlocks()||MaxBoostCoordinator.visible(svc)||
                 !AccountSafety.authorize(svc,"acquisition_continue"))return false
+            if(queueHandoff!=null){
+                val window=FocusedOwnedWindow.window(svc,pkg)?:return false
+                return !challengeBlocks()&&CurrentResumeUiConflict.unobstructedList(svc,date,window)
+            }
             val ids=nodes().mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet()
             if(HomeNavigationPolicy.nativeDetail(ui.currentPackage(),labels(),ids)){
                 val close=byId("close")?:return false
@@ -3291,6 +3335,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     // complete joinable snapshot → process → complete re-scan until nothing actionable remains. Local records
                     // never gate the column; ANA's joinable list does. Pilot (!allCards) keeps one card of one snapshot.
                     var lastPlan=emptyList<ChallengeCard>()
+                    var currentViewportPending=returning!=null
+                    var completeCurrentQueueScan=returning==null
                     val provisional=mutableListOf<ChallengeCard>()
                     fun provisionalUnplaced(t:String){
                         val card=ChallengeCard(cat,t,Dist.parse(t)?.meters,t)
@@ -3304,7 +3350,23 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     // before the scan returns, so a stop or an error later in the read never loses it.
                     engine.onUnplaced={t->provisionalUnplaced(t)}
                     sweep=ColumnSweepRunner<ChallengeCard>{it.key}.run(allCards,attemptedKeys,
-                        scan={engine.scanFilteredColumn(cat,settings.kmOf(cat)*1000).also{s->scanned=true;lastPlan=s.cards;seenInPlans.addAll(s.cards.map{it.key})}},
+                        scan={
+                            val cap=if(queueHandoff==null)settings.kmOf(cat)*1000 else actualIngress[cat]?:0
+                            val visible=if(currentViewportPending){
+                                currentViewportPending=false
+                                engine.visibleHandedBackCards(cat,cap,::live).filter{c->
+                                    c.key !in attemptedKeys&&ChallengeStore.find(svc,date,c.key)==null
+                                }
+                            }else emptyList()
+                            val s=if(visible.isNotEmpty())ColumnScan(visible) else{
+                                val whole=if(returning!=null)engine.scanHandedBackColumn(cat,cap,::live)
+                                    else engine.scanFilteredColumn(cat,cap)
+                                completeCurrentQueueScan=true
+                                whole
+                            }
+                            scanned=true;lastPlan=s.cards;seenInPlans.addAll(s.cards.map{it.key})
+                            s
+                        },
                         mayRetry={c->ChallengeStore.find(svc,date,c.key).let{r->r==null||(r.optJSONArray("ads")?.length()?:0)==0||InitialRejoinPolicy.mayRejoin(r,date,true)}},
                         exempt={c->ChallengeStore.find(svc,date,c.key)?.let{ReserveDay.handedOver(it)}==true},
                         live={live()},
@@ -3319,6 +3381,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             }
                             val existing=ChallengeStore.find(svc,date,card.key)
                             var rejoinRow:JSONObject?=null
+                            var examineSameTitle:JSONObject?=null
                             // R5b review 2: last evening's reservation of this same card is history: never re-joined, never a category issue.
                             if(existing!=null&&ReserveDay.handedOver(existing)){record(card,"SKIPPED","reserved_last_evening_no_dispatch");return@process CardStep.NEXT}
                             if(existing?.optJSONArray("ads")?.length()?.let{it>0}==true){
@@ -3328,6 +3391,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     ChallengeStore.save(svc,date,rejoinRow)
                                     evidence(runId,"initial_rejoin_official_absent_and_joinable",rejoinRow.toString())
                                     Logger.i("ACQUIRE","run=$runId key=${card.key} rejoin_once=true reason=official_not_joined")
+                                }else if(returning!=null&&auditBlockers?.get(card.key)==existing.toString()){
+                                    examineSameTitle=existing
                                 }else{
                                     // A joinable-list inconsistency never grants permission to overwrite/replay an ad.
                                     // allCards: the final re-scan keeps it 待核实; it does not mark the whole run by itself.
@@ -3335,23 +3400,26 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 }
                             }
                             record(card,"INSPECTING")
+                            var actualKey:String?=if(examineSameTitle==null)card.key else null
                             try{
                                 if(categoryEpoch!=navigationEpoch){
                                     check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false)){"category_filter_after_sdk_recovery_unreachable_"+cat}
                                     categoryEpoch=navigationEpoch
                                 }
-                                if(processChallenge(engine,runId,date,card,adBudget,pilot,rejoinRow)){
-                                    record(card,"JOINED",observedRow=ChallengeStore.find(svc,date,card.key))
+                                if(processChallenge(engine,runId,date,card,adBudget,pilot,rejoinRow,examineSameTitle){actualKey=it}){
+                                    record(card,"JOINED",observedRow=actualKey?.let{ChallengeStore.find(svc,date,it)})
                                     pilotResult=RoutineStepResult("PARTIALLY_COMPLETED","试运行："+card.title+" 接取确认，Boost待验证")
                                     return@process CardStep.STOP_COLUMN
                                 }
-                                val saved=ChallengeStore.find(svc,date,card.key)
-                                record(card,if(saved?.optBoolean("joined")==true)"JOINED" else "SKIPPED",
+                                val saved=actualKey?.let{ChallengeStore.find(svc,date,it)}
+                                if(examineSameTitle!=null&&actualKey==null)
+                                    record(card,"UNCERTAIN","current_same_title_identity_unverified_no_dispatch",instanceUnbound=true)
+                                else record(card,if(saved?.optBoolean("joined")==true)"JOINED" else "SKIPPED",
                                     if(saved==null)"selection_changed_no_dispatch" else "",observedRow=saved)
                             }catch(t:Exception){
                                 if(t is kotlinx.coroutines.CancellationException)throw t
                                 if(t is CurrentOfficialResume.RoutedCurrentWork){
-                                    val kept=ChallengeStore.find(svc,date,card.key)
+                                    val kept=actualKey?.let{ChallengeStore.find(svc,date,it)}
                                     record(card,"UNCERTAIN","legacy_receipt_unverified_current_native_returned",observedRow=kept)
                                     if(!receiveCurrentList()||queueHandoff?.cat!=cat)throw NativeResumeEpisode.PendingOutcome()
                                     categoryEpoch=++navigationEpoch
@@ -3359,7 +3427,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 }
                                 if(t is StalledAdRestartPolicy.OwnedWatchUnverified)throw t
                                 if(t is NativeResumeEpisode.PendingOutcome||pendingAdapter!=null)throw NativeResumeEpisode.PendingOutcome()
-                                val row=ChallengeStore.find(svc,date,card.key)
+                                val row=actualKey?.let{ChallengeStore.find(svc,date,it)}
                                 val submitted= row?.let{ChallengeStore.unconfirmedAd(it)}==true
                                 if(submitted&&cleanIsolationPage())isolateSubmittedUnknowns(engine,runId,date,listOf(row!!))
                                 // Durable/identity errors, a live SDK, Boost modal or unisolated ad remain global.
@@ -3375,7 +3443,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         },
                         recheck={
                             check(independentPage()){"acquisition_navigation_not_safe"}
-                            check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false,recordLogin=false)){"category_recheck_unreachable_"+cat}
+                            if(returning!=null){
+                                val again=engine.measureCurrentOfficialList(setOf(cat),date,live=::live)
+                                    ?:throw NativeResumeEpisode.PendingOutcome()
+                                if(!engine.acceptCurrentOfficialList(again,live=::live))throw NativeResumeEpisode.PendingOutcome()
+                            }else check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false,recordLogin=false)){"category_recheck_unreachable_"+cat}
                             categoryEpoch=navigationEpoch
                         },
                         onStep={pass,step->
@@ -3445,7 +3517,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     val joinIssues=(if(allCards)ColumnSweepPolicy.pending(result.verdict) else true)||carriedHere.isNotEmpty()||openFinal.isNotEmpty()
                     // Codex review B5 (4): one stop/date snapshot decides the result line, the status and the coverage together.
                     val snap=ColumnFinishSnapshot.take(AutoAccessibilityService.stopRequested,TokyoDate.of()==date,blocked())
-                    val complete=scanned&&snap.live&&(!allCards||result.verdict!=null)
+                    val complete=scanned&&completeCurrentQueueScan&&snap.live&&(!allCards||result.verdict!=null)
                     val status=ChallengeScanPolicy.finish(complete,true,snap.stopped,snap.sameDay,eligible,joinIssues||boostPending)
                     val columnPass=ColumnFinishSnapshot.pass(complete,allCards,result.verdict,carriedHere.size+openFinal.size)
                     // Codex review B6 (4): the status (with this run's id) and the coverage are committed first (a failed write

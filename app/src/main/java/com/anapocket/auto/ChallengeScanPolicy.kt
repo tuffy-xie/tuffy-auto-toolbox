@@ -2,6 +2,9 @@ package com.anapocket.auto
 
 enum class ChallengeScanStatus { NOT_SCANNED, SCANNING, SCAN_FAILED, NO_ELIGIBLE_TASK, TASKS_AVAILABLE, PARTIALLY_COMPLETED, COMPLETED, BLOCKED }
 object ChallengeScanPolicy {
+    /** Evaluated only after the exact official selected list was verified and re-observed at this position. */
+    internal fun verifiedCurrentListTop(officialEmpty:Boolean,scrollable:Boolean,forward:Boolean,backward:Boolean)=
+        !backward&&(officialEmpty||scrollable&&forward)
     /**
      * 11/29 03:52–06:23: after every MOV_ANY daily had been joined the filtered list held only the weekly
      * 「【毎週月曜日更新】…1週間で500km」 card (not a daily), with no 参加可能なチャレンジはありません; three retries each spent

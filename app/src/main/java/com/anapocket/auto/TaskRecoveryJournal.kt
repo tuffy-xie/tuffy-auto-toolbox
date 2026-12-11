@@ -300,7 +300,8 @@ internal object TaskRecoveryJournal {
     /** User's requested fallback: a genuinely clean, exact current list can release navigation alone.
      * This does not confirm MAX, a receipt, an old card, or give a read-only caller dispatch authority. */
     suspend fun navigationOnlyReturn(svc:AutoAccessibilityService,engine:AutomationEngine,limits:Map<Cat,Int>,
-        expected:Cat?=null,onlyRecovery:Boolean=false,live:()->Boolean):CurrentOfficialResume.ListReturn? {
+        expected:Cat?=null,onlyRecovery:Boolean=false,callerRecovery:Ack?=null,
+        live:()->Boolean):CurrentOfficialResume.ListReturn? {
         val scope=owner(svc)?:return null
         if(!live()||limits.isEmpty()||scope.pass?.let{it.manualUnit!=null||it.gridContinue!=null}==true)return null
         val prior=CurrentOfficialResumeStore.read(svc)?.optJSONObject("active")
@@ -309,7 +310,11 @@ internal object TaskRecoveryJournal {
         val revision=Prefs.fixedRevision.get()
         val start=surface(svc,scope)?.takeUnless{it.provider}?:return null
         val legacy=NativeResumeEpisode.pendingEdgeFingerprint(svc)
-        val recovery=liveRecovery?.takeIf{r->r.ack.scope==scope&&hasLiveNormalReopen(svc,r.ack)}
+        fun authenticatedLink(r:LiveRecovery):Boolean =
+            (prior?.optJSONObject("reopened")?.optString("incident")==r.ack.key||
+                callerRecovery===r.ack&&scope.pass!=null&&expected!=null)&&
+                r.ack.scope==scope&&hasLiveNormalReopen(svc,r.ack)
+        val recovery=liveRecovery?.takeIf(::authenticatedLink)
         if(onlyRecovery&&recovery==null)return null
         if(!CurrentOfficialResume.canAdoptSafeList(prior,scope.token.run,recovery!=null))return null
         fun nativeClear()=live()&&owned(svc,scope)&&Prefs.fixedLive(revision)&&sameSurface(svc,scope,start)&&
@@ -323,14 +328,12 @@ internal object TaskRecoveryJournal {
             svc.activityEvent?.let{a->a.pkg==StartupPolicy.ANA&&a.window==list.id&&
                 (a==r.nativeEvent||a.sequence==r.nativeEvent.sequence+1&&a.atUptime>r.nativeEvent.atUptime)}==true}
         if(onlyRecovery&&ticket==null)return null
-        val shadow=legacy?.let{digest->
-            val neutral=CurrentResumeUiConflict.witnessedNeutralList(svc,scope.day,list.id)?:return null
-            digest to neutral
-        }
+        val neutral=CurrentResumeUiConflict.witnessedNeutralList(svc,scope.day,list.id)?:return null
         val token=java.util.UUID.randomUUID().toString()
         val saved=CurrentOfficialResumeStore.navigationReturn(svc,typed,list,token,System.currentTimeMillis(),
-            prior?.toString(),ticket?.ack?.key,ticket?.reopenedAt,shadow){
+            prior?.toString(),ticket?.ack?.key,ticket?.reopenedAt,neutral,legacy){
             nativeClear()&&NativeResumeEpisode.pendingEdgeFingerprint(svc)==legacy&&
+                svc.activityEvent?.sequence==neutral.sequence&&
                 OfficialAdStore.attemptsInLedger(svc,scope.day,readOnly=true).none{!it.terminal}
         }
         if(!saved)return null
@@ -397,7 +400,6 @@ internal object TaskRecoveryJournal {
     private fun conclude(svc:AutoAccessibilityService,scope:Owner,outcome:Return.Next,next:JSONObject):Boolean=readSafely{
         val active=CurrentOfficialResumeStore.read(svc)?.optJSONObject("active")?:return@readSafely false
         val session=active.optString("token")
-        val key=active.optString("linkedIncident")
         val listed=active.optLong("routedAt")
         val navigationOnly=active.optBoolean("navigationOnly")
         val card=active.optJSONObject("offer")?.optJSONObject("card")?:if(navigationOnly)JSONObject() else return@readSafely false
@@ -419,7 +421,9 @@ internal object TaskRecoveryJournal {
         }
         val now=System.currentTimeMillis()
         if(!nextWitnessValid(outcome,next,queueFrom,card,now))return@readSafely false
-        if(key.isBlank())return@readSafely CurrentOfficialResumeStore.markQueue(svc,session,scope.token.run,now,outcome.name,next){owned(svc,scope)}
+        completeMeasuredQueue(active,independent={
+            CurrentOfficialResumeStore.markQueue(svc,session,scope.token.run,now,outcome.name,next){owned(svc,scope)}
+        },onlyLinked={key->
         val done=ReliableLedger.finishPrivateRecoveryPair(svc,scope.day,key){previous,fault->
             if(!owned(svc,scope))return@finishPrivateRecoveryPair null
             if(navigationOnly){
@@ -452,7 +456,10 @@ internal object TaskRecoveryJournal {
         if(done&&liveRecovery?.ack?.key==key)liveRecovery=null
         if(done)Logger.i("RECOVERY","incident=$key current_work_restored next="+outcome.name+" old_receipt_unchanged=true")
         done
+        })
     }==true
+    internal fun completeMeasuredQueue(active:JSONObject,independent:()->Boolean,onlyLinked:(String)->Boolean):Boolean =
+        CurrentOfficialResume.realIncidentId(active)?.let(onlyLinked)?:independent()
     data class Return(val matchesList:Boolean,val reachedMax:Boolean,val next:Next) {
         enum class Next { ELIGIBLE_IN_SAME_QUEUE, VERIFIED_COMPLETE_SCAN_EMPTY, UNKNOWN }
         fun terminal()=matchesList&&reachedMax&&next!=Next.UNKNOWN
