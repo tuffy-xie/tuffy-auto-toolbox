@@ -148,10 +148,10 @@ class AutomationEngine(
     }
 
     /** This is the ordinary Today intake only, not the current-resume queue or Tomorrow. */
-    internal suspend fun openOrdinaryChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose):TaskRecoveryJournal.OpenPanel? {
+    internal suspend fun openOrdinaryChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose):TaskRecoveryJournal.OrdinaryOpenPanel? {
         val meters=card.meters?:return null
         if(!TaskRecoveryJournal.mayOpenNewCard(svc,scanDate,card))return null
-        var admitted:TaskRecoveryJournal.OpenPanel?=null
+        var admitted:TaskRecoveryJournal.OrdinaryOpenPanel?=null
         seekChallenge(card){fresh->
             val window=fresh.windowId
             val gen=DetailEvents.generation()
@@ -204,14 +204,14 @@ class AutomationEngine(
             val result=OrdinaryCardOpen.execute(
                 intend={TaskRecoveryJournal.beginOpen(svc,purpose.worker,purpose.expected,purpose.live,scanDate)},
                 reserve={TaskRecoveryJournal.reserveOrdinaryInput(svc,it,::stillExact)},
+                beforeEmit={TaskRecoveryJournal.ordinaryEdge(svc,it,window,gen,::stillExact)},
                 send={ticket,atBoundary->ui.clickExactSemanticOwnedAtBoundary(exact.parent,ticket.scope.token,::stillExact,atBoundary)},
-                observeAndBind=bind@{ticket->
-                    if(awaitDetailReady(card,DetailVisual()).state!=DetailState.DETAIL_READY)return@bind null
+                observeAndBind=bind@{ticket,accepted->
                     var previous:TaskRecoveryJournal.OrdinaryDetail?=null
-                    repeat(5){
-                        if(!purpose.live())return@bind null
-                        val seen=TaskRecoveryJournal.ordinaryDetail(svc,ticket,purpose.live)
-                        if(seen!=null&&seen==previous)return@bind TaskRecoveryJournal.opened(svc,ticket,seen,purpose.live)
+                    repeat(24){
+                        if(!TaskRecoveryJournal.ordinaryContinuity(svc,ticket,accepted.edge,purpose.live))return@bind null
+                        val seen=TaskRecoveryJournal.ordinaryDetail(svc,ticket,accepted.edge,purpose.live)
+                        if(seen!=null&&seen==previous)return@bind TaskRecoveryJournal.opened(svc,ticket,accepted,seen,purpose.live)
                         previous=seen
                         delay(300)
                     }

@@ -448,8 +448,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private suspend fun watch(runId: String, date: String, row: JSONObject, button: AccessibilityNodeInfo?, initial: Boolean,
         recovering: JSONObject? = null, reservedContinuation:Boolean=false,
         shared:SharedChallengeContinuation.Original?=null, sharedLive:(()->Boolean)?=null,
-        ordinaryPanel:TaskRecoveryJournal.OpenPanel?=null): Boolean {
-        fun ordinaryBound()=ordinaryPanel?.let{TaskRecoveryJournal.sameOpenPanel(svc,it)}!=false
+        ordinaryPanel:TaskRecoveryJournal.OrdinaryOpenPanel?=null): Boolean {
+        fun ordinaryBound()=ordinaryPanel?.let{TaskRecoveryJournal.sameOrdinaryPanel(svc,it)}!=false
         if(!ordinaryBound())return false
         if(ReserveDay.active?.manualUnit!=null&&(recovering!=null||!ReserveDay.beforeNewUnit(date)))return false
         val measuredQueue=currentTravelQueue
@@ -1057,14 +1057,19 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                  else if(shared!=null)sharedTap()
                   else if(measuredQueue!=null)measuredQueueWatch(button,measuredQueue)
                   else if(ordinaryPanel!=null){
-                    val target=nodes().singleOrNull{it.windowId==ordinaryPanel.surface.window&&it.isVisibleToUser&&
-                        it.isEnabled&&it.viewIdResourceName=="$pkg:id/button_join_boost"}
-                    target!=null&&target==button&&Rect().also(target::getBoundsInScreen).let{bounds->
-                        !bounds.isEmpty&&ui.tapObservedOwned(bounds.centerX(),bounds.centerY(),ordinaryPanel.open.scope.token){
-                            ordinaryBound()&&nodes().singleOrNull{it.windowId==ordinaryPanel.surface.window&&
-                                it.isVisibleToUser&&it.isEnabled&&it.viewIdResourceName=="$pkg:id/button_join_boost"}==target&&
-                                Rect().also(target::getBoundsInScreen)==bounds&&joinKeyMatches(date)
-                        }.completed==true
+                    fun target():AccessibilityNodeInfo? {
+                        val nodes=nodes().filter{it.windowId==ordinaryPanel.surface.window&&it.isVisibleToUser&&
+                            it.packageName?.toString()==pkg}
+                        val sheet=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/design_bottom_sheet"}?:return null
+                        return nodes.singleOrNull{node->node.isEnabled&&node.isClickable&&
+                            node.viewIdResourceName=="$pkg:id/button_join_boost"&&
+                            node.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}&&
+                            CardOwnershipPolicy.belongsTo(node,sheet,{it.parent}){it.windowId==ordinaryPanel.surface.window&&
+                                it.packageName?.toString()==pkg&&it.isVisibleToUser}}
+                    }
+                    val exact=target()
+                    exact!=null&&exact==button&&ui.clickExactSemanticOwned(exact,ordinaryPanel.open.scope.token){
+                        ordinaryBound()&&target()==exact&&joinKeyMatches(date)
                     }
                   }else tap(button))})
         }else !dispatchRequired
@@ -2667,7 +2672,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val ordinaryPanel=if(queue==null)
             withTimeoutOrNull(20_000L){engine.openOrdinaryChallenge(card,purpose)}
         else null
-        check(if(queue==null)ordinaryPanel!=null&&TaskRecoveryJournal.sameOpenPanel(svc,ordinaryPanel)
+        check(if(queue==null)ordinaryPanel!=null&&TaskRecoveryJournal.sameOrdinaryPanel(svc,ordinaryPanel)
             else withTimeoutOrNull(45_000L){engine.openCurrentQueueCard(card,purpose,queue)}==true){
             "target_detail_or_durable_open_unverified_"+card.cat
         }
@@ -2719,7 +2724,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(distinctMission!=null)row.put("independentOfficialAliasMission",distinctMission)
         actualRowKey?.invoke(identityKey)
         val joined=if(queue!=null)watch(runId,date,row,join,true) else OrdinaryCardOpen.join(ordinaryPanel,
-            {currentOpen()&&currentTravelQueue==null&&TaskRecoveryJournal.sameOpenPanel(svc,it)}){
+            {currentOpen()&&currentTravelQueue==null&&TaskRecoveryJournal.sameOrdinaryPanel(svc,it)}){
             watch(runId,date,row,join,true,ordinaryPanel=it)
         }
         if(!joined&&!TravelSelection.enabled(svc,card.cat)){TravelSelection.audit(svc,date,runId,card.cat);return false}

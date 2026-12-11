@@ -85,6 +85,8 @@ class AutoAccessibilityService : AccessibilityService() {
 
     internal val nativeHomeEvents=NativeHomeEvents()
     internal val resumeObservationSession=java.util.UUID.randomUUID().toString()
+    // Passive negative evidence for the currently observed ANA operation, including generic external window classes.
+    internal val anaForeignWindowSequence=java.util.concurrent.atomic.AtomicLong()
     private val activityEventSequence=java.util.concurrent.atomic.AtomicLong()
     @Volatile internal var activityEvent:ForegroundActivityEvent?=null
         private set
@@ -150,6 +152,7 @@ class AutoAccessibilityService : AccessibilityService() {
         if(event!=null)FixedPlainScene.event(this,event)
         if(event!=null)FixedSweepWake.changed(this,event.packageName?.toString().orEmpty())
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if(event.packageName?.toString()!=StartupPolicy.ANA)anaForeignWindowSequence.incrementAndGet()
             FixedSweepWake.event(this,event.packageName?.toString().orEmpty())
             CheckinRuntime.windowEvent(event.packageName?.toString().orEmpty())
             val component = event.className?.toString().orEmpty()

@@ -2,6 +2,7 @@ package com.anapocket.auto
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
+import org.json.JSONObject
 import org.junit.Test
 
 class OrdinaryCardOpenAcceptanceTest {
@@ -30,8 +31,11 @@ class OrdinaryCardOpenAcceptanceTest {
         var readback=true
         var stillBound=true
         var result:OrdinaryCardOpen.Result?=null
-        val controller="test-controller"
-        fun key(card:OrdinaryCardOpen.Card)=OrdinaryCardOpen.episodeKey(controller,card)
+        var controller="test-controller"
+        var transitionProven=true
+        var sameAfterIdentitySuspend=true
+        var watchesAtIdentityRead=0
+        fun key(card:OrdinaryCardOpen.Card)=OrdinaryCardOpen.episodeKey(card)
 
         suspend fun sweep(first:OrdinaryCardOpen.Card,second:OrdinaryCardOpen.Card=first) =
             ColumnSweepRunner<OrdinaryCardOpen.Card>(::key).run(allCards=true,attempted=mutableSetOf(),
@@ -55,15 +59,19 @@ class OrdinaryCardOpenAcceptanceTest {
                                 true
                             }
                         },
+                        beforeEmit={controller},
                         send={_,physicalBoundary->physicalBoundary({stableWindow&&(!changesAfterReserve||exactReads++==0)}){
                             clicks++
                             if(uncertainException)error("binder response gone")
                             response
                         }},
-                        observeAndBind={id->
+                        observeAndBind={id,accepted->
+                            assertEquals(controller,accepted.edge)
                             observes++
-                            exactDetail?.takeIf{OrdinaryCardOpen.matches(c,it)&&records[id]==OrdinaryCardOpen.IN_FLIGHT}
+                            exactDetail?.takeIf{transitionProven&&OrdinaryCardOpen.matches(c,it)&&records[id]==OrdinaryCardOpen.IN_FLIGHT}
                                 ?.let{detail->
+                                    watchesAtIdentityRead=joins
+                                    if(!sameAfterIdentitySuspend)return@let null
                                     records[id]=OrdinaryCardOpen.OPENED
                                     if(readback)Bound(detail) else null
                                 }
@@ -89,9 +97,10 @@ class OrdinaryCardOpenAcceptanceTest {
 
     @Test fun falseAndThrowAtPhysicalBoundaryAreNotProofOfNoInput()=runBlocking {
         for(throws in listOf(false,true)){
-            val f=Fixture(card).apply{response=false;uncertainException=throws}
+            val f=Fixture(card).apply{response=false;uncertainException=throws;exactDetail=card}
             f.sweep(card)
             assertEquals(1,f.clicks)
+            assertEquals(0,f.observes)
             assertEquals(0,f.joins)
             assertEquals(OrdinaryCardOpen.Result.DISPATCH_RESULT_UNKNOWN,f.result)
         }
@@ -128,9 +137,8 @@ class OrdinaryCardOpenAcceptanceTest {
         assertFalse(OrdinaryCardOpen.mayStart(OrdinaryCardOpen.IN_FLIGHT))
         assertFalse(OrdinaryCardOpen.mayStart(OrdinaryCardOpen.OPENED))
         assertFalse(OrdinaryCardOpen.mayStart("unreadable_state"))
-        // A different controller or business day cannot pick up the prior incident key.
-        assertNotEquals(OrdinaryCardOpen.episodeKey("new",card),OrdinaryCardOpen.episodeKey("old",card))
-        assertNotEquals(OrdinaryCardOpen.episodeKey("new",card),OrdinaryCardOpen.episodeKey("new",card.copy(day="2026-12-12")))
+        // A different business day (but not simply a fresh controller) starts a new scope.
+        assertNotEquals(OrdinaryCardOpen.episodeKey(card),OrdinaryCardOpen.episodeKey(card.copy(day="2026-12-12")))
     }
 
     @Test fun dailyTargetWithNonDailyNeighborAndTaggedDetailUsesActualNativeParsers(){
@@ -161,11 +169,61 @@ class OrdinaryCardOpenAcceptanceTest {
             Fixture(card).apply{exactDetail=card.copy(category=Cat.WALK)},
             Fixture(card).apply{exactDetail=card.copy(meters=5000)},
             Fixture(card).apply{exactDetail=card;readback=false},
+            Fixture(card).apply{exactDetail=card;transitionProven=false},
+            Fixture(card).apply{exactDetail=card;sameAfterIdentitySuspend=false},
             Fixture(card).apply{exactDetail=card;stillBound=false})){
             refusal.sweep(card)
             assertEquals(1,refusal.clicks)
             assertEquals(0,refusal.joins)
         }
+    }
+
+
+    @Test fun newControllerCannotReemitSameDayButAnotherProvedCardCanJoin()=runBlocking {
+        val f=Fixture(card)
+        f.sweep(card)
+        f.controller="fresh-rt"
+        f.exactDetail=card
+        f.sweep(sameCard)
+        assertEquals(1,f.clicks)
+        assertEquals(0,f.joins)
+
+        val different=card.copy(title=card.title+" [different actual course]")
+        val differentFixture=Fixture(different).apply{records.putAll(f.records);exactDetail=different}
+        differentFixture.sweep(different)
+        assertEquals(1,differentFixture.clicks)
+        assertEquals(1,differentFixture.joins)
+    }
+
+    @Test fun acceptedEdgeRequiresFreshFocusNativeHostAndGeneration(){
+        val home=MaxBoostDialogPolicy.ACTIVITY
+        val edge=OrdinaryCardOpen.Edge(7,11,1,2,15,100L,"svc")
+        assertFalse(edge.permits(7,home,11,1,2,null,120L,"svc"))
+        assertFalse(edge.permits(7,home,12,1,2,null,120L,"new-svc"))
+        assertFalse(edge.permits(7,home,12,2,2,null,120L,"svc"))
+        assertFalse(edge.permits(7,home,12,1,3,null,120L,"svc"))
+        assertFalse(edge.permits(7,"foreign.Activity",12,1,2,null,120L,"svc"))
+        assertFalse(edge.permits(8,home,12,1,2,null,120L,"svc"))
+        assertTrue(edge.permits(7,home,12,1,2,null,120L,"svc"))
+        val next=ForegroundActivityEvent("androidx.activity.ComponentDialog",StartupPolicy.ANA,8,16,110L)
+        assertTrue(edge.permits(8,next.component,12,1,2,next,120L,"svc"))
+    }
+
+    @Test fun confirmedSameNonceJoinCanFeedLegitimateOfficialResumeWithoutChangingSealedFacts(){
+        val initial=JSONObject().put("title",card.title).put("mission",123L)
+        val row=JSONObject().put("state",OrdinaryCardOpen.OPENED).put("nonce","same-open")
+            .put("actual",initial).put("targetDay",day)
+        val immutable=OrdinaryCardOpen.immutableOpened(row)
+        val old=JSONObject().put("nonce","prior-unconfirmed").put("state","UNCONFIRMED")
+        val oldBytes=old.toString()
+        val signed=JSONObject(initial.toString()).put("participant",456L)
+        assertNull(OrdinaryCardOpen.addConfirmedJoin(row,"other-open",signed,"CH|1|300"))
+        assertNotNull(OrdinaryCardOpen.addConfirmedJoin(row,"same-open",signed,"CH|1|300"))
+        assertEquals(immutable,OrdinaryCardOpen.immutableOpened(row))
+        val continuation=OrdinaryCardOpen.observedOpenFacts(row)!!
+        assertEquals(123L,continuation.optLong("mission"))
+        assertEquals(456L,continuation.optLong("participant"))
+        assertEquals(oldBytes,old.toString())
     }
 
     @Test fun nativeItemCanBeUnderListWrapperButForeignOrAmbiguousControlsAreRejected(){

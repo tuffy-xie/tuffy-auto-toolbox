@@ -63,6 +63,8 @@ internal object TaskRecoveryJournal {
     data class Surface(val window:Int,val generation:Long,val activity:String,val risk:Long,val provider:Boolean)
     data class Opening(val id:String,val scope:Owner,val worker:String,val planned:Subject,val ordinaryNonce:String?=null)
     class OpenPanel internal constructor(val open:Opening,internal val surface:Surface,internal val card:CurrentOfficialResume.Card)
+    class OrdinaryOpenPanel internal constructor(val open:Opening,val surface:Surface,val card:CurrentOfficialResume.Card,
+        internal val immutableOpened:String)
     data class OpenPurpose(val worker:String,val expected:Subject,val live:()->Boolean)
     private data class LiveRecovery(val ack:Ack,val reopenedAt:Long,val nativeEvent:ForegroundActivityEvent,
         val attached:String?=null,val returned:CurrentOfficialResume.Card?=null)
@@ -126,9 +128,15 @@ internal object TaskRecoveryJournal {
             val changed=ReliableLedger.mutate(svc,AREA,open.scope.day,open.id){prior->
                 if(prior==null||prior.optString("state")!="OPENED"||prior.optString("controller")!=open.scope.token.run||
                     prior.optString("worker")!=open.worker||liveOpen!==found||!sameSurface(svc,open.scope,pin)||!live())null
-                else prior.put("actual",Subject(learned.title,learned.meters,category=learned.cat,count=0,
-                    mission=learned.mission,participant=learned.participant).json())
-                    .put("initialReceiptAttempt",ResumeQuota.attemptOf(attempt))
+                else {
+                    val actual=Subject(learned.title,learned.meters,category=learned.cat,count=0,
+                        mission=learned.mission,participant=learned.participant).json()
+                    val nonce=open.ordinaryNonce
+                    if(nonce==null)prior.put("actual",actual).put("initialReceiptAttempt",ResumeQuota.attemptOf(attempt))
+                    else if(sameOrdinaryIntent(prior,open,OrdinaryCardOpen.OPENED))
+                        OrdinaryCardOpen.addConfirmedJoin(prior,nonce,actual,ResumeQuota.attemptOf(attempt))
+                    else null
+                }
             }?:return@readSafely
             if(ReliableLedger.readForDisplay(svc,AREA,open.scope.day,open.id)==changed.toString()&&
                 sameSurface(svc,open.scope,pin)&&liveOpen===found&&live())liveOpen=RuntimeOpened(open,learned)
@@ -789,11 +797,11 @@ internal object TaskRecoveryJournal {
         val cat=subject.category?:return null
         val meters=subject.meters?.takeIf{it>0}?:return null
         val title=subject.title?.let{Dist.normalize(it).trim()}?.takeIf{it.isNotEmpty()&&it.length<=180}?:return null
-        return OrdinaryCardOpen.episodeKey(scope.token.run,OrdinaryCardOpen.Card(target,cat,title,meters))
+        return OrdinaryCardOpen.episodeKey(OrdinaryCardOpen.Card(target,cat,title,meters))
     }
 
-    /** A new card in the measured queue is denied only by an exact fence from this controller, if present.
-     * Existing resume/Boost uses its own proof, never this new-open gate. */
+    /** Exact same-business-day card only, even across controllers; old dates cannot veto a fresh card.
+     * Existing native resumption does not enter this new-list-open gate. */
     fun mayOpenNewCard(svc:AutoAccessibilityService,target:String,card:ChallengeCard):Boolean=readSafely {
         val scope=owner(svc)?:return@readSafely false
         val key=ordinaryKey(scope,Subject(card.title,card.meters,category=card.cat),target)?:return@readSafely false
@@ -817,12 +825,32 @@ internal object TaskRecoveryJournal {
         ReliableLedger.readForDisplay(svc,AREA,scope.day,ticket.id)==changed.toString()
     }==true
 
+
+    fun ordinaryEdge(svc:AutoAccessibilityService,ticket:Opening,window:Int,generation:Long,stillExact:()->Boolean):OrdinaryCardOpen.Edge? {
+        val pin=surface(svc,ticket.scope)?:return null
+        val source=svc.activityEvent?.takeIf{it.pkg==StartupPolicy.ANA&&it.window==window&&
+            it.component==MaxBoostDialogPolicy.ACTIVITY}?:return null
+        val foreign=svc.anaForeignWindowSequence.get()
+        if(ticket.ordinaryNonce==null||pin.provider||pin.window!=window||pin.generation!=generation||
+            !stillExact()||!sameSurface(svc,ticket.scope,pin)||svc.activityEvent!=source||
+            svc.anaForeignWindowSequence.get()!=foreign)return null
+        return OrdinaryCardOpen.Edge(window,generation,foreign,pin.risk,source.sequence,SystemClock.uptimeMillis(),svc.resumeObservationSession)
+    }
+
+    fun ordinaryContinuity(svc:AutoAccessibilityService,ticket:Opening,edge:OrdinaryCardOpen.Edge,live:()->Boolean)=
+        live()&&owned(svc,ticket.scope)&&svc.resumeObservationSession==edge.session&&svc.anaForeignWindowSequence.get()==edge.foreignSerial&&
+            AccountSafetyStore.changeSerial==edge.risk&&FocusedOwnedWindow.window(svc,StartupPolicy.ANA)!=null
+
     data class OrdinaryDetail(val surface:Surface,val subject:Subject,val dateLabel:String)
 
-    fun ordinaryDetail(svc:AutoAccessibilityService,ticket:Opening,live:()->Boolean):OrdinaryDetail?=readSafely {
+    fun ordinaryDetail(svc:AutoAccessibilityService,ticket:Opening,edge:OrdinaryCardOpen.Edge,
+        live:()->Boolean):OrdinaryDetail?=readSafely {
         val scope=ticket.scope
-        if(ticket.ordinaryNonce==null||scope.pass!=null||scope.day!=scope.target||!live())return@readSafely null
+        if(ticket.ordinaryNonce==null||scope.pass!=null||scope.day!=scope.target||
+            !ordinaryContinuity(svc,ticket,edge,live))return@readSafely null
         val pin=surface(svc,scope)?.takeUnless{it.provider}?:return@readSafely null
+        if(!edge.permits(pin.window,pin.activity,pin.generation,svc.anaForeignWindowSequence.get(),pin.risk,
+                svc.activityEvent,SystemClock.uptimeMillis(),svc.resumeObservationSession))return@readSafely null
         val pkg=StartupPolicy.ANA
         val ui=Ui(svc)
         val visible=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==pin.window&&it.packageName?.toString()==pkg}
@@ -848,35 +876,50 @@ internal object TaskRecoveryJournal {
         val points=field("current_point")?.let(ui::label)?.replace(",","")?.removeSuffix("pt")?.trim()?.toIntOrNull()
         val ordinal=counted?.let{if(MaxBoostDialogPolicy.hasCopy(listOf(it)))5 else ChallengeSignals.nextBoost(listOf(it))?.minus(1)}
         val actual=Subject(title,parsed.meters,category=parsed.cat,count=ordinal,points=points)
-        if(!sameSurface(svc,scope,pin)||!live())return@readSafely null
+        if(!sameSurface(svc,scope,pin)||!live()||svc.anaForeignWindowSequence.get()!=edge.foreignSerial)return@readSafely null
         OrdinaryDetail(pin,actual,date)
     }
 
-    /** One exact OPEN_INTENT -> IN_FLIGHT -> OPENED chain; failed readback cannot produce a Join capability. */
-    suspend fun opened(svc:AutoAccessibilityService,ticket:Opening,detail:OrdinaryDetail,live:()->Boolean):OpenPanel?=readSafely {
+
+    /** Exact same-nonce OPEN -> IN_FLIGHT -> OPENED chain; failed proof or readback cannot authorize Join. */
+    suspend fun opened(svc:AutoAccessibilityService,ticket:Opening,accepted:OrdinaryCardOpen.Accepted<OrdinaryCardOpen.Edge>,
+        detail:OrdinaryDetail,live:()->Boolean):OrdinaryOpenPanel?=readSafely {
         val scope=ticket.scope
         val pin=detail.surface
-        if(ordinaryDetail(svc,ticket,live)!=detail)return@readSafely null
-        val official=Ui(svc).officialChallengeIdentity()
-        if(ordinaryDetail(svc,ticket,live)!=detail)return@readSafely null
-        val s=detail.subject.copy(mission=official?.missionId,participant=official?.participationId)
+        val edge=accepted.edge
+        if(ordinaryDetail(svc,ticket,edge,live)!=detail)return@readSafely null
+        val official=Ui(svc).officialChallengeIdentity()?:return@readSafely null
+        if(ordinaryDetail(svc,ticket,edge,live)!=detail)return@readSafely null
+        val s=detail.subject.copy(mission=official.missionId,participant=official.participationId)
         val title=s.title?:return@readSafely null
         val meters=s.meters?:return@readSafely null
         val cat=s.category?:return@readSafely null
         val changed=ReliableLedger.mutate(svc,AREA,scope.day,ticket.id){row->
-            row?.takeIf{sameOrdinaryIntent(it,ticket,OrdinaryCardOpen.IN_FLIGHT)&&sameSurface(svc,scope,pin)&&live()}
+            row?.takeIf{sameOrdinaryIntent(it,ticket,OrdinaryCardOpen.IN_FLIGHT)&&sameSurface(svc,scope,pin)&&
+                    ordinaryContinuity(svc,ticket,edge,live)}
                 ?.put("state",OrdinaryCardOpen.OPENED)?.put("openedAt",System.currentTimeMillis())?.put("actual",s.json())
                 ?.put("openWindow",pin.window)?.put("openActivity",pin.activity)?.put("openGeneration",pin.generation)
-                ?.put("detailDay",scope.target)?.put("identifiedAt",System.currentTimeMillis())
+                ?.put("sourceWindow",edge.window)?.put("sourceGeneration",edge.generation)?.put("sourceEvent",edge.sequence)
+                ?.put("foreignSequence",edge.foreignSerial)?.put("serviceSession",edge.session)?.put("detailDay",scope.target)?.put("identifiedAt",System.currentTimeMillis())
         }?:return@readSafely null
-        if(ReliableLedger.readForDisplay(svc,AREA,scope.day,ticket.id)!=changed.toString()||
-            !sameSurface(svc,scope,pin)||!live())return@readSafely null
-        // Recovery uses the exact opened id from its own acknowledged panel, not a title-only lookup.
         val card=CurrentOfficialResume.Card(scope.target,cat,title,meters,s.mission,s.participant)
+        val cap=OrdinaryOpenPanel(ticket,pin,card,OrdinaryCardOpen.immutableOpened(changed))
+        if(!sameOrdinaryPanel(svc,cap)||!live())return@readSafely null
+        // Runtime witness remains available to the existing official recovery consumer; it is not authority to Join.
         liveOpen=RuntimeOpened(ticket,card)
         Logger.i("CARDOPEN","run=${ticket.worker} phase=ordinary_opened_bound")
-        OpenPanel(ticket,pin,card)
+        cap
     }
+
+    fun sameOrdinaryPanel(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel):Boolean=readSafely {
+        val t=cap.open
+        if(!sameSurface(svc,t.scope,cap.surface))return@readSafely false
+        val row=ReliableLedger.readForDisplay(svc,AREA,t.scope.day,t.id)?.let(::JSONObject)?:return@readSafely false
+        sameOrdinaryIntent(row,t,OrdinaryCardOpen.OPENED)&&
+            row.optString("serviceSession")==svc.resumeObservationSession&&
+            row.optLong("foreignSequence",-1)==svc.anaForeignWindowSequence.get()&&
+            OrdinaryCardOpen.immutableOpened(row)==cap.immutableOpened&&sameSurface(svc,t.scope,cap.surface)
+    }==true
 
     /** Call only after the same native open operation. Unknown fields are not filled from the plan. */
     fun opened(svc:AutoAccessibilityService,opening:Opening,live:()->Boolean):Boolean=readSafely {
@@ -901,7 +944,7 @@ internal object TaskRecoveryJournal {
         val shown=evidence(svc,scope,pin)?.first
         val openId=task?.exactOpenId?.takeIf{it.isNotBlank()}
         val prior=openId?.let{ReliableLedger.readForDisplay(svc,AREA,scope.day,it)?.let(::JSONObject)}?.takeIf{
-            val observed=it.optJSONObject("actual")
+            val observed=OrdinaryCardOpen.observedOpenFacts(it)
             val exact=task?.subject
             observed!=null&&exact!=null&&exact.category?.name==observed.optString("category")&&
                 exact.meters==observed.optInt("meters")&&exact.title?.let{title->Cards.sameListTitle(title,observed.optString("title"))}==true&&
@@ -921,7 +964,7 @@ internal object TaskRecoveryJournal {
                 .put("window",pin.window).put("activity",pin.activity.take(160)).put("generation",pin.generation)
                 .put("riskSerial",pin.risk).put("nativeScene",if(pin.provider)"OWNED_PROVIDER" else "ANA_NATIVE")
                 .put("current",shown?.json()?:JSONObject.NULL).put("task",task?.json()?:JSONObject.NULL)
-                .put("lastOpened",prior?.optJSONObject("actual")?:JSONObject.NULL)
+                .put("lastOpened",prior?.let(OrdinaryCardOpen::observedOpenFacts)?:JSONObject.NULL)
                 .put("lastOpenedAt",prior?.optLong("openedAt")?.takeIf{it>0}?:JSONObject.NULL)
                 .put("linkedOpenId",openId?.takeIf{prior!=null}?:JSONObject.NULL)
                 .put("related",near?:prior?.optJSONArray("visiblePeers")?:JSONArray())
