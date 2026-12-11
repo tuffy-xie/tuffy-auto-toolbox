@@ -40,7 +40,8 @@ object CheckinRuntime {
         };registeredDue=due
     }
     fun anaDue()=registeredDue
-    fun protected(ctx:Context):Boolean=AutoAccessibilityService.isRunning||CheckinClock.registeredProtection(System.currentTimeMillis(),registeredDue,handledDue,anaEnabled)
+    internal fun anaPriorityWindow():Boolean=CheckinClock.registeredProtection(System.currentTimeMillis(),registeredDue,handledDue,anaEnabled)
+    fun protected(ctx:Context):Boolean=AutoAccessibilityService.isRunning||anaPriorityWindow()
     fun onAnaStarted(ctx:Context){
         // P0 only touches the small RAM arbiter. It never acquires the ordinary controller/config lock.
         ana=ownership.owner()?.takeIf{it.app=="ANA"}?:ownership.acquire("ANA",AutoAccessibilityService.currentRunId,SystemClock.elapsedRealtime(),Long.MAX_VALUE,false)

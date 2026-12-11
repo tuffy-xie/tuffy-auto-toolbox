@@ -76,11 +76,8 @@ class AutoAccessibilityService : AccessibilityService() {
             val s=instance?:return false;return s.startTomorrowReserve(reason,canStart,origin,dayProof,arrival)
         }
 
-        fun triggerDailyAds(reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): Boolean {
-            val s = instance ?: return false
-            s.startDailyAds(reason, maxAttempts, manualNew)
-            return true
-        }
+        internal fun triggerStandaloneDailyAds(request:StandaloneAdsOnly.Request):Boolean =
+            instance?.startDailyAds(request)==true
     }
 
     internal val nativeHomeEvents=NativeHomeEvents()
@@ -89,6 +86,7 @@ class AutoAccessibilityService : AccessibilityService() {
     @Volatile internal var activityEvent:ForegroundActivityEvent?=null
         private set
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var standaloneAdsProbe:kotlinx.coroutines.Job?=null
     @Volatile private var lastSafetyScan=0L
     /** One event-driven safety scan at a time; each scan walks every window, so overlapping ones only add garbage. */
     private val safetyScanBusy=java.util.concurrent.atomic.AtomicBoolean(false)
@@ -679,64 +677,63 @@ class AutoAccessibilityService : AccessibilityService() {
      * 每日广告任务：固定 25 次上限，与挑战引擎完全独立。
      * 同一时刻只允许一个广告任务实例。
      */
-    @Synchronized
-    fun startDailyAds(reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false) {
-        if (isRunning) {
-            Logger.w("ADTASK", "already running, ignore trigger: $reason")
-            return
-        }
-        val st = Prefs.loadBlocking(this)
-        if (!st.adEnabled) {
-            Logger.i("ADTASK", "ad task disabled, skip trigger: $reason")
-            return
-        }
-        val runId = "AD" + java.util.UUID.randomUUID().toString()
+    // The debug single-view shortcut has no broader rights than the public button.
+    fun startDailyAds(reason:String,maxAttempts:Int=DAILY_AD_LIMIT,manualNew:Boolean=false) {
+        startDailyAds(StandaloneAdsOnly.Request(reason,maxAttempts))
+    }
+
+    private fun idleForStandaloneAds(day:String,owner:UiOwnership.Token?=null):Boolean =
+        instance===this&&scope.coroutineContext[kotlinx.coroutines.Job]?.isActive==true&&TokyoDate.of()==day&&!isRunning&&
+            !Scheduler.dailyEntering&&!CheckinRuntime.protected(this)&&CheckinRuntime.activeApp==null&&
+            CheckinRuntime.ownership.owner()==owner&&Prefs.loadBlocking(this).adEnabled
+
+    @Synchronized internal fun startDailyAds(request:StandaloneAdsOnly.Request):Boolean {
         val admittedDay=TokyoDate.of()
-        currentRun=ActiveRun(runId)
-        stopRequested = false
-        isRunning = true
-        scope.launch {
-            var result: DailyAdResult? = null
+        if(standaloneAdsProbe?.isActive==true||!idleForStandaloneAds(admittedDay))return false
+        val controller=DailyAdTaskController(this)
+        val runId="AD"+java.util.UUID.randomUUID().toString()
+        standaloneAdsProbe=scope.launch {
+            val frame=controller.awaitStandaloneRequest(admittedDay){idleForStandaloneAds(admittedDay)}
+            if(frame==null){Logger.i("ADTASK","standalone_read_only_ended_without_native_ana");return@launch}
+            val only=synchronized(this@AutoAccessibilityService){
+                StandaloneAdsOnly.claim(admittedDay,frame,{owner->idleForStandaloneAds(admittedDay,owner)},
+                    {controller.standaloneCandidate(admittedDay)},{CheckinRuntime.ownership.reserveIdleDailyAds(runId)},
+                    {CheckinRuntime.ownership.release(it)})?.also{
+                    // Normal RT hooks can preempt check-ins and mark the scheduled due handled; this is only Ads.
+                    currentRun=ActiveRun(runId,explicitManualLease=true)
+                    stopRequested=false
+                    stopReason=""
+                    isRunning=true
+                }
+            }?:return@launch
+            var foreground=false
             try {
-                if(TokyoDate.of()!=admittedDay){
-                    result=DailyAdResult(runId,admittedDay,0,0,0,0,0,false,false,"date_changed","手机日期已变化")
-                    Logger.i("ADTASK","run=$runId rejected=admitted_day_expired")
-                    return@launch
+                val svc=this@AutoAccessibilityService
+                if(TokyoDate.of()!=admittedDay||stopRequested||
+                    !CheckinRuntime.ownership.valid(only.lease,android.os.SystemClock.elapsedRealtime()))return@launch
+                foreground=RunForegroundService.ensure(svc,"Daily Ads $runId")
+                if(!foreground)return@launch
+                Logger.i("ADTASK","=== $runId START standalone="+request.reason+" source_day=$admittedDay ===")
+                val r=controller.runStandalone(only,request,frame)
+                DailyAdStore.saveResult(svc,r)
+                Logger.i("ADTASK","=== $runId END "+r.line()+" detail="+r.detail+" ===")
+                RunStore.appendHistory(svc,runId,"AD "+r.line())
+                lastSummary=r.line()
+                Notifier.dailyAdSummary(svc,r)
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+              catch(e:Exception){Logger.e("ADTASK","standalone_run_failed: "+e.javaClass.simpleName,e)}
+            finally {
+                try {
+                    if(foreground)RunForegroundService.stop(this@AutoAccessibilityService)
+                } finally {
+                    synchronized(this@AutoAccessibilityService){
+                        if(currentRunId==runId){isRunning=false;stopRequested=false}
+                        CheckinRuntime.ownership.release(only.lease)
+                    }
                 }
-                check(RunForegroundService.ensure(this@AutoAccessibilityService,"广告任务 $runId")){"foreground_execution_unavailable"}
-                Logger.i("ADTASK", "=== $runId START reason=$reason ===")
-                val r = DailyAdTaskController(this@AutoAccessibilityService).run(runId, reason, maxAttempts, manualNew,admittedDay=admittedDay)
-                result = r
-                DailyAdStore.saveResult(this@AutoAccessibilityService, r)
-                Logger.i("ADTASK", "=== $runId END ${r.line()} detail=${r.detail} ===")
-                RunStore.appendHistory(this@AutoAccessibilityService, runId, "AD ${r.line()}")
-                lastSummary = r.line()
-                Notifier.dailyAdSummary(this@AutoAccessibilityService, r)
-                TaskExit.finish(this@AutoAccessibilityService,runId,r.limitReached&&!r.stopped&&r.blockedReason.isBlank()&&
-                    DayReceiptFacts.counter(this@AutoAccessibilityService,r.date).complete)
-            } catch (t: Throwable) {
-                Logger.e("ADTASK", "run crashed: ${t.message}", t)
-            } finally {
-                if (currentRunId == runId) {
-                    isRunning = false
-                    stopRequested = false
-                }
-                RunStore.setLastRunAt(this@AutoAccessibilityService, System.currentTimeMillis())
-                if (result == null) {
-                    val date = admittedDay
-                    val c = runCatching { DailyAdStore.counters(this@AutoAccessibilityService, date) }.getOrNull()
-                    if (c != null) {
-                    val fallback = DailyAdResult(
-                        runId, date, c.started, c.completed, c.rewardConfirmed,
-                        c.failed, c.unconfirmed, false, false, "crashed", "crashed"
-                    )
-                    DailyAdStore.saveResult(this@AutoAccessibilityService, fallback)
-                    Notifier.dailyAdSummary(this@AutoAccessibilityService, fallback)
-                    } else Notifier.storageBlocked(this@AutoAccessibilityService)
-                }
-                RunForegroundService.stop(this@AutoAccessibilityService)
             }
         }
+        return true
     }
 
     /** 独立详情诊断：只识别/关闭详情，不进入任何参加或广告领取流程。 */

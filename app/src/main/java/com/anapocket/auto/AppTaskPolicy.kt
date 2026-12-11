@@ -48,6 +48,11 @@ class UiOwnership {
         if(!UnifiedSweepFacts.id(run,"RT")||current!=null)return null
         return Token("ANA",run,++generation,Long.MAX_VALUE).also{current=it}
     }
+    /** A user-requested Ads-only run must never preempt a check-in or adopt another ANA owner. */
+    @Synchronized fun reserveIdleDailyAds(run:String):Token?{
+        if(!UnifiedSweepFacts.id(run,"AD")||current!=null)return null
+        return Token("ANA",run,++generation,Long.MAX_VALUE).also{current=it}
+    }
     @Synchronized fun valid(t:Token,now:Long)=current==t&&now<t.expires
     @Synchronized fun release(t:Token):Boolean { if(current!=t)return false;current=null;generation++;return true }
     @Synchronized fun revokeOrdinary():Token? {

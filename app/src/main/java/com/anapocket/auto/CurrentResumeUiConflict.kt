@@ -35,6 +35,9 @@ internal object CurrentResumeUiConflict {
         return CurrentOfficialResume.Neutral(svc.resumeObservationSession,day,state.sequence,state.atUptime,window,shape)
             .takeIf{svc.activityEvent==state&&FocusedOwnedWindow.window(svc,StartupPolicy.ANA)==window}
     }
+    /** Shared actual neutral ANA reader; ads has to acquire its own lease and verify the target control. */
+    fun nativeForStandaloneAds(svc:AutoAccessibilityService,day:String)=neutral(svc,day)
+
     // Observation only before a lease or for an already narrowly permitted lane. Not an input or receipt grant.
     fun possibleIndependent(svc:AutoAccessibilityService,day:String):Boolean=try{
         val prior=CurrentOfficialResumeStore.pending(svc)
