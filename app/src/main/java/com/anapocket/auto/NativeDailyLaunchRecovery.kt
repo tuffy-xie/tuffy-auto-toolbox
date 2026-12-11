@@ -86,7 +86,7 @@ internal object NativeDailyLaunchRecovery {
     /** Recognizes only the original unresolved native record. Legacy 'removed' cannot ever make a launch claim. */
     suspend fun resume(svc:AutoAccessibilityService,date:String,run:String,
         copyVeto:DailyNativePosition.CopyVeto=DailyNativePosition.CopyVeto{NativeDailySurface.unverifiedReceiptCopy(svc,Ui(svc))},
-        onLaunchSent:()->Unit={}):NativeDailyLaunch.Result {
+         onLaunchEdge:(Long)->Unit={},onLaunchSent:()->Unit={}):NativeDailyLaunch.Result {
         if(!copyVeto.clear()||RewardClaimPolicy.nativeRetained(svc,date))return NativeDailyLaunch.Result.HOLD
         val a=OfficialAdStore.attempts(svc,date).lastOrNull()?.takeIf(::rowEligible)?:return NativeDailyLaunch.Result.NONE
         val key=StalledAdRestart.dailyKey(date,a);val o=record(svc,key)?:return NativeDailyLaunch.Result.NONE
@@ -127,7 +127,12 @@ internal object NativeDailyLaunchRecovery {
             override fun scene()=NativeDailyLaunchRecovery.scene(svc,ui).takeIf{it==stable}?:NativeDailyLaunch.Scene.OTHER
             override fun transition(from:String,to:String)=NativeDailyLaunchRecovery.transition(svc,t,from,to,run)
             override fun owned(action:()->Unit)=owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false,action)
-            override fun open()=copyVeto.action{!RewardClaimPolicy.nativeRetained(svc,date)&&ui.launchApp(ANA)}.also{if(it)onLaunchSent()}
+            override fun open()=copyVeto.action{
+                if(RewardClaimPolicy.nativeRetained(svc,date))false else{
+                    val edge=SystemClock.uptimeMillis()
+                    ui.launchApp(ANA).also{if(it)onLaunchEdge(edge)}
+                }
+            }.also{if(it)onLaunchSent()}
         }
         val first=NativeDailyLaunch.step(p)
         if(first!=NativeDailyLaunch.Result.SENT){

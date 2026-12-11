@@ -836,6 +836,20 @@ class Ui(private val svc: AutoAccessibilityService) {
             owned&&sent
         }}
 
+    /** Standard launcher intent only; exact recovery ownership and verified Recents are checked at emission. */
+    internal fun recoveryLaunch(owner:UiOwnership.Token,intent:Intent,verifiedRecents:()->Boolean):Long? =
+        synchronized(ReliableLedger){synchronized(AccountSafetyStore){
+            var sent:Long?=null
+            val held=CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){
+                if(manualNativeInput==null&&actionAllowed()&&inputFenceClear()&&verifiedRecents()){
+                    val edge=android.os.SystemClock.uptimeMillis()
+                    try {OrdinaryAndroidEntry.send(svc,intent);sent=edge}
+                    catch(e:RuntimeException){Logger.w("UI","protected_recovery_launch_not_confirmed type="+e.javaClass.simpleName)}
+                }
+            }
+            sent.takeIf{held}
+        }}
+
     fun home():Boolean=ExistingUiInput.send(::inputFenceClear){svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)}
 
     fun launchApp(pkg: String): Boolean {

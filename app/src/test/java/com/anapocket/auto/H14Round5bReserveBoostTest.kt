@@ -240,7 +240,11 @@ class H14Round5bReserveBoostTest {
         val p = File("src/main/java/com/anapocket/auto/TomorrowReserveStep.kt").readText()
             .substringAfter("override suspend fun prepare(cat: Cat): Boolean").substringBefore("override suspend fun locked()")
         assertTrue(p.contains("promptRestarts >= 1")); assertTrue(p.contains("val next = ChallengeSignals.nextBoost(l)")); assertTrue(p.contains("next in 1..4"))
-        assertTrue(p.contains("!MaxBoostCoordinator.visible(ctx)")); assertTrue(p.contains("promptWindow() != w1"))
+        assertTrue(p.contains("!MaxBoostCoordinator.visible(ctx)")); assertTrue(p.contains("promptWindow()==w1"))
+        assertTrue(p.contains("exactOpenOnCurrentPanel(ctx,pass,cat)"))
+        assertTrue(p.indexOf("ManagedAppCleanup.run") < p.indexOf("launchAfterVerifiedRemoval"))
+        assertTrue(p.indexOf("launchAfterVerifiedRemoval") < p.indexOf("after_prompt_restart"))
+        assertTrue(p.contains("rememberIncident={saved=it}"));assertTrue(p.contains("rememberRemoval={stillRemoved=it}"))
         assertTrue(p.contains("ManagedAppCleanup.run(ctx, StartupPolicy.ANA"))
         // Nothing on the Boost prompt is ever tapped (no ブーストをやめる, no button_no click, no Back).
         val restart = p.substringAfter("val w1 = promptWindow()")

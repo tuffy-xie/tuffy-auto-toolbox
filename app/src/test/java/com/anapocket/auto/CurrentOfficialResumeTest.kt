@@ -305,6 +305,59 @@ class CurrentOfficialResumeTest {
         assertFalse(scope.copy(permitted=false).valid())
     }
 
+    @Test fun physicalReopenNeverUsesAnUnprovedRecentsSuccessorAndWaitsForDurableNativeReadback()=runBlocking{
+        var alive=true
+        var removed=true
+        var elapsed=0
+        var edges=0
+        val stages=mutableListOf<String>()
+        suspend fun branch(moveBeforeEdge:Boolean=false,durable:Boolean=true)=TaskRecoveryJournal.afterVerifiedRemoval(
+            alive={alive},removed={removed},send={gate->
+                if(moveBeforeEdge)removed=false
+                if(!gate())null else{edges++;stages+="launch";400L}
+            },await={elapsed++;stages+="await"},observed={edge->
+                if(elapsed<2)null else{assertEquals(400L,edge);stages+="durable";durable}
+            },polls=3)
+        assertFalse(branch(moveBeforeEdge=true))
+        assertEquals(0,edges)
+        removed=true
+        assertTrue(branch())
+        assertEquals(listOf("launch","await","await","durable"),stages)
+        elapsed=0;stages.clear()
+        assertFalse(branch(durable=false))
+        assertEquals(listOf("launch","await","await","durable"),stages)
+        removed=true;alive=false
+        assertFalse(branch())
+        assertEquals(2,edges)
+    }
+
+    @Test fun directCurrentCardIgnoresStaleOpenButAKnownParticipationCannotDrift(){
+        val old=proof.copy(mission=11L,participant=12L)
+        val newCurrent=proof.copy(title="independent current card")
+        assertEquals(newCurrent,LiveCurrentBoostOffer.attributedCard(scope,newCurrent,null,null,old))
+        assertNull(LiveCurrentBoostOffer.attributedCard(scope,newCurrent,old,null))
+        assertNull(LiveCurrentBoostOffer.attributedCard(scope,null,null,null,old))
+    }
+
+    @Test fun anUnknownPriorProviderIsNotAGlobalVetoOrPermissionToReplaySameCurrentWatch(){
+        val resumed=ticket()
+        fun inProgress(priorDay:String,admission:String):JSONObject {
+            val old=JSONObject().put("targetDay",priorDay)
+                .put("firstProvider",JSONObject().put("endedUnknown","provider_timeout"))
+            val raw=CurrentOfficialResume.prepareState(null,resumed,null)!!
+            val armed=CurrentOfficialResume.dispatchState(CurrentOfficialResume.edgeState(raw,resumed)!!,resumed,true)!!
+            armed.put("history",JSONObject().put("older",old))
+            armed.getJSONObject("active").put("replaces","older").put("admission",admission)
+            return armed
+        }
+        val direct="AFTER_CONTROLLED_CURRENT_REOPEN"
+        assertNull(CurrentOfficialResume.baselineState(inProgress(day,direct),resumed,offer(2)))
+        assertNotNull(CurrentOfficialResume.baselineState(inProgress(day,direct),resumed,offer(5)))
+        assertNotNull(CurrentOfficialResume.baselineState(inProgress("2026-12-10",direct),resumed,offer(2)))
+        val independentlyVisible=offer(2,proof.copy(mission=103L,participant=404L))
+        assertNotNull(CurrentOfficialResume.baselineState(inProgress(day,"AFTER_INDEPENDENT_NATIVE_NEUTRAL"),resumed,independentlyVisible))
+    }
+
     @Test fun twoCardsInOneWorkerWithSameOrdinalDoNotShareALinkedRecoveryOutcome(){
         fun openIncident(id:String,key:String,started:Long)=JSONObject().put("state","PROTECTED_PENDING")
             .put("incidentKey",id).put("sourceDay",day).put("targetDay",day).put("controller",scope.owner)

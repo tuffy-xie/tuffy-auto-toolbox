@@ -129,10 +129,14 @@ internal object CurrentOfficialResume {
     internal fun prepareState(old:JSONObject?,ticket:Ticket,departure:Departure?,renewed:NativeRenewal?=null):JSONObject? {
         if(!ticket.valid())return null
         val prior=old?.optJSONObject("active")
-        if(prior!=null){
+        val mode=if(prior==null)"FRESH_NATIVE" else{
             val routeClosed=prior.optString("phase")==Phase.ROUTED.name&&prior.optLong("routedAt") in 1 until ticket.openedAt
-            if(!routeClosed&&departure?.provesNewPrompt(prior,ticket)!=true&&
-                !sameNeutralPrompt(old,prior,ticket,renewed))return null
+            when{
+                routeClosed->"AFTER_VERIFIED_ROUTE"
+                sameNeutralPrompt(old,prior,ticket,renewed)->"AFTER_INDEPENDENT_NATIVE_NEUTRAL"
+                departure?.provesNewPrompt(prior,ticket)==true->"AFTER_CONTROLLED_CURRENT_REOPEN"
+                else->return null
+            }
         }
         val state=old?.let{JSONObject(it.toString())}?:JSONObject()
         if(prior!=null){
@@ -147,7 +151,7 @@ internal object CurrentOfficialResume {
             .put("queueKey",ticket.scope.queueKey()).put("limits",JSONObject().also{j->ticket.scope.limits.orEmpty().forEach{(cat,m)->j.put(cat.name,m)}})
             .put("window",ticket.prompt.window).put("activity",ticket.prompt.activity)
             .put("generation",ticket.prompt.generation).put("openedAt",ticket.openedAt).put("phase",Phase.PREPARED.name)
-            .put("accepted",false).put("futureOrdinals",JSONArray())
+            .put("accepted",false).put("admission",mode).put("futureOrdinals",JSONArray())
             .put("replaces",prior?.optString("token")?:JSONObject.NULL))
     }
     internal fun edgeState(old:JSONObject,ticket:Ticket):JSONObject? =
@@ -182,7 +186,9 @@ internal object CurrentOfficialResume {
         if(!baseline.valid(ticket.scope)||active.has("offer"))return null
         val previous=old.optJSONObject("history")?.optJSONObject(active.optString("replaces"))
         val replaced=previous
-        if(replaced?.optJSONObject("firstProvider")?.has("endedUnknown")==true&&replaced.optJSONObject("offer")==null)return null
+        if(!baseline.max&&active.optString("admission")=="AFTER_CONTROLLED_CURRENT_REOPEN"&&
+            replaced?.optString("targetDay")==ticket.scope.target&&replaced.optJSONObject("firstProvider")?.has("endedUnknown")==true&&
+            replaced.optJSONObject("offer")==null)return null
         if(!safeNewOrdinal(old,ticket,baseline))return null
         return change(old,ticket,Phase.SENT){it.put("offer",offerJson(baseline))}
     }
@@ -279,10 +285,18 @@ internal object CurrentOfficialResume {
             .put("listDay",list.day).put("listCategory",list.cat.name).put("listPosition",list.position).put("listWindow",list.id)}
     }
 
+    internal fun queueDoneState(old:JSONObject?,expected:String,owner:String,at:Long,kind:String,witness:JSONObject):JSONObject? {
+        val a=old?.optJSONObject("active")?:return null
+        if(a.optString("phase")!=Phase.ROUTED.name||a.optString("token")!=expected||
+            (a.optString("owner")!=owner&&a.optString("adoptedBy")!=owner)||at<a.optLong("routedAt"))return null
+        if(a.has("queueEvidence"))return JSONObject(old.toString())
+        return JSONObject(old.toString()).also{it.getJSONObject("active").put("queueEvidence",
+            JSONObject().put("kind",kind).put("observedAt",at).put("owner",owner).put("witness",JSONObject(witness.toString())))}
+    }
     internal fun adoptMeasuredQueue(old:JSONObject?,scope:Scope,expectedToken:String,list:ListReturn,at:Long):JSONObject? {
         val active=old?.optJSONObject("active")?:return null
         if(active.optString("phase")!=Phase.ROUTED.name||active.optString("token")!=expectedToken||
-            active.optString("linkedIncident").isBlank()||active.optString("queueKey")!=scope.queueKey()||
+            active.has("queueEvidence")||active.optString("queueKey")!=scope.queueKey()||
             active.optString("sourceDay")!=scope.day||active.optString("targetDay")!=scope.target||
             active.optString("listDay")!=list.day||active.optString("listCategory")!=list.cat.name||
             active.optString("listPosition")!=list.position||list.id<0||at<active.optLong("routedAt"))return null
@@ -355,10 +369,14 @@ internal object CurrentOfficialResumeStore {
         read(c)?.optJSONObject("active")?.takeUnless{it.optString("phase")==CurrentOfficialResume.Phase.ROUTED.name}
     internal fun lastMeasuredList(c:android.content.Context,owner:String,source:String,target:String):CurrentOfficialResume.ListReturn? {
         val a=read(c)?.optJSONObject("active")?:return null
-        if(a.optString("phase")!=CurrentOfficialResume.Phase.ROUTED.name||a.optString("owner")!=owner||
+        if(a.optString("phase")!=CurrentOfficialResume.Phase.ROUTED.name||
             a.optString("sourceDay")!=source||a.optString("targetDay")!=target||a.optString("listDay")!=target)return null
         val cat=Cat.ofName(a.optString("listCategory"))?:return null
-        val window=a.optInt("listWindow",-1)
+        val window=when(owner){
+            a.optString("owner")->a.optInt("listWindow",-1)
+            a.optString("adoptedBy")->a.optInt("adoptedListWindow",-1)
+            else->return null
+        }
         val position=a.optString("listPosition")
         return CurrentOfficialResume.ListReturn(window,target,cat,position).takeIf{window>=0&&position.isNotBlank()}
     }
@@ -367,6 +385,17 @@ internal object CurrentOfficialResumeStore {
     fun prepare(c:android.content.Context,t:CurrentOfficialResume.Ticket,departure:CurrentOfficialResume.Departure?,
         live:()->Boolean,renewed:CurrentOfficialResume.NativeRenewal?=null)=
         update(c,live){CurrentOfficialResume.prepareState(it,t,departure,renewed)}
+    fun sameMeasuredQueue(c:android.content.Context,scope:CurrentOfficialResume.Scope):Boolean =
+        read(c)?.optJSONObject("active")?.let{a->
+            a.optString("phase")==CurrentOfficialResume.Phase.ROUTED.name&&a.optString("queueKey")==scope.queueKey()&&
+                (a.optString("owner")==scope.owner||a.optString("adoptedBy")==scope.owner)
+        }==true
+    fun queueDone(c:android.content.Context,owner:String,source:String,target:String):Boolean = read(c)?.optJSONObject("active")?.let{a->
+        a.optString("phase")==CurrentOfficialResume.Phase.ROUTED.name&&a.optString("sourceDay")==source&&
+            a.optString("targetDay")==target&&(a.optString("owner")==owner||a.optString("adoptedBy")==owner)&&a.has("queueEvidence")
+    }==true
+    fun markQueue(c:android.content.Context,expected:String,owner:String,at:Long,kind:String,witness:JSONObject,live:()->Boolean)=
+        update(c,live){CurrentOfficialResume.queueDoneState(it,expected,owner,at,kind,witness)}
     fun adoptQueue(c:android.content.Context,scope:CurrentOfficialResume.Scope,expected:String,
         list:CurrentOfficialResume.ListReturn,live:()->Boolean)=
         update(c,live){CurrentOfficialResume.adoptMeasuredQueue(it,scope,expected,list,System.currentTimeMillis())}

@@ -210,7 +210,7 @@ interface TomorrowPort {
     /** null when the list could not be read completely; never confused with an empty page. */
     suspend fun scan(cat: Cat): List<TomorrowCard>?
     suspend fun verifiesEmptyForIncident(cat:Cat):Boolean=false
-    fun verifiedWholeEmptyForIncident(){}
+    fun verifiedWholeEmptyForIncident(scanned:Map<Cat,Int>){}
     suspend fun open(card: TomorrowCard): Boolean
     suspend fun detail(): TomorrowDetail
     /**
@@ -432,7 +432,7 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
         }
         // R5b review 3: cards that left the 明日 list (moved to 予約中) are still counted from the target day's own ledger.
         if(!stoppedEarly&&!onlyOpenCategories&&enabled.isNotEmpty()&&incidentEmpty.containsAll(enabled)&&!port.stopped())
-            port.verifiedWholeEmptyForIncident()
+            port.verifiedWholeEmptyForIncident(enabled.associateWith{settings.kmOf(it)*1000})
         return TomorrowSummary(true, target, pages, out, stoppedEarly, store.openCards(target))
     }
 }

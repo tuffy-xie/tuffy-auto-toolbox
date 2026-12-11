@@ -1238,8 +1238,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         // Only positive removal can witness the later genuine official prompt; an old unknown viewing remains unknown.
         ad.put("nativeRecoveryRemovedAt", System.currentTimeMillis()); ChallengeStore.save(svc, date, row)
         navigationEpoch++
-        val launchEdge=android.os.SystemClock.uptimeMillis()
-        check(safe()&&stillRemoved?.invoke()==true&&ui.launchApp(pkg)) { "ana_relaunch_failed" }
+        if(!TaskRecoveryJournal.launchAfterVerifiedRemoval(svc,ui,incident,stillRemoved,::safe))return false
         var resume: AccessibilityNodeInfo? = null
         for (i in 0 until 35) {
             check(safe()) { "native_recovery_stopped" }
@@ -1252,7 +1251,6 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         val button = resume ?: error("official_interrupted_boost_prompt_missing")
         evidence(runId, "opaque_recovery_official_resume_prompt", "button=" + (button.viewIdResourceName ?: ""))
-        currentRecoveryIncident?.let{TaskRecoveryJournal.normalReopenObserved(svc,it,launchEdge)}
         resumeFromKnownError(date,row,ad,AutomationEngine(svc,Prefs.loadBlocking(svc)))
     }
 
@@ -1339,7 +1337,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // Do not restart for an already-ineligible owner. Final atomic charge still rechecks all owners.
             val refused=ResumeGuardEvidence.beforeExistingRestart(diagnostic,
                 {UnassignedResumeBudget.existingOwnerRefusal(svc,day,before)},
-                {restartAnaForResume(runId,date,diagnostic)})
+                {restartAnaForResume(runId,date,diagnostic,before.singleOrNull()?.let{own->
+                    last(own)?.let{TaskRecoveryJournal.challengeTask(own,it)}
+                })})
             if(refused!=null){
                 if(refused.reason!=ResumeGuardEvidence.Reason.EXISTING_RESTART_UNVERIFIED)report(refused.copy(beforeRestart=true))
                 return null
@@ -1507,7 +1507,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             }
             override suspend fun restart():Boolean{check(safe()){"official_resume_stopped"}
                 val covers=ResumeQuota.counted(ledgerRow())
-                return restartAnaForResume(runId,date)&&markResumeRestarted(date,row,covers)}
+                return restartAnaForResume(runId,date,task=TaskRecoveryJournal.challengeTask(row,ad,currentTaskOpen))&&
+                    markResumeRestarted(date,row,covers)}
             // Codex B18j round 2 (2): a reservation at its limit is only set aside; ANA's prompt stays, nothing is closed.
             override suspend fun setAside(restart:Boolean,why:String):Boolean {
                 if(confirmedOffer==null)return abandonResume(runId,date,row,ad,restart&&!ReserveDay.reserving(date)&&!ReserveDay.handedOver(row,date),why)
@@ -1594,7 +1595,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         ui.refreshCache();return officialResumePrompt()
     }
     /** The same Recents removal and reopen used by the other ANA restarts; nothing is claimed or inferred. */
-    private suspend fun restartAnaForResume(runId:String,date:String,diagnostic:ResumeGuardEvidence.Route?=null):Boolean {
+    private suspend fun restartAnaForResume(runId:String,date:String,diagnostic:ResumeGuardEvidence.Route?=null,
+        task:TaskRecoveryJournal.ClosingTask?=null):Boolean {
         fun fail(reason:ResumeGuardEvidence.Reason):Boolean {
             if(diagnostic!=null)Logger.i("CHBOOST","run=$runId "+ResumeGuardEvidence(reason).log(diagnostic))
             return false
@@ -1605,9 +1607,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             AccountSafety.authorize(svc,"relaxed_resume_restart")
         if(!live())return fail(ResumeGuardEvidence.Reason.RESTART_NOT_LIVE_BEFORE_CLEANUP)
         evidence(runId,"relaxed_resume_restart_before")
+        var stillRemoved:(()->Boolean)?=null
+        var saved:TaskRecoveryJournal.Ack?=null
         val cleanup=ManagedAppCleanup.run(svc,pkg,{live()},{block->live()&&owner!=null&&
             CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){if(live())block()}},
-            recoveryReason=TaskRecoveryJournal.Reason.OPAQUE_REOPEN)
+            foregroundOnly=true,rememberRemoval={stillRemoved=it},rememberIncident={saved=it},
+            recoveryReason=TaskRecoveryJournal.Reason.OPAQUE_REOPEN,recoveryTask=task)
         if(!cleanup.optBoolean("recentTaskRemoved")){
             evidence(runId,"relaxed_resume_restart_removal_not_confirmed")
             return fail(ResumeGuardEvidence.Reason.RESTART_REMOVAL_UNPROVEN)
@@ -1615,8 +1620,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         navigationEpoch++
         delay(1500)
         if(!live())return fail(ResumeGuardEvidence.Reason.RESTART_NOT_LIVE_AFTER_REMOVAL)
-        if(!ui.launchApp(pkg))return fail(ResumeGuardEvidence.Reason.RESTART_RELAUNCH_REFUSED_AFTER_REMOVAL)
-        repeat(50){delay(400);ui.refreshCache();if(ui.currentPackage()==pkg&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return true}
+        val ack=saved
+        if(ack==null||stillRemoved?.invoke()!=true)return fail(ResumeGuardEvidence.Reason.RESTART_RELAUNCH_REFUSED_AFTER_REMOVAL)
+        if(TaskRecoveryJournal.launchAfterVerifiedRemoval(svc,ui,ack,stillRemoved,::live)){
+            currentRecoveryIncident=ack
+            return true
+        }
         evidence(runId,"relaxed_resume_relaunch_not_observed")
         return fail(ResumeGuardEvidence.Reason.RESTART_RELAUNCH_UNPROVEN_AFTER_REMOVAL)
     }
@@ -1638,7 +1647,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             resumeOthersOpen(date,row.getString("key")),ResumeQuota.closeIntent(ledgerNow))
         // Codex review A5: after the last restart and the prompt's evidence, the current prompt, the ledger and the unique
         // owner are checked again and the one-time close intent is written in one ledger transaction, right before the close.
-        val closed=mayClose&&restartAnaForResume(runId,date)&&closeResumePrompt(runId,date){
+        val closed=mayClose&&restartAnaForResume(runId,date,task=TaskRecoveryJournal.challengeTask(row,ad,currentTaskOpen))&&closeResumePrompt(runId,date){
             ReliableLedger.updateChallenge(svc,date,row.getString("key")){current->
                 val latest=current.getJSONArray("ads").optJSONObject(ad.getInt("index")-1)?:return@updateChallenge null
                 if(latest.optLong("startedAt")!=ad.optLong("startedAt")||ResumeQuota.attempt(current)!=ResumeQuota.attemptOf(ad))return@updateChallenge null
@@ -2875,9 +2884,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return ChallengeStore.find(svc,date,row.getString("key"))
     }
 
-    suspend fun run(runId: String, categories: List<Cat>, allCards: Boolean = false, adBudget: Int = 6, pilot: Boolean = false, settingsOverride:AppSettings?=null, reuseCompleted:Boolean=false,
+    internal suspend fun run(runId: String, categories: List<Cat>, allCards: Boolean = false, adBudget: Int = 6, pilot: Boolean = false, settingsOverride:AppSettings?=null, reuseCompleted:Boolean=false,
             /** R5b review 9: only the full daily routine may submit a check-in found in front of a pending max journal. */
-            allowLogin:Boolean=false): RoutineStepResult {
+            allowLogin:Boolean=false,currentHandoff:CurrentOfficialResume.ListReturn?=null): RoutineStepResult {
         val date = AutoAccessibilityService.nativeTodayScopeDay()?:TokyoDate.of()
         if(TokyoDate.of()!=date)return RoutineStepResult("BLOCKED","手机日期已变化",false)
         if(!CurrentResumeUiConflict.possibleIndependent(svc,date)&&officialResumePrompt()==null)return NativeResumeEpisode.hold()
@@ -2886,6 +2895,21 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val overlay = OverlayKeeper(svc)
         val attemptedKeys=mutableSetOf<String>()
         val independentlyEmpty=mutableSetOf<Cat>()
+        var queueHandoff=currentHandoff
+        suspend fun receiveCurrentList():Boolean {
+            val controller=AutoAccessibilityService.currentRunId
+            val limits=AutoAccessibilityService.nativeDirectLimits()
+            val own=CurrentOfficialResume.Scope(date,date,controller,CurrentOfficialResume.Rail.TODAY,true,
+                TravelSelectionPolicy.queue(categories,settings).filter{limits==null||it in limits}
+                    .associateWith{minOf(settings.kmOf(it)*1000,limits?.get(it)?:Int.MAX_VALUE)})
+            if(!CurrentOfficialResumeStore.sameMeasuredQueue(svc,own))return false
+            val returned=CurrentOfficialResumeStore.lastMeasuredList(svc,controller,date,date)?:return false
+            if(returned.cat !in categories||!engine.acceptCurrentOfficialList(returned){
+                    !AutoAccessibilityService.stopRequested&&!blocked()&&TokyoDate.of()==date
+                })return false
+            queueHandoff=returned
+            return true
+        }
         val previousJournal=ReliableLedger.read(svc,"acquisition",date,"last_run"){null}?.let{JSONObject(it)}
         val outcomes=JSONArray().also{o->PreviousPendingPolicy.open(previousJournal?.optJSONArray("outcomes")).forEachIndexed{i,r->
             val previousRun=previousJournal?.optString("runId").orEmpty()
@@ -2915,7 +2939,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         fun live()=!AutoAccessibilityService.stopRequested&&!blocked()&&TokyoDate.of()==date
         suspend fun independentPage():Boolean {
             ui.refreshCache()
-            if(!live()||!cleanIsolationPage()||MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc)||
+            if(!live()||!cleanIsolationPage()||queueHandoff==null&&MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc)||
                 !AccountSafety.authorize(svc,"acquisition_continue"))return false
             val ids=nodes().mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet()
             if(HomeNavigationPolicy.nativeDetail(ui.currentPackage(),labels(),ids)){
@@ -2923,23 +2947,25 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 if(!tap(close))return false
                 delay(900);ui.refreshCache()
             }
-            return live()&&cleanIsolationPage()&&!ChallengeStore.blocksIndependentNavigation(svc,date)
+            return live()&&cleanIsolationPage()&&(queueHandoff!=null||!ChallengeStore.blocksIndependentNavigation(svc,date))
         }
         try {
             check(ReserveDay.active==null){"tomorrow_reserve_pass_active"}
             /* No multi-hour wake hold: native readiness and active UI ownership remain bounded. */
             overlay.show()
-            val readiness=DeviceReady.ensure(svc,runId)
-            check(readiness.ready){readiness.reason}
+            if(queueHandoff==null){
+                val readiness=DeviceReady.ensure(svc,runId)
+                check(readiness.ready){readiness.reason}
+            }else if(!receiveCurrentList())return NativeResumeEpisode.hold()
             check(AccountSafety.authorize(svc,"challenge_start")){"account_safety_human_required"}
             check(!blocked()) { "accessibility_or_keyguard" }
             if(AutoAccessibilityService.nativeTodayScopeDay()==date&&officialResumePrompt()!=null){
-                if(resumeCurrentOfficial(date,engine,NativeResumeHandler.Entry.ORDINARY_ROUTINE)!=CurrentOfficialResume.Outcome.ROUTED)
-                    return NativeResumeEpisode.hold()
+                if(resumeCurrentOfficial(date,engine,NativeResumeHandler.Entry.ORDINARY_ROUTINE)!=CurrentOfficialResume.Outcome.ROUTED||
+                    !receiveCurrentList())return NativeResumeEpisode.hold()
             }
-            TaskRecoveryJournal.adoptAfterMeasuredReturn(svc,engine,TravelSelectionPolicy.queue(categories,settings)
-                .associateWith{settings.kmOf(it)*1000},::live)
-            try{MaxBoostCoordinator.recover(svc,engine,runId,date,allowLogin)}catch(t:MaxBoostCompletionFailure){
+            if(queueHandoff==null&&TaskRecoveryJournal.adoptAfterMeasuredReturn(svc,engine,TravelSelectionPolicy.queue(categories,settings)
+                    .associateWith{settings.kmOf(it)*1000},::live)&&!receiveCurrentList())return NativeResumeEpisode.hold()
+            if(queueHandoff==null)try{MaxBoostCoordinator.recover(svc,engine,runId,date,allowLogin)}catch(t:MaxBoostCompletionFailure){
                 // Codex review A5: Max refused the final 「再開する」 by quota or ownership (never a sixth tap, never another
                 // card's prompt). The official recovery below, which restarts between taps and closes at the limit, takes
                 // the prompt only when it is in front and exactly one open interruption owns it; anything else stays a halt.
@@ -2958,7 +2984,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             var prior = ChallengeStore.rows(svc, date)
             val unresolved=(0 until prior.length()).map{prior.getJSONObject(it)}.filter{
                 (it.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED")||ChallengeStore.navigationBlockingAd(it))&&!PendingInitialJoinStore.isolated(it,date)&&!ReserveDay.handedOver(it)}
-            if(unresolved.isNotEmpty()){
+            if(queueHandoff==null&&unresolved.isNotEmpty()){
                 check(ui.currentPackage()==pkg||AdTaskReturn.restoreOrRelaunchIfGone(svc,date,runId)){"original_ana_task_unavailable"}
                 val pageUntil=android.os.SystemClock.elapsedRealtime()+8_000
                 while(!cleanIsolationPage()&&live()&&android.os.SystemClock.elapsedRealtime()<pageUntil){delay(250);ui.refreshCache()}
@@ -2971,7 +2997,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 .filter { it.optString("state") in setOf("AD_OPENING", "UNCONFIRMED", "JOINED")||ChallengeStore.navigationBlockingAd(it) }
                 .filterNot{PendingInitialJoinStore.isolated(it,date)||ReserveDay.handedOver(it)}.filter { row->TravelSelection.enabled(svc,Cat.ofName(row.optString("cat"))!!) || row.optString("state") in setOf("AD_OPENING","UNCONFIRMED") }
             // Codex review A5: a card held aside in this process holds only itself; it is never re-entered here today.
-            val recoverablePending=pending.filter{ChallengeStore.navigationBlockingAd(it)||!cleanIsolationPage()}
+            val recoverablePending=pending.filter{queueHandoff==null&&(ChallengeStore.navigationBlockingAd(it)||!cleanIsolationPage())}
                 .filterNot{ResumeSetAsideMemory.has(date,it.optString("key"))||NativeResumeEpisode.historicalTail(svc,date,it)}
             ui.refreshCache()
             val openToday = if (officialResumePrompt() == null) emptyList() else openResumeRows(date)
@@ -2989,8 +3015,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     controller==AutoAccessibilityService.currentRunId&&CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&
                     live()&&ReserveDay.active==null&&AccountSafetyStore.pending(svc)==null&&!LimitedVideoHold.active(svc,date)
                 if(AutoAccessibilityService.nativeTodayScopeDay()==date){
-                    if(resumeCurrentOfficial(date,engine,NativeResumeHandler.Entry.ORDINARY_ROUTINE)!=CurrentOfficialResume.Outcome.ROUTED)
-                    return NativeResumeEpisode.hold()
+                    if(resumeCurrentOfficial(date,engine,NativeResumeHandler.Entry.ORDINARY_ROUTINE)!=CurrentOfficialResume.Outcome.ROUTED||
+                    !receiveCurrentList())return NativeResumeEpisode.hold()
                 }else{
                 val row = openUnassignedResume(runId,date,candidates,diagnostic=ResumeGuardEvidence.Route.SHARED_CHALLENGES) { openResumeRows(date) + candidates }
                     ?: if(pendingAdapter!=null)throw NativeResumeEpisode.PendingOutcome() else error("shared_resume_prompt_owner_unproven")
@@ -3024,8 +3050,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 evidence(runId, "manual_resume_observed_window", row.toString())
                 val currentVisible=officialResumePrompt()!=null
                 if(currentVisible&&AutoAccessibilityService.nativeTodayScopeDay()==date){
-                    if(resumeCurrentOfficial(date,engine,NativeResumeHandler.Entry.KNOWN_CHALLENGE)!=CurrentOfficialResume.Outcome.ROUTED)
-                        return NativeResumeEpisode.hold()
+                    if(resumeCurrentOfficial(date,engine,NativeResumeHandler.Entry.KNOWN_CHALLENGE)!=CurrentOfficialResume.Outcome.ROUTED||
+                        !receiveCurrentList())return NativeResumeEpisode.hold()
                     // The newly routed current native card isn't settlement of the original retained row.
                     // Continue into scanning; never drive its old watch immediately below.
                 }else{
@@ -3059,7 +3085,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     // 02:30 rule: ANA is restarted between two taps, proved on the account across entries and
                                     // runs; this run restarts and only waits, a later entry over this card's own detail may tap.
                                     check(!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)){"official_resume_stopped"}
-                                    val restarted=restartAnaForResume(runId,date)&&markResumeRestarted(date,row,used)
+                                    val restarted=restartAnaForResume(runId,date,task=TaskRecoveryJournal.challengeTask(row,last,currentTaskOpen))&&
+                                        markResumeRestarted(date,row,used)
                                     evidence(runId,"known_joined_resume_restart_between_taps","restarted=$restarted "+row.toString());setAside=true
                                 }else{
                                     // Counted before the tap (ownership, limit, restart and stop inside the transaction): a kill
@@ -3167,7 +3194,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 }
                 prior = ChallengeStore.rows(svc, date)
             }
-            if(pending.isEmpty()&&(0 until prior.length()).any{PendingInitialJoinStore.isolated(prior.getJSONObject(it),date)}){
+            if(queueHandoff==null&&pending.isEmpty()&&(0 until prior.length()).any{PendingInitialJoinStore.isolated(prior.getJSONObject(it),date)}){
                 // A retry can start from the launcher or another app, e.g. right after a check-in.
                 if(ui.currentPackage()!=pkg)ui.launchApp(pkg)
                 val pageUntil=android.os.SystemClock.elapsedRealtime()+8_000
@@ -3175,8 +3202,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 check(cleanIsolationPage()&&AccountSafety.authorize(svc,"isolated_initial_navigation")){
                     "isolated_initial_requires_clean_native_window"}
             }
-            check(!ChallengeStore.blocksIndependentNavigation(svc,date)){"unconfirmed_challenge_requires_evidence_review"}
-            leaveLeftoverBudgetPrompt(runId,date)
+            if(queueHandoff==null){
+                check(!ChallengeStore.blocksIndependentNavigation(svc,date)){"unconfirmed_challenge_requires_evidence_review"}
+                leaveLeftoverBudgetPrompt(runId,date)
+            }else if(!receiveCurrentList())return NativeResumeEpisode.hold()
             Evidence.write(svc,"challenge_"+runId+"_settings.json",settings.toJson())
             var partial=pending.isNotEmpty()
             val seenInPlans=mutableSetOf<String>()
@@ -3184,11 +3213,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val pendingLines=mutableListOf<String>()
             /** Keys already listed as 待核实 by this run's column re-checks (never listed twice). */
             val listedPending=mutableSetOf<String>()
-            for(cat in categories){
+            val admittedOrder=queueHandoff?.let{listOf(it.cat)+categories.filter{cat->cat!=it.cat}}?:categories
+            for(cat in admittedOrder){
                 if(!TravelSelection.enabled(svc,cat)){TravelSelection.audit(svc,date,runId,cat);continue}
                 if(!live())break
                 // Re-evaluate after existing pending recovery; no fresh-list claim for a reused scope.
-                val reusedState=if(reuseCompleted)ChallengeScanStore.resumeState(svc,date,cat,settings.kmOf(cat)) else null
+                val reusedState=if(reuseCompleted&&queueHandoff==null)ChallengeScanStore.resumeState(svc,date,cat,settings.kmOf(cat)) else null
                 if(reuseCompleted&&RoutinePolicy.reuseChallenges(TokyoDate.of()==date,settings.dayToday&&!settings.dayTomorrow,reusedState!=null,
                     ChallengeStore.blocksIndependentNavigation(svc,date)||MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc))){
                     partial=partial||reusedState=="PARTIALLY_COMPLETED"
@@ -3201,7 +3231,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 try{
                     ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,ChallengeScanStatus.SCANNING)
                     ChallengeStore.setCoverage(svc,date,cat,0)
-                    check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false)){"category_filter_unreachable_"+cat}
+                    val returning=queueHandoff?.takeIf{it.cat==cat}
+                    if(returning!=null){
+                        if(!engine.acceptCurrentOfficialList(returning,live=::live))return NativeResumeEpisode.hold()
+                    }else check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false)){"category_filter_unreachable_"+cat}
                     var categoryEpoch=navigationEpoch
                     // 12/06 user acceptance + Codex review D: the shared ColumnSweepRunner (the acceptance tests run the same one):
                     // complete joinable snapshot → process → complete re-scan until nothing actionable remains. Local records
@@ -3262,7 +3295,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 if(t is CurrentOfficialResume.RoutedCurrentWork){
                                     val kept=ChallengeStore.find(svc,date,card.key)
                                     record(card,"UNCERTAIN","legacy_receipt_unverified_current_native_returned",observedRow=kept)
-                                    navigationEpoch++
+                                    if(!receiveCurrentList()||queueHandoff?.cat!=cat)throw NativeResumeEpisode.PendingOutcome()
+                                    categoryEpoch=++navigationEpoch
                                     return@process CardStep.NEXT
                                 }
                                 if(t is StalledAdRestartPolicy.OwnedWatchUnverified)throw t
@@ -3392,10 +3426,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 }finally{engine.onUnplaced=null}
             }
             check(live()){"stopped_or_date_changed"}
+            if(queueHandoff!=null&&!cleanIsolationPage())return NativeResumeEpisode.hold()
             check(independentPage()){"challenge_exit_not_safe"}
             val checkedCategories=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,settings)
             if(checkedCategories.isNotEmpty()&&independentlyEmpty.containsAll(checkedCategories))
-                TaskRecoveryJournal.verifiedEmpty(svc,AutoAccessibilityService.currentRunId,true,::live)
+                TaskRecoveryJournal.verifiedEmpty(svc,AutoAccessibilityService.currentRunId,
+                    checkedCategories.associateWith{settings.kmOf(it)*1000},::live)
+            if(queueHandoff!=null&&!CurrentOfficialResumeStore.queueDone(svc,AutoAccessibilityService.currentRunId,date,date))
+                return NativeResumeEpisode.hold().copy(detail="Current MAX and selected list verified; next authorized work not yet verified")
             val scopeComplete=categories.filter{TravelSelection.enabled(svc,it)}.all{ChallengeScanStore.sourceComplete(ChallengeScanStore.read(svc,date,it))}
             val summary=(if(scopeComplete)"可接取列表扫描结束；接取回执与Boost分别保存\n" else "部分接取扫描未完成，保留局部结果\n")+
                 (if(pendingLines.isEmpty())"" else "未完成/待核实：\n"+pendingLines.distinct().joinToString("\n")+"\n")+ChallengeStore.summary(svc,date)

@@ -426,6 +426,16 @@ class AutomationEngine(
         return measured?.takeIf{verified&&live()}
     }
 
+    /** Admit only the exact round-tripped current list into the normal column scanner; performs no input. */
+    internal suspend fun acceptCurrentOfficialList(returned:CurrentOfficialResume.ListReturn,pass:ReserveDay.Pass?=null,
+        live:()->Boolean):Boolean {
+        if(returned.day!=(pass?.target?:scanDate)||ReserveDay.active!==pass||!live())return false
+        val same=observeSharedCategoryStamp(returned.cat,returned.day,live,pass)?:return false
+        if(same.window!=returned.id||same.position!=returned.position||!live())return false
+        activeFilteredCategory=returned.cat
+        if(pass==null)continueInCategory=returned.cat
+        return true
+    }
     /** Keep a proven native joinable list in place after closing the task's final Boost dialog. */
     suspend fun keepTodayCategory(cat:Cat):Boolean {
         val position=todayList(cat)?:return false

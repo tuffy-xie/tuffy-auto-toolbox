@@ -14,19 +14,21 @@ internal object LiveCurrentBoostOffer {
 
     /** The focused pane alone can be anonymous. Never coalesce a lower unrelated title with these IDs. */
     internal fun attributedCard(scope:CurrentOfficialResume.Scope,visible:CurrentOfficialResume.Card?,
-        prior:CurrentOfficialResume.Card?,official:OfficialChallengeIdentity?):CurrentOfficialResume.Card? {
+        prior:CurrentOfficialResume.Card?,official:OfficialChallengeIdentity?,
+        availableCurrentOpen:CurrentOfficialResume.Card?=null):CurrentOfficialResume.Card? {
         if(visible!=null){
             val exact=visible.copy(mission=official?.missionId,participant=official?.participationId)
             return exact.takeIf{it.validFor(scope)&&(prior==null||prior.isSame(it))}
         }
-        prior?:return null
-        if(prior.mission==null||official==null||official.missionId!=prior.mission||official.participationId==null||
-            prior.participant?.let{it!=official.participationId}==true)return null
-        return prior.copy(participant=official.participationId).takeIf{it.validFor(scope)}
+        val causal=prior?:availableCurrentOpen?:return null
+        if(causal.mission==null||official==null||official.missionId!=causal.mission||official.participationId==null||
+            causal.participant?.let{it!=official.participationId}==true)return null
+        return causal.copy(participant=official.participationId).takeIf{it.validFor(scope)}
     }
 
     suspend fun read(svc:AutoAccessibilityService,ui:Ui,scope:CurrentOfficialResume.Scope,live:()->Boolean,
-        currentContinuity:(Int)->Boolean,previous:CurrentOfficialResume.Card?=null):Frame?{
+        currentContinuity:(Int)->Boolean,previous:CurrentOfficialResume.Card?=null,
+        availableCurrentOpen:CurrentOfficialResume.Card?=null):Frame?{
         if(!scope.valid()||!live())return null
         ui.refreshCache()
         val window=FocusedOwnedWindow.window(svc,PKG)?:return null
@@ -55,7 +57,7 @@ internal object LiveCurrentBoostOffer {
         // The binding parser cross-checks actual active ANA fragments, not a background view or a prior ledger.
         val official=ui.officialChallengeIdentity()
         if(!current()||directTitle!=null&&previous!=null&&!Cards.sameListTitle(directTitle,previous.title))return null
-        val actual=attributedCard(scope,visible,previous,official)?:return null
+        val actual=attributedCard(scope,visible,previous,official,availableCurrentOpen)?:return null
         val latest=Prefs.loadBlocking(svc)
         if(!latest.catOn(actual.cat)||actual.meters>latest.kmOf(actual.cat)*1000||!actual.validFor(scope))return null
         val count=if(max)5 else ChallengeSignals.nextBoost(listOf(text("title_count")?:return null))?.minus(1)?:return null

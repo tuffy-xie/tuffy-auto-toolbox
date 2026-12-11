@@ -44,8 +44,6 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         if(!CurrentResumeUiConflict.possibleIndependent(ctx,day)){failed=true;throw NativeResumeEpisode.PendingOutcome()}
         return v
     }
-    /** Codex B18i-4: the foreground window is HyperOS's launcher (Recents), read from the live active root. */
-    private fun launcherInFront(): Boolean { val r = ctx.rootInActiveWindow ?: return false; return r.packageName?.toString() == "com.miui.home" }
     private var promptRestarts = 0
     private val inspectedResumeWindows = mutableMapOf<Int, Int>()
     private var restartedAfterAd = false
@@ -81,16 +79,18 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             Logger.i("TOMORROW","run=$run current_native_resume outcome="+outcome.name+" old_ledger_unchanged=true")
             if(outcome==CurrentOfficialResume.Outcome.HELD)throw NativeResumeEpisode.PendingOutcome()
             if(outcome!=CurrentOfficialResume.Outcome.ROUTED||stopped())return false
-            kotlinx.coroutines.delay(1500)
-            val again = guarded("prepare $cat after_resume", false) { e.prepareTomorrowCategory(cat) }
-            if (again) failed = failedBefore
-            return again
+            val returned=CurrentOfficialResumeStore.lastMeasuredList(ctx,run,day,pass.target)
+                ?:throw NativeResumeEpisode.PendingOutcome()
+            if(returned.cat!=cat||!e.acceptCurrentOfficialList(returned,pass){!stopped()})
+                throw NativeResumeEpisode.PendingOutcome()
+            failed=failedBefore
+            return true
         }
         // A real current modal needs its own scoped authority before any generic category navigation.
         resumed()?.let{return it}
         var ok = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
         if (!ok && !stopped() && guarded("prior reservation ad", false) { recoverPriorReservationAd() }) {
-            ok = guarded("prepare $cat after prior ad restart", false) { e.prepareTomorrowCategory(cat) }
+            ok=resumed()?:guarded("prepare $cat after prior ad restart",false){e.prepareTomorrowCategory(cat)}
             if (ok) failed = failedBefore
         }
         if (!ok && !stopped() && guarded("visible reservation boost", false) { TomorrowReserveStep.resumeVisible(ctx,e,pass) }) {
@@ -126,33 +126,27 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         resumed()?.let { return it }
         if (promptRestarts >= 1) return false
         val w1 = promptWindow() ?: return false
+        val open=TaskRecoveryJournal.exactOpenOnCurrentPanel(ctx,pass,cat)?:return false
+        val owner=CheckinRuntime.ownership.owner()?.takeIf{it==open.scope.token}?:return false
+        fun original()=promptWindow()==w1&&TaskRecoveryJournal.exactOpenOnCurrentPanel(ctx,pass,cat)==open&&!stopped()
         kotlinx.coroutines.delay(800)
-        if (promptWindow() != w1 || stopped() || !AccountSafety.authorize(ctx, "tomorrow_leftover_prompt_restart")) return false
+        if(!original()||!AccountSafety.authorize(ctx,"tomorrow_leftover_prompt_restart"))return false
         promptRestarts++
-        // Codex B18i-3: from here a failed recovery always leaves the pass failed.
-        failed = true
-        // The shared recovery port owns the one actual Recents input; this adapter only rechecks reservation authority.
-        var sent = false; var refused = false
-        val out = ManagedAppCleanup.run(ctx, StartupPolicy.ANA, { val ok = !refused && !stopped(); if (!ok) refused = true; ok }, dispatch = { block ->
-            if (refused) return@run false
-            if (!sent) {
-                if(promptWindow()!=w1||stopped()){refused=true;return@run false}
-                block()
-                if(!sent)refused=true
-                return@run sent
-            }
-            // Codex B18i-4: every later gesture and the Home only over the foreground launcher (Recents).
-            if (!launcherInFront()) { refused = true; return@run false }
-            block(); true }, foregroundOnly = true,originalBeforeRecents={promptWindow()==w1&&!stopped()},
-            recoveryReason=TaskRecoveryJournal.Reason.RESERVATION_RECOVERY,onRecentsAccepted={sent=true})
-        // A removal followed by any refusal (or no Home) is not a recovery.
-        val removed = sent && !refused && out.optBoolean("recentTaskRemoved") && out.optBoolean("returnedHome")
-        Logger.w("TOMORROW", "run=$run leftover_prompt_restart page=$cat removed=$removed refused=$refused close=" + out.optString("closeState"))
-        if (!removed || stopped()) return false
+        failed=true
+        var saved:TaskRecoveryJournal.Ack?=null
+        var stillRemoved:(()->Boolean)?=null
+        val out=ManagedAppCleanup.run(ctx,StartupPolicy.ANA,{!stopped()},{block->
+            CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){if(!stopped())block()}
+        },foregroundOnly=true,originalBeforeRecents=::original,strictAdRecovery=true,rememberRemoval={stillRemoved=it},
+            recoveryReason=TaskRecoveryJournal.Reason.RESERVATION_RECOVERY,recoveryTask=TaskRecoveryJournal.openingTask(open),
+            rememberIncident={saved=it})
+        if(!out.optBoolean("recentTaskRemoved")||stopped())return false
         kotlinx.coroutines.delay(1500)
-        if (stopped()) return false
+        if(!TaskRecoveryJournal.launchAfterVerifiedRemoval(ctx,ui,saved,stillRemoved){!stopped()})return false
+        resumed()?.let{return it}
         val again = guarded("prepare $cat after_prompt_restart", false) { e.prepareTomorrowCategory(cat) }
         if (again) { failed = failedBefore; return true }
+        // The restarted ANA can present the same genuine official prompt during navigation; don't take generic action on it.
         // Codex B18i-5 (1): the restarted ANA usually asks 再開しますか？ next; that goes through the same resume.
         return resumed() == true
     }
@@ -163,8 +157,8 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     override suspend fun verifiesEmptyForIncident(cat:Cat):Boolean =
         !narrow&&!stopped()&&e.tomorrowLockedAfterScan(cat)==false&&
             e.observeSharedCategoryStamp(cat,pass.target,{!stopped()},pass)?.position?.startsWith("VERIFIED_NATIVE_EMPTY:")==true
-    override fun verifiedWholeEmptyForIncident(){
-        if(!narrow&&!stopped())TaskRecoveryJournal.verifiedEmpty(ctx,run,true){!stopped()}
+    override fun verifiedWholeEmptyForIncident(scanned:Map<Cat,Int>){
+        if(!narrow&&!stopped())TaskRecoveryJournal.verifiedEmpty(ctx,run,scanned){!stopped()}
     }
     override suspend fun open(card: TomorrowCard) = guarded("open", false) {
         ownOpened=null
@@ -295,41 +289,34 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         FaultStore.beforeRecovery(ctx,run,"challenge",evidenceAttempt,incident,"restart")
         if (!live() || probe() != w1 || !sameScene()) return@guarded false
         if (!restartedAttempts.add(attempt)) return@guarded false
-        // The first dispatched action is Recents: the bound ad window is checked once more just before it is sent.
-        var recentsSent = false; var refused = false
-        val out = ManagedAppCleanup.run(ctx, StartupPolicy.ANA, { val ok = !refused && live(); if (!ok) refused = true; ok }, dispatch = { block ->
-            if (refused) return@run false
-            if (!recentsSent) {
-                if(probe()!=w1||!live()||!sameScene()){
-                    refused=true
-                    Logger.w("TOMORROW","untrusted_restart_aborted ad_window_changed")
-                    return@run false
-                }
-                block()
-                if(!recentsSent)refused=true
-                return@run recentsSent
-            }
-            if (!launcherInFront()) { refused = true; return@run false }
-            block(); true }, foregroundOnly = true,originalBeforeRecents={probe()==w1&&live()&&sameScene()},
-            recoveryReason=TaskRecoveryJournal.Reason.RESERVATION_RECOVERY,
-            recoveryTask=TaskRecoveryJournal.ClosingTask(ad.optString("runId"),ad.optInt("index"),ad.optLong("startedAt"),
-                TaskRecoveryJournal.Subject(row.optString("title"),row.optInt("meters"),category=Cat.ofName(row.optString("cat")),
-                    count=row.optInt("boost"),points=row.optInt("offeredReward"),
-                    mission=ad.optJSONObject("officialBinding")?.optLong("missionId"),
-                    participant=ad.optJSONObject("officialBinding")?.optLong("participationId")),row.optString("key")),
+        // An older SDK can only be removed through its existing exact witnessed scene. A same-process
+        // OPEN is carried only when tied to this precise admitted current same-owner attempt.
+        val owner=CheckinRuntime.ownership.owner()?.takeIf{it.run==run&&it.app=="ANA"}?:return@guarded false
+        val category=Cat.ofName(row.optString("cat"))?:return@guarded false
+        val open=if(ad.optJSONObject("officialBinding")?.optString("controllerRun")==run)
+            TaskRecoveryJournal.exactOpening(ctx,pass.target,category,row.optString("title"),row.optInt("meters")) else null
+        var recentsSent=false
+        var saved:TaskRecoveryJournal.Ack?=null
+        var stillRemoved:(()->Boolean)?=null
+        val out=ManagedAppCleanup.run(ctx,StartupPolicy.ANA,::live,{block->
+            CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){if(live())block()}
+        },foregroundOnly=true,originalBeforeRecents={probe()==w1&&live()&&sameScene()},strictAdRecovery=true,
+            rememberRemoval={stillRemoved=it},recoveryReason=TaskRecoveryJournal.Reason.RESERVATION_RECOVERY,
+            recoveryTask=TaskRecoveryJournal.challengeTask(row,ad,open),rememberIncident={saved=it},
             onRecentsAccepted={recentsSent=true})
         if (!recentsSent) {
             FaultStore.recoveryEvent(run,incident,"restart","not_sent")
             Logger.i("TOMORROW", "untrusted_restart_not_sent key="+row.getString("key"))
             return@guarded false
         }
-        val removed = recentsSent && !refused && out.optBoolean("recentTaskRemoved") && out.optBoolean("returnedHome")
+        val removed=out.optBoolean("recentTaskRemoved")
         FaultStore.recoveryEvent(run,incident,"restart",if(removed)"task_removed" else "recents_sent_removal_unverified")
-        if(!removed&&live())Notifier.recoveryNeedsReview(ctx,incident,"TOMORROW")
-        Logger.w("TOMORROW", "run=$run untrusted_restart n=${restartedAttempts.size} removed=$removed key="+row.getString("key")+" close=" + out.optString("closeState"))
-        restartedAfterAd = removed
-        if (removed) kotlinx.coroutines.delay(1500)
-        removed
+        if(removed)kotlinx.coroutines.delay(1500)
+        val reopened=removed&&TaskRecoveryJournal.launchAfterVerifiedRemoval(ctx,Ui(ctx),saved,stillRemoved,::live)
+        if(!reopened&&live())Notifier.recoveryNeedsReview(ctx,incident,"TOMORROW")
+        Logger.w("TOMORROW","run=$run untrusted_restart n=${restartedAttempts.size} removed=$removed verified_reopen=$reopened key="+row.getString("key"))
+        restartedAfterAd=reopened
+        reopened
     }
 }
 

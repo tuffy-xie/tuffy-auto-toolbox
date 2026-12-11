@@ -15,7 +15,8 @@ import org.json.JSONObject
 object StalledAdRestart {
     private const val PKG=StartupPolicy.ANA
     private data class Bound(val key:String,val date:String,val stage:String,val state:String,val reason:String,val startedAt:Long,
-        val confirmed:Boolean,val reviewed:Boolean=false,val incident:String?=null)
+        val confirmed:Boolean,val reviewed:Boolean=false,val incident:String?=null,
+        val closing:TaskRecoveryJournal.ClosingTask?=null)
     private fun prefs(c:Context)=c.getSharedPreferences("ana_stalled_restart_v1",Context.MODE_PRIVATE)
     private const val REVIEW_AREA="adStallReview"
     private fun challengeKey(date:String,key:String,ad:JSONObject)="CHALLENGE|"+date+"|"+key+"|"+ResumeQuota.attemptOf(ad)
@@ -84,17 +85,20 @@ object StalledAdRestart {
         "HOME" -> Bound("HOME|"+date+"|"+AutoAccessibilityService.currentRunId,date,stage,"NAVIGATION_STALLED","home_navigation_stalled",System.currentTimeMillis(),false)
         "STARTUP" -> LoginBonusStore.read(c,date)?.takeIf{it.optBoolean("adDepartureObserved")}?.let{
             val original=FaultStore.recoveryId(it.optString("runId"),"login",it.optString("startedAt"))
-            Bound("LOGIN|"+date+"|"+it.optString("runId")+"|"+it.optLong("startedAt"),it.optString("date"),stage,it.optString("state"),it.optString("reason"),it.optLong("startedAt"),it.optBoolean("rewardConfirmed")||it.optBoolean("completed"),incident=original)
+            Bound("LOGIN|"+date+"|"+it.optString("runId")+"|"+it.optLong("startedAt"),it.optString("date"),stage,it.optString("state"),it.optString("reason"),it.optLong("startedAt"),it.optBoolean("rewardConfirmed")||it.optBoolean("completed"),incident=original,
+                closing=TaskRecoveryJournal.ClosingTask(worker=it.optString("runId"),started=it.optLong("startedAt"),
+                    lastAction=TaskRecoveryJournal.Action.WATCH_PROVIDER))
         }
         "ADS" -> OfficialAdStore.attempts(c,date).lastOrNull()?.takeIf{it.terminal}?.let{
             val key=dailyKey(date,it)
             Bound(key,it.date,stage,it.state.name,it.failureReason,it.startedAt,it.rewardConfirmed||it.completed,reviewed(c,date,key),
-                FaultStore.recoveryId(it.runId,"daily_ads",it.index.toString()))
+                FaultStore.recoveryId(it.runId,"daily_ads",it.index.toString()),TaskRecoveryJournal.dailyTask(it))
         }
         "MAX_BOOST" -> MaxBoostCompletionStore.pending(c,date)?.takeIf{MaxBoostCompletionStore.valid(c,it)}?.let{v->
             Bound("MAX_BOOST|"+date+"|"+v.key+"|"+v.adRun+"|"+v.adIndex+"|"+v.adStarted,date,stage,"BOOST_MAX_CONFIRMED",
                 MaxBoostCompletionStore.read(c,v)?.optString("failure").orEmpty(),v.adStarted,true,
-                incident=FaultStore.recoveryId(v.adRun,"challenge",v.key.substringBefore('|')+"_"+v.adIndex))
+                incident=FaultStore.recoveryId(v.adRun,"challenge",v.key.substringBefore('|')+"_"+v.adIndex),
+                closing=TaskRecoveryJournal.ClosingTask(worker=v.adRun,index=v.adIndex,started=v.adStarted,cardKey=v.key))
         }
         "CHALLENGES" -> {
             val a=ChallengeStore.rows(c,date)
@@ -107,7 +111,8 @@ object StalledAdRestart {
                     // The in-flight canvas review (AdInteraction) or an earlier restart review of this same attempt.
                     Bound(key,row.optString("date"),stage,it.optString("state"),it.optString("reason"),it.optLong("startedAt"),it.optBoolean("confirmed"),
                         it.optJSONObject("stallReview")!=null||reviewed(c,date,key),
-                        FaultStore.recoveryId(it.optString("runId"),"challenge",row.optString("cat")+"_"+it.optInt("index")))}
+                        FaultStore.recoveryId(it.optString("runId"),"challenge",row.optString("cat")+"_"+it.optInt("index")),
+                         TaskRecoveryJournal.challengeTask(row,it))}
             }
         }
         else -> null
@@ -195,6 +200,10 @@ object StalledAdRestart {
         Evidence.write(svc,"reward_stuck_restart_"+run+"_before_"+stamp+".txt","card="+cardKey+";activity="+AutoAccessibilityService.foregroundActivity.take(120)+";JST="+TokyoDate.time()+";ad_open_300s;nothing_claimed\n"+ui.dump())
         // The picture of the end card that was not recognized, for the close recognizer.
         runCatching{Evidence.capture(svc,ui,"reward_stuck_restart_"+run+"_before_"+stamp+".png")}
+        val privateIncident=TaskRecoveryJournal.prepare(svc,TaskRecoveryJournal.Reason.REWARD_STUCK,
+            TaskRecoveryJournal.Action.RECENTS,
+            TaskRecoveryJournal.ClosingTask(cardKey=cardKey,lastAction=TaskRecoveryJournal.Action.CLOSE_PROVIDER,
+                actionElapsed=original.attemptedAt),::originalEndCard)?:return false
         val ready=StalledAdRestartPolicy.decideAfterClaim(::originalEndCard,{
             if(p.contains(key)||!RewardClaimPolicy.stuckRestartAllowed(p.getInt(count,0),
                     RewardClaimPolicy.loginHoldsRestart(login,mayRelaunchLogin(svc,date))))false
@@ -204,24 +213,21 @@ object StalledAdRestart {
             at.takeIf{StalledAdRestartPolicy.sameMeasuredQuiet(quiet,visual(true))&&originalEndCard()}
         }?:return false
         Logger.w("REWARD","run=$run verified owned end-card restart requested; reward unconfirmed")
-        return relaunchForReward(svc,run,ui,owner,::live){
+        return relaunchForReward(svc,run,ui,owner,::live,privateIncident){
             StalledAdRestartPolicy.recentOwnedProbe(ready,SystemClock.elapsedRealtime())&&originalEndCard()
         }
     }
     private suspend fun relaunchForReward(svc:AutoAccessibilityService,run:String,ui:Ui,owner:UiOwnership.Token?,live:()->Boolean,
-        originalSdk:()->Boolean):Boolean {
+        incident:TaskRecoveryJournal.Ack,originalSdk:()->Boolean):Boolean {
         var removed: (()->Boolean)?=null
-        val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}},
-            foregroundOnly=true,originalBeforeRecents=originalSdk,strictAdRecovery=true,rememberRemoval={removed=it})
+        val cleanup=ManagedAppCleanup.run(svc,PKG,live,{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}},
+            foregroundOnly=true,originalBeforeRecents=originalSdk,strictAdRecovery=true,rememberRemoval={removed=it},
+            recoveryReason=TaskRecoveryJournal.Reason.REWARD_STUCK,precommittedIncident=incident)
         if(!cleanup.optBoolean("recentTaskRemoved")||removed==null){Logger.w("REWARD","run=$run ana_task_removal_not_confirmed");return false}
         delay(1500L)
-        var launched=false
-        if(owner!=null&&live())CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){
-            if(live()&&removed?.invoke()==true&&live())launched=ui.launchApp(PKG)
+        return TaskRecoveryJournal.launchAfterVerifiedRemoval(svc,ui,incident,removed,live).also{
+            Logger.i("REWARD","run=$run ana_reopen_verified=$it reward_unconfirmed=true")
         }
-        if(!launched)return false
-        for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){Logger.i("REWARD","run=$run ana_relaunched");return true}}
-        Logger.w("REWARD","run=$run ana_relaunch_not_observed");return false
     }
     private fun uncountedKey(date:String,a:AdAttempt)="UNCOUNTED|"+dailyKey(date,a)
     /** The reservation path checks for competing dispatches without importing or updating today's journals. */
@@ -275,6 +281,8 @@ object StalledAdRestart {
         check(p.edit().putString(key,JSONObject().put("date",date).put("identity",dailyKey(date,a)).put("controllerRun",run).put("state","REQUESTED").put("requestedAt",System.currentTimeMillis()).toString()).commit())
         Logger.w("ADUNCOUNTED","run=$run removing_ana_task for uncounted receipt index="+a.index+" before="+a.officialBefore)
         var openingRecents=true
+        var stillRemoved:(()->Boolean)?=null
+        var protectedIncident:TaskRecoveryJournal.Ack?=null
         val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->
             if(!live()||owner==null||openingRecents&&!mayRemove())false
             else CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){
@@ -283,16 +291,17 @@ object StalledAdRestart {
                     block()
                 }
             }
-        }, foregroundOnly=true)
+        },foregroundOnly=true,originalBeforeRecents={live()&&sameDailyPage()},rememberRemoval={stillRemoved=it},
+            recoveryReason=TaskRecoveryJournal.Reason.DAILY_UNCOUNTED,recoveryTask=TaskRecoveryJournal.dailyTask(a),
+            rememberIncident={protectedIncident=it})
         val removed=cleanup.optBoolean("recentTaskRemoved")
         FaultStore.recoveryEvent(run,incident,"restart",if(removed)"task_removed" else if(openingRecents)"not_sent" else "recents_sent_removal_unverified")
         if(!removed){Logger.w("ADUNCOUNTED","run=$run task_removal_not_confirmed");return false}
         delay(1500L)
-        if(!live()||!ui.launchApp(PKG))return false
-        for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
+        if(TaskRecoveryJournal.launchAfterVerifiedRemoval(svc,ui,protectedIncident,stillRemoved,::live)){
             check(p.edit().putString(key,JSONObject(p.getString(key,"{}")!!).put("state","RELAUNCHED").put("relaunchedAt",System.currentTimeMillis()).toString()).commit())
-            FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
-            Logger.i("ADUNCOUNTED","run=$run ana_relaunched");return true}}
+            FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed_and_saved")
+            Logger.i("ADUNCOUNTED","run=$run ana_relaunched");return true}
         FaultStore.recoveryEvent(run,incident,"relaunch","foreground_not_observed")
         if(live())Notifier.recoveryNeedsReview(svc,incident,"ADS")
         Logger.w("ADUNCOUNTED","run=$run relaunch_not_observed");return false
@@ -341,8 +350,12 @@ object StalledAdRestart {
         val launchStamp=if(nativeLoading)NativeDailyLaunchRecovery.stamp(svc)?:return false else null
         if(!(if(prior==null)reserve(svc,date,b,run,tries+1) else reserveAgain(svc,date,b,run,tries+1)))return false
         Logger.w("ADBLANK","run=$run bound="+b.key+" removing_timed_out_ana_task try="+(tries+1)+"; unknown preserved")
+        var stillRemoved:(()->Boolean)?=null
+        var protectedIncident:TaskRecoveryJournal.Ack?=null
         val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}},
-            foregroundOnly=nativeLoading,originalBeforeRecents=if(nativeLoading) ({ui.refreshCache();live()&&originalSurface()}) else null)
+            foregroundOnly=true,originalBeforeRecents={ui.refreshCache();live()&&originalSurface()},
+            rememberRemoval=if(nativeLoading)null else ({stillRemoved=it}),recoveryReason=TaskRecoveryJournal.Reason.DAILY_LOADING,
+            recoveryTask=TaskRecoveryJournal.dailyTask(a),rememberIncident={protectedIncident=it})
         val refusedBeforeCleanup=nativeLoading&&cleanup.optString("removalStage")=="ORIGINAL_SURFACE_OR_RECENTS_NOT_CONFIRMED"
         FaultStore.recoveryEvent(run,incident,"restart",if(cleanup.optBoolean("recentTaskRemoved"))"task_removed"
             else if(refusedBeforeCleanup)"original_or_recents_dispatch_not_confirmed_no_swipe" else "removal_unverified")
@@ -353,16 +366,18 @@ object StalledAdRestart {
             // Only an affirmative, owned removal creates the launch-only ticket. Never upgrade older markers.
             if(launchStamp==null||!NativeDailyLaunchRecovery.recordRemoval(svc,date,a,run,incident,launchStamp))return false
             delay(1500L)
-            return NativeDailyLaunchRecovery.resume(svc,date,run,copyVeto=copyVeto)==NativeDailyLaunch.Result.VERIFIED
+            var launchEdge=0L
+            val verified=NativeDailyLaunchRecovery.resume(svc,date,run,copyVeto=copyVeto,onLaunchEdge={launchEdge=it})
+            return verified==NativeDailyLaunch.Result.VERIFIED&&
+                TaskRecoveryJournal.awaitVerifiedNativeLaunch(svc,ui,protectedIncident,launchEdge,::live)
         }
         mark(svc,b,"BLANK_TASK_REMOVED")
         delay(1500L)
-        if(!live()||!copyVeto.action{ui.launchApp(PKG)})return false
-        for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!sdkWindow()&&(!nativeLoading||AdNativeLoadingWindow.find(ui,PKG)==null)){
+        if(TaskRecoveryJournal.launchAfterVerifiedRemoval(svc,ui,protectedIncident,stillRemoved,::live)){
             mark(svc,b,"BLANK_RELAUNCHED")
-            FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
+            FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed_and_saved")
             Logger.i("ADBLANK","run=$run relaunched; official review still required");return true
-        }}
+        }
         FaultStore.recoveryEvent(run,incident,"relaunch","foreground_not_observed")
         if(live())Notifier.recoveryNeedsReview(svc,incident,"ADS")
         Logger.w("ADBLANK","run=$run relaunch_not_observed");return false
@@ -470,24 +485,10 @@ object StalledAdRestart {
         if(!cleanup.optBoolean("recentTaskRemoved")){mark(svc,b,"BLOCKED_NO_REPEAT");Logger.w("ADRESTART","run=$run task_removal_not_confirmed");return false}
         if(originalSdk!=null)mark(svc,b,"RECENTS_REMOVAL_VERIFIED")
         delay(1500L)
-        fun sameRecents():Boolean=verifiedRemoval?.invoke()==true
-        var launched=false
-        var launchEdge=Long.MAX_VALUE
-        if(originalSdk==null){launched=live()&&ui.launchApp(PKG)}
-        else if(StalledAdRestartPolicy.mayLaunchAfterRemoval(cleanup.optBoolean("recentTaskRemoved"),live(),sameRecents())){
-            action{if(sameRecents()){launchEdge=SystemClock.uptimeMillis();launched=ui.launchApp(PKG)}}
-        }
-        if(launched)for(i in 0 until 50){
-            if(originalSdk!=null&&!live())break
-            delay(400);ui.refreshCache()
-            if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
-                (originalSdk==null||live()&&MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)&&
-                    svc.rootInActiveWindow?.let{GridOriginalFront.clear(svc,it.windowId)}==true)){
-                mark(svc,b,"RELAUNCHED_REVIEW_REQUIRED")
-                if(originalSdk!=null)privateIncident?.let{TaskRecoveryJournal.normalReopenObserved(svc,it,launchEdge)}
-                FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
-                Logger.i("ADRESTART","run=$run relaunched; official review still required");return true
-            }
+        if(TaskRecoveryJournal.launchAfterVerifiedRemoval(svc,ui,privateIncident,verifiedRemoval,live)){
+            mark(svc,b,"RELAUNCHED_REVIEW_REQUIRED")
+            FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed_and_saved")
+            Logger.i("ADRESTART","run=$run relaunched; official review still required");return true
         }
         FaultStore.recoveryEvent(run,incident,"relaunch","foreground_not_observed")
         if(live())Notifier.recoveryNeedsReview(svc,incident,b.stage)
@@ -529,6 +530,6 @@ object StalledAdRestart {
         // Every automatic recovery now uses the acknowledged ANA Recents path. Do not bypass a refusal
         // by opening Settings and pressing a force-stop control there.
         if(!loginOffer&&stage !in setOf("HOME","MAX_BOOST")&&!stallVerified(svc,date,run,b,live=::live))return false
-        return removeTaskAndRelaunch(svc,date,run,b,ui,owner,live=::live)
+        return removeTaskAndRelaunch(svc,date,run,b,ui,owner,live=::live,recoveryTask=b.closing)
     }
 }

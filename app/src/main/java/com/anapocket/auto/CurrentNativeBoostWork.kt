@@ -14,6 +14,7 @@ internal class CurrentNativeBoostWork(
     private lateinit var owner:UiOwnership.Token
     private lateinit var alive:()->Boolean
     private var previous:CurrentOfficialResume.Card?=null
+    private var availableCurrentOpen:CurrentOfficialResume.Card?=null
     private var last:LiveCurrentBoostOffer.Frame?=null
     private var routed:SharedChallengeContinuation.ListStamp?=null
     private var inFlight=false
@@ -31,7 +32,7 @@ internal class CurrentNativeBoostWork(
     override fun begin(ticket:CurrentOfficialResume.Ticket,owner:UiOwnership.Token,live:()->Boolean){
         this.ticket=ticket;this.owner=owner;alive=live
         resumeBeforeEvent=svc.activityEvent?.sequence?:0L
-        previous=TaskRecoveryJournal.liveOpenedForResume(svc,ticket.scope)
+        availableCurrentOpen=TaskRecoveryJournal.nativeScopeBeforeResume(svc,ticket.scope)
     }
     override fun markResumeEdge(atUptime:Long){resumeEdgeAt=atUptime}
     private fun currentSdk(since:Long)=StalledAdRestart.watchSdk(svc)?.takeIf{sdk->
@@ -65,7 +66,7 @@ internal class CurrentNativeBoostWork(
         window==parentWindowAfterPrompt||
             svc.activityEvent?.let{it.pkg==StartupPolicy.ANA&&it.window==window&&it.sequence>resumeBeforeEvent&&
                 it.atUptime>resumeEdgeAt&&MaxBoostDialogPolicy.nativeHost(it.component)}==true
-    },previous)
+    },previous,availableCurrentOpen)
     private fun nativeLive()=alive()&&AccountSafetyStore.pending(svc)==null&&
         !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
         !RewardClaimPolicy.nativeRetained(svc,ticket.scope.day)&&!NativeDailySurface.unverifiedReceiptCopy(svc,ui)

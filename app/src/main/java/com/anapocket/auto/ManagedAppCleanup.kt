@@ -187,7 +187,7 @@ object ManagedAppCleanup {
             }
         }
         out.put("removalStage",stage)
-        if(ManagedCleanupPolicy.mayReturnHome(strictAdRecovery)&&safe()){act{svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)};delay(650);ui.refreshCache();
+        if(ManagedCleanupPolicy.mayReturnHome(strictAdRecovery||rememberRemoval!=null)&&safe()){act{svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)};delay(650);ui.refreshCache();
             val home=android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME)
             val homePkg=svc.packageManager.resolveActivity(home,0)?.activityInfo?.packageName
             out.put("returnedHome",ui.currentPackage()==homePkg)

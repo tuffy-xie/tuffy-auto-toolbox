@@ -72,6 +72,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         var nativeLoadingProof:StalledAdRestartPolicy.NativeLoadingProof?=null
         var adsRewardDeferralCause:String?=null
         var nativeReviewOnly=false
+        var realTravelHandback:CurrentOfficialResume.ListReturn?=null
         // Snapshot before this run's STARTUP progress replaces the previous run's steps.
         var previous=RoutineStore.read(svc,date)
         val port=object:RoutinePort{
@@ -99,11 +100,13 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     Logger.w("ROUTINE","run=$run startup_challenge_resume_guard_stopped");false
                 }
                 if(!resumed)return result.copy(reason=NativeResumeEpisode.HOLD)
-                // Once per routine. The login row (if an ad was already sent) is retained and never replayed.
-                return flow.prepare(gateRun+"_after_challenge_resume",launch=false,allowLoginSubmission=allowLogin)
+                realTravelHandback=CurrentOfficialResumeStore.lastMeasuredList(svc,run,date,date)
+                    ?:return result.copy(reason=NativeResumeEpisode.HOLD)
+                return StartupResult(true,"DEFERRED",0,"current_official_list_verified_travel_first")
             }
             override suspend fun startup():RoutineStepResult{
                 if(!copyVeto.clear())return DailyNativePosition.heldStep()
+                if(realTravelHandback!=null)return RoutineStepResult("DEFERRED","current_official_list_verified_travel_first")
                 if(!challengesOnly)try{
                     TomorrowReserveStep.resumeBeforeDaily(svc,settings,date,run)
                 }catch(t:kotlinx.coroutines.CancellationException){throw t}
@@ -121,6 +124,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(startupWaitingForAds)
                     return RoutineStepResult("DEFERRED","先核对已预留的每日广告，未重新打开观看")
                 val checked=startupWithChallengeResume(true)
+                if(realTravelHandback!=null)return RoutineStepResult("DEFERRED","current_official_list_verified_travel_first")
                 val result=if(checked.ok&&checked.loginState=="UNCONFIRMED"&&StartupFlow(svc).reconcileLoginHistory(run,date))
                     checked.copy(loginState="REWARD_CONFIRMED") else checked
                 // Monthly badge video: once a day, bounded, never fails the startup step. R5b review 8: not ahead of a pending
@@ -134,6 +138,18 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             }
             override suspend fun challenges():RoutineStepResult{
                 val latest=Prefs.loadBlocking(svc)
+                val current=realTravelHandback
+                if(current!=null){
+                    val choices=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,latest)
+                    if(current.cat !in choices||!copyVeto.clear())return NativeResumeEpisode.hold()
+                    val first=listOf(current.cat)+choices.filter{it!=current.cat}
+                    val observed=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),
+                        first.associateWith{latest.kmOf(it)}),first,allCards=true,allowLogin=false,currentHandoff=current)
+                    val next=CurrentOfficialResumeStore.queueDone(svc,run,date,date)
+                    if(!next)return NativeResumeEpisode.hold().copy(detail="Current MAX and selected list verified; next authorized work not yet verified")
+                    realTravelHandback=null
+                    return observed
+                }
                 fun openHandover(): List<JSONObject> {
                     val rows = ChallengeStore.rows(svc, date)
                     return HomeStatusPolicy.handoverOpen((0 until rows.length()).map { rows.getJSONObject(it) }, date)
@@ -197,6 +213,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             // H14 R4e 接限定任务, R4h order (user 12/03): sign-in → regular travel → limited → 25 ads → rewards. Only when ticked,
             // once per run (retried passes do not rescan), only after a settled travel step, bounded, never changes the day's state.
             override suspend fun limited(travel:RoutineStepResult?):RoutineStepResult?{
+                if(legacyApproval!=null)return null
                 if(!copyVeto.clear())return DailyNativePosition.heldStep()
                 if(limitedTried)return null
                 val ticked=Prefs.loadBlocking(svc).limitedEnabled
@@ -219,6 +236,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 catch(e:Exception){Logger.w("LIMITED","run=$run step_failed "+e.javaClass.simpleName+" "+e.message.orEmpty().take(120));RoutineStepResult("UNCONFIRMED","限定任务未完成："+e.javaClass.simpleName)}
             }
             override suspend fun ads():RoutineStepResult{
+                if(legacyApproval!=null)return RoutineStepResult("UNCHANGED","native_only_handoff_no_daily_ad")
                 nativeLoadingProof=null
                 adsRewardDeferralCause=null
                 if(nativeReviewOnly)return RoutineStepResult("DEFERRED","native_daily_observed_only_original_unconfirmed_no_new_ad")
@@ -304,6 +322,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 }
             }
             override suspend fun rewards(blockedBefore:Boolean):RoutineStepResult{
+                if(legacyApproval!=null)return RoutineStepResult("UNCHANGED","native_only_handoff_no_reward_action")
                 val latest=Prefs.loadBlocking(svc)
                 dailyMayOwn=currentDailyMayOwn()
                 if(!copyVeto.clear())return DailyNativePosition.heldStep()
@@ -329,6 +348,16 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 ChallengeTaskController(svc).resumeCurrentOfficial(date,AutomationEngine(svc,settings),
                     NativeResumeHandler.Entry.ORDINARY_ROUTINE,mayProceed=copyVeto::clear)
             var lateProgress=NativeResumeEpisode.LateProgress.NONE
+            if(preflight==CurrentOfficialResume.Outcome.ROUTED||handoff==NativeResumeEpisode.LegacyHandoff.RESOLVED)
+                realTravelHandback=CurrentOfficialResumeStore.lastMeasuredList(svc,run,date,date)
+            if(realTravelHandback==null&&preflight==CurrentOfficialResume.Outcome.NOT_SENT&&
+                legacyApproval==null&&!copyAlreadyHeld&&!rewardHeld){
+                val selectedScope=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,settings)
+                    .associateWith{settings.kmOf(it)*1000}
+                if(TaskRecoveryJournal.adoptAfterMeasuredReturn(svc,AutomationEngine(svc,settings),selectedScope){
+                        copyVeto.clear()&&!RewardClaimPolicy.nativeRetained(svc,date)})
+                    realTravelHandback=CurrentOfficialResumeStore.lastMeasuredList(svc,run,date,date)
+            }
             val independent=preflight==CurrentOfficialResume.Outcome.ROUTED||
                 (!copyAlreadyHeld&&!rewardHeld&&legacyApproval==null&&CurrentResumeUiConflict.permitIndependent(svc,date))
             if(copyAlreadyHeld){exitFence.retainedNativePreflight();result=DailyNativePosition.heldOutcome()}
@@ -351,7 +380,17 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 val base=NativeResumeEpisode.hold()
                 val detail=when{
                     preflight==CurrentOfficialResume.Outcome.HELD||CurrentOfficialResumeStore.pending(svc)!=null->
-                        "Current ANA continuation sent; exact official MAX and original list not yet verified"
+                        CurrentOfficialResumeStore.pending(svc)?.let{p->
+                            val own=p.optString("owner")==run&&p.optString("sourceDay")==date
+                            when{
+                                !own->"Historical ANA result remains unknown; no current dispatch was verified"
+                                p.optString("phase")==CurrentOfficialResume.Phase.SENT.name->
+                                    "Current ANA native action was dispatched; official MAX and return not yet verified"
+                                p.optString("phase")==CurrentOfficialResume.Phase.PREPARED.name->
+                                    "Current ANA action was prepared; no native dispatch was observed"
+                                else->"Delivery of the current ANA action is unverified; no repeated input"
+                            }
+                        }?:"Current ANA action and official return not yet verified"
                     lateProgress==NativeResumeEpisode.LateProgress.OWNED_NEXT_CHECK->"已核实同一任务的迟到官方结果并进入下一次核对，尚未证实整张卡收尾"
                     lateProgress==NativeResumeEpisode.LateProgress.OFFICIAL_RECEIPT->"已核实同一任务的迟到官方结果，尚不具备继续条件，未开始下一次"
                     handoff==NativeResumeEpisode.LegacyHandoff.NOT_SENT->"未发送：没有取得当前 ANA 原生操作条件；旧记录保留"
@@ -361,6 +400,11 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 }
                 val hold=base.copy(detail=base.detail+"；"+detail)
                 result=RoutineOutcome("BLOCKED",hold.detail,mapOf("STARTUP" to hold))
+            }else if(realTravelHandback!=null){
+                // The original same-day travel queue owns the verified current list. No prepare/relaunch,
+                // old MAX inspection or sign-in/ad is allowed to sneak in ahead of its actual successor.
+                exitFence.deviceActionOrSequenceStarted()
+                result=RoutineSequence(port).run()
             }else{
             if(!challengesOnly&&settings.adEnabled)VisibleCounterDiagnostic.collect(svc,date,run)
             val passive=!challengesOnly&&NativeDailyLaunchRecovery.passiveReadiness(svc,date)
