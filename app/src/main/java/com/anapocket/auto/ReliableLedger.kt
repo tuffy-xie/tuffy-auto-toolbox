@@ -128,6 +128,18 @@ object ReliableLedger {
             true
         }
     }
+    /** Both previously existing private records advance together; this path cannot create a business receipt or ad. */
+    @Synchronized internal fun finishPrivateRecoveryPair(c:Context,day:String,incident:String,
+        decide:(JSONObject,JSONObject)->Pair<JSONObject,JSONObject>?):Boolean = transaction(c){sql->
+        val current=queryPayload(sql,CurrentOfficialResumeStore.AREA,"ANA","current")?.let(::JSONObject)?:return@transaction false
+        val fault=queryPayload(sql,TaskRecoveryJournal.AREA,day,incident)?.let(::JSONObject)?:return@transaction false
+        val changed=decide(current,fault)?:return@transaction false
+        sql.execSQL("UPDATE records SET payload=? WHERE area=? AND scope=? AND identity=?",
+            arrayOf(changed.first.toString(),CurrentOfficialResumeStore.AREA,"ANA","current"))
+        sql.execSQL("UPDATE records SET payload=? WHERE area=? AND scope=? AND identity=?",
+            arrayOf(changed.second.toString(),TaskRecoveryJournal.AREA,day,incident))
+        true
+    }
     @Synchronized fun updateChallenge(c:Context,date:String,key:String,change:(JSONObject)->JSONObject?):JSONObject? {
         val previous=challenge(c,date,key)?:return null
         val next=change(JSONObject(previous.toString()))?:return null

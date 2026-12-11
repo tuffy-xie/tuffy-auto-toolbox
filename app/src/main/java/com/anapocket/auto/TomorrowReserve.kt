@@ -202,6 +202,8 @@ interface TomorrowPort {
     suspend fun unlock(beforeTap: () -> Boolean): UnlockTap
     /** null when the list could not be read completely; never confused with an empty page. */
     suspend fun scan(cat: Cat): List<TomorrowCard>?
+    suspend fun verifiesEmptyForIncident(cat:Cat):Boolean=false
+    fun verifiedWholeEmptyForIncident(){}
     suspend fun open(card: TomorrowCard): Boolean
     suspend fun detail(): TomorrowDetail
     /**
@@ -257,7 +259,9 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
         if (!mode.tomorrow) { port.log("TOMORROW mode=${mode.name} nothing_done"); return TomorrowSummary(false, target, emptyList(), emptyList()) }
         val pages = mutableListOf<TomorrowPage>(); val out = mutableListOf<TomorrowOutcome>()
         var reserves = 0; var stoppedEarly = false
-        for (cat in Cat.values().filter { settings.catOn(it) && !it.longDistance }) {
+        val enabled=Cat.values().filter { settings.catOn(it) && !it.longDistance }
+        val incidentEmpty=mutableSetOf<Cat>()
+        for (cat in enabled) {
             if (port.stopped()) { stoppedEarly = true; break }
             if (!port.prepare(cat)) { pages.add(TomorrowPage(cat, "PREPARE_FAILED")); port.log("TOMORROW page=$cat prepare_failed"); continue }
             val lock = port.locked()
@@ -316,14 +320,20 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 cards = port.scan(cat)
                 if (cards == null) { pages.add(TomorrowPage(cat, "SCAN_FAILED", videos)); port.log("TOMORROW page=$cat scan_failed_after_unlock"); continue }
                 // Codex review B8 (4): an empty list right after the unlock is a read problem, never "all done".
-                if (cards.isEmpty()) { pages.add(TomorrowPage(cat, "EMPTY_UNCONFIRMED", videos)); port.log("TOMORROW page=$cat unlocked_empty_after_video"); continue }
+                if (cards.isEmpty()) {
+                    if(!onlyOpenCategories&&port.verifiesEmptyForIncident(cat))incidentEmpty.add(cat)
+                    pages.add(TomorrowPage(cat,"EMPTY_UNCONFIRMED",videos));port.log("TOMORROW page=$cat unlocked_empty_after_video");continue
+                }
             } else {
                 // H14 R5c (Codex review R5c-2): "no lock text" read before the list loaded is not proof. The lock is read
                 // again after the scan; a lock that is not clearly absent then, or an empty list, records nothing about the
                 // tab (a later slot may still unlock it) and the page is not done.
                 val after = port.lockedAfterScan(cat)
                 if (after != false) { pages.add(TomorrowPage(cat, "UNREADABLE")); port.log("TOMORROW page=$cat lock_after_scan=$after no_tab_record"); continue }
-                if (cards.isEmpty()) { pages.add(TomorrowPage(cat, "EMPTY_UNCONFIRMED")); port.log("TOMORROW page=$cat unlocked_empty_list no_tab_record"); continue }
+                if (cards.isEmpty()) {
+                    if(!onlyOpenCategories&&port.verifiesEmptyForIncident(cat))incidentEmpty.add(cat)
+                    pages.add(TomorrowPage(cat,"EMPTY_UNCONFIRMED"));port.log("TOMORROW page=$cat unlocked_empty_list no_tab_record");continue
+                }
                 if (!onlyOpenCategories && store.tabState(target, cat) == null) store.tab(target, cat, run, "OBSERVED_UNLOCKED")
             }
             var pageResult = "DONE"
@@ -411,6 +421,8 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
             if (stoppedEarly) break
         }
         // R5b review 3: cards that left the 明日 list (moved to 予約中) are still counted from the target day's own ledger.
+        if(!stoppedEarly&&!onlyOpenCategories&&enabled.isNotEmpty()&&incidentEmpty.containsAll(enabled)&&!port.stopped())
+            port.verifiedWholeEmptyForIncident()
         return TomorrowSummary(true, target, pages, out, stoppedEarly, store.openCards(target))
     }
 }

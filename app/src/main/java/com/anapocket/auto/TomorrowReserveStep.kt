@@ -31,17 +31,17 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         val m=manualFault
         if(m!=null){
             val v=m.step(fallback,{failed=true;Logger.w("TM_MANUAL","step=$tag safely_stopped type="+it.javaClass.simpleName)},block)
-            if((NativeResumeEpisode.activeLegacyInput(ctx)||CurrentOfficialResumeStore.hasCurrentInput(ctx))){failed=true;throw NativeResumeEpisode.PendingOutcome()}
+            if(!CurrentResumeUiConflict.possibleIndependent(ctx,day)){failed=true;throw NativeResumeEpisode.PendingOutcome()}
             return v
         }
         val v=runCatching { block() }.getOrElse {
             if(it is kotlinx.coroutines.CancellationException)throw it
             failed=true
             if(it is StalledAdRestartPolicy.OwnedWatchUnverified)throw it
-            if(it is NativeResumeEpisode.PendingOutcome||(NativeResumeEpisode.activeLegacyInput(ctx)||CurrentOfficialResumeStore.hasCurrentInput(ctx)))throw NativeResumeEpisode.PendingOutcome()
+            if(it is NativeResumeEpisode.PendingOutcome||!CurrentResumeUiConflict.possibleIndependent(ctx,day))throw NativeResumeEpisode.PendingOutcome()
             Logger.w("TOMORROW","$tag failed: "+it.message);fallback
         }
-        if((NativeResumeEpisode.activeLegacyInput(ctx)||CurrentOfficialResumeStore.hasCurrentInput(ctx))){failed=true;throw NativeResumeEpisode.PendingOutcome()}
+        if(!CurrentResumeUiConflict.possibleIndependent(ctx,day)){failed=true;throw NativeResumeEpisode.PendingOutcome()}
         return v
     }
     /** Codex B18i-4: the foreground window is HyperOS's launcher (Recents), read from the live active root. */
@@ -152,10 +152,17 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     override suspend fun lockedAfterScan(cat: Cat) = guarded("locked after scan $cat", null) { nav{e.tomorrowLockedAfterScan(cat)} }
     override suspend fun unlock(beforeTap: () -> Boolean) = if(narrow)UnlockTap.REFUSED_BEFORE_TAP else guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
     override suspend fun scan(cat: Cat): List<TomorrowCard>? = guarded<List<TomorrowCard>?>("scan $cat", null) { nav{e.scanTomorrowCards(cat)} }
+    override suspend fun verifiesEmptyForIncident(cat:Cat):Boolean =
+        !narrow&&!stopped()&&e.tomorrowLockedAfterScan(cat)==false&&
+            e.observeSharedCategoryStamp(cat,pass.target,{!stopped()},pass)?.position?.startsWith("VERIFIED_NATIVE_EMPTY:")==true
+    override fun verifiedWholeEmptyForIncident(){
+        if(!narrow&&!stopped())TaskRecoveryJournal.verifiedEmpty(ctx,run,true){!stopped()}
+    }
     override suspend fun open(card: TomorrowCard) = guarded("open", false) {
         ownOpened=null
-        CardOpenObserver.open(ctx,run,TaskRecoveryJournal.Subject(card.title,Dist.parse(card.title)?.meters,category=card.page),
-            {!stopped()&&ReserveDay.active===pass}){nav{e.openTomorrowCard(card)}}.also{if(it)ownOpened=card}
+        val purpose=TaskRecoveryJournal.OpenPurpose(run,TaskRecoveryJournal.Subject(card.title,
+            Dist.parse(card.title)?.meters,category=card.page)){!stopped()&&ReserveDay.active===pass}
+        nav{e.openTomorrowCard(card,purpose)}.also{if(it)ownOpened=card}
     }
     override suspend fun detail() = guarded("detail", TomorrowDetail(null, null, false, null, 0, false, "")) { e.tomorrowDetail() }
     override suspend fun manualUnitEligible()=narrow&&!stopped()&&ReserveDay.beforeNewUnit(pass.target)&&!stopped()&&(!grid||GridOriginalFront.page(ctx))
@@ -185,7 +192,15 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             if(t is CurrentOfficialResume.RoutedCurrentWork){
                 // Correct day/category is already witnessed for the current session, but the originally
                 // submitted reservation remains distinct and cannot be reported complete or retried.
-                return ReserveOutcome("OBSERVED_RESERVED","current_native_returned_original_reservation_unverified")
+                val routed=CurrentOfficialResumeStore.lastMeasuredList(ctx,run,day,pass.target)
+                val trusted=routed!=null&&!narrow&&!stopped()&&
+                    e.observeSharedCategoryStamp(routed.cat,pass.target,{!stopped()},pass)?.let{
+                        it.window==routed.id&&it.position==routed.position
+                    }==true
+                val sameList=trusted&&(routed?.cat==regular.cat||!stopped()&&e.prepareTomorrowCategory(regular.cat)&&
+                    e.observeSharedCategoryStamp(regular.cat,pass.target,{!stopped()},pass)!=null)
+                ownOpened=null
+                return ReserveOutcome("UNCONFIRMED","current_native_returned_original_reservation_unverified",pageTrusted=sameList)
             }
             if(t is kotlinx.coroutines.CancellationException||t is NativeResumeEpisode.PendingOutcome||
                 t is StalledAdRestartPolicy.OwnedWatchUnverified)throw t
@@ -204,7 +219,10 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             ?.let { MaxBoostCompletionStore.read(ctx, it)?.optString("phase") })
     }
     override suspend fun close() = guarded("close", Unit) {
-        if(!narrow)e.closeLimitedDetail() else{
+        if(!narrow){
+            if(ownOpened!=null&&ManualTomorrow.nativeShape(ctx,false,list=true)==null)e.closeLimitedDetail()
+            ownOpened=null
+        }else{
             if(stopped()||grid&&!GridOriginalFront.page(ctx)||!e.manualCloseExpected(ownOpened,manualCategory){!stopped()&&(!grid||GridOriginalFront.page(ctx))})manualUnsafe=true
             ownOpened=null
         }
@@ -473,7 +491,8 @@ object TomorrowReserveStep {
     private suspend fun execute(svc: AutoAccessibilityService, run: String,onPartial:((DayReviewFacts.End)->Unit)?,manual:ManualTomorrowPolicy.Snapshot?,manualLive:(()->Boolean)?,grid:GridOriginalFront.Ticket?=null): TomorrowSummary {
         val settings = Prefs.loadBlocking(svc); val day = TokyoDate.of()
         // A caller cannot bypass admission by jumping straight into the original controller.
-        if(NativeResumeEpisode.activeLegacyInput(svc)||CurrentOfficialResumeStore.hasCurrentInput(svc))throw NativeResumeEpisode.PendingOutcome()
+        if(!CurrentResumeUiConflict.permitIndependent(svc,day)&&
+            (manual!=null||grid!=null||!CurrentResumeUiConflict.possibleCurrentAfterNeutral(svc,day)))throw NativeResumeEpisode.PendingOutcome()
         val dayProof=checkNotNull(DayFirstReservation.read(svc,day).ticket){"today_unconfirmed_or_outside_window"}
         check(!RewardClaimPolicy.nativeRetained(svc,day)){RewardClaimPolicy.RETAINED_NATIVE}
         val engine = AutomationEngine(svc, settings)

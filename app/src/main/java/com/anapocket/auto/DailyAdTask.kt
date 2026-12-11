@@ -870,7 +870,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         val pendingModal=NativeResumeHandler.read(svc,NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY){
             existingDailyInput()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)
         })
-        if(pendingModal!=null||NativeResumeEpisode.activeLegacyInput(svc)||CurrentOfficialResumeStore.hasCurrentInput(svc))return DailyAdResult(runId,date,0,0,0,0,0,false,
+        if(pendingModal!=null||!CurrentResumeUiConflict.permitIndependent(svc,date))return DailyAdResult(runId,date,0,0,0,0,0,false,
             AutoAccessibilityService.stopRequested,NativeResumeEpisode.HOLD,"原生续领奖励仍待核对，未进入每日广告")
         if(!copyVeto.clear())return blockedResult(runId,date,DailyNativePosition.COPY_HOLD)
         // Codex B18b gate (1): every daily-ad entry (routine or manual): a leftover ad window of an unproven limited video

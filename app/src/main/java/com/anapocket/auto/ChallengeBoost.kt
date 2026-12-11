@@ -804,6 +804,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 if (state == AdState.AD_PLAYING) a.put("adDepartureObserved", true)
                 if(!a.optBoolean("confirmed"))a.put("state", state.name)
                 ChallengeStore.save(svc, date, row)
+                if(state==AdState.AD_PLAYING&&initial&&recovering==null)TaskRecoveryJournal.nextAccepted(svc,row,a)
                 if (state == AdState.AD_CLOSE_AVAILABLE && closeDriver.recentlyRevealed) {
                     Logger.i("CHBOOST", "run=$runId ephemeral_close_available_after_single_tap")
                 } else evidence(runId, "${row.getString("cat")}_${a.getInt("index")}_${state.name}")
@@ -2435,8 +2436,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if (rejoinRow==null&&ChallengeStore.find(svc,date,card.key)?.optJSONArray("ads")?.length()?.let{it>0}==true) return false
         check(!AutoAccessibilityService.stopRequested && !blocked() && ReserveDay.live(date)) { "stopped_or_date_changed" }
         fun currentOpen()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&TravelSelection.enabled(svc,card.cat)
-        check(withTimeoutOrNull(20_000L){CardOpenObserver.open(svc,runId,
-            TaskRecoveryJournal.Subject(card.title,card.meters,category=card.cat),::currentOpen){engine.openChallenge(card)}}==true) {
+        check(withTimeoutOrNull(20_000L){engine.openChallenge(card,TaskRecoveryJournal.OpenPurpose(runId,
+            TaskRecoveryJournal.Subject(card.title,card.meters,category=card.cat),::currentOpen))}==true) {
             "target_detail_or_durable_open_unverified_"+card.cat
         }
         // 12/06 Codex review C: the detail title's distance is read like the scan read it (a tag's own number is not it).
@@ -2445,8 +2446,6 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         check(labels().any { AnaCalendarDate.same(it, date) }) { "detail_date_mismatch" }
         val join = byId("button_join_boost")?.takeIf{it.isVisibleToUser&&it.isEnabled}
             ?: error("observed_video_join_button_missing")
-        if(joinKeyMatches(date)&&byId("text_attended")==null)
-            TaskRecoveryJournal.nextEligibleOpened(svc,TaskRecoveryJournal.Subject(card.title,card.meters,category=card.cat),::currentOpen)
         val row = rejoinRow ?: JSONObject().put("key", card.key).put("date", date).put("cat", card.cat.name).put("title", card.title)
             .put("meters", card.meters).put("runId", runId).put("joined", false).put("boost", 0).put("state", "READY").put("ads", JSONArray())
         val joined=watch(runId,date,row,join,true)
@@ -2487,10 +2486,6 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         check(byId("text_attended")==null){"detail_already_joined_or_reserved"}
         check(joinKeyMatches(date)){"video_reserve_key_not_verified"}
         val join=byId("button_join_boost")?.takeIf{it.isVisibleToUser&&it.isEnabled}?:error("observed_video_reserve_button_missing")
-        TaskRecoveryJournal.nextEligibleOpened(svc,TaskRecoveryJournal.Subject(card.title,card.meters,category=card.cat)){
-            ReserveDay.active===pass&&ReserveDay.live(date)&&ReserveDay.mayDispatch(TomorrowClock.nowMinute())&&
-                !AutoAccessibilityService.stopRequested&&!blocked()&&TravelSelection.enabled(svc,card.cat)
-        }
         val row=JSONObject().put("key",card.key).put("date",date).put("cat",card.cat.name).put("title",card.title)
             .put("meters",card.meters).put("runId",runId).put("joined",false).put("boost",0).put("state","READY").put("ads",JSONArray())
             .put("reserveSource",ReserveDay.SOURCE).put("reserveRunDay",pass.runDay).put("reserveRun",pass.run)
@@ -2736,20 +2731,23 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         fun validInput()=live()&&canWatch()&&!NativeResumeEpisode.activeLegacyInput(svc)&&
             !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
             OfficialAdStore.attempts(svc,date,readOnly=true).none{!it.terminal}
+        fun inLedgerEdge()=!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
+            (if(Thread.holdsLock(ReliableLedger))OfficialAdStore.attemptsInLedger(svc,date,readOnly=true)
+                else OfficialAdStore.attempts(svc,date,readOnly=true)).none{!it.terminal}
         if(!validInput())return CurrentOfficialResume.Outcome.NOT_SENT
         val scope=CurrentOfficialResume.Scope(date,target,owner.run,
             if(reserve)CurrentOfficialResume.Rail.TOMORROW else CurrentOfficialResume.Rail.TODAY,true,allowed)
         val native=NativeResumeHandler.Scope(entry,::live)
         val worker=CurrentNativeBoostWork(svc,ui,engine,::canWatch)
         val audit=NativeResumeEpisode.historicalAudit(svc)+alsoAudit
-        val first=NativeResumeHandler.resumeCurrent(svc,ui,native,scope,worker,audit,beforeInput=::validInput)
+        val first=NativeResumeHandler.resumeCurrent(svc,ui,native,scope,worker,audit,beforeInput=::validInput,edgeProof=::inLedgerEdge)
         if(first!=CurrentOfficialResume.Outcome.HELD||!validInput())return first
         val rebound=NativeResumeHandler.read(svc,native)?:return first
         val reissue=worker.provenReissue(rebound)?:return first
         // One bounded, positively witnessed physical recovery. The new session still checks no-replay ordinal
         // proof and can perform no further recovery dispatch if the evidence did not materialize.
         val next=NativeResumeHandler.resumeCurrent(svc,ui,native,scope,
-            CurrentNativeBoostWork(svc,ui,engine,::canWatch),audit,reissue,::validInput)
+            CurrentNativeBoostWork(svc,ui,engine,::canWatch),audit,reissue,::validInput,::inLedgerEdge)
         return if(next==CurrentOfficialResume.Outcome.NOT_SENT)first else next
     }
 
@@ -2875,7 +2873,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             allowLogin:Boolean=false): RoutineStepResult {
         val date = AutoAccessibilityService.nativeTodayScopeDay()?:TokyoDate.of()
         if(TokyoDate.of()!=date)return RoutineStepResult("BLOCKED","手机日期已变化",false)
-        if(NativeResumeEpisode.activeLegacyInput(svc)||CurrentOfficialResumeStore.hasCurrentInput(svc))return NativeResumeEpisode.hold()
+        if(!CurrentResumeUiConflict.possibleIndependent(svc,date)&&officialResumePrompt()==null)return NativeResumeEpisode.hold()
         val settings = settingsOverride ?: Prefs.loadBlocking(svc)
         val engine = AutomationEngine(svc, settings)
         val overlay = OverlayKeeper(svc)

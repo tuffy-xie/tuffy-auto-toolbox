@@ -102,8 +102,7 @@ internal object FixedSweepExecution {
             var shown:Int?=null;VisibleCounterDiagnostic.collect(svc,slot.day,run,alive){shown=it}
             if(shown!=null)return "already_visible_daily_counter="+shown+" no_server_or_attempt_receipt no_input"
         }
-        if(NativeResumeEpisode.activeLegacyInput(svc)||CurrentOfficialResumeStore.hasCurrentInput(svc))
-            return "native_resume_pending_no_input"
+        if(!CurrentResumeUiConflict.permitIndependent(svc,slot.day))return "native_resume_pending_no_input"
         if(rail==FixedSweepPlan.Rail.TOMORROW&&ManualTomorrow.nativeShape(svc,true)!=null){
             val v=FixedTomorrowAudit.visible(svc,AutomationEngine(svc,s.settings),slot,s.settings,alive)
             if(v!=null)FixedSweepTrace.put(svc,slot.at,rail.name,"note",v.key+":"+v.kind+":false",run)

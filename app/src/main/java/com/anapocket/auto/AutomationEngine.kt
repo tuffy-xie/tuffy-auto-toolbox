@@ -138,11 +138,12 @@ class AutomationEngine(
         ui.tap(allBounds.centerX(), allBounds.centerY()); delay(1300)
         return discoverAllCards().map { it.card }.filter { it.cat == cat }.distinctBy { it.key }
     }
-    suspend fun openChallenge(card: ChallengeCard): Boolean {
+    suspend fun openChallenge(card: ChallengeCard): Boolean = openChallenge(card,null)
+    internal suspend fun openChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose?):Boolean {
         val m = card.meters ?: return false
         val fromCurrentScreen=continueInCategory==card.cat&&todayList(card.cat)!=null
         continueInCategory=null
-        return openCardFromTop(card.cat, m, card.title, applyFilter = false, resetToTop = !fromCurrentScreen)
+        return openCardFromTop(card.cat, m, card.title, applyFilter = false, resetToTop = !fromCurrentScreen,purpose=purpose)
     }
 
     private var activeFilteredCategory: Cat? = null
@@ -381,20 +382,33 @@ class AutomationEngine(
             if(!live())return null
             val window=ManualTomorrow.nativeShape(svc,pass!=null,list=true)?:return null
             val ns=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.windowId==window&&it.isVisibleToUser}
-            if(ns.count{it.viewIdResourceName=="$pkg:id/list"}!=1||
-                ns.count{it.viewIdResourceName=="$pkg:id/category_filter_compose_view"}!=1)return null
+            val list=ns.singleOrNull{it.viewIdResourceName=="$pkg:id/list"}?:return null
+            if(ns.count{it.viewIdResourceName=="$pkg:id/category_filter_compose_view"}!=1)return null
             val ctl=dateControls().singleOrNull()?:return null
             if(ctl.windowId!=window||ui.label(ctl)!=expectedPage)return null
             val cards=ns.filter{it.viewIdResourceName=="$pkg:id/text_name"}
-            if(cards.isEmpty()||cards.any{Cards.fromTodayTitle(ui.label(it))?.cat!=cat})return null
+            fun belongs(n:AccessibilityNodeInfo):Boolean {
+                var parent=n.parent
+                repeat(12){
+                    val p=parent?:return false
+                    if(p.windowId!=window)return false
+                    if(p==list)return true
+                    parent=p.parent
+                }
+                return false
+            }
+            val empty=ns.singleOrNull{n->ui.label(n)=="参加可能なチャレンジはありません"&&belongs(n)}
+            if(cards.isEmpty()&&empty==null||cards.isNotEmpty()&&empty!=null||
+                cards.any{!belongs(it)||Cards.fromTodayTitle(ui.label(it))?.cat!=cat})return null
             val host=svc.windows.singleOrNull{it.id==window}?:return null
             if(android.os.Build.VERSION.SDK_INT<30||host.displayId!=android.view.Display.DEFAULT_DISPLAY)return null
-            val regions=(cards+ctl+ns.single{it.viewIdResourceName=="$pkg:id/category_filter_compose_view"}).map{
+            val regions=(cards+listOfNotNull(empty)+ctl+ns.single{it.viewIdResourceName=="$pkg:id/category_filter_compose_view"}).map{
                 Rect().also(it::getBoundsInScreen)
             }
             if(regions.any{it.isEmpty}||svc.windows.any{other->other.id!=window&&other.layer>=host.layer&&
                     Rect().let{r->other.getBoundsInScreen(r);regions.any{Rect.intersects(it,r)}}})return null
-            val signature=dailyPositionSignature().takeIf{it.isNotBlank()}?:return null
+            val signature=if(empty!=null)"VERIFIED_NATIVE_EMPTY:"+cat.name+":"+expectedPage
+                else dailyPositionSignature().takeIf{it.isNotBlank()}?:return null
             return if(live())SharedChallengeContinuation.ListStamp(window,day,cat,signature) else null
         }
         suspend fun sample():SharedChallengeContinuation.ListStamp? {
@@ -862,7 +876,8 @@ class AutomationEngine(
         return ns.filter{n->val r=Rect();n.getBoundsInScreen(r);sr.contains(r)}
     }
     /** Opens exactly the card with this title AND this period; two identical cards open nothing. */
-    suspend fun openLimitedCard(card:LimitedListCard):Boolean {
+    suspend fun openLimitedCard(card:LimitedListCard):Boolean = openLimitedCard(card,null)
+    private suspend fun openLimitedCard(card:LimitedListCard,purpose:TaskRecoveryJournal.OpenPurpose?):Boolean {
         if(activeFilteredCategory!=card.page||!ensureListPage()||!scrollToTop())return false
         delay(1200);val(w,h)=screen()
         repeat(40){
@@ -875,8 +890,21 @@ class AutomationEngine(
             if(n!=null){
                 val r=Rect();n.getBoundsInScreen(r)
                 if(r.width()>0&&r.centerY() in 300..(h*0.74).toInt()){
-                    if(!ui.tap(r.centerX(),r.centerY()))return false
-                    repeat(20){delay(400);val d=limitedSheetNodes();if(d.any{it.viewIdResourceName=="$pkg:id/text_name"&&ui.label(it).trim()==card.title.trim()})return true}
+                    val token=purpose?.let{CardOpenObserver.intend(svc,it)?:return false}
+                    fun unchanged():Boolean{
+                        if(purpose==null)return true
+                        if(!purpose.live()||FocusedOwnedWindow.window(svc,pkg)!=n.windowId||!n.refresh()||!n.isVisibleToUser||!n.isEnabled)return false
+                        val new=Rect().also(n::getBoundsInScreen)
+                        return new==r&&ui.label(n).trim()==card.title.trim()&&cardPeriod(n)==card.deadline
+                    }
+                    if(!unchanged()||!(if(purpose==null)ui.tap(r.centerX(),r.centerY()) else
+                        token?.let{ui.tapObservedOwned(r.centerX(),r.centerY(),it.scope.token,::unchanged).dispatched}==true))return false
+                    repeat(20){
+                        delay(400)
+                        val d=limitedSheetNodes()
+                        val correct=d.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"}?.let{ui.label(it).trim()==card.title.trim()}==true
+                        if(correct)return if(token==null||purpose==null)true else CardOpenObserver.observed(svc,purpose,token)
+                    }
                     return false
                 }
                 ui.swipe((w*0.97).toInt(),(h*0.70).toInt(),(w*0.97).toInt(),(h*0.52).toInt(),400);delay(900);return@repeat
@@ -1360,6 +1388,8 @@ class AutomationEngine(
     }
     suspend fun scanTomorrowCards(cat:Cat):List<TomorrowCard> = scanLimitedCards(cat,strict=true).map{TomorrowCard(cat,it.title,it.deadline)}
     suspend fun openTomorrowCard(card:TomorrowCard)=openLimitedCard(LimitedListCard(card.page,card.title,card.period))
+    internal suspend fun openTomorrowCard(card:TomorrowCard,purpose:TaskRecoveryJournal.OpenPurpose)=
+        openLimitedCard(LimitedListCard(card.page,card.title,card.period),purpose)
 
     // ------------------------------------------------------------ 基础能力
 
@@ -2837,7 +2867,8 @@ class AutomationEngine(
         ListCardMatch.opens(label, title, meters, cat, applyFilter, scanDate) {
             nativeCardFields(n).singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }?.let { ui.label(it) }
         }
-    private suspend fun openCardFromTop(cat: Cat, meters: Int, title: String, applyFilter: Boolean = true, resetToTop: Boolean = true): Boolean {
+    private suspend fun openCardFromTop(cat: Cat, meters: Int, title: String, applyFilter: Boolean = true,
+        resetToTop: Boolean = true,purpose:TaskRecoveryJournal.OpenPurpose?=null): Boolean {
         val (w, h) = screen()
         lastOpenError = "card_open_failed"
         lastDetailObservation = null
@@ -2922,12 +2953,31 @@ class AutomationEngine(
                         tapAttempts++
                         Logger.i("CHAL", "open '$title' at (${r.centerX()},${r.centerY()}) attempt=$tapAttempts")
                         val baseline = DetailVisual() // Native detail identity first; no per-card screenshot allocation.
-                        val semantic = ui.clickSemantic(fresh)
-                        val dispatched = semantic || ui.tap(r.centerX(), r.centerY())
+                        val mark=purpose?.let{CardOpenObserver.intend(svc,it)?:return false}
+                        val semantic:Boolean
+                        val dispatched:Boolean
+                        if(purpose==null||mark==null){
+                            semantic=ui.clickSemantic(fresh)
+                            dispatched=semantic||ui.tap(r.centerX(),r.centerY())
+                        }else{
+                            fun unchanged():Boolean {
+                                if(!purpose.live()||!fresh.refresh()||!fresh.isVisibleToUser||!fresh.isEnabled||
+                                    FocusedOwnedWindow.window(svc,pkg)!=fresh.windowId)return false
+                                val touched=Rect().also(fresh::getBoundsInScreen)
+                                return touched==r&&sameCardTitle(fresh,ui.label(fresh),title,meters,cat,applyFilter)
+                            }
+                            val canSemantic=fresh.isClickable&&fresh.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}
+                            semantic=canSemantic&&ui.clickExactSemanticOwned(fresh,mark.scope.token,::unchanged)
+                            // A false/uncertain semantic action never falls through into a second physical tap.
+                            dispatched=semantic||!canSemantic&&ui.tapObservedOwned(r.centerX(),r.centerY(),mark.scope.token,::unchanged).dispatched
+                            if(!dispatched)return false
+                        }
                         Logger.i("DETAIL", "tap dispatched=$dispatched semantic=$semantic attempt=$tapAttempts")
                         val target = ChallengeCard(cat, title, meters, title)
                         val obs = awaitDetailReady(target, baseline)
-                        if (obs.state == DetailState.DETAIL_READY) return true
+                        if (obs.state == DetailState.DETAIL_READY)
+                            return if(mark==null||purpose==null)true else CardOpenObserver.observed(svc,purpose,mark)
+                        if(mark!=null)return false // accepted or uncertain card-open has one physical request
                         lastOpenError = when (obs.state) {
                             DetailState.DETAIL_VISIBLE_TREE_MISSING -> "detail_visible_tree_missing"
                             DetailState.WRONG_PAGE -> "detail_wrong_page"

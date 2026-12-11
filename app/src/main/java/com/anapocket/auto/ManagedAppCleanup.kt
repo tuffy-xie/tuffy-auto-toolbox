@@ -61,9 +61,14 @@ object ManagedAppCleanup {
         if(incident!=null)rememberIncident?.invoke(incident)
         var recentsEntered=false
         fun act(block:()->Unit):Boolean {
-            if(!safe()||incident!=null&&(if(recentsEntered)!TaskRecoveryJournal.sameOwnerAfterPhysical(svc,incident)
-                else !TaskRecoveryJournal.beforePhysical(svc,incident)))return false
-            return dispatch?.invoke(block)?:run{block();true}
+            fun liveInput()=safe()&&(incident==null||(if(recentsEntered)TaskRecoveryJournal.sameOwnerAfterPhysical(svc,incident)&&
+                NativeRecentsSurface.current(svc,ui)!=null else TaskRecoveryJournal.beforePhysical(svc,incident)))
+            if(!liveInput())return false
+            var reached=false
+            val handed=dispatch?.invoke({if(liveInput()){reached=true;block()}})?:run{
+                if(liveInput()){reached=true;block()};true
+            }
+            return handed&&reached
         }
         fun requestRecents():Boolean {
             val accepted=svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)

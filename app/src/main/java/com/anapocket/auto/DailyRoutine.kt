@@ -329,12 +329,14 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 ChallengeTaskController(svc).resumeCurrentOfficial(date,AutomationEngine(svc,settings),
                     NativeResumeHandler.Entry.ORDINARY_ROUTINE,mayProceed=copyVeto::clear)
             var lateProgress=NativeResumeEpisode.LateProgress.NONE
+            val independent=preflight==CurrentOfficialResume.Outcome.ROUTED||
+                (!copyAlreadyHeld&&!rewardHeld&&legacyApproval==null&&CurrentResumeUiConflict.permitIndependent(svc,date))
             if(copyAlreadyHeld){exitFence.retainedNativePreflight();result=DailyNativePosition.heldOutcome()}
             else if(rewardHeld){exitFence.retainedNativePreflight();result=RewardClaimPolicy.heldOutcome()}
-            else if(preflight==CurrentOfficialResume.Outcome.HELD||CurrentOfficialResumeStore.hasCurrentInput(svc)||
+            else if(preflight==CurrentOfficialResume.Outcome.HELD||
                 (handoff!=null&&handoff!=NativeResumeEpisode.LegacyHandoff.RESOLVED)||
-                preflight!=CurrentOfficialResume.Outcome.ROUTED&&NativeResumeEpisode.activeLegacyInput(svc)&&
-                    NativeResumeEpisode.retainsHold(svc,run,date){lateProgress=it}){
+                legacyApproval==null&&!independent&&(CurrentOfficialResumeStore.pending(svc)!=null||
+                    NativeResumeEpisode.activeLegacyInput(svc)&&NativeResumeEpisode.retainsHold(svc,run,date){lateProgress=it})){
 
                 exitFence.retainedNativePreflight()
                 val owner=CheckinRuntime.ownership.owner()
@@ -348,7 +350,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 val stillNative=native!=null&&NativeResumeHandler.read(svc,inspect)==native
                 val base=NativeResumeEpisode.hold()
                 val detail=when{
-                    preflight==CurrentOfficialResume.Outcome.HELD||CurrentOfficialResumeStore.hasCurrentInput(svc)->
+                    preflight==CurrentOfficialResume.Outcome.HELD||CurrentOfficialResumeStore.pending(svc)!=null->
                         "Current ANA continuation sent; exact official MAX and original list not yet verified"
                     lateProgress==NativeResumeEpisode.LateProgress.OWNED_NEXT_CHECK->"已核实同一任务的迟到官方结果并进入下一次核对，尚未证实整张卡收尾"
                     lateProgress==NativeResumeEpisode.LateProgress.OFFICIAL_RECEIPT->"已核实同一任务的迟到官方结果，尚不具备继续条件，未开始下一次"

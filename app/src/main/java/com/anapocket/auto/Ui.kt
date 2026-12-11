@@ -642,7 +642,11 @@ class Ui(private val svc: AutoAccessibilityService) {
     }
 
     data class ObservedTapResult(val dispatched:Boolean,val completed:Boolean?,val detail:String)
-    suspend fun tapObserved(x:Int,y:Int,mayDispatch:(()->Boolean)?=null):ObservedTapResult {
+    suspend fun tapObserved(x:Int,y:Int,mayDispatch:(()->Boolean)?=null):ObservedTapResult =
+        tapObservedImpl(x,y,null,mayDispatch)
+    internal suspend fun tapObservedOwned(x:Int,y:Int,owner:UiOwnership.Token,mayDispatch:()->Boolean):ObservedTapResult =
+        tapObservedImpl(x,y,owner,mayDispatch)
+    private suspend fun tapObservedImpl(x:Int,y:Int,owner:UiOwnership.Token?,mayDispatch:(()->Boolean)?):ObservedTapResult {
         if(!actionAllowed())return ObservedTapResult(false,false,"account_safety_blocked")
         val gesture=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply{moveTo(x.toFloat(),y.toFloat())},0,60)).build()
         var accepted=false
@@ -655,7 +659,16 @@ class Ui(private val svc: AutoAccessibilityService) {
                     },null)
                 }
                 accepted=if(mayDispatch==null)send()
-                    else synchronized(ReliableLedger){mayDispatch()&&send()}
+                    else synchronized(ReliableLedger){
+                        if(owner==null)mayDispatch()&&send()
+                        else synchronized(AccountSafetyStore){
+                            var entered=false
+                            val live=CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){
+                                if(mayDispatch())entered=send()
+                            }
+                            live&&entered
+                        }
+                    }
                 if(!accepted&&cont.isActive)cont.resume(ObservedTapResult(false,false,"dispatch_rejected"))
             }
         }?:ObservedTapResult(accepted,null,"callback_timeout")

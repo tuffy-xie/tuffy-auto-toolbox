@@ -55,7 +55,6 @@ class CurrentOfficialResumeTest {
         var current=previousSession
         var saved=JSONObject()
         var nativeList=false
-        var eligibleNext=false
         var stopped=false
         fun nativeWatch(next:CurrentOfficialResume.Offer,adRecorded:(AdState)->Unit):AdInteraction {
             var now=0L
@@ -142,8 +141,18 @@ class CurrentOfficialResumeTest {
             }
         }
         val outcome=CurrentOfficialResume.run(scope,port)
-        if(outcome==CurrentOfficialResume.Outcome.ROUTED){eligibleNext=true;recorded+="next-eligible"}
-        assertTrue(eligibleNext)
+        assertEquals(CurrentOfficialResume.Outcome.ROUTED,outcome)
+        val route=saved.getJSONObject("active")
+        val next=JSONObject().put("kind","ACCEPTED_NEXT_OFFICIAL_INPUT").put("run","CH-next").put("index",1)
+            .put("startedAt",518).put("acceptedAt",520).put("title","WALK-next-native").put("category","WALK")
+            .put("meters",1000).put("mission",90)
+        val actualQueueProgress=TaskRecoveryJournal.nextWitnessValid(TaskRecoveryJournal.Return.Next.ELIGIBLE_IN_SAME_QUEUE,
+            next,route.getLong("routedAt"),route.getJSONObject("offer").getJSONObject("card"),560)
+        assertTrue(actualQueueProgress)
+        recorded+="next-eligible"
+        next.put("acceptedAt",514)
+        assertFalse(TaskRecoveryJournal.nextWitnessValid(TaskRecoveryJournal.Return.Next.ELIGIBLE_IN_SAME_QUEUE,
+            next,route.getLong("routedAt"),route.getJSONObject("offer").getJSONObject("card"),560))
         assertEquals(listOf("official-resume","watch:3","watch_return:3","independent-receipt:3","watch:4",
             "watch_return:4","independent-receipt:4","watch:5","watch_return:5","independent-receipt:5",
             "official-max","verified-list","next-eligible"),recorded)
@@ -162,7 +171,7 @@ class CurrentOfficialResumeTest {
         state=CurrentOfficialResume.nativeOutcomeState(state,t,first,"WATCH","EDGE")!!
         state=CurrentOfficialResume.nativeOutcomeState(state,t,first,"WATCH","ACCEPTED")!!
         state=CurrentOfficialResume.watchEndedState(state,t,first,"ad_timeout_95s")!!
-        val proposed=ticket(2)
+        val proposed=ticket(2).copy(openedAt=System.currentTimeMillis()+10_000L)
         val fake=CurrentOfficialResume.Departure(t.token,t.prompt.window,proposed.prompt.window,true,true,"genuine-reopen-1")
         assertNull(CurrentOfficialResume.prepareState(state,proposed,fake))
         val firstBytes=CurrentOfficialResume.recoveredWatchState(state,t,first,"genuine-reopen-1",System.currentTimeMillis())!!
@@ -177,17 +186,65 @@ class CurrentOfficialResumeTest {
         assertNotNull(CurrentOfficialResume.baselineState(state,proposed,offer(2,proof.copy(cat=Cat.WALK,title="WALK valid case"))))
     }
 
-    @Test fun actualAnonymousNativeBoostHeaderDoesNotNameItsCardAndOnlyOneOwnedLowerNativeLayerCanContribute() {
-        // Based on the archived focus-only native panel: title_count/current_point/point/button_no are
-        // real, text_name, text_date and text_attended are not in that focused tree.
-        val pkg=StartupPolicy.ANA
-        val top=LiveCurrentBoostOffer.NativeLayer(44,0,12,true,pkg,true,true,false)
-        val base=LiveCurrentBoostOffer.NativeLayer(41,0,11,true,pkg,false,false,false)
-        assertNull(LiveCurrentBoostOffer.lowerNativeDetail(top,listOf(top)))
-        assertEquals(41,LiveCurrentBoostOffer.lowerNativeDetail(top,listOf(top,base)))
-        assertNull(LiveCurrentBoostOffer.lowerNativeDetail(top,listOf(top,base,base.copy(id=40))))
-        assertNull(LiveCurrentBoostOffer.lowerNativeDetail(top,listOf(top,base.copy(owner="outside"))))
-        assertNull(LiveCurrentBoostOffer.lowerNativeDetail(top,listOf(top,base,base.copy(id=40,level=13))))
+    @Test fun actualAnonymousNativeBoostHeaderDoesNotPairDifferentCardOrDowngradeKnownIdentity() {
+        val liveIds=OfficialChallengeIdentity(41,42,2)
+        val otherIds=OfficialChallengeIdentity(88,69,2)
+        assertNull(LiveCurrentBoostOffer.attributedCard(scope,null,null,liveIds))
+        val previouslyOpened=proof.copy(mission=41,participant=42)
+        assertEquals(previouslyOpened,LiveCurrentBoostOffer.attributedCard(scope,null,previouslyOpened,liveIds))
+        assertNull(LiveCurrentBoostOffer.attributedCard(scope,null,previouslyOpened,otherIds))
+        assertNull(LiveCurrentBoostOffer.attributedCard(scope,proof,previouslyOpened,null))
+        assertEquals(proof,LiveCurrentBoostOffer.attributedCard(scope,proof,null,null))
+    }
+
+    @Test fun strangerControllerMayRetireOnlyDefinitelyUnenteredOldPreparation(){
+        val t=ticket()
+        val prepared=CurrentOfficialResume.prepareState(null,t,null)!!
+        assertNull(CurrentOfficialResume.retireOrphanPrepared(prepared,t.token,t.scope.owner))
+        val retired=CurrentOfficialResume.retireOrphanPrepared(prepared,t.token,"actual-new-owner")!!
+        assertFalse(retired.has("active"))
+        assertEquals(prepared.getJSONObject("active").toString(),
+            retired.getJSONObject("neverSent").getJSONObject(t.token).toString())
+        assertNull(CurrentOfficialResume.retireOrphanPrepared(CurrentOfficialResume.edgeState(prepared,t),t.token,"new-owner"))
+    }
+
+    @Test fun genuinelyNeutralNewDayKeepsUnknownOldBytesAndNeedsANewerActualNativeEventBeforeAnotherPrompt(){
+        val t=ticket()
+        val prepared=CurrentOfficialResume.prepareState(null,t,null)!!
+        val edge=CurrentOfficialResume.edgeState(prepared,t)!!
+        val unknown=CurrentOfficialResume.dispatchState(edge,t,false)!!
+        val nextDay="2026-12-12"
+        val next=ticket(2).let{it.copy(scope=it.scope.copy(day=nextDay,target=nextDay,owner="new-owner"))}
+        val clean=CurrentOfficialResume.Neutral("observed-runtime",nextDay,12,120,77,"NATIVE_LIST")
+        val parked=CurrentOfficialResume.parkNeutral(unknown,t.token,"new-owner",clean)!!
+        assertEquals(unknown.getJSONObject("active").toString(),parked.getJSONObject("active").toString())
+        val event=CurrentOfficialResume.NativeRenewal("observed-runtime",13,121,next.prompt.window,next.prompt.activity)
+        assertNull(CurrentOfficialResume.prepareState(parked,next,null))
+        assertNull(CurrentOfficialResume.prepareState(parked,next,null,event.copy(sequence=12)))
+        assertNull(CurrentOfficialResume.prepareState(parked,next,null,event.copy(observationSession="old-runtime")))
+        assertNotNull(CurrentOfficialResume.prepareState(parked,next,null,event))
+    }
+
+    @Test fun actualDurableEdgeProtocolDoesNotEmitOnFailedSaveOrMovedWindow(){
+        fun run(prepared:Boolean,edge:Boolean,windowIntact:Boolean,accepted:Boolean,laterWrite:Boolean):Pair<NativeResumeHandler.Dispatch,List<String>> {
+            val events=mutableListOf<String>()
+            val d=NativeResumeHandler.runPreparedPhysicalEdge(
+                {events+="prepare";prepared},{events+="writeEdge";edge},
+                {NativeResumeHandler.dispatchEdge({windowIntact}){permit->
+                    if(!permit())false else {events+="performAction";accepted}
+                }},{entered->events+=if(entered)"physicallyNotInvoked" else "refusedPreparation"},
+                {events+="persistOutcome:"+it.name;laterWrite})
+            return d to events
+        }
+        assertEquals(NativeResumeHandler.Dispatch.NOT_SENT to listOf("prepare"),run(false,true,true,true,true))
+        assertEquals(NativeResumeHandler.Dispatch.NOT_SENT to listOf("prepare","writeEdge","refusedPreparation"),
+            run(true,false,true,true,true))
+        assertEquals(NativeResumeHandler.Dispatch.NOT_SENT to listOf("prepare","writeEdge","physicallyNotInvoked"),
+            run(true,true,false,true,true))
+        assertEquals(NativeResumeHandler.Dispatch.INPUT_UNCERTAIN to listOf("prepare","writeEdge","performAction","persistOutcome:SENT"),
+            run(true,true,true,true,false))
+        assertEquals(NativeResumeHandler.Dispatch.INPUT_UNCERTAIN to listOf("prepare","writeEdge","performAction","persistOutcome:INPUT_UNCERTAIN"),
+            run(true,true,true,false,true))
     }
 
     @Test fun anEnteredUncertainEdgeCannotBeReplayedFromAHigherGenerationOrNewlyNumberedWindow(){

@@ -71,19 +71,18 @@ internal class CurrentNativeBoostWork(
         !RewardClaimPolicy.nativeRetained(svc,ticket.scope.day)&&!NativeDailySurface.unverifiedReceiptCopy(svc,ui)
     private fun send(offer:CurrentOfficialResume.Offer,kind:String,n:AccessibilityNodeInfo,
         beforeEmit:()->Unit={},current:()->Boolean):Boolean {
-        if(!alive()||!current()||!CurrentOfficialResumeStore.armNative(svc,ticket,offer,kind,::nativeLive))return false
-        val after=NativeResumeHandler.dispatchEdge(permit={
-            if(current()&&nativeLive()&&CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,kind,"EDGE",::nativeLive)&&
-                current()&&nativeLive()){beforeEmit();true}else false
-        }){guard->ui.clickExactSemanticOwned(n,owner,guard)}
-        if(after==NativeResumeHandler.Dispatch.NOT_SENT){
-            // If persistence is already beyond ARMED, refusal remains protected, never recreated.
-            CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,kind,"NOT_ENTERED")
-            return false
-        }
-        val accepted=after==NativeResumeHandler.Dispatch.SENT
-        return CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,kind,if(accepted)"ACCEPTED" else "UNCERTAIN")&&accepted
+        val after=NativeResumeHandler.runPreparedPhysicalEdge(
+            {alive()&&current()&&CurrentOfficialResumeStore.armNative(svc,ticket,offer,kind,::nativeLive)},
+            {current()&&CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,kind,"EDGE",::nativeLive)},
+            {NativeResumeHandler.dispatchEdge(permit={
+                if(current()&&nativeLive()){beforeEmit();true}else false
+            }){guard->ui.clickExactSemanticOwned(n,owner,guard)}},
+            {entered->if(entered)CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,kind,"NOT_ENTERED")},
+            {sent->CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,kind,
+                if(sent==NativeResumeHandler.Dispatch.SENT)"ACCEPTED" else "UNCERTAIN")})
+        return after==NativeResumeHandler.Dispatch.SENT
     }
+
 
     override suspend fun watch(offer:CurrentOfficialResume.Offer):CurrentOfficialResume.Offer? {
         if(!mayWatch()||!nativeLive()||!offer.nextAllowed()||inFlight)return null
@@ -174,13 +173,14 @@ internal class CurrentNativeBoostWork(
         val measured=receipt
         if(measured==null||!result.completed||!result.reward||result.after!=expected||!liveReadAfterReceipt(measured,before)){
             val current=terminalSdk
-            if(before!=null&&current!=null&&measured==null&&alive()&&acceptedDeparture!=null&&
+            if(current!=null&&measured==null&&alive()&&acceptedDeparture!=null&&
                 CurrentOfficialResumeStore.endedWatch(svc,ticket,before,result.reason,alive)){
                 val persisted=CurrentOfficialResumeStore.acceptedUnknown(svc,ticket,before,result.reason)
                 if(persisted!=null){
                     val at=persisted.getLong("at")
-                    val ordinal=before.count+1
-                    val once="current_watch:"+ticket.token+":"+ticket.scope.target+":"+ordinal+":"+at
+                    val ordinal=before?.let{it.count+1}
+                    val operation=if(ordinal==null)"FIRST_PROVIDER_AFTER_RESUME" else "WATCH_"+ordinal
+                    val once="current_watch:"+ticket.token+":"+ticket.scope.target+":"+operation+":"+at
                     fun sameAttempt()=CurrentOfficialResumeStore.acceptedUnknown(svc,ticket,before,result.reason)?.toString()==persisted.toString()
                     fun stillUnclosable():Boolean {
                         val entered=priorEntered?:return false
@@ -200,14 +200,17 @@ internal class CurrentNativeBoostWork(
                         return content?.takeIf{stillUnclosable()}?.let(current::digest)
                     }
                     val pass=ReserveDay.active?.takeIf{it.target==ticket.scope.target}
-                    val card=before.card
+                    val card=before?.card
                     var incident:TaskRecoveryJournal.Ack?=null
                     val recovered=StalledAdRestart.recoverOwnedWatch(svc,ticket.scope.target,ticket.scope.owner,
-                        StalledAdRestart.OwnedAttempt(once,at,result.reason,true,true,true,false,"current_"+ticket.token+"_"+ordinal,legacyCapture=false),
+                        StalledAdRestart.OwnedAttempt(once,at,result.reason,true,true,true,false,"current_"+ticket.token+"_"+operation,legacyCapture=false),
                         owner,current,null,alive,::sameAttempt,::stillUnclosable,::progress,pass,
-                        TaskRecoveryJournal.ClosingTask(index=ordinal,started=at,subject=TaskRecoveryJournal.Subject(
-                            card.title,card.meters,category=card.cat,count=before.count,points=before.points,
-                            mission=card.mission,participant=card.participant)),{incident=it})
+                        TaskRecoveryJournal.ClosingTask(index=ordinal,started=at,lastAction=if(priorEntered!=null)TaskRecoveryJournal.Action.CLOSE_PROVIDER
+                            else if(ordinal==null)TaskRecoveryJournal.Action.OFFICIAL_RESUME else TaskRecoveryJournal.Action.WATCH_PROVIDER,
+                            subject=card?.let{
+                            TaskRecoveryJournal.Subject(it.title,it.meters,category=it.cat,count=before?.count,
+                                points=before?.points,mission=it.mission,participant=it.participant)
+                        }),{incident=it})
                     val exact=incident
                     if(recovered&&exact!=null&&TaskRecoveryJournal.hasLiveNormalReopen(svc,exact)&&
                         CurrentOfficialResumeStore.recoveredWatch(svc,ticket,before,exact.key,alive))reviewedReopen=exact

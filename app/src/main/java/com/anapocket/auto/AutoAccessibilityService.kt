@@ -80,6 +80,7 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     internal val nativeHomeEvents=NativeHomeEvents()
+    internal val resumeObservationSession=java.util.UUID.randomUUID().toString()
     private val activityEventSequence=java.util.concurrent.atomic.AtomicLong()
     @Volatile internal var activityEvent:ForegroundActivityEvent?=null
         private set
@@ -346,7 +347,8 @@ class AutoAccessibilityService : AccessibilityService() {
      * so the 00:03 run always finds the phone free. Returns false when something else holds the phone.
      */
     @Synchronized internal fun startTomorrowReserve(reason:String,canStart:()->Boolean={true},origin:DayReviewFacts.Origin?=null,dayProof:DayFirstReservation.Ticket?=null,arrival:DayFirstGrid.Arrival?=null):Boolean{
-        if(NativeResumeEpisode.activeLegacyInput(this)||CurrentOfficialResumeStore.hasCurrentInput(this))return false
+        if(!CurrentResumeUiConflict.possibleIndependent(this,TokyoDate.of())&&
+            !CurrentResumeUiConflict.possibleCurrentAfterNeutral(this,TokyoDate.of()))return false
         if(arrival==null||dayProof==null||arrival.day!=dayProof.day||DayFirstGrid.arrival(arrival.at,System.currentTimeMillis(),dayProof.start)!=arrival||!DayFirstReservation.current(dayProof))return false
         val secondary=!arrival.primary
         if(!canStart())return false
@@ -372,13 +374,14 @@ class AutoAccessibilityService : AccessibilityService() {
                 fun ongoing()=instance===this@AutoAccessibilityService&&currentRunId==run&&!stopRequested&&CheckinRuntime.activeApp==null&&
                     CheckinRuntime.ownership.valid(idle,android.os.SystemClock.elapsedRealtime())&&DayFirstReservation.current(dayProof,entry=false)
                 fun owner()=ongoing()&&DayFirstReservation.current(dayProof)&&DayFirstGrid.arrival(arrival.at,System.currentTimeMillis(),dayProof.start)==arrival
-                if(!owner()||NativeResumeEpisode.activeLegacyInput(this@AutoAccessibilityService)||
-                    CurrentOfficialResumeStore.hasCurrentInput(this@AutoAccessibilityService))return@launch
+                if(!owner()||!CurrentResumeUiConflict.permitIndependent(this@AutoAccessibilityService,dayProof.day)&&
+                    (secondary||!CurrentResumeUiConflict.possibleCurrentAfterNeutral(this@AutoAccessibilityService,dayProof.day)))return@launch
                 // On secondary slots the screen may only be prepared by the proven fixed-sweep path, never a generic wake or swipe.
                 if(!secondary)wake.acquire(untilStop)
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"预约明日任务")){"foreground_execution_unavailable"}
                 val me=this@AutoAccessibilityService
-                if(NativeResumeEpisode.activeLegacyInput(me)||CurrentOfficialResumeStore.hasCurrentInput(me)||
+                if(!CurrentResumeUiConflict.possibleIndependent(me,dayProof.day)&&
+                    (secondary||!CurrentResumeUiConflict.possibleCurrentAfterNeutral(me,dayProof.day))||
                     RewardClaimPolicy.nativeRetained(me,dayProof.day))return@launch
                 val scene=if(secondary)GridOriginalFront.prepare(me,run,::owner) else null
                 if(secondary&&scene==null){Logger.i("TOMORROW","run=$run fixed_native_unverified_no_business");return@launch}
