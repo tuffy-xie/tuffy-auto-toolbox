@@ -503,14 +503,39 @@ class AutoAccessibilityService : AccessibilityService() {
 
     @Synchronized
     fun startDailyRoutine(reason:String="manual",originalMode:RoutineRunMode?=null,runDay:String=TokyoDate.of()){
-        if(isRunning)return
-        if(TokyoDate.of()!=runDay)return
+        if(isRunning||TokyoDate.of()!=runDay)return
+        startDailyRoutineLocked(reason,originalMode,runDay)
+    }
+
+    @Synchronized internal fun startScheduledRoutineRetry(runDay:String,refusal:()->IndependentRetryCollision.Admission?,
+                                                         debit:()->Boolean):IndependentRetryCollision.Admission =
+        startDailyRoutineLocked("auto_retry",null,runDay,refusal,debit)
+
+    /** Both entry points already hold this service monitor. The retry gate publishes before releasing it. */
+    private fun startDailyRoutineLocked(reason:String,originalMode:RoutineRunMode?,runDay:String,
+            retryRefusal:(()->IndependentRetryCollision.Admission?)?=null,retryDebit:(()->Boolean)?=null):IndependentRetryCollision.Admission{
         val mode=RoutineRunModes.choose(reason,originalMode)
         val run="RT"+java.util.UUID.randomUUID().toString()
         // H14 X3 (Codex X1 review a4): the run's own JST day, carried to its finish so a run that ends after midnight never
         // writes the next day's retry state or cancels the next day's recovery.
         val exitFence=RoutineExitFence(preflightPending=true)
-        currentRun=ActiveRun(run,runDay,exitFence);stopRequested=false;stopReason="";isRunning=true
+        fun publish(){currentRun=ActiveRun(run,runDay,exitFence);stopRequested=false;stopReason="";isRunning=true}
+        if(retryRefusal==null)publish()
+        else{
+            val result=IndependentRetryCollision.admit(this,refusal={
+                retryRefusal()?:when {
+                    instance==null->IndependentRetryCollision.Admission.SERVICE_LOST
+                    instance!==this->IndependentRetryCollision.Admission.SERVICE_REPLACED
+                    scope.coroutineContext[kotlinx.coroutines.Job]?.isActive!=true->IndependentRetryCollision.Admission.SERVICE_LOST
+                    else->null
+                }
+            },owner={activeRunForRetry?:if(isRunning)"" else null},debit=checkNotNull(retryDebit),publish={
+                // The original ticket is already consumed. Never publish busy on a dead/replaced scope, or retry its debit.
+                if(instance!==this||scope.coroutineContext[kotlinx.coroutines.Job]?.isActive!=true)false
+                else{publish();true}
+            })
+            if(result!=IndependentRetryCollision.Admission.STARTED)return result
+        }
         val main=scope.launch{
             var endState="BLOCKED";var endDetail="";var cancelled=false
             var completedSummary:String?=null
@@ -573,6 +598,7 @@ class AutoAccessibilityService : AccessibilityService() {
             kotlinx.coroutines.delay(10*60_000L)
             if(isRunning&&currentRunId==run){Logger.w("ROUTINE","watchdog run=$run still active after stop; cancelling");main.cancel()}
         }
+        return IndependentRetryCollision.Admission.STARTED
     }
 
     /**

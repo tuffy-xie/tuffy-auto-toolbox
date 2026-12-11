@@ -96,6 +96,28 @@ internal object IndependentRetryCollision {
     private const val SLOT=5*60_000L
     private val independent=Regex("(AD|CH|FX)[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
     enum class Wait { EARLY, INDEPENDENT, TOMORROW, CHECKIN }
+    enum class Admission { STARTED, STALE, EXPIRED, SERVICE_LOST, SERVICE_REPLACED, INDEPENDENT_LATE, OTHER_BUSY, DEBIT_UNVERIFIED, PUBLICATION_LOST }
+
+    fun ticketRefusal(sameDay:Boolean,exact:Boolean,clockValid:Boolean,tooLate:Boolean):Admission?=when{
+        !sameDay||!exact||!clockValid->Admission.STALE
+        tooLate->Admission.EXPIRED
+        else->null
+    }
+
+    /** Publish is the synchronous controller state change; only actual OS lifecycle loss can refuse a committed claim. */
+    fun admit(latch:Any,refusal:()->Admission?,owner:()->String?,debit:()->Boolean,publish:()->Boolean):Admission=synchronized(latch){
+        val active=owner()
+        refusal()?.let{return@synchronized it}
+        if(active!=null)return@synchronized if(independent.matches(active))Admission.INDEPENDENT_LATE else Admission.OTHER_BUSY
+        if(!debit())return@synchronized Admission.DEBIT_UNVERIFIED
+        if(publish())Admission.STARTED else Admission.PUBLICATION_LOST
+    }
+
+    /** Original 1005 preference transaction; nothing here starts a routine or creates a retry. */
+    fun debit(p:android.content.SharedPreferences,date:String,waitingForService:Boolean,noFill:Boolean):Boolean =
+        p.edit().remove("pending_$date").putInt("count_$date",p.getInt("count_$date",0)+if(waitingForService||noFill)0 else 1)
+            .putInt("nofill_count_$date",p.getInt("nofill_count_$date",0)+if(noFill)1 else 0).putBoolean("nofill_$date",false).commit()
+
     fun wait(owner:String?,mark:Long,now:Long,otherBusy:Boolean):Wait?=when{
         mark>now->Wait.EARLY // before every owner decision; even a duplicate during TM cannot preempt it
         owner!=null&&independent.matches(owner)->Wait.INDEPENDENT
@@ -272,10 +294,9 @@ object RoutineRetry {
         val active=AutoAccessibilityService.activeRunForRetry
         fun marker()=if(p.getString("ind_source_$date",null)==sourceRun)p.getLong("ind_at_$date",0L) else 0L
         val wait=IndependentRetryCollision.wait(active,marker(),System.currentTimeMillis(),CheckinRuntime.activeApp!=null||!AutoAccessibilityService.isConnected())
-        var trackedIdle:IndependentRetryCollision.Port?=null
-        if(wait!=null||active==null&&marker()>0L){
-            fun current()=TokyoDate.of()==date&&p.getString("pending_$date",null)==sourceRun
-            val port=object:IndependentRetryCollision.Port{
+        fun collisionPort(reason:IndependentRetryCollision.Wait?):IndependentRetryCollision.Port{
+            fun current()=TokyoDate.of()==date&&RegularRetrySelection.delivered(p,date,sourceRun,receivedEpoch)
+            return object:IndependentRetryCollision.Port{
                 override fun ticket():IndependentRetryCollision.Ticket {
                     val now=System.currentTimeMillis()
                     val clock=Calendar.getInstance(TimeZone.getTimeZone("Asia/Tokyo")).apply{timeInMillis=now}
@@ -288,23 +309,25 @@ object RoutineRetry {
                         RoutineRetryPolicy.dayFinished(RoutineStore.read(c,date)?.optString("state"),p.getBoolean("nofill_$date",false)),minute)
                         ?:if(AccountSafetyStore.pending(c)!=null)"account_safety" else null
                     val checkedAt=System.currentTimeMillis()
-                    return IndependentRetryCollision.Ticket(TokyoDate.of(checkedAt),pend,checkedAt,clock.timeInMillis,marker(),reject)
+                    return IndependentRetryCollision.Ticket(TokyoDate.of(checkedAt),pend.takeIf{
+                        RegularRetrySelection.delivered(p,date,sourceRun,receivedEpoch)
+                    },checkedAt,clock.timeInMillis,marker(),reject)
                 }
                 override fun arm(at:Long)=current()&&at>System.currentTimeMillis()&&Scheduler.scheduleRoutineRetry(c,at,date,sourceRun)
                 override fun record(at:Long){if(current()){
                     if(!RegularRetrySelection.recordHandback(p,date,sourceRun,at,System.currentTimeMillis()))Logger.w("RETRY","settings_handoff_marker_unverified")
                     if(!p.edit().putString("ind_source_$date",sourceRun).putLong("ind_at_$date",at).commit())
                         Logger.w("RETRY","independent_alarm_armed_marker_write_failed sourceRun=$sourceRun")
-                    else Logger.i("RETRY","independent_defer=$wait due=$at sourceRun=$sourceRun")
+                    else Logger.i("RETRY","independent_defer=$reason due=$at sourceRun=$sourceRun")
                 }}
                 override fun withdraw(why:String){if(current()){
                     check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).remove("ind_source_$date").remove("ind_at_$date").commit())
                     Logger.i("RETRY","independent_pending_withdrawn reason=$why sourceRun=$sourceRun")
                 }}
             }
-            if(wait!=null){IndependentRetryCollision.handle(date,sourceRun,wait,port);return}
-            trackedIdle=port
         }
+        if(wait!=null){IndependentRetryCollision.handle(date,sourceRun,wait,collisionPort(wait));return}
+        val trackedIdle=if(active==null&&marker()>0L)collisionPort(null) else null
 
         // A run is already active; it schedules its own follow-up.
         fun nextHandback(minutes:Int):Long? {
@@ -355,11 +378,38 @@ object RoutineRetry {
         val waitingForService=p.getBoolean("maint_$date",false)
         // A no-fill retry takes one of its own three, never one of the day's normal attempts.
         val noFill=p.getBoolean("nofill_$date",false)
-        val lost=LegacyRetryServiceLoss.beforeDebit(AutoAccessibilityService.instance==null,p,date,sourceRun,receivedEpoch,enteredWall)
+        val svc=AutoAccessibilityService.instance
+        val lost=LegacyRetryServiceLoss.beforeDebit(svc==null,p,date,sourceRun,receivedEpoch,enteredWall)
         if(lost!=null){Logger.w("RETRY","service_missing_at_debit fact="+lost.name+" no_new_start");return}
-        check(p.edit().remove("pending_$date").putInt("count_$date",p.getInt("count_$date",0)+if(waitingForService||noFill)0 else 1)
-            .putInt("nofill_count_$date",p.getInt("nofill_count_$date",0)+if(noFill)1 else 0).putBoolean("nofill_$date",false).commit())
-        Logger.i("RETRY","start attempt="+p.getInt("count_$date",0)+if(noFill)" reward_no_fill="+p.getInt("nofill_count_$date",0) else "")
-        AutoAccessibilityService.instance?.startDailyRoutine("auto_retry",runDay=date)
+        if(svc==null)return
+        val result=svc.startScheduledRoutineRetry(date,refusal={
+            val edge=System.currentTimeMillis()
+            IndependentRetryCollision.ticketRefusal(TokyoDate.of(edge)==date,
+                RegularRetrySelection.delivered(p,date,sourceRun,receivedEpoch),edge>=enteredWall,
+                nowMinute()>RoutineRetryPolicy.LAST_START_MINUTE||trackedIdle!=null&&edge>=RegularRetrySelection.endOf(edge))
+        },debit={IndependentRetryCollision.debit(p,date,waitingForService,noFill)})
+        // The exact existing ticket remains pending on collision. Revalidation/arming never runs under the service monitor.
+        when(result){
+            IndependentRetryCollision.Admission.INDEPENDENT_LATE->{
+                val late=IndependentRetryCollision.Wait.INDEPENDENT
+                IndependentRetryCollision.handle(date,sourceRun,late,collisionPort(late))
+            }
+            IndependentRetryCollision.Admission.STARTED->
+                Logger.i("RETRY","start attempt="+p.getInt("count_$date",0)+if(noFill)" reward_no_fill="+p.getInt("nofill_count_$date",0) else "")
+            IndependentRetryCollision.Admission.OTHER_BUSY->
+                Logger.i("RETRY","alarm_during_active_run left_to_active_run sourceRun=$pending")
+            IndependentRetryCollision.Admission.EXPIRED->collisionPort(null).withdraw("too_late")
+            IndependentRetryCollision.Admission.SERVICE_LOST->{
+                val retired=LegacyRetryServiceLoss.beforeDebit(true,p,date,sourceRun,receivedEpoch,enteredWall)
+                Logger.w("RETRY","service_missing_at_admission fact="+retired?.name+" no_new_start")
+            }
+            IndependentRetryCollision.Admission.SERVICE_REPLACED->{
+                val queue=IndependentRetryCollision.Wait.CHECKIN
+                IndependentRetryCollision.handle(date,sourceRun,queue,collisionPort(queue))
+            }
+            IndependentRetryCollision.Admission.STALE->Logger.i("RETRY","admission_scope_changed no_debit")
+            IndependentRetryCollision.Admission.DEBIT_UNVERIFIED->Logger.w("RETRY","admission_debit_unverified no_new_start")
+            IndependentRetryCollision.Admission.PUBLICATION_LOST->Logger.w("RETRY","admission_debit_committed_service_lost_before_publish no_rearm")
+        }
     }
 }

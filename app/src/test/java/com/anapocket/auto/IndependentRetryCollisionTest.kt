@@ -87,6 +87,114 @@ class IndependentRetryCollisionTest {
             assertEquals(now+ms,f.alarm);assertEquals(src,f.s.source);assertTrue(f.drops.isEmpty())
         }
     }
+    private val fx="FX00000000-0000-0000-0000-000000000003"
+    @get:org.junit.Rule val disk=org.junit.rules.TemporaryFolder()
+    private fun prefs(name:String)=FileSharedPreferences(disk.newFile(name)).apply{
+        check(edit().putString("pending_$d",src).putString("selection_epoch_$d","epoch")
+                .putInt("count_$d",2).putInt("nofill_count_$d",1).putBoolean("nofill_$d",false).commit())
+    }
+    @Test fun freshOrTrackedRetryLosesToLateFixedOwnerWithoutDebitAndRearmsOnlyOriginal(){
+        for(tracked in listOf(false,true)){
+            val p=prefs("fixed-"+tracked);val latch=Any();var owner:String?=null
+            val f=Fake();if(tracked){assertTrue(f.fire(ad));f.s=f.s.copy(now=f.s.marked)}
+            assertNull(owner) // receiver captured idle just before FX published under the same service monitor
+            val other=Thread {synchronized(latch){owner=fx}}
+            other.start();other.join(5000);assertFalse(other.isAlive)
+            val original=p.all
+            val decision=IndependentRetryCollision.admit(latch,{
+                IndependentRetryCollision.ticketRefusal(true,RegularRetrySelection.delivered(p,d,src,"epoch"),true,false)
+            },
+                {owner},{error("must not debit a fixed owner")},{error("must not start")})
+            assertEquals(IndependentRetryCollision.Admission.INDEPENDENT_LATE,decision)
+            f.atArm={assertFalse(Thread.holdsLock(latch));assertEquals(src,p.getString("pending_$d",null))}
+            IndependentRetryCollision.handle(d,src,IndependentRetryCollision.Wait.INDEPENDENT,f)
+            assertEquals(original,p.all)
+            assertEquals(f.s.now-f.s.now%300_000+300_000,f.alarm)
+            f.s=f.s.copy(now=f.s.now+5);assertTrue(f.fire(null))
+            assertEquals(src,f.s.source);assertTrue(f.drops.isEmpty())
+        }
+    }
+    @Test fun retryDebitAndOriginalStartAreAtomicAgainstFixedAdmissionAndConsumeExactlyOnce(){
+        for(mode in 0..2){
+            val p=prefs("retry-"+mode);val latch=Any();var owner:String?=null;var starts=0
+            val entering=java.util.concurrent.CountDownLatch(1)
+            val releasedDebit=java.util.concurrent.CountDownLatch(1)
+            val competitor=java.util.concurrent.CountDownLatch(1)
+            val waited=java.util.concurrent.atomic.AtomicBoolean()
+            val other=Thread {
+                if(entering.await(5,java.util.concurrent.TimeUnit.SECONDS)){
+                    competitor.countDown()
+                    synchronized(latch){waited.set(releasedDebit.count==0L&&owner==src);if(owner==null)owner=fx}
+                }
+            }
+            other.start()
+            fun attempt()=IndependentRetryCollision.admit(latch,{
+                IndependentRetryCollision.ticketRefusal(true,RegularRetrySelection.delivered(p,d,src,"epoch"),true,false)
+            },
+                {owner},{
+                    assertTrue(Thread.holdsLock(latch));entering.countDown()
+                    assertTrue(competitor.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                    IndependentRetryCollision.debit(p,d,mode==1,mode==2)
+                },{
+                    assertTrue(Thread.holdsLock(latch));starts++;owner=src;releasedDebit.countDown();true
+                })
+            try{assertEquals(IndependentRetryCollision.Admission.STARTED,attempt())}
+            finally{entering.countDown();other.join(5000)}
+            assertTrue(waited.get());assertEquals(1,starts)
+            assertNull(p.getString("pending_$d",null));assertEquals(2+if(mode==0)1 else 0,p.getInt("count_$d",0))
+            assertEquals(1+if(mode==2)1 else 0,p.getInt("nofill_count_$d",0));assertFalse(p.getBoolean("nofill_$d",true))
+            assertEquals(IndependentRetryCollision.Admission.STALE,attempt());assertEquals(1,starts)
+        }
+    }
+    @Test fun lateReplacementEpochMidnightOrUnverifiedDebitDoesNotStartOrTouchReplacement(){
+        for(reason in listOf("epoch","source","midnight","disk")){
+            val p=prefs("late-"+reason);var edgeDay=d
+            when(reason){
+                "epoch"->p.edit().putString("selection_epoch_$d","different").commit()
+                "source"->p.edit().putString("pending_$d","RT-new").commit()
+                "midnight"->edgeDay="2026-12-10"
+                "disk"->p.failCommits=1
+            }
+            val original=p.all
+            val result=IndependentRetryCollision.admit(Any(),{
+                IndependentRetryCollision.ticketRefusal(edgeDay==d,RegularRetrySelection.delivered(p,d,src,"epoch"),true,false)
+            },
+                {null},{IndependentRetryCollision.debit(p,d,false,false)},{error("must not start")})
+            assertEquals(if(reason=="disk")IndependentRetryCollision.Admission.DEBIT_UNVERIFIED else IndependentRetryCollision.Admission.STALE,result)
+            assertEquals(original,p.all)
+        }
+    }
+    @Test fun finalGateRefusalAfterIdleDoesNotDebitAndOnlyExactCutoffWithdrawsOutsideLock(){
+        for(edge in listOf(IndependentRetryCollision.Admission.EXPIRED,IndependentRetryCollision.Admission.SERVICE_LOST,
+                           IndependentRetryCollision.Admission.SERVICE_REPLACED,IndependentRetryCollision.Admission.STALE)){
+            val p=prefs("validation-"+edge.name);val latch=Any()
+            val original=p.all
+            val refused=IndependentRetryCollision.admit(latch,{
+                if(edge==IndependentRetryCollision.Admission.EXPIRED)
+                    IndependentRetryCollision.ticketRefusal(true,RegularRetrySelection.delivered(p,d,src,"epoch"),true,true)
+                else edge
+            },{null},{error("refusal cannot consume")},{error("refusal cannot publish")})
+            assertEquals(edge,refused);assertEquals(original,p.all)
+        }
+        assertEquals(IndependentRetryCollision.Admission.STALE,IndependentRetryCollision.ticketRefusal(false,true,true,true))
+        assertEquals(IndependentRetryCollision.Admission.STALE,IndependentRetryCollision.ticketRefusal(true,false,true,true))
+    }
+    @Test fun serviceLostDuringCommittedDebitDoesNotPublishOrDebitAgain(){
+        val p=prefs("loss-during-commit");val latch=Any();var serviceLive=true;var owner:String?=null
+        var publications=0
+        p.onCommit={_,applied->if(applied)serviceLive=false}
+        fun admit()=IndependentRetryCollision.admit(latch,{
+            IndependentRetryCollision.ticketRefusal(true,RegularRetrySelection.delivered(p,d,src,"epoch"),true,false)
+        },{owner},{IndependentRetryCollision.debit(p,d,false,false)},{
+            if(!serviceLive)false else{publications++;owner=src;true}
+        })
+        assertEquals(IndependentRetryCollision.Admission.PUBLICATION_LOST,admit())
+        assertNull(owner);assertEquals(0,publications);assertEquals(3,p.getInt("count_$d",0))
+        assertNull(p.getString("pending_$d",null));val commits=p.commits
+        serviceLive=true
+        assertEquals(IndependentRetryCollision.Admission.STALE,admit())
+        assertEquals(commits,p.commits);assertEquals(0,publications);assertNull(owner)
+    }
     @Test fun productionBusyBranchHasNoAttemptDebitTaskAdmissionOrDeviceEffect(){
         val folder=listOf("src/main/java/com/anapocket/auto","app/src/main/java/com/anapocket/auto").map{java.io.File(it)}.first{it.isDirectory}
         val service=java.io.File(folder,"AutoAccessibilityService.kt").readText()
@@ -99,7 +207,21 @@ class IndependentRetryCollisionTest {
         for(x in listOf("putInt(","startDailyRoutine(","requestStop(","ownership.","OfficialAdStore.","ReliableLedger."))assertFalse(x,b.contains(x))
         assertTrue(fire.indexOf("if(wait!=null)")<fire.indexOf("today_retry_wins"));assertTrue(fire.contains("if(active!=null)"))
         assertTrue(fire.contains("settings.enabled&&settings.mode.today"));assertTrue(fire.contains("AccountSafetyStore.pending(c)!=null"));
-        assertTrue(fire.indexOf("!IndependentRetryCollision.release") in 0 until fire.indexOf("putInt("));
-        assertTrue(fire.contains("if(waitingForService||noFill)0 else 1"));assertTrue(fire.contains("if(noFill)1 else 0"))
+        assertTrue(fire.indexOf("!IndependentRetryCollision.release") in 0 until fire.indexOf("svc.startScheduledRoutineRetry(date"))
+        assertTrue(fire.contains("RegularRetrySelection.delivered(p,date,sourceRun,receivedEpoch)"))
+        assertTrue(fire.contains("debit={IndependentRetryCollision.debit(p,date,waitingForService,noFill)}"))
+        assertTrue(service.contains("@Synchronized internal fun startFixedSweep"))
+        assertTrue(service.contains("@Synchronized internal fun startScheduledRoutineRetry"))
+        val actual=service.substringAfter("private fun startDailyRoutineLocked").substringBefore("val main=scope.launch")
+        assertTrue(actual.contains("IndependentRetryCollision.admit(this,refusal="))
+        assertTrue(actual.contains("publish={"))
+        assertTrue(actual.contains("if(instance!==this||scope.coroutineContext[kotlinx.coroutines.Job]?.isActive!=true)false"))
+        assertTrue(actual.contains("else{publish();true}"))
+        assertTrue(fire.contains("admission_debit_committed_service_lost_before_publish no_rearm"))
+        assertTrue(actual.contains("fun publish(){currentRun=ActiveRun(run,runDay,exitFence);stopRequested=false;stopReason=\"\";isRunning=true}"))
+        assertTrue(fire.contains("Admission.EXPIRED->collisionPort(null).withdraw(\"too_late\")"))
+        assertTrue(fire.contains("LegacyRetryServiceLoss.beforeDebit(true,p,date,sourceRun,receivedEpoch,enteredWall)"))
+        assertTrue(retry.contains("publish:()->Boolean):Admission=synchronized(latch)"))
+        assertTrue(retry.contains("if(waitingForService||noFill)0 else 1"));assertTrue(retry.contains("if(noFill)1 else 0"))
     }
 }
