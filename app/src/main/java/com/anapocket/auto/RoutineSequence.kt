@@ -26,7 +26,7 @@ interface RoutinePort {
     suspend fun rewards(blockedBefore:Boolean):RoutineStepResult = RoutineStepResult("DISABLED","")
 }
 class RoutineSequence(private val port:RoutinePort) {
-    suspend fun run():RoutineOutcome {
+    suspend fun run(observedDaily:RoutineStepResult?=null):RoutineOutcome {
         val results=linkedMapOf<String,RoutineStepResult>()
         var halted:RoutineStepResult?=null
         for(stage in listOf("STARTUP","CHALLENGES","LIMITED","ADS","REWARDS")){
@@ -50,7 +50,7 @@ class RoutineSequence(private val port:RoutinePort) {
                 }
             }
             port.progress(stage,RoutineStepResult("RUNNING",RoutinePolicy.stageLabel(stage)))
-            val result=when(stage){"STARTUP"->port.startup();"CHALLENGES"->port.challenges();"ADS"->port.ads()
+            val result=when(stage){"STARTUP"->port.startup();"CHALLENGES"->port.challenges();"ADS"->observedDaily?:port.ads()
                 else->port.rewards(results.values.any{it.state=="BLOCKED"}).let{if(it.continueRun||RewardClaimPolicy.waiting(it))it else it.copy(continueRun=true)}}
             results[stage]=result;port.progress(stage,result)
             if(NativeResumeEpisode.held(result)||DailyNativePosition.waiting(result)||RewardClaimPolicy.waiting(result)){halted=result;break}

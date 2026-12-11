@@ -113,6 +113,25 @@ object OfficialAdStore {
         val key=(if(sameCountRaw)"counter_only_observation_" else "counter_")+date
         check(sp(c).edit().putString(key,row.toString()).commit())
     }
+
+    /** The Settings cap path has no attempt receipt and cannot write a stale/foreign counter after waiting for this lock. */
+    @Synchronized internal fun publishStandaloneCap(c:Context,day:String,run:String,live:()->Boolean,aggregateRoutine:Boolean=false):Boolean {
+        if(!UnifiedSweepFacts.id(run,"AD"))return false
+        val store=sp(c)
+        val key="counter_"+day // This strictly verified official source never uses the raw-observation slot.
+        val raw=JSONObject().put("date",day).put("watched",DAILY_AD_LIMIT).put("runId",run)
+            .put("checkedAt",System.currentTimeMillis()).put("source",if(aggregateRoutine)
+                "native_official_aggregate_daily_cap" else "standalone_fresh_current_day_cap_without_watch")
+            .toString()
+        return StandaloneAdsOnly.commitProvenCap(
+            live={TokyoDate.of()==day&&live()},
+            stage={store.edit().putString(key,raw)::commit},
+            exactReadback={store.getString(key,null)==raw&&
+                if(aggregateRoutine)DayReceiptFacts.counter(day,JSONObject(raw)).complete
+                else StandaloneAdsOnly.sameDayFreshCap(day,JSONObject(raw))}
+        )
+    }
+
     private fun reviewKeys(c:Context,date:String,rows:List<AdAttempt>):Set<String>{
         val a=JSONArray(sp(c).getString("load_reviews_"+date,"[]"));check(a.length()<=OfficialLoadFailurePolicy.MAX_REVIEWS){"load_review_limit"}
         val keys=(0 until a.length()).map{
@@ -123,7 +142,7 @@ object OfficialAdStore {
             p.getString("key")
         };check(keys.distinct().size==keys.size){"duplicate_load_review"};return keys.toSet()
     }
-    @Synchronized fun reviewedKeys(c:Context,date:String)=reviewKeys(c,date,attempts(c,date))
+    @Synchronized fun reviewedKeys(c:Context,date:String,readOnly:Boolean=false)=reviewKeys(c,date,attempts(c,date,readOnly))
     fun allResolved(c:Context,date:String,readOnly:Boolean=false):Boolean {val rows=attempts(c,date,readOnly);val keys=reviewKeys(c,date,rows);return rows.all{OfficialLoadFailurePolicy.resolved(it,keys)}}
     fun startCap(c:Context,date:String)=OfficialLoadFailurePolicy.startCap(reviewedKeys(c,date).size)
     fun nativeLoadFailureProof(c:Context,date:String,a:AdAttempt):String?{
@@ -204,13 +223,15 @@ object OfficialAdStore {
         save(c,date,AdDayLogic.finish(attempts(c,date),run,index,state,completed,reward,reason,before,after,evidence))
     }
     /** Read-only check of the original durable receipt. Legacy counter-only UNKNOWN remains unresolved. */
-    @Synchronized fun hasRecordedReceipt(c:Context,date:String,a:AdAttempt):Boolean {
-        val saved=attempts(c,date).lastOrNull()?:return false
+    @Synchronized fun hasRecordedReceipt(c:Context,date:String,a:AdAttempt,readOnly:Boolean=false):Boolean {
+        val saved=attempts(c,date,readOnly=readOnly).lastOrNull()?:return false
         if(saved.runId!=a.runId||saved.index!=a.index||saved.startedAt!=a.startedAt||saved.date!=date||
             saved.dispatchPhase!="DISPATCHED"||!saved.adDepartureObserved||saved.officialBinding.isBlank())return false
         return runCatching{
             val b=JSONObject(saved.officialBinding)
-            val raw=ReliableLedger.read(c,"dailyReceipt",date,a.runId+":"+a.index+":"+a.startedAt){null}?:return false
+            val id=a.runId+":"+a.index+":"+a.startedAt
+            val raw=(if(readOnly)ReliableLedger.readForDisplay(c,"dailyReceipt",date,id)
+                else ReliableLedger.read(c,"dailyReceipt",date,id){null})?:return false
             val receipt=JSONObject(raw)
             b.getString("source")=="ANA_native_daily_counter_v1"&&b.getString("date")==date&&b.getString("runId")==a.runId&&
                 b.getInt("index")==a.index&&b.getLong("startedAt")==a.startedAt&&b.getInt("officialBefore")==saved.officialBefore&&

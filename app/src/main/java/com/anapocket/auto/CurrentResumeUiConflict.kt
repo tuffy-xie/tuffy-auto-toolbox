@@ -9,7 +9,7 @@ internal object CurrentResumeUiConflict {
         AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==owner.run&&owner.app=="ANA"&&
             TokyoDate.of()==day&&!AutoAccessibilityService.stopRequested&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&
             AccountSafetyStore.pending(svc)==null&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())
-    private fun neutral(svc:AutoAccessibilityService,day:String):CurrentOfficialResume.Neutral? {
+    private fun neutral(svc:AutoAccessibilityService,day:String,standaloneCap:Boolean=false):CurrentOfficialResume.Neutral? {
         if(TokyoDate.of()!=day||AutoAccessibilityService.stopRequested||!NativeDailyLaunchRecovery.awakeUnlocked(svc)||
             AccountSafetyStore.pending(svc)!=null||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||
             LimitedVideoHold.active(svc,day)||RewardClaimPolicy.nativeRetained(svc,day))return null
@@ -24,10 +24,16 @@ internal object CurrentResumeUiConflict {
         if(ids.any{it=="android:id/message"||it.endsWith("/title_count")||it.endsWith("/current_point")||
                 it.endsWith("/design_bottom_sheet")||it.endsWith("/image_close")}||
             NativeDailySurface.unverifiedReceiptCopy(svc,ui)||ChallengeSignals.dialog(labels)||
-            AdSignals.receipt(labels)||AdSignals.error(labels)||AdSignals.limit(labels)||
+            AdSignals.receipt(labels)||AdSignals.error(labels)||
             ReserveHandover.dialogVisible(svc)||MaxBoostCoordinator.visible(svc))return null
+        val limitCopy=AdSignals.limit(labels)
+        if(limitCopy&&!standaloneCap)return null
+        val measured=NativeDailySurface.read(svc,ui){TokyoDate.of()==day&&svc.activityEvent==state}?.takeIf{it.window==window}
+        val strictShape=if(standaloneCap)StandaloneAdsOnly.nativeDailyShape(measured?.value,limitCopy) else null
+        if(limitCopy&&strictShape==null)return null
         val shape=when{
-            NativeDailySurface.read(svc,ui){TokyoDate.of()==day&&svc.activityEvent==state}!=null->"NATIVE_DAILY"
+            strictShape!=null->strictShape
+            measured!=null->"NATIVE_DAILY"
             ManualTomorrow.nativeShape(svc,false,list=true)==window->"NATIVE_LIST"
             ManualTomorrow.landing(svc)==window->"NATIVE_HOME"
             else->return null
@@ -35,6 +41,9 @@ internal object CurrentResumeUiConflict {
         return CurrentOfficialResume.Neutral(svc.resumeObservationSession,day,state.sequence,state.atUptime,window,shape)
             .takeIf{svc.activityEvent==state&&FocusedOwnedWindow.window(svc,StartupPolicy.ANA)==window}
     }
+    /** Shared actual neutral ANA reader; ads has to acquire its own lease and verify the target control. */
+    fun nativeForStandaloneAds(svc:AutoAccessibilityService,day:String)=neutral(svc,day,standaloneCap=true)
+
     // Observation only before a lease or for an already narrowly permitted lane. Not an input or receipt grant.
     fun possibleIndependent(svc:AutoAccessibilityService,day:String):Boolean=try{
         val prior=CurrentOfficialResumeStore.pending(svc)

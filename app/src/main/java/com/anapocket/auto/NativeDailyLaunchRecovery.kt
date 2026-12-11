@@ -75,10 +75,10 @@ internal object NativeDailyLaunchRecovery {
             NativeDailyLaunch.Scene.HOME else NativeDailyLaunch.Scene.OTHER
     }
     private val retained=setOf(NativeDailyLaunch.WAIT,NativeDailyLaunch.CLAIMED,"BLANK_TASK_REMOVED","REQUESTED")
-    fun passiveReadiness(svc:AutoAccessibilityService,date:String):Boolean {
-        val a=OfficialAdStore.attempts(svc,date).lastOrNull()?.takeIf(::rowEligible)?:return false
+    fun passiveReadiness(svc:AutoAccessibilityService,date:String,readOnly:Boolean=false):Boolean {
+        val a=OfficialAdStore.attempts(svc,date,readOnly=readOnly).lastOrNull()?.takeIf(::rowEligible)?:return false
         return record(svc,StalledAdRestart.dailyKey(date,a))?.optString("state") in retained&&
-            !OfficialAdStore.hasRecordedReceipt(svc,date,a)&&OfficialLoadFailurePolicy.key(a) !in OfficialAdStore.reviewedKeys(svc,date)
+            !OfficialAdStore.hasRecordedReceipt(svc,date,a,readOnly=readOnly)&&OfficialLoadFailurePolicy.key(a) !in OfficialAdStore.reviewedKeys(svc,date,readOnly=readOnly)
     }
     fun awakeUnlocked(svc:AutoAccessibilityService)=
         (svc.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive&&

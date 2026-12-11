@@ -84,7 +84,12 @@ class MainActivity:AppCompatActivity(){
   btn(R.id.btnRescanChallenges).setOnClickListener{requestChallengeScan(false)}
   btn(R.id.btnTodayResults).setOnClickListener{showPage(1)}
   btn(R.id.btnResetChallengeScan).setOnClickListener{requestChallengeScan(true)}
-  btn(R.id.btnRun).setOnClickListener{if(!AutoAccessibilityService.isConnected())toast("请先开启无障碍服务") else if(!AutoAccessibilityService.isRunning&&saveSettings(true))AutoAccessibilityService.triggerDailyAds("manual",manualNew=true)}
+   btn(R.id.btnRun).setOnClickListener{
+     if(!AutoAccessibilityService.isConnected())toast("请先开启无障碍服务")
+     else if(AutoAccessibilityService.triggerStandaloneDailyAds(StandaloneAdsOnly.Request("manual")))
+       toast("请在 15 秒内手动切回 ANA Pocket；仅从安全的原生页面开始日广")
+     else toast("仅日广未启动：日广未启用、设备忙或接近原定时任务")
+   }
   btn(R.id.btnChallenges).setOnClickListener{showChallenges()};tv(R.id.tvChalSummary).setOnClickListener{showChallenges()};btn(R.id.btnAdHistory).setOnClickListener{showAdHistory()}
   btn(R.id.btnSave).setOnClickListener{saveSettings()}
   findViewById<android.widget.CheckBox>(R.id.cbLimited).setOnCheckedChangeListener{_,_->if(!applying&&!saveSettings(true))restoreSwitches()}

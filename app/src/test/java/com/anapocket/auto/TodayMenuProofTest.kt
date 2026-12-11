@@ -120,4 +120,14 @@ class TodayMenuProofTest {
         assertTrue(TodayColumnFilter.read(listOf(car),date,Cat.WALK,5000,verifiedCategory=true).cards.isEmpty())
         assertTrue(TodayColumnFilter.read(listOf(notReadable),date,Cat.WALK,5000,verifiedCategory=true).fixed.isNotEmpty())
     }
+    @Test fun mergedRetryCombinesNativeAdsWithSameScopeMenuWithoutGuessingProgress(){
+        val a="a".repeat(64);val b="b".repeat(64)
+        fun stamp(cards:String,count:Int,cap:Int=5000)="menu-v1|WALK:$cap:$cards|$count|?"
+        assertTrue(RoutineRetry.nativeProgress(stamp("?",5),stamp("?",9)))
+        assertTrue(RoutineRetry.nativeProgress(stamp("?",9),stamp("?",13)))
+        assertFalse(RoutineRetry.nativeProgress(stamp("?",13),stamp("?",-1)))
+        assertFalse(RoutineRetry.nativeProgress(stamp(a,13),stamp(b,13)))
+        assertFalse(RoutineRetry.nativeProgress(stamp(a,13),stamp("empty",13,7000)))
+        assertTrue(RoutineRetry.nativeProgress(stamp(a+"+"+b,13),stamp(b,13)))
+    }
 }

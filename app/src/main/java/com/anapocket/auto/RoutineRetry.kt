@@ -177,7 +177,8 @@ object RoutineRetry {
             val scope=TodayMenuProof.Scope(date,cat,s.kmOf(cat)*1000)
             cat.name+":"+scope.cap+":"+(ChallengeScanStore.todayMenuFingerprint(scope)?:"?")
         }
-        return listOf("menu-v1",menu,DayReceiptFacts.counter(c,date).official?:-1,
+        val official=runCatching{DayReceiptFacts.counter(c,date).official}.getOrNull()
+        return listOf("menu-v1",menu,maxOf(DailyAggregatePass.retryCounter(date)?:-1,official?:-1),
             DayReceiptFacts.login(date,LoginBonusStore.readForDisplay(c,date)).displayState).joinToString("|")
     }
 
@@ -190,7 +191,7 @@ object RoutineRetry {
         val a=columns(old[1]);val b=columns(new[1])
         if(a.keys==b.keys&&a.any{(k,value)->TodayMenuProof.disappeared(value,b[k])})return true
         val before=old[2].toIntOrNull()?:-1;val after=new[2].toIntOrNull()?:-1
-        return (before>=0&&after>before)||(old[3]!="REWARD_CONFIRMED"&&new[3]=="REWARD_CONFIRMED")
+        return DailyAggregatePass.retryObservedGain(before,after)||(old[3]!="REWARD_CONFIRMED"&&new[3]=="REWARD_CONFIRMED")
     }
 
     /** Called when a routine run ends; schedules the next retry or records why there is none. */
@@ -199,7 +200,14 @@ object RoutineRetry {
             // H14 X3 (Codex X1 review a4): the run's own day; a run that ended after midnight closes its own day's keys and
             // never queues a retry, which would fire as the next day's run (RoutineRetryPolicy.crossedMidnight).
             val date=runDay;val p=sp(c);val crossed=RoutineRetryPolicy.crossedMidnight(runDay,TokyoDate.of())
-            val fp=progress(c,date);val last=p.getString("fp_$date",null)
+            val last=p.getString("fp_$date",null)
+            val current=progress(c,date).split("|").toMutableList()
+            val old=last?.split("|")?.takeIf{it.size==current.size}
+            val previousAd=old?.takeIf{it.firstOrNull()=="menu-v1"}?.getOrNull(2)?.toIntOrNull()?.takeIf{it in 0..DAILY_AD_LIMIT}
+            val observedAd=current[2].toIntOrNull()?.takeIf{it in 0..DAILY_AD_LIMIT}
+            // An unknown reading after Android restarted must not erase the last proven same-day baseline.
+            current[2]=maxOf(previousAd?:-1,observedAd?:-1).toString()
+            val fp=current.joinToString("|")
             val maintenance=RoutineRetryPolicy.maintenance(detail)
             val attempts=p.getInt("count_$date",0)
             // The first stop of the day has nothing to compare with; later ones count only when nothing moved.

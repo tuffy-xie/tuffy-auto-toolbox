@@ -248,6 +248,15 @@ object ReliableLedger {
     private fun queryPayload(db:SQLiteDatabase,area:String,scope:String,identity:String):String? =
         db.rawQuery("SELECT payload FROM records WHERE area=? AND scope=? AND identity=?",arrayOf(area,scope,identity))
             .use{if(it.moveToFirst())it.getString(0) else null}
+
+    /** Compare raw canonical Settings-ads data without legacy fallback or import, and only write this one day slot. */
+    @Synchronized internal fun compareStandaloneAdsDay(c:Context,day:String,expected:String?,next:String,live:()->Boolean):Boolean = transaction(c){sql->
+        if(!live()||queryPayload(sql,"officialAds",day,"day")!=expected||!live())return@transaction false
+        sql.execSQL("INSERT OR REPLACE INTO records(area,scope,identity,ordinal,payload) VALUES(?,?,?,0,?)",
+            arrayOf("officialAds",day,"day",next))
+        true
+    }
+
     @Synchronized fun put(c:Context,area:String,scope:String,identity:String,payload:String){
         transaction(c){sql->sql.execSQL("INSERT OR REPLACE INTO records(area,scope,identity,ordinal,payload) VALUES(?,?,?,0,?)",arrayOf(area,scope,identity,payload))}
     }
