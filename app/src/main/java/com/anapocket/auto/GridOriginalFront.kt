@@ -41,40 +41,11 @@ internal object GridOriginalFront {
     suspend fun enter(s:AutoAccessibilityService,v:Scene,owner:()->Boolean):Boolean{
         if(!edge(s,v,owner))return false
         val u=Ui(s)
-        val nodes=u.activeNodes(pkg=StartupPolicy.ANA,foregroundOnly=true).filter{it.isVisibleToUser&&it.isEnabled&&it.windowId==v.window}
-        fun labels(n:AccessibilityNodeInfo):Set<String>{
-            val out=mutableSetOf<String>();var count=0
-            fun visit(x:AccessibilityNodeInfo,depth:Int):Boolean{
-                if(depth>4||++count>64||x.windowId!=v.window||x.packageName?.toString()!=StartupPolicy.ANA)return false
-                if(!x.isVisibleToUser)return true
-                val text=u.label(x).trim();if(text.isNotEmpty())out+=text
-                for(i in 0 until x.childCount)if(!visit(x.getChild(i)?:return false,depth+1))return false
-                return true
-            }
-            return if(visit(n,0))out else emptySet()
-        }
-        fun navigation(n:AccessibilityNodeInfo,label:String):AccessibilityNodeInfo?{
-            if(u.label(n).trim()!=label)return null
-            var x=n
-            repeat(3){
-                if(x.isClickable){
-                    val parent=x.parent?:return null
-                    val all=labels(parent)
-                    val isTab=when(label){
-                        "ためる"->"ホーム" in all&&"ためる" in all
-                        "チャレンジ"->setOf("チャレンジ","歩数","広告視聴","レシート","アンケート","ボーナス").all{it in all}
-                        "参加可能"->setOf("参加可能","参加中","履歴").all{it in all}
-                        else->false}
-                    return x.takeIf{isTab&&!it.isSelected&&labels(it)==setOf(label)&&it.isEnabled&&it.isVisibleToUser}
-                };x=x.parent?:return null
-            };return null
-        }
         var sent=false
         for(label in listOf("チャレンジ","参加可能","ためる")){
-            val n=nodes.singleOrNull{it.childCount==0&&u.label(it).trim()==label}?:continue
-            val target=navigation(n,label)?:continue
+            val target=NativeEarnNavigation.read(u,v.window,label)?:continue
             val serial=v.seq;val now=SystemClock.elapsedRealtime()
-            if(!edge(s,v,owner)||!target.refresh()||!n.refresh()||navigation(n,label)!=target)return false
+            if(!edge(s,v,owner)||!target.refresh()||NativeEarnNavigation.read(u,v.window,label)!=target)return false
             // Slow tree sampling/indexing is done above. STOP and an account-risk change cannot pass this edge.
             sent=synchronized(ReliableLedger){synchronized(AccountSafetyStore){
                 owner()&&s.observedGridRun==v.run&&serial==s.fixedEventSeq.get()&&AccountSafetyStore.changeSerial==v.safety&&

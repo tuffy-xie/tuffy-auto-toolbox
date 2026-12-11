@@ -51,6 +51,21 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         val settings=Prefs.loadBlocking(svc)
         val overlay=OverlayKeeper(svc)
         val sweepLinks=UnifiedSweepFacts.Lineage()
+        val dailyUi=Ui(svc)
+        fun currentDailyMayOwn()=DailyNativePosition.unresolvedMayOwnCopy(OfficialAdStore.attempts(svc,date,readOnly=true).lastOrNull())
+        var dailyMayOwn=currentDailyMayOwn()
+        val copyVeto=DailyNativePosition.CopyVeto{dailyMayOwn&&NativeDailySurface.unverifiedReceiptCopy(svc,dailyUi)}
+        fun passedDailyAtCap():Boolean {
+            val token=CheckinRuntime.ownership.owner()?:return false
+            fun live()=copyVeto.clear()&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date&&
+                AutoAccessibilityService.currentRunId==run&&token.run==run&&token.app=="ANA"&&
+                CheckinRuntime.ownership.valid(token,android.os.SystemClock.elapsedRealtime())&&
+                AccountSafetyStore.pending(svc)==null&&!LimitedVideoHold.active(svc,date)&&
+                !NativeDailySurface.unverifiedReceiptCopy(svc,dailyUi)
+            val proof=NativeDailySurface.read(svc,dailyUi,::live)?:return false
+            return DailyNativePosition.allPastAtTwentyFive(OfficialAdStore.attempts(svc,date,readOnly=true),
+                OfficialAdStore.reviewedKeys(svc,date),date,DayReceiptFacts.counter(svc,date).complete,proof.value,live())
+        }
         var limitedTried=false
         var limitedPageUnopened=false
         var startupWaitingForAds=false
@@ -74,6 +89,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             private suspend fun startupWithChallengeResume(allowLogin:Boolean, gateRun:String=run, launch:Boolean=true):StartupResult {
                 val flow=StartupFlow(svc)
                 val result=flow.prepare(gateRun,launch=launch,allowLoginSubmission=allowLogin)
+                if(result.reason==DailyNativePosition.COPY_HOLD)copyVeto.hold()
                 if(result.reason!=StartupAdSequence.CHALLENGE_RESUME)return result
                 Logger.i("ROUTINE","run=$run startup_challenge_resume_pending")
                 val resumed=try {
@@ -87,6 +103,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 return flow.prepare(gateRun+"_after_challenge_resume",launch=false,allowLoginSubmission=allowLogin)
             }
             override suspend fun startup():RoutineStepResult{
+                if(!copyVeto.clear())return DailyNativePosition.heldStep()
                 if(!challengesOnly)try{
                     TomorrowReserveStep.resumeBeforeDaily(svc,settings,date,run)
                 }catch(t:kotlinx.coroutines.CancellationException){throw t}
@@ -100,7 +117,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(RoutineRecoveryNavigation.reviewChallengeFirst(challengesOnly,existingChallenge))return RoutineStepResult("DEFERRED","先核对原出行观看及官方续接入口，未启动新的签到广告")
                 if(challengesOnly){val r=startupWithChallengeResume(false);return RoutineStepResult(if(r.ok)"REVIEW_ONLY" else "BLOCKED",if(r.ok)"仅重新核对出行任务；签到记录保留" else r.reason,r.ok)}
                 if(TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date))return RoutineStepResult("DEFERRED","先恢复已记录的出行任务，未启动新的签到广告")
-                startupWaitingForAds=!OfficialAdStore.allResolved(svc,date)
+                startupWaitingForAds=!OfficialAdStore.allResolved(svc,date)&&!passedDailyAtCap()
                 if(startupWaitingForAds)
                     return RoutineStepResult("DEFERRED","先核对已预留的每日广告，未重新打开观看")
                 val checked=startupWithChallengeResume(true)
@@ -159,6 +176,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(LateLoginPolicy.retry(result.detail,LoginBonusStore.read(svc,date)?.optString("state"),
                         OfficialAdStore.attempts(svc,date).any{!it.terminal},challengesOnly)){
                     val gate=StartupFlow(svc).prepare(run+"_late_login",launch=false)
+                    if(gate.reason==DailyNativePosition.COPY_HOLD){copyVeto.hold();return DailyNativePosition.heldStep()}
                     Logger.i("ROUTINE","run=$run late_login_offer ok="+gate.ok+" login="+gate.loginState+" "+gate.reason)
                     if(gate.ok)result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=true,allowLogin=!challengesOnly)
                 }
@@ -207,6 +225,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(LimitedVideoHold.active(svc,date)&&AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
                     return RoutineStepResult("BLOCKED","限定任务留下的广告界面仍在前台，本轮不进每日广告；未重播",false)
                 val beforeCount=DayReceiptFacts.counter(svc,date)
+                if(!copyVeto.clear())return DailyNativePosition.heldStep()
+                if(passedDailyAtCap())return RoutineStepResult("ALREADY_DONE","同日官方25/25已核对，原观看回执仍待核对，未重新观看")
                 if(RoutinePolicy.reuseAds(previous?.optString("date")==date,
                     previous?.optJSONObject("steps")?.optJSONObject("ADS")?.optString("state"),
                     beforeCount.official,!OfficialAdStore.allResolved(svc,date)))
@@ -224,6 +244,9 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                         nativeLoadingProof=StalledAdRestartPolicy.NativeLoadingProof(run,StalledAdRestart.dailyKey(date,attempt),frame)
                     })
                 DailyAdStore.saveResult(svc,r)
+                dailyMayOwn=currentDailyMayOwn()
+                if(r.blockedReason==DailyNativePosition.COPY_HOLD)copyVeto.hold()
+                if(!copyVeto.clear())return DailyNativePosition.heldStep()
                 val own=DailyAdStore.allAttempts(svc,date).filter{it.runId==child}
                 val count=DayReceiptFacts.counter(svc,date)
                 val officialLimit=r.limitReached&&count.complete
@@ -237,7 +260,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             }
             override suspend fun afterAds(travel:RoutineStepResult?):Map<String,RoutineStepResult>{
                 if(challengesOnly||!settings.adEnabled||(!startupWaitingForAds&&!limitedPageUnopened)||
-                    !DayReceiptFacts.counter(svc,date).complete||!OfficialAdStore.allResolved(svc,date))return emptyMap()
+                    !DayReceiptFacts.counter(svc,date).complete||(!OfficialAdStore.allResolved(svc,date)&&!passedDailyAtCap()))return emptyMap()
                 fun live()=connected()&&!stopped()&&sameDate()&&!LimitedVideoHold.active(svc,date)
                 val settled=linkedMapOf<String,RoutineStepResult>()
                 if(startupWaitingForAds&&live()){
@@ -272,6 +295,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             }
             override suspend fun rewards(blockedBefore:Boolean):RoutineStepResult{
                 val latest=Prefs.loadBlocking(svc)
+                dailyMayOwn=currentDailyMayOwn()
+                if(!copyVeto.clear())return DailyNativePosition.heldStep()
                 if(!latest.rewardEnabled)return RoutineStepResult("DISABLED","领取报酬未开启")
                 if(challengesOnly)return RoutineStepResult("UNCHANGED","本次仅处理出行；领取报酬留到下次")
                 if(LimitedVideoHold.byRun(svc,date,run))return RoutineStepResult("DEFERRED","限定任务的广告参加未确认收尾，领取报酬留到之后继续")
@@ -282,14 +307,16 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                         AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)))
                     return RoutineStepResult("DEFERRED","前面的任务还没处理完，领取报酬留到之后继续")
                 if(blockedBefore)Logger.i("ROUTINE","run=$run rewards after a settled stop; no open ad or viewing")
-                return RewardClaimTask(svc).run(run,date,RewardRange.of(latest.rewardRange))
+                return RewardClaimTask(svc).withDailyCopyFence(run,date,RewardRange.of(latest.rewardRange),copyVeto::clear)
             }
         }
         val result:RoutineOutcome
         try{
-            val handoff=legacyApproval?.let{ChallengeTaskController(svc).resumeHistoricalNative(date,it)}
+            val copyAlreadyHeld=!copyVeto.clear()
+            val handoff=legacyApproval?.takeUnless{copyAlreadyHeld}?.let{ChallengeTaskController(svc).resumeHistoricalNative(date,it)}
             var lateProgress=NativeResumeEpisode.LateProgress.NONE
-            if((handoff!=null&&handoff!=NativeResumeEpisode.LegacyHandoff.RESOLVED)||
+            if(copyAlreadyHeld){exitFence.retainedNativePreflight();result=DailyNativePosition.heldOutcome()}
+            else if((handoff!=null&&handoff!=NativeResumeEpisode.LegacyHandoff.RESOLVED)||
                 NativeResumeEpisode.retainsHold(svc,run,date){lateProgress=it}){
 
                 exitFence.retainedNativePreflight()
@@ -317,19 +344,25 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             if(!challengesOnly&&settings.adEnabled)VisibleCounterDiagnostic.collect(svc,date,run)
             val passive=!challengesOnly&&NativeDailyLaunchRecovery.passiveReadiness(svc,date)
             if(passive)exitFence.retainedNativePreflight() else exitFence.ordinaryClassified()
-            if(!passive)overlay.show()
+            if(!passive&&copyVeto.clear())overlay.show()
             val safety=AccountSafetyStore.pending(svc)
-            val readiness=if(safety==null)NativeDailyLaunch.readiness(passive,{NativeDailyLaunchRecovery.awakeUnlocked(svc)}){DeviceReady.ensure(svc,run)}
+            val readiness=if(!copyVeto.clear())DeviceReadyResult(false,DailyNativePosition.COPY_HOLD)
+                else if(safety==null)NativeDailyLaunch.readiness(passive,{NativeDailyLaunchRecovery.awakeUnlocked(svc)}){DeviceReady.ensure(svc,run)}
                 else DeviceReadyResult(false,"account_safety_human_required")
-            if(!readiness.ready)result=RoutineOutcome("BLOCKED",if(safety!=null)AccountSafety.message(svc) else readiness.reason,emptyMap())
+            if(!readiness.ready)result=if(copyVeto.held)DailyNativePosition.heldOutcome()
+                else RoutineOutcome("BLOCKED",if(safety!=null)AccountSafety.message(svc) else readiness.reason,emptyMap())
             else {
                 /* No multi-hour wake hold: native readiness and active UI ownership remain bounded. */
-                val nativeEntry=if(challengesOnly)NativeDailyLaunch.Result.NONE else NativeDailyLaunchRecovery.resume(svc,date,run){exitFence.nativeLaunchSent()}
+                val nativeEntry=if(!copyVeto.clear())NativeDailyLaunch.Result.HOLD
+                    else if(challengesOnly)NativeDailyLaunch.Result.NONE
+                    else NativeDailyLaunchRecovery.resume(svc,date,run,copyVeto=copyVeto){exitFence.nativeLaunchSent()}
                 val held=nativeEntry==NativeDailyLaunch.Result.HOLD
                 nativeReviewOnly=nativeEntry==NativeDailyLaunch.Result.REVIEW_ONLY
                 if(passive&&!held){exitFence.deviceActionOrSequenceStarted();overlay.show()}
-                if(!held&&nativeEntry==NativeDailyLaunch.Result.NONE)StalledAdRestart.recoverBlankDaily(svc,date,run)
-                var outcome=if(held)RoutineOutcome("BLOCKED","native_daily_launch_waiting_for_safe_home_or_official_foreground",emptyMap())
+                if(!held&&nativeEntry==NativeDailyLaunch.Result.NONE&&copyVeto.clear())
+                    StalledAdRestart.recoverBlankDaily(svc,date,run,copyVeto=copyVeto)
+                var outcome=if(!copyVeto.clear())DailyNativePosition.heldOutcome()
+                    else if(held)RoutineOutcome("BLOCKED","native_daily_launch_waiting_for_safe_home_or_official_foreground",emptyMap())
                     else RoutineSequence(port).run()
                 var restarts=0
                 // 11/19 (Gemini review H): each pass needs its own reserved restart of a distinct attempt (daily cap 12),
@@ -337,12 +370,15 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 while(legacyApproval==null&&!held&&!nativeReviewOnly&&outcome.state=="BLOCKED"&&!AutoAccessibilityService.stopRequested&&restarts<StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
                     // The stage that stopped, not the last one run: travel can stop while ads still ran after it.
                     // Codex B18 gate (1): no restart loop over a limited video this run left unproven.
-                    if(SharedChallengeContinuation.held(outcome)||NativeResumeEpisode.held(outcome)||LimitedVideoHold.byRun(svc,date,run))break
+                    if(SharedChallengeContinuation.held(outcome)||NativeResumeEpisode.held(outcome)||DailyNativePosition.waiting(outcome)||
+                        LimitedVideoHold.byRun(svc,date,run))break
                     val stage=if(outcome.detail.contains("MAX_BOOST_"))"MAX_BOOST" else outcome.steps.entries.firstOrNull{it.value.state=="BLOCKED"}?.key?:outcome.steps.keys.lastOrNull()?:break
-                    if(!StalledAdRestart.recoverBlankDaily(svc,date,run,nativeLoadingProof)){
-                        val continuation=if(challengesOnly)NativeDailyLaunch.Result.NONE else NativeDailyLaunchRecovery.resume(svc,date,run)
+                    if(!StalledAdRestart.recoverBlankDaily(svc,date,run,nativeLoadingProof,copyVeto)){
+                        if(!copyVeto.clear()){outcome=DailyNativePosition.heldOutcome();break}
+                        val continuation=if(challengesOnly)NativeDailyLaunch.Result.NONE else NativeDailyLaunchRecovery.resume(svc,date,run,copyVeto=copyVeto)
+                        if(!copyVeto.clear()){outcome=DailyNativePosition.heldOutcome();break}
                         if(continuation==NativeDailyLaunch.Result.HOLD||continuation==NativeDailyLaunch.Result.REVIEW_ONLY||
-                            !NativeDailyLaunch.repeatAfter(continuation)&&!StalledAdRestart.recover(svc,date,run,stage))break
+                            !NativeDailyLaunch.repeatAfter(continuation)&&!StalledAdRestart.recover(svc,date,run,stage,copyVeto))break
                     }
                     restarts++
                     // Re-evaluate persisted tasks. Unknown rows and official resume proofs retain their original identity.
@@ -350,7 +386,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     outcome=RoutineSequence(port).run()
                 }
                 // A day resumed by retries defers the startup step, so the badge video gets its one chance here, after everything else.
-                if(outcome.state!="BLOCKED"&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date)MedalVideoTask(svc).runOnce(run)
+                if(!copyVeto.clear())outcome=DailyNativePosition.heldOutcome()
+                else if(outcome.state!="BLOCKED"&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date)MedalVideoTask(svc).runOnce(run)
                 // Codex review B7: a stop or a date change during the badge video never leaves a saved DONE.
                 result=RoutineFinalPolicy.settle(outcome,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
             }

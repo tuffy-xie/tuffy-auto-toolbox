@@ -15,17 +15,18 @@ object AdTaskReturn {
         val nodes:List<AccessibilityNodeInfo>,val empty:EmptyFrame?)
     private data class Result(val state:Outcome,val empty:EmptyFrame?=null)
 
-    suspend fun restore(svc:AutoAccessibilityService,date:String,run:String):Boolean=
-        returnOwned(svc,date,run,allowLaunchIfEmpty=false)
-    suspend fun restoreOrRelaunchIfGone(svc:AutoAccessibilityService,date:String,run:String):Boolean=
-        returnOwned(svc,date,run,allowLaunchIfEmpty=true)
+    suspend fun restore(svc:AutoAccessibilityService,date:String,run:String,mayNavigate:()->Boolean={true}):Boolean=
+        returnOwned(svc,date,run,allowLaunchIfEmpty=false,mayNavigate=mayNavigate)
+    suspend fun restoreOrRelaunchIfGone(svc:AutoAccessibilityService,date:String,run:String,mayNavigate:()->Boolean={true}):Boolean=
+        returnOwned(svc,date,run,allowLaunchIfEmpty=true,mayNavigate=mayNavigate)
 
-    private suspend fun returnOwned(svc:AutoAccessibilityService,date:String,run:String,allowLaunchIfEmpty:Boolean):Boolean {
+    private suspend fun returnOwned(svc:AutoAccessibilityService,date:String,run:String,allowLaunchIfEmpty:Boolean,
+        mayNavigate:()->Boolean={true}):Boolean {
         val ui=Ui(svc)
         val controller=AutoAccessibilityService.currentRunId
         val owner=CheckinRuntime.ownership.owner()?:return false
         val risk=AccountSafetyStore.changeSerial
-        fun live()=AutoAccessibilityService.instance===svc&&AutoAccessibilityService.isRunning&&
+        fun live()=mayNavigate()&&AutoAccessibilityService.instance===svc&&AutoAccessibilityService.isRunning&&
             !AutoAccessibilityService.stopRequested&&TokyoDate.of()==date&&AccountSafetyStore.pending(svc)==null&&
             AccountSafetyStore.changeSerial==risk&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&
             owner.app=="ANA"&&owner.run==controller&&AutoAccessibilityService.currentRunId==controller&&

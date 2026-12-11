@@ -234,13 +234,28 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
     private val ui=Ui(svc)
     private val pkg="us.ana_pocket.ANAPocket"
     private val close=AdUiClose(svc)
+    private var canNavigate:()->Boolean={true}
+    internal suspend fun withDailyCopyFence(run:String,date:String,range:RewardRange,clear:()->Boolean):RoutineStepResult{
+        canNavigate=clear
+        return try{
+            if(!canNavigate())DailyNativePosition.heldStep()
+            else this.run(run,date,range).let{if(canNavigate())it else DailyNativePosition.heldStep()}
+        }finally{canNavigate={true}}
+    }
     private fun nodes()=if(ui.currentPackage()==pkg)ui.foregroundNodes().filter{it.isVisibleToUser} else emptyList()
     private fun labels()=nodes().map{ui.label(it)}.filter{it.isNotBlank()}
     private fun byId(id:String)=nodes().firstOrNull{it.isEnabled&&it.viewIdResourceName=="$pkg:id/$id"}
     private fun text(id:String)=byId(id)?.let{ui.label(it)}
     private fun count(id:String)=nodes().count{it.isEnabled&&it.viewIdResourceName=="$pkg:id/$id"}
     private fun stopped(date:String)=AutoAccessibilityService.stopRequested||!AutoAccessibilityService.isConnected()||TokyoDate.of()!=date
-    private suspend fun tapNode(n:AccessibilityNodeInfo):Boolean{val r=Rect();n.getBoundsInScreen(r);return r.width()>0&&r.height()>0&&ui.tap(r.centerX(),r.centerY())}
+    private suspend fun tapNode(n:AccessibilityNodeInfo):Boolean {
+        val r=Rect();n.getBoundsInScreen(r)
+        if(r.isEmpty||!canNavigate())return false
+        return ui.tapObserved(r.centerX(),r.centerY()){
+            canNavigate()&&FocusedOwnedWindow.window(svc,pkg)==n.windowId&&n.refresh()&&n.isVisibleToUser&&n.isEnabled&&
+                Rect().also{n.getBoundsInScreen(it)}==r
+        }.completed==true
+    }
     /**
      * H14 R4f (12/02 03:19-06:46): the reward sheets slide up from below the screen; 0.4 s after they appeared the ad option
      * was still at y 2615-2711 on a 1650 px screen and the tap went nowhere (then counted as "no fill"). The control is
@@ -286,6 +301,7 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
             val until=SystemClock.elapsedRealtime()+BUDGET_MS
             var claims=0
             while(true){
+                if(!canNavigate()){reason=DailyNativePosition.COPY_HOLD;break}
                 if(stopped(date)){reason="stopped";break}
                 if(SystemClock.elapsedRealtime()>until){reason="time_budget";break}
                 if(claims>=MAX_CLAIMS){reason="claim_cap";break}
@@ -335,7 +351,9 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
 
     /** Back to the list, closing a sheet or dialog that is still up. Never touches an ad. */
     private suspend fun leaveToList(date:String){
+        if(!canNavigate())return
         repeat(3){
+            if(!canNavigate())return
             ui.refreshCache()
             byId("close_button")?.let{tapNode(it);delay(1200);return@repeat}
             // 11/24 16:36: Back did not shut the 「受け取りたい報酬を選んでください」 sheet; its header × (id close) does.
@@ -343,7 +361,7 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
             if(RewardClaimPolicy.closableChoiceSheet(ui.currentPackage(),labels(),ids,AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))){
                 byId("close")?.let{tapNode(it);delay(1200);return@repeat}
             }
-            if(ui.currentPackage()==pkg&&!close.isRecoverableSurface()&&RewardClaimPolicy.choiceSheet(labels())){ui.back();delay(1200);return@repeat}
+            if(ui.currentPackage()==pkg&&!close.isRecoverableSurface()&&RewardClaimPolicy.choiceSheet(labels())){if(!canNavigate())return;ui.back();delay(1200);return@repeat}
             if(byId("button_receive")!=null||byId("text_attended")!=null){byId("close")?.let{tapNode(it);delay(1200)}}
         }
     }
@@ -357,10 +375,12 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
     /** ためる → チャレンジ → 参加中 → 報酬未受取, each step checked on the fresh tree. */
     private suspend fun openUnclaimedList(date:String):Boolean {
         repeat(4){attempt->
+            if(!canNavigate())return false
             if(stopped(date)){Logger.i("REWARD","list_open attempt=$attempt stopped stopReq=${AutoAccessibilityService.stopRequested} connected=${AutoAccessibilityService.isConnected()}");return false}
             if(attempt>0)Logger.i("REWARD","list_open attempt=$attempt pkg=${ui.currentPackage()} onList=${onChallengeList()} chip=${unclaimedChip()!=null} list=${list()!=null}")
             ui.refreshCache()
-            if(ui.currentPackage()!=pkg){ui.launchApp(pkg);waitFor(8000,date){ui.currentPackage()==pkg};delay(1500);ui.refreshCache()}
+            if(ui.currentPackage()!=pkg){if(!canNavigate())return false;ui.launchApp(pkg);waitFor(8000,date){ui.currentPackage()==pkg};delay(1500);ui.refreshCache()}
+            if(!canNavigate())return false
             // A sheet or dialog left from an earlier card.
             if(byId("close_button")!=null||byId("button_receive")!=null||byId("text_attended")!=null||RewardClaimPolicy.choiceSheet(labels())){
                 leaveToList(date);ui.refreshCache()
@@ -369,7 +389,8 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
                 bottomTab("ためる")?.let{tapNode(it);waitFor(4000,date){topLabel("チャレンジ",320)!=null}}
                 topLabel("チャレンジ",320)?.let{tapNode(it);waitFor(4000,date){onChallengeList()}}
             }
-            if(!onChallengeList()){if(attempt>=1)ui.back();delay(1500);return@repeat}
+            if(!onChallengeList()){if(attempt>=1&&canNavigate())ui.back();delay(1500);return@repeat}
+            if(!canNavigate())return false
             nodes().firstOrNull{ui.label(it).trim()=="参加中"}?.let{tapNode(it)}
             // 11/25 01:53 and 02:02: back on 参加中 after the last cards failed, the list was still scrolled down and the
             // 報酬未受取 chip above the first card was out of view, so every attempt ended unclaimed_list_unreachable.

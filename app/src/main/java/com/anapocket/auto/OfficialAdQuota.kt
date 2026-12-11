@@ -15,13 +15,16 @@ object OfficialAdQuota {
             !attempt.adDepartureObserved && !attempt.rewardConfirmed
         val sharedCounterJump=attempt.failureReason=="counter_jump_ambiguous" && attempt.adDepartureObserved &&
             attempt.officialAfter > attempt.officialBefore+1
+        val stableAdvanced=attempt.failureReason==DailyNativePosition.ADVANCED&&attempt.adDepartureObserved&&
+            !attempt.rewardConfirmed&&attempt.officialAfter==attempt.officialBefore+1&&
+            TokyoDate.of(attempt.startedAt)==attempt.date&&TokyoDate.of(attempt.finishedAt)==attempt.date
         if(!attempt.terminal || attempt.state!=AdState.UNCONFIRMED || attempt.completed ||
-            attempt.dispatchPhase!="DISPATCHED" || !(loadingTimeout || sharedCounterJump) ||
+            attempt.dispatchPhase!="DISPATCHED" || !(loadingTimeout || sharedCounterJump || stableAdvanced) ||
             attempt.officialBefore !in 0 until DAILY_AD_LIMIT ||
             attempt.startedAt<=0 || attempt.dispatchArmedAt<attempt.startedAt ||
             attempt.dispatchCompletedAt<attempt.dispatchArmedAt || attempt.finishedAt<attempt.dispatchCompletedAt)
             return false
-        return exactNativeBinding(attempt)
+        return exactNativeBinding(attempt,requireController=stableAdvanced)
     }
     internal fun exactNativeBinding(attempt:AdAttempt,requireController:Boolean=false):Boolean=runCatching {
             val binding=JSONObject(attempt.officialBinding)
@@ -264,6 +267,16 @@ object OfficialAdStore {
             else->error("daily_dispatch_phase_unknown")
         }
         save(c,date,rows.dropLast(1)+next)
+    }
+    @Synchronized internal fun recordUnattributedAdvance(c:Context,date:String,a:AdAttempt,controller:String,after:Int,
+        live:()->Boolean):Boolean{
+        if(TokyoDate.of()!=date||!live())return false
+        val rows=attempts(c,date);val current=rows.lastOrNull()?:return false
+        if(!DailyNativePosition.preservesOriginal(current,date,a,controller,after)||
+            counter(c,date)?.let{it>after}==true||!live())return false
+        val result=DailyNativePosition.uncreditedPosition(current,System.currentTimeMillis(),after)?:return false
+        save(c,date,rows.dropLast(1)+result)
+        return true
     }
     /** This requires the same in-memory semantic callback's proof, never restored from a mere ARMED row. */
     @Synchronized internal fun recordNotDispatched(c:Context,date:String,a:AdAttempt,edge:AdDispatchProtocol.SemanticEdge):Boolean {

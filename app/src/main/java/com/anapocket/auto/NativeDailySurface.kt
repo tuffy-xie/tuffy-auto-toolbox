@@ -7,6 +7,12 @@ internal object NativeDailySurface {
     private const val PKG=StartupPolicy.ANA
     private const val PAGER=PKG+":id/collecting_view_pager"
     private const val CAPTION="今日の視聴済み回数"
+    private val COUNT=Regex("^(?:[0-9]|1[0-9]|2[0-5])/25$")
+    internal fun nativeChallengePane(copy:List<String>,ids:Set<String>)=
+        ids.containsAll(setOf(PKG+":id/challenge_view_pager",PKG+":id/list"))&&
+            setOf("チャレンジ","参加可能","参加中","履歴").all{it in copy}&&
+            copy.none{it.startsWith(CAPTION)||COUNT.matches(it)}&&
+            !AdSignals.receipt(copy)&&!AdSignals.error(copy)&&copy.none{it==ReserveHandover.RESUME_MESSAGE}
     private val competing=setOf("android:id/message","android:id/button1",PKG+":id/title_count",PKG+":id/design_bottom_sheet")
     data class Sample(val window:Int,val value:Int,val generation:Long,val safety:Long)
     internal fun authenticPane(inPager:Boolean,sameCaptionAndCount:Boolean,sdk:Boolean,otherModal:Boolean)=
@@ -29,8 +35,20 @@ internal object NativeDailySurface {
         val modal=nonNullIds.any{it in competing}
         return value.takeIf{authenticPane(inPager,caption.parent==pane,sdk,modal)}
     }
+    /** Unverified copy is a reason to retain the scene, never a receipt or a click target. */
+    fun unverifiedReceiptCopy(svc:AutoAccessibilityService,ui:Ui):Boolean {
+        val window=FocusedOwnedWindow.window(svc,PKG)?:return false
+        val stamp=AutoAccessibilityService.foregroundStamp
+        val (cls,seenPkg,seenWindow)=stamp
+        if(seenPkg==PKG&&seenWindow==window&&AdSdkWindows.contains(cls))return false
+        val gen=DetailEvents.generation()
+        val nodes=ui.activeNodes(pkg=PKG,foregroundOnly=true).filter{it.windowId==window&&it.isVisibleToUser&&it.packageName?.toString()==PKG}
+        return AdSignals.receipt(nodes.map{ui.label(it)})&&gen==DetailEvents.generation()&&
+            AutoAccessibilityService.foregroundStamp==stamp&&FocusedOwnedWindow.window(svc,PKG)==window
+    }
     fun read(svc:AutoAccessibilityService,ui:Ui,live:()->Boolean):Sample? {
         if(!live())return null
+        ui.refreshCache()
         val generation=DetailEvents.generation();val risk=AccountSafetyStore.changeSerial
         val w=FocusedOwnedWindow.window(svc,PKG)?:return null
         fun current()=live()&&DetailEvents.generation()==generation&&AccountSafetyStore.changeSerial==risk&&
@@ -46,7 +64,10 @@ internal object NativeDailySurface {
             if(!n.isVisibleToUser)return true
             if(n.windowId!=w||n.packageName?.toString()!=PKG)return false
             val index=labels.size
-            labels+=VisibleDailyCounter.Label(ui.label(n).trim(),n.className?.toString().orEmpty(),n.isClickable,parent)
+            val copy=ui.label(n).trim()
+            if((copy==VisibleDailyCounter.TITLE||copy.startsWith(CAPTION)||COUNT.matches(copy))&&
+                (!n.refresh()||!n.isVisibleToUser||n.windowId!=w||n.packageName?.toString()!=PKG||ui.label(n).trim()!=copy))return false
+            labels+=VisibleDailyCounter.Label(copy,n.className?.toString().orEmpty(),n.isClickable,parent)
             ids+=n.viewIdResourceName
             editable=editable||n.isEditable
             for(i in 0 until n.childCount){

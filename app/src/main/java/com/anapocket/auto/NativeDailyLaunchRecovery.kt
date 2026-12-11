@@ -84,7 +84,10 @@ internal object NativeDailyLaunchRecovery {
         (svc.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive&&
         !(svc.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
     /** Recognizes only the original unresolved native record. Legacy 'removed' cannot ever make a launch claim. */
-    suspend fun resume(svc:AutoAccessibilityService,date:String,run:String,onLaunchSent:()->Unit={}):NativeDailyLaunch.Result {
+    suspend fun resume(svc:AutoAccessibilityService,date:String,run:String,
+        copyVeto:DailyNativePosition.CopyVeto=DailyNativePosition.CopyVeto{NativeDailySurface.unverifiedReceiptCopy(svc,Ui(svc))},
+        onLaunchSent:()->Unit={}):NativeDailyLaunch.Result {
+        if(!copyVeto.clear())return NativeDailyLaunch.Result.HOLD
         val a=OfficialAdStore.attempts(svc,date).lastOrNull()?.takeIf(::rowEligible)?:return NativeDailyLaunch.Result.NONE
         val key=StalledAdRestart.dailyKey(date,a);val o=record(svc,key)?:return NativeDailyLaunch.Result.NONE
         val state=o.optString("state")
@@ -100,7 +103,7 @@ internal object NativeDailyLaunchRecovery {
                 CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&
                 awakeUnlocked(svc)&&o.optString("controllerRun").isNotBlank()&&
                 AnaProcessRecovery.userStoppedRun(svc)!=o.optString("controllerRun")&&
-                AccountSafetyStore.pending(svc)==null&&pending(svc,date,a)
+                AccountSafetyStore.pending(svc)==null&&copyVeto.clear()&&pending(svc,date,a)
         }
         suspend fun stableScene():NativeDailyLaunch.Scene {
             if(!live())return NativeDailyLaunch.Scene.OTHER
@@ -124,7 +127,7 @@ internal object NativeDailyLaunchRecovery {
             override fun scene()=NativeDailyLaunchRecovery.scene(svc,ui).takeIf{it==stable}?:NativeDailyLaunch.Scene.OTHER
             override fun transition(from:String,to:String)=NativeDailyLaunchRecovery.transition(svc,t,from,to,run)
             override fun owned(action:()->Unit)=owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false,action)
-            override fun open()=ui.launchApp(ANA).also{if(it)onLaunchSent()}
+            override fun open()=copyVeto.action{ui.launchApp(ANA)}.also{if(it)onLaunchSent()}
         }
         val first=NativeDailyLaunch.step(p)
         if(first!=NativeDailyLaunch.Result.SENT){

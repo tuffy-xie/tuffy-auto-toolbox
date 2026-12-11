@@ -137,6 +137,9 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             ui.refreshCache()
             if(!AccountSafety.authorize(svc,"startup"))return StartupResult(false,"BLOCKED",closed,AccountSafety.message(svc))
             val observed=nodes();val ls=observed.map{ui.label(it)}
+            if(ReserveDay.active==null&&AdSignals.receipt(ls)&&NativeDailySurface.unverifiedReceiptCopy(svc,ui)&&
+                DailyNativePosition.unresolvedMayOwnCopy(OfficialAdStore.attempts(svc,date,readOnly=true).lastOrNull()))
+                return StartupResult(false,"UNCONFIRMED",closed,DailyNativePosition.COPY_HOLD)
             if(challengeResumeVisible(observed))
                 return StartupResult(false,"UNCONFIRMED",closed,StartupAdSequence.CHALLENGE_RESUME)
             val ii=observed.mapNotNull{it.viewIdResourceName?.takeIf{v->v.startsWith(pkg+":id/")}?.substringAfterLast('/')}.toSet()

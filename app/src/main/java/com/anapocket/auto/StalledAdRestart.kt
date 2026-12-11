@@ -231,8 +231,10 @@ object StalledAdRestart {
      * 11/25 (user): a daily receipt the official counter never took. ANA is removed from Recents and reopened once for that
      * viewing before its counter is read again. Never over an ad window, an open login or travel ad; no ledger change here.
      */
-    suspend fun restartForUncountedDaily(svc:AutoAccessibilityService,date:String,run:String,a:AdAttempt,
-                                         sameDailyPage:()->Boolean):Boolean {
+    internal suspend fun restartForUncountedDaily(svc:AutoAccessibilityService,date:String,run:String,a:AdAttempt,
+        copyVeto:DailyNativePosition.CopyVeto=DailyNativePosition.CopyVeto{NativeDailySurface.unverifiedReceiptCopy(svc,Ui(svc))},
+        sameDailyPage:()->Boolean):Boolean {
+        if(!copyVeto.clear())return false
         val p=prefs(svc);val key=uncountedKey(date,a)
         if(uncountedRelaunched(svc,date,a))return true
         fun loginBlocks():Boolean {
@@ -246,7 +248,7 @@ object StalledAdRestart {
             Logger.i("ADUNCOUNTED","run=$run restart_not_allowed used="+p.contains(key)+" login="+LoginBonusStore.read(svc,date)?.optString("state"));return false}
         val ui=Ui(svc);val owner=CheckinRuntime.ownership.owner()
         fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
-            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"uncounted_daily_restart")
+            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"uncounted_daily_restart")&&copyVeto.clear()
         if(!live()){Logger.w("ADUNCOUNTED","run=$run not_live");return false}
         if(!AnaRestartSupervision.gate(svc,date,TaskSupervisor.ANA_RESTART,run,AnaRestartSupervision.routineProgress(svc,date)))return false
         ui.refreshCache()
@@ -280,8 +282,10 @@ object StalledAdRestart {
         Logger.w("ADUNCOUNTED","run=$run relaunch_not_observed");return false
     }
     /** User-directed for a timed-out daily ad: remove the observed ANA task and reopen. No ledger write, no new viewing. */
-    suspend fun recoverBlankDaily(svc:AutoAccessibilityService,date:String,run:String,
-                                 nativeProof:StalledAdRestartPolicy.NativeLoadingProof?=null):Boolean {
+    internal suspend fun recoverBlankDaily(svc:AutoAccessibilityService,date:String,run:String,
+                                 nativeProof:StalledAdRestartPolicy.NativeLoadingProof?=null,
+        copyVeto:DailyNativePosition.CopyVeto=DailyNativePosition.CopyVeto{NativeDailySurface.unverifiedReceiptCopy(svc,Ui(svc))}):Boolean {
+        if(!copyVeto.clear())return false
         // Codex B18b gate (1): an unproven limited video join may own the window; it is never removed as a daily ad's.
         if(LimitedVideoHold.active(svc,date)){Logger.i("ADBLANK","run=$run limited_video_hold; daily restart held");return false}
         val rows=OfficialAdStore.attempts(svc,date);val a=rows.lastOrNull()?:return false
@@ -297,7 +301,7 @@ object StalledAdRestart {
         if(System.currentTimeMillis()-a.startedAt<95_000L)return false
         val ui=Ui(svc);val owner=CheckinRuntime.ownership.owner()
         fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
-            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"blank_ad_restart")
+            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"blank_ad_restart")&&copyVeto.clear()
         if(!live()){Logger.w("ADBLANK","run=$run not_live");return false}
         ui.refreshCache()
         fun sdkWindow()=AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
@@ -306,13 +310,13 @@ object StalledAdRestart {
                 nativeProof?.matches(run,b.key,AdNativeLoadingWindow.find(ui,PKG)?.windowId,SystemClock.elapsedRealtime())==true
         if(nativeLoading&&!originalSurface())return false
         if(!nativeLoading&&!sdkWindow()){
-            ui.launchApp(PKG)
-            for(i in 0 until 20){delay(400);if(sdkWindow())break}
+            if(!live()||!copyVeto.action{ui.launchApp(PKG)})return false
+            for(i in 0 until 20){delay(400);if(!live())return false;if(sdkWindow())break}
         }
         delay(2500L)
         ui.refreshCache()
         if(!live()||!originalSurface()){Logger.i("ADBLANK","run=$run no_ad_window_to_close activity="+AutoAccessibilityService.foregroundActivity);return false}
-        if(!nativeLoading&&!stallVerified(svc,date,run,b){live()})return false
+        if(!nativeLoading&&!stallVerified(svc,date,run,b,live=::live))return false
         Evidence.write(svc,"blank_restart_"+run+"_before.txt","identity="+b.key+";JST="+TokyoDate.time()+";timed_out_ad_still_open;no_new_viewing;no_reward_inferred\n"+ui.dump())
         val incident=FaultStore.recoveryId(a.runId,"daily_ads",a.index.toString())
         FaultStore.beforeRecovery(svc,run,"daily_ads",a.index.toString(),incident,"restart")
@@ -333,11 +337,11 @@ object StalledAdRestart {
             // Only an affirmative, owned removal creates the launch-only ticket. Never upgrade older markers.
             if(launchStamp==null||!NativeDailyLaunchRecovery.recordRemoval(svc,date,a,run,incident,launchStamp))return false
             delay(1500L)
-            return NativeDailyLaunchRecovery.resume(svc,date,run)==NativeDailyLaunch.Result.VERIFIED
+            return NativeDailyLaunchRecovery.resume(svc,date,run,copyVeto=copyVeto)==NativeDailyLaunch.Result.VERIFIED
         }
         mark(svc,b,"BLANK_TASK_REMOVED")
         delay(1500L)
-        if(!live()||!ui.launchApp(PKG))return false
+        if(!live()||!copyVeto.action{ui.launchApp(PKG)})return false
         for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!sdkWindow()&&(!nativeLoading||AdNativeLoadingWindow.find(ui,PKG)==null)){
             mark(svc,b,"BLANK_RELAUNCHED")
             FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
@@ -451,7 +455,9 @@ object StalledAdRestart {
         if(live())Notifier.recoveryNeedsReview(svc,incident,b.stage)
         mark(svc,b,"BLOCKED_NO_REPEAT");Logger.w("ADRESTART","run=$run relaunch_not_observed");return false
     }
-    suspend fun recover(svc:AutoAccessibilityService,date:String,run:String,stage:String):Boolean {
+    internal suspend fun recover(svc:AutoAccessibilityService,date:String,run:String,stage:String,
+        copyVeto:DailyNativePosition.CopyVeto=DailyNativePosition.CopyVeto{NativeDailySurface.unverifiedReceiptCopy(svc,Ui(svc))}):Boolean {
+        if(!copyVeto.clear())return false
         if(LimitedVideoHold.active(svc,date)){Logger.i("ADRESTART","run=$run limited_video_hold; restart held");return false}
         val b=bound(svc,date,stage)?:return false
         val daily=OfficialAdStore.attempts(svc,date)
@@ -462,7 +468,7 @@ object StalledAdRestart {
         }
         val ui=Ui(svc);val owner=CheckinRuntime.ownership.owner()
         fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
-            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"stalled_ad_restart")
+            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"stalled_ad_restart")&&copyVeto.clear()
         ui.refreshCache()
         val homeNodes=if(stage=="HOME")ui.foregroundNodes().filter{it.isVisibleToUser} else emptyList()
         val pureHome=stage=="HOME"&&HomeNavigationPolicy.nativeHome(ui.currentPackage(),homeNodes.map{ui.label(it)})&&
@@ -484,7 +490,7 @@ object StalledAdRestart {
         // The same Recents removal used for an open ad; the app-info stop below never worked on this phone.
         if(loginOffer){Logger.w("ADRESTART","run=$run login_offer_still_shown_after_ad; restarting ANA once");return removeTaskAndRelaunch(svc,date,run,b,ui,owner,live=::live)}
         // Same no-progress evidence as every other ad restart entry; HOME and completed MAX_BOOST are not open ads.
-        if(stage !in setOf("HOME","MAX_BOOST")&&!stallVerified(svc,date,run,b){live()})return false
+        if(stage !in setOf("HOME","MAX_BOOST")&&!stallVerified(svc,date,run,b,live=::live))return false
         // The app-info stop below failed every time it ran on this phone (Nov 1-3); an open ad is closed from Recents instead.
         if(stage in setOf("STARTUP","CHALLENGES")&&AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
             return removeTaskAndRelaunch(svc,date,run,b,ui,owner,live=::live)

@@ -78,6 +78,9 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     internal val nativeHomeEvents=NativeHomeEvents()
+    private val activityEventSequence=java.util.concurrent.atomic.AtomicLong()
+    @Volatile internal var activityEvent:ForegroundActivityEvent?=null
+        private set
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var lastSafetyScan=0L
     /** One event-driven safety scan at a time; each scan walks every window, so overlapping ones only add garbage. */
@@ -146,8 +149,12 @@ class AutoAccessibilityService : AccessibilityService() {
             nativeHomeEvents.observe(event.packageName?.toString().orEmpty(),component,event.windowId)
             // Generic FrameLayout/View announcements must not erase the actual SDK Activity.
             if (component.contains("Activity") || component.endsWith("Dialog") ||
-                AdSdkWindows.contains(component)) { foregroundActivity = component
-                foregroundStamp = Triple(component, event.packageName?.toString().orEmpty(), event.windowId) }
+                AdSdkWindows.contains(component)) {
+                val pkg=event.packageName?.toString().orEmpty()
+                foregroundActivity=component
+                foregroundStamp=Triple(component,pkg,event.windowId)
+                activityEvent=ForegroundActivityEvent(component,pkg,event.windowId,activityEventSequence.incrementAndGet(),event.eventTime)
+            }
         }
         val source=currentRun
         fun scanCurrent()=instance===this&&isRunning&&currentRun===source&&source.nativeFence?.eventSafetyOpen()!=false
