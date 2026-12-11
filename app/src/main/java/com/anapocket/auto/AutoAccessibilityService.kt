@@ -23,7 +23,8 @@ class AutoAccessibilityService : AccessibilityService() {
             private set
 
         private val eventRunLock=Any()
-        private data class ActiveRun(val id:String,val routineDay:String?=null,val nativeFence:RoutineExitFence?=null,val explicitManualLease:Boolean=false)
+        private data class ActiveRun(val id:String,val routineDay:String?=null,val nativeFence:RoutineExitFence?=null,val explicitManualLease:Boolean=false,
+            val explicitNativeHandoff:Boolean=false)
         @Volatile private var currentRun=ActiveRun("")
             set(value){synchronized(eventRunLock){field=value}}
         val currentRunId: String get()=currentRun.id
@@ -192,7 +193,7 @@ class AutoAccessibilityService : AccessibilityService() {
             currentRun
         }
         // H14 X5: a user stop closes only the stopped routine's own day (never the wall-clock day after midnight).
-        if(reason=="user")stoppedRun.routineDay?.let{AnaProcessRecovery.markUserStop(this,stoppedRun.id,it)}
+        if(reason=="user"&&!stoppedRun.explicitNativeHandoff)stoppedRun.routineDay?.let{AnaProcessRecovery.markUserStop(this,stoppedRun.id,it)}
         Logger.w("RUN", "stop requested: "+reason)
     }
 
@@ -514,16 +515,36 @@ class AutoAccessibilityService : AccessibilityService() {
                                                          debit:()->Boolean):IndependentRetryCollision.Admission =
         startDailyRoutineLocked("auto_retry",null,runDay,refusal,debit)
 
-    /** Both entry points already hold this service monitor. The retry gate publishes before releasing it. */
+    @Synchronized internal fun startLegacyNativeHandoff(approved:NativeResumeEpisode.Ticket):Boolean {
+        val date=TokyoDate.of()
+        if(instance!==this||scope.coroutineContext[kotlinx.coroutines.Job]?.isActive!=true||isRunning||approved.day!=date||CheckinRuntime.activeApp!=null||
+            AccountSafetyStore.pending(this)!=null||!NativeDailyLaunchRecovery.awakeUnlocked(this)||
+            NativeResumeEpisode.offeredLegacyHandoff(this,date)!=approved)return false
+        return startDailyRoutineLocked("manual_native_handoff",null,date,legacyApproval=approved)==IndependentRetryCollision.Admission.STARTED
+    }
+
+    /** All entry points already hold this service monitor. The retry gate publishes before releasing it. */
     private fun startDailyRoutineLocked(reason:String,originalMode:RoutineRunMode?,runDay:String,
-            retryRefusal:(()->IndependentRetryCollision.Admission?)?=null,retryDebit:(()->Boolean)?=null):IndependentRetryCollision.Admission{
+            retryRefusal:(()->IndependentRetryCollision.Admission?)?=null,retryDebit:(()->Boolean)?=null,
+            legacyApproval:NativeResumeEpisode.Ticket?=null):IndependentRetryCollision.Admission{
         val mode=RoutineRunModes.choose(reason,originalMode)
         val run="RT"+java.util.UUID.randomUUID().toString()
         // H14 X3 (Codex X1 review a4): the run's own JST day, carried to its finish so a run that ends after midnight never
         // writes the next day's retry state or cancels the next day's recovery.
         val exitFence=RoutineExitFence(preflightPending=true)
+        val nativeHandoffLease=if(legacyApproval==null)null else{
+            CheckinRuntime.ownership.reserveIdleNativeHandoff(run)?:return IndependentRetryCollision.Admission.OTHER_BUSY
+        }
+        if(nativeHandoffLease!=null&&(instance!==this||scope.coroutineContext[kotlinx.coroutines.Job]?.isActive!=true||
+                CheckinRuntime.activeApp!=null||TokyoDate.of()!=runDay)){
+            CheckinRuntime.ownership.release(nativeHandoffLease)
+            return IndependentRetryCollision.Admission.OTHER_BUSY
+        }
         fun publish(){currentRun=ActiveRun(run,runDay,exitFence);stopRequested=false;stopReason="";isRunning=true}
-        if(retryRefusal==null)publish()
+        if(nativeHandoffLease!=null){
+            currentRun=ActiveRun(run,runDay,exitFence,explicitManualLease=true,explicitNativeHandoff=true)
+            stopRequested=false;stopReason="";isRunning=true
+        }else if(retryRefusal==null)publish()
         else{
             val result=IndependentRetryCollision.admit(this,refusal={
                 retryRefusal()?:when {
@@ -539,22 +560,49 @@ class AutoAccessibilityService : AccessibilityService() {
             })
             if(result!=IndependentRetryCollision.Admission.STARTED)return result
         }
+        var legacyFgsAttempted=false
+        fun releaseNativeHandoff(token:UiOwnership.Token){
+            val handBack=synchronized(this){
+                val ownRun=instance===this&&currentRunId==run
+                if(ownRun){
+                    if(legacyFgsAttempted)RunForegroundService.stop(this)
+                    isRunning=false;stopRequested=false;currentRun=ActiveRun("")
+                }
+                val released=CheckinRuntime.ownership.release(token)
+                ownRun&&released&&CheckinRuntime.ownership.owner()==null
+            }
+            // A check-in that waited on this exact lease gets only its existing pending handback.
+            // Do not mark an ANA due alarm handled, and do not create another schedule.
+            if(handBack)scope.launch(kotlinx.coroutines.Dispatchers.IO){
+                if(instance===this@AutoAccessibilityService&&!isRunning&&CheckinRuntime.ownership.owner()==null)
+                    CheckinRuntime.resumePending(this@AutoAccessibilityService)
+            }
+        }
         val main=scope.launch{
             var endState="BLOCKED";var endDetail="";var cancelled=false
             var completedSummary:String?=null
             try{
-                AnaProcessRecovery.controllerStarting(this@AutoAccessibilityService,run,mode,runDay)
+                if(legacyApproval==null)AnaProcessRecovery.controllerStarting(this@AutoAccessibilityService,run,mode,runDay)
+                else legacyFgsAttempted=true
                 if(!RunForegroundService.ensure(this@AutoAccessibilityService,"每日流程执行中")){
-                    endState="DEFERRED" // AnaProcessRecovery owns this restart
-                    if(reason.startsWith("persistent_"))AnaProcessRecovery.defer(this@AutoAccessibilityService,"foreground_start_temporarily_disallowed",runDay)
-                    else AnaProcessRecovery.deferUnstarted(this@AutoAccessibilityService,run,runDay)
+                    if(legacyApproval!=null){
+                        endDetail="manual_native_handoff_foreground_not_established_no_input"
+                        completedSummary="系统未允许本次前台运行，没有向 ANA 发送操作。"
+                        Logger.w("ROUTINE","run=$run $endDetail")
+                    }else{
+                        endState="DEFERRED" // AnaProcessRecovery owns this restart
+                        if(reason.startsWith("persistent_"))AnaProcessRecovery.defer(this@AutoAccessibilityService,"foreground_start_temporarily_disallowed",runDay)
+                        else AnaProcessRecovery.deferUnstarted(this@AutoAccessibilityService,run,runDay)
+                    }
                     return@launch
                 }
                 Logger.i("ROUTINE","START run=$run reason=$reason")
                 scope.launch{while(isRunning&&currentRunId==run){MemoryTrace.record(this@AutoAccessibilityService,"routine_active");kotlinx.coroutines.delay(60_000)}}
-                val (outcome,summary)=DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay,exitFence)
+                val (outcome,summary)=if(legacyApproval==null)
+                    DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay,exitFence)
+                else DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay,exitFence,legacyApproval)
                 endState=outcome.state;endDetail=outcome.detail
-                AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,outcome.state,runDay)
+                if(legacyApproval==null)AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,outcome.state,runDay)
                 completedSummary=summary
                 Logger.i("ROUTINE","END run=$run state="+outcome.state)
                 exitFence.deviceExit{
@@ -566,10 +614,10 @@ class AutoAccessibilityService : AccessibilityService() {
             }catch(e:kotlinx.coroutines.CancellationException){
                 // Cancellation is not a business failure: record it, let finally release the run, then propagate.
                 cancelled=true;endDetail="cancelled:"+stopReason.ifBlank{"lifecycle"}
-                runCatching{AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,"STOPPED",runDay)}
+                if(legacyApproval==null)runCatching{AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,"STOPPED",runDay)}
                 Logger.w("ROUTINE","run=$run cancelled reason="+stopReason.ifBlank{"lifecycle"})
                 throw e
-            }catch(e:Exception){endDetail=e.message.orEmpty();runCatching{AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,"BLOCKED",runDay)};Logger.e("ROUTINE","execution failed",e);Notifier.routineSummary(this@AutoAccessibilityService,run,"每日流程中止，请查看手机记录")
+            }catch(e:Exception){endDetail=e.message.orEmpty();if(legacyApproval==null)runCatching{AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,"BLOCKED",runDay)};Logger.e("ROUTINE","execution failed",e);Notifier.routineSummary(this@AutoAccessibilityService,run,"每日流程中止，请查看手机记录")
                 exitFence.deviceExit{
                     runCatching{FaultStore.capture(this@AutoAccessibilityService,run,"routine",e.message.orEmpty())}
                 // A failed run also ends with the screen locked (scene kept); the retry wakes and unlocks first.
@@ -579,7 +627,9 @@ class AutoAccessibilityService : AccessibilityService() {
             finally{
                 // Read before the fields are reset below; the retry decision needs the real ending.
                 val finalState=RoutineRetryPolicy.terminalState(endState,if(currentRunId==run)stopReason else "",cancelled)
-                if(currentRunId==run){isRunning=false;stopRequested=false;RunStore.setLastRunAt(this@AutoAccessibilityService,System.currentTimeMillis());RunForegroundService.stop(this@AutoAccessibilityService)}
+                if(nativeHandoffLease!=null){
+                    releaseNativeHandoff(nativeHandoffLease)
+                }else if(currentRunId==run){isRunning=false;stopRequested=false;RunStore.setLastRunAt(this@AutoAccessibilityService,System.currentTimeMillis());RunForegroundService.stop(this@AutoAccessibilityService)}
                 completedSummary?.let{fallback->runCatching {
                     val row=RoutineStore.read(this@AutoAccessibilityService,runDay)?.takeIf{it.optString("runId")==run}
                     val message=row?.let{RoutineSummary.display(it,false)}?:fallback
@@ -588,17 +638,20 @@ class AutoAccessibilityService : AccessibilityService() {
                     Notifier.routineSummary(this@AutoAccessibilityService,run,message)
                 }.onFailure{Logger.w("ROUTINE","run=$run summary_publish_failed "+it.javaClass.simpleName)}}
                 Logger.i("ROUTINE","run=$run terminal=$finalState reported=$endState cancelled=$cancelled")
-                if(!mode.challengesOnly)RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)
-                else Logger.i("RETRY","run=$run scope=challenges_only no_full_routine_retry")
+                if(!mode.challengesOnly&&legacyApproval==null)RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)
+                else Logger.i("RETRY","run=$run explicit_scope_no_automatic_retry")
                 DailyDigest.evaluate(this@AutoAccessibilityService)
             }
         }
+        // A cancelled coroutine might never enter its try/finally; release only the exact idle-only owner.
+        nativeHandoffLease?.let{token->main.invokeOnCompletion{releaseNativeHandoff(token)}}
         // Each step has its own bound, the run had none: a hang would hold the phone and every check-in.
         scope.launch{
             kotlinx.coroutines.delay(ROUTINE_WATCHDOG_MS)
             if(!isRunning||currentRunId!=run)return@launch
             Logger.w("ROUTINE","watchdog run=$run exceeded "+ROUTINE_WATCHDOG_MS/60_000+"min; safe stop")
-            RoutineRetry.watchdogRun=run;requestStop("watchdog")
+            if(legacyApproval==null)RoutineRetry.watchdogRun=run
+            requestStop("watchdog")
             kotlinx.coroutines.delay(10*60_000L)
             if(isRunning&&currentRunId==run){Logger.w("ROUTINE","watchdog run=$run still active after stop; cancelling");main.cancel()}
         }

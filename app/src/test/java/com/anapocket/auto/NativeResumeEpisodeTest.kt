@@ -63,6 +63,40 @@ class NativeResumeEpisodeTest {
         assertFalse(completed.has("pending"))
     }
 
+    @Test fun legacyExplicitHandoffPreservesOldRawAndDistinguishesFailedActionFromNoInput(){
+        val payload=JSONObject().put("token","legacy").put("day",first.day).put("started",1000L)
+            .put("origin",JSONObject.NULL).put("edge",true).put("sent",true)
+        val root=JSONObject().put("migrationUsed",true).put("pending",payload)
+        val prior=NativeResumeEpisode.Ticket("legacy",first.day,1000L,null)
+        val approved=NativeResumeEpisode.legacyHandoffTicket(prior,2000L)
+        assertNull(NativeResumeEpisode.legacyHandoffState(root,prior.copy(token="other"),approved))
+        val current=checkNotNull(NativeResumeEpisode.legacyHandoffState(root,prior,approved))
+        assertEquals(payload.toString(),current.getJSONObject("historicalUnlinked").toString())
+        assertEquals(payload.toString(),root.getJSONObject("pending").toString())
+        assertNull(NativeResumeEpisode.legacyHandoffState(current,prior,approved))
+        val ready=checkNotNull(NativeResumeEpisode.edgeState(current,approved))
+        assertNull(NativeResumeEpisode.releasePrepared(ready,approved))
+        val honestNoInput=checkNotNull(NativeResumeEpisode.releasePrepared(ready,approved,localCallbackRefused=true))
+        assertEquals(payload.toString(),honestNoInput.getJSONObject("pending").toString())
+        ready.getJSONObject("pending").put("sent",true)
+        assertNull(NativeResumeEpisode.releasePrepared(ready,approved,localCallbackRefused=true))
+        val finished=checkNotNull(NativeResumeEpisode.finishState(ready,approved,NativeResumeEpisode.Terminal.EXACT_ROUTED,3000L,true))
+        assertEquals(payload.toString(),finished.getJSONObject("historicalUnlinked").toString())
+        assertFalse(finished.has("pending"))
+        assertNull(NativeResumeEpisode.legacyHandoffState(finished,prior,approved))
+    }
+
+    @Test fun onlyRealFinishedLegacyControllerEvidenceCanCorroborateCurrentUserDecision(){
+        val historical=JSONObject().put("runId","RT11111111-1111-1111-1111-111111111111").put("date",first.day)
+            .put("state","BLOCKED").put("detail",NativeResumeEpisode.HOLD).put("startedAt",100L)
+        assertFalse(NativeResumeEpisode.priorRunReallyFinished(JSONArray().put(historical),first))
+        historical.put("finishedAt",1200L)
+        assertTrue(NativeResumeEpisode.priorRunReallyFinished(JSONArray().put(historical),first))
+        assertFalse(NativeResumeEpisode.priorRunReallyFinished(JSONArray().put(historical).put(historical),first))
+        assertFalse(NativeResumeEpisode.priorRunReallyFinished(JSONArray().put(historical),first.copy(day="2026-12-12")))
+        assertFalse(NativeResumeEpisode.priorRunReallyFinished(JSONArray().put(historical.put("detail","reconciled unknown")),first))
+    }
+
     @Test fun commonActionBoundaryDoesNotRetryUncertainNativeDelivery() {
         var calls=0
         fun perform(accepted:Boolean):(()->Boolean)->Boolean={allow->

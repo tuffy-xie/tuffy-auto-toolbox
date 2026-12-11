@@ -7,8 +7,9 @@ import org.json.JSONObject
 object RoutineStore {
     private fun sp(c:Context)=c.getSharedPreferences("ana_daily_routine_v1",Context.MODE_PRIVATE)
     @Synchronized fun read(c:Context,date:String=TokyoDate.of()):JSONObject?=sp(c).getString("day_"+date,null)?.let{JSONObject(it)}
-    @Synchronized internal fun update(c:Context,date:String,runId:String,stage:String,state:String,detail:String,final:Boolean=false):UnifiedSweepFacts.Hint{
+    @Synchronized internal fun update(c:Context,date:String,runId:String,stage:String,state:String,detail:String,final:Boolean=false,explicitNativeHandoff:Boolean=false):UnifiedSweepFacts.Hint{
         val row=merged(read(c,date),date,runId,stage,state,detail,System.currentTimeMillis(),final)
+        if(explicitNativeHandoff)row.put("explicitNativeHandoff",true)
         check(sp(c).edit().putString("day_"+date,row.toString()).commit()){ "routine_state_write_failed" }
         return UnifiedSweepFacts.hint(row,false)
     }
@@ -44,8 +45,9 @@ object RoutineStore {
 
 class DailyRoutineController(private val svc:AutoAccessibilityService){
     /** H14 X5: [date] is the routine's frozen run day (the caller's); `sameDate()` still stops the run at midnight. */
-    suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false,date:String=TokyoDate.of(),
-                    exitFence:RoutineExitFence=RoutineExitFence()):Pair<RoutineOutcome,String>{
+    internal suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false,date:String=TokyoDate.of(),
+                    exitFence:RoutineExitFence=RoutineExitFence(),
+                    legacyApproval:NativeResumeEpisode.Ticket?=null):Pair<RoutineOutcome,String>{
         val settings=Prefs.loadBlocking(svc)
         val overlay=OverlayKeeper(svc)
         val sweepLinks=UnifiedSweepFacts.Lineage()
@@ -63,9 +65,10 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             override fun sameDate()=TokyoDate.of()==date
             override suspend fun progress(stage:String,result:RoutineStepResult){
                 RunForegroundService.start(svc,result.detail)
-                val committed=RoutineStore.update(svc,date,run,stage,if(result.state=="RUNNING")"RUNNING" else result.state,result.detail)
+                val committed=RoutineStore.update(svc,date,run,stage,if(result.state=="RUNNING")"RUNNING" else result.state,
+                     result.detail,explicitNativeHandoff=legacyApproval!=null)
                 UnifiedSweepJournal.progress(svc,committed)
-                AnaProcessRecovery.routineProgress(svc,RoutineStore.read(svc,date))
+                if(legacyApproval==null)AnaProcessRecovery.routineProgress(svc,RoutineStore.read(svc,date))
                 Logger.i("ROUTINE","run=$run stage=$stage state="+result.state+" "+result.detail)
             }
             private suspend fun startupWithChallengeResume(allowLogin:Boolean, gateRun:String=run, launch:Boolean=true):StartupResult {
@@ -283,9 +286,26 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         }
         val result:RoutineOutcome
         try{
-            if(NativeResumeEpisode.retainsHold(svc,run,date)){
+            val handoff=legacyApproval?.let{ChallengeTaskController(svc).resumeHistoricalNative(date,it)}
+            if((handoff!=null&&handoff!=NativeResumeEpisode.LegacyHandoff.RESOLVED)||NativeResumeEpisode.retainsHold(svc,run,date)){
                 exitFence.retainedNativePreflight()
-                val hold=NativeResumeEpisode.hold()
+                val owner=CheckinRuntime.ownership.owner()
+                fun observing()=owner!=null&&owner.app=="ANA"&&owner.run==run&&
+                    CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&
+                    AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
+                    !AutoAccessibilityService.stopRequested&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&AccountSafetyStore.pending(svc)==null
+                val inspect=NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY,::observing)
+                val native=NativeResumeHandler.read(svc,inspect)
+                if(native!=null)kotlinx.coroutines.delay(350)
+                val stillNative=native!=null&&NativeResumeHandler.read(svc,inspect)==native
+                val base=NativeResumeEpisode.hold()
+                val detail=when{
+                    handoff==NativeResumeEpisode.LegacyHandoff.NOT_SENT->"未发送：没有取得当前 ANA 原生操作条件；旧记录保留"
+                     handoff==NativeResumeEpisode.LegacyHandoff.PENDING->"本次原生请求尚未证实续接收尾；旧记录保留"
+                    stillNative->"ANA 原生再開提示已只读核对；旧会话未自动重发"
+                    else->"没有可核对的 ANA 原生再開画面；未打开应用或操作"
+                }
+                val hold=base.copy(detail=base.detail+"；"+detail)
                 result=RoutineOutcome("BLOCKED",hold.detail,mapOf("STARTUP" to hold))
             }else{
             if(!challengesOnly&&settings.adEnabled)VisibleCounterDiagnostic.collect(svc,date,run)
@@ -308,7 +328,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 var restarts=0
                 // 11/19 (Gemini review H): each pass needs its own reserved restart of a distinct attempt (daily cap 12),
                 // so the in-run budget follows that cap instead of stopping at 3 and waiting 10-120 min for an alarm.
-                while(!held&&!nativeReviewOnly&&outcome.state=="BLOCKED"&&!AutoAccessibilityService.stopRequested&&restarts<StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
+                while(legacyApproval==null&&!held&&!nativeReviewOnly&&outcome.state=="BLOCKED"&&!AutoAccessibilityService.stopRequested&&restarts<StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
                     // The stage that stopped, not the last one run: travel can stop while ads still ran after it.
                     // Codex B18 gate (1): no restart loop over a limited video this run left unproven.
                     if(SharedChallengeContinuation.held(outcome)||NativeResumeEpisode.held(outcome)||LimitedVideoHold.byRun(svc,date,run))break

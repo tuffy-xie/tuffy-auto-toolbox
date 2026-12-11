@@ -70,6 +70,17 @@ class MainActivity:AppCompatActivity(){
    if(svc==null){toast("请在设置中开启无障碍服务");showPage(2);return@setOnClickListener}
    if(saveSettings(true))svc.startDailyRoutine("manual")
   }
+  btn(R.id.btnLegacyNativeHandoff).setOnClickListener{
+   val svc=AutoAccessibilityService.instance
+   val old=NativeResumeEpisode.offeredLegacyHandoff(this,TokyoDate.of())
+   if(svc==null||old==null||AutoAccessibilityService.isRunning){toast("没有符合条件的已结束旧会话，或手机正忙");return@setOnClickListener}
+   AlertDialog.Builder(this).setTitle("按 ANA 当前提示继续一次?")
+    .setMessage("仅对当前已结束但未归属的旧会话：保留旧记录，不补记回执。确认后请切回 ANA；只有当前官方原生「再開する」安全可用时才发一次。")
+    .setNegativeButton("取消",null).setPositiveButton("确认一次"){_,_->
+      if(svc.startLegacyNativeHandoff(old))toast("请在20秒内切回 ANA 的原生再開画面")
+      else toast("会话或手机条件已变更，未发送")
+    }.show()
+  }
   btn(R.id.btnRescanChallenges).setOnClickListener{requestChallengeScan(false)}
   btn(R.id.btnTodayResults).setOnClickListener{showPage(1)}
   btn(R.id.btnResetChallengeScan).setOnClickListener{requestChallengeScan(true)}

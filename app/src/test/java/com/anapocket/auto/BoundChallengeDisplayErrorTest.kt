@@ -73,6 +73,26 @@ class BoundChallengeDisplayErrorTest {
         a.put("confirmed",true)
         assertFalse(BoundChallengeDisplayError.pending(r))
     }
+    @Test fun uniqueNewFaultOpensAnonymousEpisodeDespiteDormantOwnersButDoesNotAssignCredit(){
+        val (current,ad)=fixture()
+        val dormant=JSONObject(current.toString())
+        assertTrue(BoundChallengeDisplayError.record(current,ad,frame,freshOriginal=true,live=true))
+        val rows=listOf(dormant,current)
+        val trigger=checkNotNull(NativeResumeEpisode.freshTrigger(rows,date,"RT-original",13_600))
+        assertEquals(12_200L,trigger.second)
+        assertNull(NativeResumeEpisode.freshTrigger(listOf(dormant),date,"RT-original",13_600))
+        assertNull(NativeResumeEpisode.freshTrigger(rows,date,"RT-other",13_600))
+        assertNull(NativeResumeEpisode.freshTrigger(rows,date,"RT-original",73_001))
+        assertNull(NativeResumeEpisode.freshTrigger(rows+current,date,"RT-original",13_600))
+        val prior=JSONObject().put("migrationUsed",true).put("terminalAt",12_000)
+        val t=NativeResumeEpisode.Ticket("new",date,13_600,trigger.first)
+        val ready=checkNotNull(NativeResumeEpisode.next(prior,t,trigger.second))
+        assertFalse(ready.getJSONObject("pending").has("matchedOriginal"))
+        assertFalse(ad.optBoolean("confirmed"))
+        assertNull(NativeResumeEpisode.next(prior.put("terminalAt",12_200),t,trigger.second))
+        assertNull(NativeResumeEpisode.next(ready,t.copy(token="other"),trigger.second))
+    }
+
     @Test fun observerCarriesOnlyAcceptedPreDepartureNativeErrorWithoutAnyInput()=runBlocking{
         suspend fun sample(f:AdFrame,departed:Boolean):AdReceipt{
             val p=object:AdInteractionPort{

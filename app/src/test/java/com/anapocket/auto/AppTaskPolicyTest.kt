@@ -6,6 +6,25 @@ import java.text.SimpleDateFormat
 import java.util.TimeZone
 
 class AppTaskPolicyTest {
+    @Test fun explicitNativeHandoffCannotPreemptOrReleaseAnotherAppsOwner(){
+        val arbiter=UiOwnership()
+        val nativeRun="RT11111111-1111-1111-1111-111111111111"
+        val checkin=checkNotNull(arbiter.acquire("OTHER","P1",10,100,false))
+        assertNull(arbiter.reserveIdleNativeHandoff(nativeRun))
+        assertEquals(checkin,arbiter.owner())
+        assertTrue(arbiter.release(checkin))
+        val native=checkNotNull(arbiter.reserveIdleNativeHandoff(nativeRun))
+        assertNull(arbiter.reserveIdleNativeHandoff(nativeRun))
+        assertNull(arbiter.acquire("OTHER","P2",20,100,false))
+        assertFalse(arbiter.release(checkin))
+        assertEquals(native,arbiter.owner())
+        assertTrue(arbiter.release(native))
+        assertFalse(arbiter.release(native)) // The finally/completion pair releases only once.
+        val next=checkNotNull(arbiter.acquire("OTHER","P2",20,100,false))
+        assertFalse(arbiter.release(native))
+        assertEquals(next,arbiter.owner())
+    }
+
     @Test fun observedBonusHeadingMissingOneGlyphStillNeedsTodayLotteryAndRealBanner(){val h=CheckinLine("3つの達成!今日のーナスくじに進もう3",59,978,656,1009);val b=CheckinLine("抽選で",42,1051,158,1113);assertEquals(b,CheckinReceiptPolicy.bonusEntry(listOf(h,b)));assertNull(CheckinReceiptPolicy.bonusEntry(listOf(b)))}
     @Test fun greenStatusCandidateStillRequiresImageProofAndRejectsNegative(){assertTrue(CheckinReceiptPolicy.greenCompletionCandidate("う達成"));assertTrue(CheckinReceiptPolicy.greenCompletionCandidate("の達成"));assertFalse(CheckinReceiptPolicy.greenCompletionCandidate("未達成"));assertFalse(CheckinReceiptPolicy.greenCompletionCandidate("不達成"));assertFalse(CheckinReceiptPolicy.greenCompletionCandidate("3つ達成で1000ポイント"))}
     @Test fun bonusUsesRealBannerBelowHeadingNotExplanatoryHeading(){val h=CheckinLine("今日のボーナスくじに進もう",59,978,656,1009);val b=CheckinLine("抽選で",43,1052,157,1114);assertEquals(b,CheckinReceiptPolicy.bonusEntry(listOf(h,b)));assertNull(CheckinReceiptPolicy.bonusEntry(listOf(h,CheckinLine("最大1000ポイント",10,300,600,340))))}

@@ -273,6 +273,7 @@
 
 <LinearLayout android:id="@+id/todayActionBar" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="16dp" android:paddingTop="8dp" android:paddingBottom="2dp" android:orientation="vertical" android:background="@color/bg">
 <Button android:id="@+id/btnStartRoutine" style="@style/FlowPrimary" android:layout_width="match_parent" android:layout_height="52dp" android:text="开始今日任务"/>
+<Button android:id="@+id/btnLegacyNativeHandoff" style="@style/RowButton" android:text="旧会话：按 ANA 当前提示继续一次"/>
 <LinearLayout android:layout_width="match_parent" android:layout_height="40dp" android:orientation="horizontal" android:gravity="center_vertical">
 <Button android:id="@+id/btnRescanChallenges" style="@style/FlowButton" android:layout_width="0dp" android:layout_weight="1" android:layout_height="40dp" android:minHeight="40dp" android:background="@drawable/bg_row" android:fontFamily="sans-serif" android:text="重新扫描出行任务" android:textSize="14sp" android:textColor="@color/brand"/>
 <View android:layout_width="@dimen/hairline" android:layout_height="16dp" android:background="@color/line"/>

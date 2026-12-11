@@ -6,6 +6,9 @@ import org.json.JSONObject
 /** Resume intent is independent of card attribution. Never synthesizes a challenge or ad receipt. */
 internal object NativeResumeEpisode {
     const val HOLD = "official_native_resume_episode_outcome_unverified"
+    private const val HISTORICAL="historicalUnlinked"
+    private const val USER="user_verified_native_handoff:"
+    private const val CURRENT_SCHEMA=2
     class PendingOutcome:IllegalStateException(HOLD)
     private const val AREA="ana_native_resume_episode"
     private const val SCOPE="ordinary"
@@ -155,7 +158,58 @@ internal object NativeResumeEpisode {
     fun hasPending(c:Context)=try{read(c)?.has("pending")==true}
         catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(_:RuntimeException){true}
+    enum class LegacyHandoff { NOT_SENT, PENDING, RESOLVED }
     fun useMigration(c:Context)=read(c)?.optBoolean("migrationUsed")!=true
+
+    fun freshTrigger(owners:List<JSONObject>,date:String,controller:String,now:Long):Pair<String,Long>? =
+        owners.asSequence().mapNotNull{row->
+            val ad=ResumeQuota.anchor(row)?:return@mapNotNull null
+            val witness=ad.optJSONObject(BoundChallengeDisplayError.FIELD)?:return@mapNotNull null
+            val observed=witness.optLong("observedAt")
+            val dispatch=ad.optLong("dispatchCompletedAt")
+            if(row.optString("date")!=date||ad.optJSONObject("officialBinding")?.optString("controllerRun")!=controller||
+                dispatch<=0||observed !in dispatch..now||now-observed>60_000L||
+                !BoundChallengeDisplayError.pending(row)||!noInputInFlight(row,controller))return@mapNotNull null
+            (date+"|"+row.getString("key")+"|"+ResumeQuota.attemptOf(ad)) to dispatch
+        }.take(2).toList().singleOrNull()
+    private fun historicalLegacy(old:JSONObject?,date:String):JSONObject? {
+        if(old?.optBoolean("migrationUsed")!=true||old.has(HISTORICAL))return null
+        return old.optJSONObject("pending")?.takeIf{it.optBoolean("edge")&&it.optBoolean("sent")&&
+            it.optInt("sessionSchema")==0&&it.has("origin")&&it.isNull("origin")&&it.optString("token").isNotBlank()&&
+            it.optString("day")==date&&it.optLong("started")>0&&
+            !it.has("matchedOriginal")&&!it.has("adapterOwner")&&!it.has("adapterMax")&&!it.has("terminalWitness")}
+    }
+    /** A retained audit record is not evidence of any card or reward. Only the explicit UI uses this. */
+    fun offeredLegacyHandoff(c:Context,date:String):Ticket?=try{
+        historicalLegacy(read(c),date)?.let(::ticket)?.takeIf{priorRunReallyFinished(RoutineStore.history(c),it)}
+    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+      catch(_:RuntimeException){null}
+
+    internal fun priorRunReallyFinished(history:org.json.JSONArray,t:Ticket):Boolean {
+        val exact=(0 until history.length()).mapNotNull{history.optJSONObject(it)}.filter{r->
+            r.optString("date")==t.day&&UnifiedSweepFacts.id(r.optString("runId"),"RT")&&
+                r.optLong("startedAt") in 1..t.started&&r.optLong("finishedAt")>t.started
+        }
+        val row=exact.singleOrNull()?:return false
+        return row.optString("state")=="BLOCKED"&&
+            (row.optString("detail")==HOLD||row.optJSONObject("steps")?.let{steps->
+                steps.keys().asSequence().any{steps.optJSONObject(it)?.optString("detail")==HOLD}
+            }==true)
+    }
+
+    fun legacyHandoffTicket(old:Ticket,started:Long)=Ticket(java.util.UUID.randomUUID().toString(),old.day,started,USER+old.token)
+    internal fun legacyHandoffState(old:JSONObject?,expected:Ticket,new:Ticket):JSONObject? {
+        val current=historicalLegacy(old,expected.day)?:return null
+        if(ticket(current)!=expected||new.day!=expected.day||new.started<=expected.started||new.token.isBlank()||
+            new.origin!=USER+expected.token)return null
+        val next=JSONObject(old.toString())
+        next.put(HISTORICAL,JSONObject(current.toString()))
+        next.put("pending",JSONObject().put("token",new.token).put("day",new.day).put("started",new.started)
+            .put("origin",new.origin).put("sent",false).put("sessionSchema",CURRENT_SCHEMA))
+        return next
+    }
+    fun claimLegacyHandoff(c:Context,expected:Ticket,new:Ticket,live:()->Boolean):Boolean =
+        ReliableLedger.mutate(c,AREA,SCOPE,ID){old->if(live())legacyHandoffState(old,expected,new) else null}!=null
     private fun pending(c:Context):JSONObject?=read(c)?.let{if(it.has("pending"))it.getJSONObject("pending") else null}
     private fun ticket(p:JSONObject)=Ticket(p.getString("token"),p.getString("day"),p.getLong("started"),
         if(p.isNull("origin"))null else p.getString("origin"))
@@ -173,7 +227,7 @@ internal object NativeResumeEpisode {
             if(next.optJSONObject("origins")?.has(t.origin)==true)return null
         }
         next.put("pending",JSONObject().put("token",t.token).put("day",t.day).put("started",t.started)
-            .put("origin",t.origin?:JSONObject.NULL).put("sent",false))
+            .put("origin",t.origin?:JSONObject.NULL).put("sent",false).put("sessionSchema",CURRENT_SCHEMA))
         return next
     }
     private const val ADAPTER="verified_caller:"
@@ -182,7 +236,7 @@ internal object NativeResumeEpisode {
         if(old?.has("pending")==true||t.token.isBlank()||t.started<=0||t.origin?.startsWith(ADAPTER)!=true)return null
         val maxLane=t.origin==ADAPTER+"MAX_FINAL"
         if(maxLane!=(max!=null)||max!=null&&max.date!=t.day)return null
-        val p=JSONObject().put("token",t.token).put("day",t.day).put("started",t.started).put("origin",t.origin).put("sent",false)
+        val p=JSONObject().put("token",t.token).put("day",t.day).put("started",t.started).put("origin",t.origin).put("sent",false).put("sessionSchema",CURRENT_SCHEMA)
         if(max!=null)p.put("adapterMax",MaxBoostCompletionStore.json(max))
         return (old?.let{JSONObject(it.toString())}?:JSONObject()).put("pending",p)
     }
@@ -209,6 +263,14 @@ internal object NativeResumeEpisode {
             p.optBoolean("edge")&&!localCallbackRefused)return null
         return JSONObject(old.toString()).also{
             it.remove("pending");it.put("lastNotSent",t.token)
+            if(t.origin?.startsWith(USER)==true){
+                // Positive local proof of no input restores the previous checkpoint, not a new attempt.
+                it.optJSONObject(HISTORICAL)?.let{original->
+                    if(t.origin==USER+original.optString("token")){
+                        it.put("pending",JSONObject(original.toString()));it.remove(HISTORICAL)
+                    }
+                }
+            }
             // Only the owning synchronous callback can know no native call was made after the edge.
             if(p.optBoolean("edge")&&localCallbackRefused){
                 if(t.origin==null)it.remove("migrationUsed") else if(!t.origin.startsWith(ADAPTER))it.optJSONObject("origins")?.remove(t.origin)
@@ -256,7 +318,10 @@ internal object NativeResumeEpisode {
     private suspend fun reconcileHold(svc:AutoAccessibilityService,run:String,date:String):Boolean {
         val p=pending(svc)?:return false
         val t=ticket(p)
-        if(!p.optBoolean("edge")&&!p.optBoolean("sent"))return !notSent(svc,t)
+        if(!p.optBoolean("edge")&&!p.optBoolean("sent")){
+            val definitelyNoInput=notSent(svc,t)
+            return !definitelyNoInput||hasPending(svc)
+        }
         // A new date is not evidence. A positively witnessed prior terminal can be retired without touching that day's row.
         if(!p.optBoolean("sent"))return true
         val original=matched(p,t)

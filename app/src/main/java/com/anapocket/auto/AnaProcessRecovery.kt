@@ -39,7 +39,7 @@ object AnaProcessRecovery {
         registerExit(svc,row);resumePending(svc)
     }
     private fun registerExit(c:Context,row:JSONObject?){
-        if(row!=null&&Build.VERSION.SDK_INT>=30){
+        if(row!=null&&!row.optBoolean("explicitNativeHandoff")&&Build.VERSION.SDK_INT>=30){
             val date=TokyoDate.of();val run=row.optString("runId");val now=System.currentTimeMillis()
             val previous=load(c,date)
             val ownedActive=previous?.optString("phase")=="CLAIMED"&&previous.optString("sourceRun")==run&&!row.has("finishedAt")

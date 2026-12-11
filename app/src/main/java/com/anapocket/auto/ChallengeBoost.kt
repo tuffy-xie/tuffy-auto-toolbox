@@ -2272,15 +2272,17 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return ChallengeStore.find(svc,date,card.key)?:row
     }
 
-    private suspend fun ordinaryNativeEpisode(runId:String,date:String,engine:AutomationEngine,adBudget:Int):Boolean =
-        try{ordinaryNativeEpisodeOwned(runId,date,engine,adBudget)}
+    private suspend fun ordinaryNativeEpisode(runId:String,date:String,engine:AutomationEngine,adBudget:Int,
+        legacyApproval:NativeResumeEpisode.Ticket?=null):Boolean =
+        try{ordinaryNativeEpisodeOwned(runId,date,engine,adBudget,legacyApproval)}
         catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){
             Logger.w("CHBOOST","run=$runId native_resume_episode_stopped "+e.javaClass.simpleName)
             false
         }
 
-    private suspend fun ordinaryNativeEpisodeOwned(runId:String,date:String,engine:AutomationEngine,adBudget:Int):Boolean {
+    private suspend fun ordinaryNativeEpisodeOwned(runId:String,date:String,engine:AutomationEngine,adBudget:Int,
+        legacyApproval:NativeResumeEpisode.Ticket?):Boolean {
         val controller=AutoAccessibilityService.currentRunId
         val owner=CheckinRuntime.ownership.owner()?:return false
         fun live()=ReserveDay.active==null&&AutoAccessibilityService.activeRoutineDay()==date&&
@@ -2296,30 +2298,28 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val scope=NativeResumeHandler.Scope(NativeResumeHandler.Entry.ORDINARY_ROUTINE){
             live()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)
         }
-        if(!scope.live()||NativeResumeEpisode.hasPending(svc)||inFlight())return false
+        if(!scope.live()||inFlight()||(if(legacyApproval==null)NativeResumeEpisode.hasPending(svc)
+            else NativeResumeEpisode.offeredLegacyHandoff(svc,date)!=legacyApproval))return false
         val first=NativeResumeHandler.prepare(svc,ui,scope)?:return false
         if(!scope.live()||inFlight()||!AccountSafety.authorize(svc,"official_boost_resume"))return false
         val generation=first.generation
         val riskSerial=AccountSafetyStore.changeSerial
         val owners=openResumeRows(date)
-        // A future non-migration episode needs a newly admitted exact original after prior closure, not a new window or timer.
-        val fresh=owners.singleOrNull()?.let{r->
-            val a=ResumeQuota.anchor(r)?:return@let null
-            val w=a.optJSONObject(BoundChallengeDisplayError.FIELD)?:return@let null
-            val binding=a.optJSONObject("officialBinding")?:return@let null
-            if(!BoundChallengeDisplayError.pending(r)||binding.optString("controllerRun")!=controller||
-                !NativeResumeEpisode.noInputInFlight(r,controller))null
-            else (r.getString("date")+"|"+r.getString("key")+"|"+ResumeQuota.attemptOf(a)) to a.optLong("dispatchCompletedAt")
+        // One independently fresh fault in this still-owned controller can be the episode trigger even when
+        // old possible owners remain. It is not the attribution of the anonymous official control.
+        val fresh=if(legacyApproval==null)NativeResumeEpisode.freshTrigger(owners,date,controller,System.currentTimeMillis()) else null
+        val ticket=if(legacyApproval!=null)NativeResumeEpisode.legacyHandoffTicket(legacyApproval,System.currentTimeMillis()) else{
+            val origin=if(NativeResumeEpisode.useMigration(svc))null else fresh?.first?:return false
+            NativeResumeEpisode.Ticket(java.util.UUID.randomUUID().toString(),date,System.currentTimeMillis(),origin)
         }
-        val origin=if(NativeResumeEpisode.useMigration(svc))null else fresh?.first?:return false
-        val ticket=NativeResumeEpisode.Ticket(java.util.UUID.randomUUID().toString(),date,System.currentTimeMillis(),origin)
         fun maySend()=scope.live()&&AccountSafetyStore.changeSerial==riskSerial&&
             DetailEvents.generation()==generation&&NativeResumeHandler.control(svc,ui,scope,first)!=null
         var prepared=false
         var entered=false
         val dispatched=NativeResumeHandler.dispatch(svc,ui,scope,first){
             if(!maySend()||challengeFlight())return@dispatch false
-            prepared=NativeResumeEpisode.claim(svc,ticket,fresh?.second,::maySend)
+            prepared=if(legacyApproval==null)NativeResumeEpisode.claim(svc,ticket,fresh?.second,::maySend) else
+                NativeResumeEpisode.claimLegacyHandoff(svc,legacyApproval,ticket,::maySend)
             if(!prepared||!maySend())return@dispatch false
             entered=NativeResumeEpisode.enterEdge(svc,ticket,::maySend)
             entered&&maySend()
@@ -2436,6 +2436,30 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         if(live()&&!observationLost&&!matchedSeen)terminal?.let{NativeResumeEpisode.witnessedUnmatchedTerminal(svc,ticket,it)}
         return false
+    }
+
+    /** One explicit request to use the currently offered action; never opens, wakes or dismisses ANA. */
+    internal suspend fun resumeHistoricalNative(date:String,approved:NativeResumeEpisode.Ticket):NativeResumeEpisode.LegacyHandoff {
+        val controller=AutoAccessibilityService.currentRunId
+        val token=CheckinRuntime.ownership.owner()?:return NativeResumeEpisode.LegacyHandoff.NOT_SENT
+        fun live()=ReserveDay.active==null&&AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date&&
+            AutoAccessibilityService.currentRunId==controller&&token.app=="ANA"&&token.run==controller&&
+            CheckinRuntime.ownership.valid(token,android.os.SystemClock.elapsedRealtime())&&
+            !AutoAccessibilityService.stopRequested&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&
+            AccountSafetyStore.pending(svc)==null&&NativeResumeEpisode.offeredLegacyHandoff(svc,date)==approved
+        val observed=kotlinx.coroutines.withTimeoutOrNull(22_000L){
+            val scope=NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY,::live)
+            while(live()){
+                if(NativeResumeHandler.read(svc,scope)!=null)return@withTimeoutOrNull true
+                delay(350L)
+            }
+            false
+        }
+        if(observed!=true||!live())return NativeResumeEpisode.LegacyHandoff.NOT_SENT
+        if(ordinaryNativeEpisode("CH"+java.util.UUID.randomUUID(),date,AutomationEngine(svc,Prefs.loadBlocking(svc)),6,approved))
+            return NativeResumeEpisode.LegacyHandoff.RESOLVED
+        return if(NativeResumeEpisode.offeredLegacyHandoff(svc,date)==approved)NativeResumeEpisode.LegacyHandoff.NOT_SENT
+            else NativeResumeEpisode.LegacyHandoff.PENDING
     }
 
     /** Routes a captured native interrupted-Boost prompt before the main routine can advance past STARTUP. */
