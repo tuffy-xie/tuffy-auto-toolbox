@@ -757,9 +757,13 @@ internal object TaskRecoveryJournal {
     }
 
     fun beginOpen(svc:AutoAccessibilityService,worker:String,expected:Subject,live:()->Boolean):Opening?=readSafely {
-        val scope=owner(svc)?:return@readSafely null
-        val pin=surface(svc,scope)?:return@readSafely null
-        if(pin.provider||worker.isBlank()||!live())return@readSafely null
+        fun refused(phase:String):Opening? {
+            Logger.w("CARDOPEN","run=$worker phase=$phase")
+            return null
+        }
+        val scope=owner(svc)?:return@readSafely refused("ownership_unavailable")
+        val pin=surface(svc,scope)?:return@readSafely refused("foreground_not_bound")
+        if(pin.provider||worker.isBlank()||!live())return@readSafely refused("open_authority_unavailable")
         val id=java.util.UUID.randomUUID().toString()
         val visiblePeers=peers(svc,scope,pin,expected.category)
         val created=ReliableLedger.mutate(svc,AREA,scope.day,id){old->
@@ -769,8 +773,10 @@ internal object TaskRecoveryJournal {
                 .put("openedAt",JSONObject.NULL).put("intentAt",System.currentTimeMillis())
                 .put("visiblePeers",visiblePeers?:JSONObject.NULL)
                 .put("peerSource",if(visiblePeers==null)"NOT_MEASURED" else "LIVE_APPLICABLE_LIST_BEFORE_OPEN")
-        }?:return@readSafely null
-        if(ReliableLedger.readForDisplay(svc,AREA,scope.day,id)!=created.toString())return@readSafely null
+        }?:return@readSafely refused("intent_not_committed")
+        if(ReliableLedger.readForDisplay(svc,AREA,scope.day,id)!=created.toString())
+            return@readSafely refused("intent_readback_mismatch")
+        Logger.i("CARDOPEN","run=$worker phase=intent_confirmed")
         Opening(id,scope,worker,expected)
     }
     /** Call only after the same native open operation. Unknown fields are not filled from the plan. */

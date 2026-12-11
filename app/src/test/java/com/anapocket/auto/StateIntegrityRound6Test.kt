@@ -16,6 +16,15 @@ import org.junit.Test
  * - With a binding, the Max DETAIL is decided by the bound gate only.
  */
 class StateIntegrityRound6Test {
+    @Test fun exactCardActionUsesItsClickableOwnerWithoutFallingThrough() {
+        val title = "text_name"
+        val item = "one_card_view"
+        assertEquals(item, CardOwnershipPolicy.exactAction(title,item) { it == item })
+        assertEquals(title, CardOwnershipPolicy.exactAction(title,item) { it == title })
+        assertNull(CardOwnershipPolicy.exactAction(title,item) { true })
+        assertNull(CardOwnershipPolicy.exactAction(title,item) { it == "foreign_parent" })
+    }
+
     private val date="2026-12-06"
     private val today="2026/12/6まで"
     private val tomorrow="2026/12/7まで"

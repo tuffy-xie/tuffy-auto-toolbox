@@ -507,6 +507,11 @@ object ParticipatingKeyPolicy {
  */
 object CardOwnershipPolicy {
     enum class Owner { CARD, NONE, UP }
+
+    /** A native click can belong to the title or its proved item, never the list or another ancestor. */
+    fun <T> exactAction(title:T,item:T,clickable:(T)->Boolean):T? =
+        listOf(title,item).distinct().singleOrNull(clickable)
+
     fun owner(nodeId:String?,collectionItem:Boolean,subtreeIds:List<String?>,pkg:String):Owner {
         val list="$pkg:id/list"
         if(nodeId==list||subtreeIds.any{it==list})return Owner.NONE

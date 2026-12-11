@@ -183,9 +183,8 @@ class AutomationEngine(
             }
             if(!belongs)return null
             // Exactly this native list item's own control, never a generic ancestor or a screen coordinate.
-            val one=listOf(title,own).distinct().filter{it.windowId==w&&it.isVisibleToUser&&it.isEnabled&&it.isClickable&&
-                it.packageName?.toString()==pkg&&it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}}
-            val action=one.singleOrNull()?:return null
+            val action=CardOwnershipPolicy.exactAction(title,own){it.windowId==w&&it.isVisibleToUser&&it.isEnabled&&it.isClickable&&
+                it.packageName?.toString()==pkg&&it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}}?:return null
             val titleBounds=Rect().also(title::getBoundsInScreen)
             val actionBounds=Rect().also(action::getBoundsInScreen)
             if(titleBounds.isEmpty||actionBounds.isEmpty||!outer.contains(titleBounds)||!outer.contains(actionBounds))
@@ -3297,17 +3296,36 @@ class AutomationEngine(
                             semantic=ui.clickSemantic(fresh)
                             dispatched=semantic||ui.tap(r.centerX(),r.centerY())
                         }else{
-                            fun unchanged():Boolean {
-                                if(!purpose.live()||!fresh.refresh()||!fresh.isVisibleToUser||!fresh.isEnabled||
-                                    FocusedOwnedWindow.window(svc,pkg)!=fresh.windowId)return false
-                                val touched=Rect().also(fresh::getBoundsInScreen)
-                                return touched==r&&sameCardTitle(fresh,ui.label(fresh),title,meters,cat,applyFilter)
+                            fun currentControl(): MeasuredOpenControl? {
+                                val window=FocusedOwnedWindow.window(svc,pkg)?:return null
+                                if(window!=fresh.windowId||!purpose.live()||activeFilteredCategory!=cat)return null
+                                val visible=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser&&it.isEnabled}
+                                val label=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"&&
+                                    sameCardTitle(it,ui.label(it),title,meters,cat,applyFilter)}?:return null
+                                val fields=nativeCardFields(label)
+                                val item=fields.firstOrNull()?:return null
+                                val list=item.parent?.takeIf{it.windowId==window&&it.isVisibleToUser&&
+                                    it.viewIdResourceName=="$pkg:id/list"}?:return null
+                                val action=CardOwnershipPolicy.exactAction(label,item){it.windowId==window&&
+                                    it.packageName?.toString()==pkg&&it.isVisibleToUser&&it.isEnabled&&it.isClickable&&
+                                    it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}}?:return null
+                                val titleBounds=Rect().also(label::getBoundsInScreen)
+                                val actionBounds=Rect().also(action::getBoundsInScreen)
+                                val listBounds=Rect().also(list::getBoundsInScreen)
+                                if(titleBounds.isEmpty||actionBounds.isEmpty||!actionBounds.contains(titleBounds)||
+                                    !listBounds.contains(actionBounds))return null
+                                return MeasuredOpenControl(label,action,titleBounds,actionBounds)
                             }
-                            val canSemantic=fresh.isClickable&&fresh.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}
-                            semantic=canSemantic&&ui.clickExactSemanticOwned(fresh,mark.scope.token,::unchanged)
-                            // A false/uncertain semantic action never falls through into a second physical tap.
-                            dispatched=semantic||!canSemantic&&ui.tapObservedOwned(r.centerX(),r.centerY(),mark.scope.token,::unchanged).dispatched
-                            if(!dispatched)return false
+                            val control=currentControl()?:run {
+                                Logger.w("CARDOPEN","run=${purpose.worker} phase=exact_list_control_unavailable")
+                                return false
+                            }
+                            semantic=ui.clickExactSemanticOwned(control.parent,mark.scope.token){currentControl()==control}
+                            dispatched=semantic
+                            if(!dispatched){
+                                Logger.w("CARDOPEN","run=${purpose.worker} phase=exact_native_action_not_accepted")
+                                return false
+                            }
                         }
                         Logger.i("DETAIL", "tap dispatched=$dispatched semantic=$semantic attempt=$tapAttempts")
                         val target = ChallengeCard(cat, title, meters, title)
