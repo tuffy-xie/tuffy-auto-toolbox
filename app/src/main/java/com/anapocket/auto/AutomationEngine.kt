@@ -148,9 +148,10 @@ class AutomationEngine(
     }
 
     /** This is the ordinary Today intake only, not the current-resume queue or Tomorrow. */
-    internal suspend fun openOrdinaryChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose):TaskRecoveryJournal.OrdinaryOpenPanel? {
+    internal suspend fun openOrdinaryChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose,
+        rejoin:OrdinaryCardOpen.Rejoin?=null):TaskRecoveryJournal.OrdinaryOpenPanel? {
         val meters=card.meters?:return null
-        if(!TaskRecoveryJournal.mayOpenNewCard(svc,scanDate,card))return null
+        if(!TaskRecoveryJournal.mayOpenNewCard(svc,scanDate,card,rejoin=rejoin))return null
         var admitted:TaskRecoveryJournal.OrdinaryOpenPanel?=null
         seekChallenge(card){fresh->
             val window=fresh.windowId
@@ -202,9 +203,10 @@ class AutomationEngine(
             }
             fun stillExact()=control()==exact
             val result=OrdinaryCardOpen.execute(
-                intend={TaskRecoveryJournal.beginOpen(svc,purpose.worker,purpose.expected,purpose.live,scanDate)},
+                intend={TaskRecoveryJournal.beginOpen(svc,purpose.worker,purpose.expected,purpose.live,scanDate,rejoin)},
                 reserve={TaskRecoveryJournal.reserveOrdinaryInput(svc,it,::stillExact)},
                 beforeEmit={TaskRecoveryJournal.ordinaryEdge(svc,it,window,gen,::stillExact)},
+                recordNoInput={TaskRecoveryJournal.acknowledgeOrdinaryNoInput(svc,it)},
                 send={ticket,atBoundary->ui.clickExactSemanticOwnedAtBoundary(exact.parent,ticket.scope.token,::stillExact,atBoundary)},
                 observeAndBind=bind@{ticket,accepted->
                     var previous:TaskRecoveryJournal.OrdinaryDetail?=null

@@ -3,6 +3,7 @@ package com.anapocket.auto
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Test
 
 class OrdinaryCardOpenAcceptanceTest {
@@ -224,6 +225,76 @@ class OrdinaryCardOpenAcceptanceTest {
         assertEquals(123L,continuation.optLong("mission"))
         assertEquals(456L,continuation.optLong("participant"))
         assertEquals(oldBytes,old.toString())
+    }
+
+
+    @Test fun exactlyZeroAfterFenceCanBeReconsideredOnlyOnceWithCurrentDurableAck()=runBlocking {
+        var state:String?=null
+        var acknowledge=false
+        var reconsidered=false
+        var reads=0
+        var enters=0
+        fun eligible()=OrdinaryCardOpen.mayStart(state,acknowledge,reconsidered)
+        suspend fun open(exact:Boolean,durableAck:Boolean)=OrdinaryCardOpen.execute(
+            intend={if(!eligible())null else {
+                reconsidered=state==OrdinaryCardOpen.NO_INPUT
+                state=OrdinaryCardOpen.INTENT
+                "same attempt"
+            }},
+            reserve={state=OrdinaryCardOpen.IN_FLIGHT;true},
+            beforeEmit={true},
+            recordNoInput={state=OrdinaryCardOpen.NO_INPUT;acknowledge=durableAck},
+            send={_,fence->
+                var n=0
+                fence({n++==0||exact}){enters++;true}
+            },
+            observeAndBind={_,_->reads++;"bound"})
+        assertEquals(OrdinaryCardOpen.Result.FENCED_NO_INPUT,open(false,true).result)
+        assertEquals(0,enters)
+        assertEquals(0,reads)
+        assertTrue(eligible())
+        acknowledge=false // an unacknowledged readback or new session cannot reuse the persisted zero
+        assertFalse(eligible())
+        acknowledge=true
+        assertEquals(OrdinaryCardOpen.Result.FENCED_NO_INPUT,open(false,true).result)
+        assertFalse(eligible())
+        assertEquals(OrdinaryCardOpen.Result.REFUSED_BEFORE_INPUT,open(true,true).result)
+        assertEquals(0,enters)
+        assertEquals(0,reads)
+    }
+
+    @Test fun confirmedParticipatingAbsenceAllowsOneRejoinWithoutSpendingMarkerPrematurely(){
+        val c=ChallengeCard(card.category,card.title,card.meters,card.title)
+        val run="CH00000000-0000-4000-8000-000000000001"
+        val ctrl="RT00000000-0000-4000-8000-000000000001"
+        val started=1000L
+        val mission=123L
+        val ad=JSONObject().put("runId",run).put("index",1).put("initialJoin",true).put("startedAt",started)
+            .put("state","UNCONFIRMED").put("confirmed",false).put("adDepartureObserved",true).put("dispatchPhase","DISPATCHED")
+            .put("officialBinding",OfficialChallengeBinding.reserve(OfficialChallengeIdentity(mission,null,null),
+                day,c.key,run,1,started,ctrl,0,null,true,started-1))
+        val old=JSONObject().put("key",c.key).put("date",day).put("runId",run).put("cat",card.category.name).put("meters",card.meters)
+            .put("title",card.title).put("joined",false).put("state","UNCONFIRMED").put("ads",JSONArray().put(ad))
+        old.put("submittedUnknownIsolation",JSONObject().put("date",day).put("key",c.key).put("runId",run).put("startedAt",started)
+            .put("index",1).put("count",1).put("observedAt",started+1).put("officialKey",c.key).put("receiptState","UNKNOWN")
+            .put("kind",SubmittedUnknownIsolationPolicy.KIND_ABSENT))
+        val oldBytes=old.toString()
+        val verified=checkNotNull(OrdinaryCardOpen.verifiedRejoin(old,day,c))
+        val prior=JSONObject().put("state",OrdinaryCardOpen.OPENED).put("nonce","old-fence").put("sourceDay",day).put("targetDay",day)
+            .put("controller",ctrl).put("worker",run).put("actual",JSONObject().put("title",card.title)
+                .put("category",card.category.name).put("meters",card.meters).put("mission",mission))
+        assertTrue(OrdinaryCardOpen.mayRetireForExactRejoin(prior,verified))
+        val unknownFence=JSONObject(prior.toString()).put("state",OrdinaryCardOpen.IN_FLIGHT)
+        assertFalse(OrdinaryCardOpen.mayRetireForExactRejoin(unknownFence,verified))
+        assertNull(verified.prepareForJoin("next",started+2,old,false))
+        assertNull(verified.prepareForJoin("next",started+2,JSONObject(oldBytes).put("state","JOINED"),true))
+        assertFalse(verified.current(OfficialChallengeIdentity(mission+1,null,null)))
+        assertEquals(oldBytes,old.toString())
+        val toReserve=checkNotNull(verified.prepareForJoin("next",started+2,old,true))
+        assertEquals(1,toReserve.getJSONObject("rejoin").getInt("count"))
+        assertTrue(toReserve.getJSONArray("ads").getJSONObject(0).getBoolean("officialNotJoined"))
+        assertFalse(toReserve.getJSONArray("ads").getJSONObject(0).getBoolean("confirmed"))
+        assertEquals(oldBytes,old.toString()) // only the actual authorized watch reservation saves the new row
     }
 
     @Test fun nativeItemCanBeUnderListWrapperButForeignOrAmbiguousControlsAreRejected(){

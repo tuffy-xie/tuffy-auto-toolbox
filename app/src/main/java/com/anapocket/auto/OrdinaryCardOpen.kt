@@ -7,9 +7,11 @@ import org.json.JSONObject
 internal object OrdinaryCardOpen {
     const val INTENT = "OPEN_INTENT"
     const val IN_FLIGHT = "OPEN_IN_FLIGHT"
+    const val NO_INPUT = "NO_INPUT"
     const val OPENED = "OPENED"
 
-    fun mayStart(stage:String?)=stage==null||stage==INTENT
+    fun mayStart(stage:String?,exactNoInputAck:Boolean=false,reconsidered:Boolean=false)=
+        stage==null||stage==INTENT||stage==NO_INPUT&&exactNoInputAck&&!reconsidered
 
     data class Card(val day:String,val category:Cat,val title:String,val meters:Int)
     fun episodeKey(card:Card):String = "ordinary-"+java.util.UUID.nameUUIDFromBytes(
@@ -49,11 +51,13 @@ internal object OrdinaryCardOpen {
     data class Outcome<B>(val result:Result,val binding:B?=null)
 
     suspend fun <T:Any,P:Any,B:Any> execute(intend:()->T?, reserve:(T)->Boolean,beforeEmit:(T)->P?,
+        recordNoInput:(T)->Unit={},
         send:(T, (()->Boolean,()->Boolean)->Boolean)->Boolean,
         observeAndBind:suspend (T,Accepted<P>)->B?):Outcome<B> {
         val ticket=intend()?:return Outcome(Result.REFUSED_BEFORE_INPUT)
         var held=false
         var entered=false
+        var returnedNormally=false
         var accepted:Accepted<P>?=null
         val sent=try {
             send(ticket){stillExact,emit->
@@ -66,11 +70,14 @@ internal object OrdinaryCardOpen {
                         emit().also{if(it)accepted=Accepted(edge)}
                     }
                 }
-            }
+            }.also{returnedNormally=true}
         } catch(e:kotlinx.coroutines.CancellationException){throw e}
           catch(e:RuntimeException){if(!entered&&!held)throw e;false}
         if(!held)return Outcome(Result.REFUSED_BEFORE_INPUT)
-        if(!entered)return Outcome(Result.FENCED_NO_INPUT)
+        if(!entered){
+            if(returnedNormally)recordNoInput(ticket)
+            return Outcome(Result.FENCED_NO_INPUT)
+        }
         val receipt=accepted?.takeIf{sent}?:return Outcome(Result.DISPATCH_RESULT_UNKNOWN)
         val bound=observeAndBind(ticket,receipt)
         return if(bound!=null)Outcome(Result.BOUND,bound) else Outcome(Result.DISPATCHED_UNVERIFIED)
@@ -88,6 +95,39 @@ internal object OrdinaryCardOpen {
         val nonce=row.optString("nonce")
         return row.optJSONObject(CONFIRMED)?.takeIf{nonce.isNotBlank()&&it.optString("nonce")==nonce}
             ?.optJSONObject("actual")?:row.optJSONObject("actual")
+    }
+
+
+    /** Existing original first-Join exception: verified complete participation absence, actual SDK departure,
+     * exact prior binding and fresh official candidate. This is not a generic timeout retry. */
+    data class Rejoin internal constructor(val day:String,val key:String,val card:Card,val mission:Long,
+        val controller:String,val worker:String,val attempt:String,private val exact:String) {
+        fun matchesSaved(row:JSONObject?)=row?.toString()==exact
+        fun current(identity:OfficialChallengeIdentity)=identity.missionId==mission&&identity.participationId==null
+        fun prepareForJoin(run:String,now:Long,current:JSONObject?,inputApproved:Boolean):JSONObject? =
+            if(!inputApproved||!matchesSaved(current))null else InitialRejoinPolicy.prepare(JSONObject(exact),run,now)
+    }
+
+    fun verifiedRejoin(row:JSONObject,day:String,card:ChallengeCard):Rejoin? {
+        val meters=card.meters?:return null
+        val c=Card(day,card.cat,card.title,meters)
+        if(row.optString("key")!=card.key||row.optString("cat")!=card.cat.name||row.optInt("meters")!=meters||
+            !Cards.sameListTitle(row.optString("title"),card.title)||!InitialRejoinPolicy.mayRejoin(row,day,true))return null
+        val first=row.optJSONArray("ads")?.optJSONObject(0)?.takeIf{OfficialChallengeBinding.valid(row,it)}?:return null
+        val bound=first.getJSONObject("officialBinding")
+        return Rejoin(day,card.key,c,bound.getLong("missionId"),bound.getString("controllerRun"),first.getString("runId"),
+            ResumeQuota.attemptOf(first),row.toString())
+    }
+
+    /** Only this same original OPENED nonce may be archived during a confirmed single rejoin. */
+    fun mayRetireForExactRejoin(old:JSONObject?,proof:Rejoin):Boolean {
+        if(old==null||old.optString("state")!=OPENED||old.optString("nonce").isBlank()||old.has("priorOrdinaryOpen")||
+            old.has("ordinaryConfirmedJoin")||old.optString("sourceDay")!=proof.day||old.optString("targetDay")!=proof.day||
+            old.optString("controller")!=proof.controller||old.optString("worker")!=proof.worker)return false
+        val card=old.optJSONObject("actual")?:return false
+        return card.optString("category")==proof.card.category.name&&card.optInt("meters")==proof.card.meters&&
+            Cards.sameListTitle(card.optString("title"),proof.card.title)&&card.optLong("mission")==proof.mission&&
+            card.optLong("participant",0)==0L
     }
 
     /** Used just before the initial watch, including its ledger reservation. No binding means no Join. */
