@@ -195,7 +195,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(reused.isNotEmpty())Logger.i("ROUTINERESUME","run=$run same_day_reused_categories="+reused.joinToString(","){it.name+":"+proofs[it]}+" skip_reused_category_ui=true remaining="+selected.joinToString(","){it.name})
                 Cat.values().filter{!latest.catOn(it)}.forEach{TravelSelection.audit(svc,date,run,it)}
                 if(RoutinePolicy.travelYieldsToAds(Cat.values().any{latest.catOn(it)},completionPending))
-                    return RoutineStepResult("DISABLED_BY_USER","出行分类全部取消；签到与每日广告按原设置继续"+if(TravelSelection.hasUnresolvedAd(svc,date))"；原出行观看保持待核对，未重播" else "")
+                    return RoutineStepResult("DISABLED_BY_USER","出行分类全部取消；签到与每日广告按原设置继续")
                 if(selected.isEmpty()&&!pending){
                     if(partialReuse&&!ChallengeTaskController(svc).isolateForIndependentDaily(run+"_reuse_isolated",date))
                         return RoutineStepResult("BLOCKED","已隔离的出行观看仍需安全原生页面；未重播广告",false)
@@ -218,7 +218,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     if(gate.ok)result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=true,allowLogin=!challengesOnly)
                 }
                 if(SharedChallengeContinuation.held(result)||NativeResumeEpisode.held(result))return result // a second CH entry after late login is equally scoped
-                val verifiedExit=menuMode&&result.continueRun&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date)
+                val verifiedExit=menuMode&&result.continueRun&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date,::adsHandback)
                 val maxBoost=MaxBoostDialogPolicy.blocksRoutine(result.detail,MaxBoostCoordinator.visible(svc)||
                     !verifiedExit&&MaxBoostCoordinator.hasPending(svc,date))
                 val independent=!verifiedExit&&ChallengeStore.blocksIndependentNavigation(svc,date)

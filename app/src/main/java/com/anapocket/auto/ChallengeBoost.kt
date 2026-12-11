@@ -3325,7 +3325,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             ChallengeScanStore.rememberTodayMenu(TodayMenuProof.Result(TodayMenuProof.Scope(date,cat,cap),
                 TodayMenuProof.State.UNKNOWN),admissionRevision,svc,menuObservationSession)
         }
-        val actualClear=menuMode&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date,verifiedAdsHandback)
+        suspend fun currentMenuAnchor()=menuMode&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date,verifiedAdsHandback)
+        val actualClear=currentMenuAnchor()
         if(!actualClear&&officialResumePrompt()==null&&!CurrentResumeUiConflict.possibleIndependent(svc,date))
             return NativeResumeEpisode.hold()
         fun sameHandbackAdmission()=RebasedColumnSweep.frozenScopeValid(admissionRevision,Prefs.fixedRevision.get(),admissionFits)&&
@@ -3451,7 +3452,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             (!menuMode||AutoAccessibilityService.instance===svc&&svc.resumeObservationSession==menuObservationSession)
         suspend fun independentPage():Boolean {
             ui.refreshCache()
-            if(!live()||!cleanIsolationPage()||MaxBoostCoordinator.visible(svc)||
+            if(!live())return false
+            if(menuMode&&active==null&&activeRow==null&&currentMenuAnchor())
+                return live()&&AccountSafety.authorize(svc,"acquisition_continue")
+            if(!cleanIsolationPage()||MaxBoostCoordinator.visible(svc)||
                 !AccountSafety.authorize(svc,"acquisition_continue"))return false
             if(menuMode&&active==null&&activeRow==null){
                 val window=FocusedOwnedWindow.window(svc,pkg)
@@ -3469,7 +3473,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 delay(900);ui.refreshCache()
             }
             return live()&&cleanIsolationPage()&&
-                (menuMode&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date)||!challengeBlocks())
+                (currentMenuAnchor()||!challengeBlocks())
         }
         try {
             check(ReserveDay.active==null){"tomorrow_reserve_pass_active"}
@@ -3486,7 +3490,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     !receiveCurrentList())return NativeResumeEpisode.hold()
             }
             var pending=emptyList<JSONObject>()
-            val nativeClear=menuMode&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date)
+            val nativeClear=currentMenuAnchor()
             try {
             if(!nativeClear&&queueHandoff==null&&TaskRecoveryJournal.adoptAfterMeasuredReturn(svc,engine,actualIngress,::live)&&!receiveCurrentList())return NativeResumeEpisode.hold()
             if(!nativeClear&&queueHandoff==null)try{MaxBoostCoordinator.recover(svc,engine,runId,date,allowLogin)}catch(t:MaxBoostCompletionFailure){
