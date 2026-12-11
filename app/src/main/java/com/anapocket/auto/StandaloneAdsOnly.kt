@@ -60,6 +60,15 @@ internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token
             return publish(DAILY_AD_LIMIT)
         }
 
+        /** Nothing is committed by stage. The final ownership check is after key/value selection, just before commit.
+         * Once committed, exact readback, not subsequent focus, determines whether the publication actually persisted. */
+        fun commitProvenCap(live:()->Boolean,stage:()->()->Boolean,exactReadback:()->Boolean):Boolean {
+            if(!live())return false
+            val commit=stage()
+            if(!live()||!commit())return false
+            return exactReadback()
+        }
+
         // Existing watcher: up to 300s. Allow 120s for native verification/refresh,
         // durable official receipt handling, bounded return waits and local release.
         internal const val WATCH_BUDGET_MS=420_000L

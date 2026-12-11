@@ -122,6 +122,37 @@ class StandaloneAdsJournalTest {
         assertEquals(2,writes) // pretend write got the lock only after foreign focus; final publication can refuse
     }
 
+    @Test fun strictCapLosingFocusAfterKeySelectionNeverCommitsButPostCommitLossDoesNotUndoProof(){
+        var live=true
+        var selected=0
+        var commits=0
+        var reads=0
+        var raw:String?="earlier unchanged"
+        val verified="today trusted 25"
+        val rejected=StandaloneAdsOnly.commitProvenCap(
+            {live},
+            {selected++;live=false;{commits++;raw=verified;true}},
+            {reads++;raw==verified}
+        )
+        assertFalse(rejected)
+        assertEquals(1,selected)
+        assertEquals(0,commits)
+        assertEquals(0,reads)
+        assertEquals("earlier unchanged",raw)
+
+        live=true
+        val written=StandaloneAdsOnly.commitProvenCap(
+            {live},
+            {selected++;{commits++;raw=verified;live=false;true}},
+            {reads++;raw==verified}
+        )
+        assertTrue(written)
+        assertEquals(2,selected)
+        assertEquals(1,commits)
+        assertEquals(1,reads)
+        assertEquals(verified,raw)
+    }
+
     @Test fun exactOwnPlusOneNeverClaimsARewardAndLateFocusInvalidatesFinalCas(){
         val f=Fixture(day,run)
         f.wall=java.time.LocalDate.parse(day).atTime(1,10).atZone(java.time.ZoneId.of("Asia/Tokyo")).toInstant().toEpochMilli()

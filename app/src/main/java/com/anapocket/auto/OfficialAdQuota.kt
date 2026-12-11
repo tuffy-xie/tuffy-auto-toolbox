@@ -116,9 +116,17 @@ object OfficialAdStore {
 
     /** The Settings cap path has no attempt receipt and cannot write a stale/foreign counter after waiting for this lock. */
     @Synchronized internal fun publishStandaloneCap(c:Context,day:String,run:String,live:()->Boolean):Boolean {
-        if(TokyoDate.of()!=day||!live())return false
-        observe(c,day,DAILY_AD_LIMIT,run,"standalone_fresh_current_day_cap_without_watch")
-        return live()&&StandaloneAdsOnly.sameDayFreshCap(day,observation(c,day))
+        if(!UnifiedSweepFacts.id(run,"AD"))return false
+        val store=sp(c)
+        val key="counter_"+day // This strictly verified official source never uses the raw-observation slot.
+        val raw=JSONObject().put("date",day).put("watched",DAILY_AD_LIMIT).put("runId",run)
+            .put("checkedAt",System.currentTimeMillis()).put("source","standalone_fresh_current_day_cap_without_watch")
+            .toString()
+        return StandaloneAdsOnly.commitProvenCap(
+            live={TokyoDate.of()==day&&live()},
+            stage={store.edit().putString(key,raw)::commit},
+            exactReadback={store.getString(key,null)==raw&&StandaloneAdsOnly.sameDayFreshCap(day,JSONObject(raw))}
+        )
     }
 
     private fun reviewKeys(c:Context,date:String,rows:List<AdAttempt>):Set<String>{
