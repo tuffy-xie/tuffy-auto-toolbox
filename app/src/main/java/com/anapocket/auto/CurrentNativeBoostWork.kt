@@ -30,7 +30,7 @@ internal class CurrentNativeBoostWork(
         return CurrentOfficialResume.Departure(ticket.token,ticket.prompt.window,next.window,true,true,rebuilt.key)
     }
     override fun begin(ticket:CurrentOfficialResume.Ticket,owner:UiOwnership.Token,live:()->Boolean){
-        this.ticket=ticket;this.owner=owner;alive=live
+        this.ticket=ticket;this.owner=owner;alive=live;nativeMaxIssued=null
         resumeBeforeEvent=svc.activityEvent?.sequence?:0L
         availableCurrentOpen=ticket.actualCardBefore
     }
@@ -76,36 +76,47 @@ internal class CurrentNativeBoostWork(
     private fun nativeLive()=alive()&&AccountSafetyStore.pending(svc)==null&&
         !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
         !RewardClaimPolicy.nativeRetained(svc,ticket.scope.day)&&!NativeDailySurface.unverifiedReceiptCopy(svc,ui)
+    private var nativeMaxIssued:Pair<TodayMaxInput.Key,String>?=null
+    private fun todayMaxEdge(offer:CurrentOfficialResume.Offer,n:AccessibilityNodeInfo,current:()->Boolean):MaxBoostEdge {
+        val key=TodayMaxInput.Key.of(offer.card)?:return MaxBoostEdge.HELD_OR_UNCERTAIN
+        fun exact()=alive()&&nativeLive()&&current()
+        if(!exact()||!CurrentOfficialResumeStore.armNative(svc,ticket,offer,"MAX",::exact)||
+            !CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,"MAX","EDGE",::exact))return MaxBoostEdge.HELD_OR_UNCERTAIN
+        val nonce=java.util.UUID.randomUUID().toString()
+        var physical=TodayMaxInput.Result.KNOWN_ZERO
+        try{ui.clickExactSemanticOwnedAtBoundary(n,owner,::exact){live,emit->
+            physical=TodayMaxInput.send(svc,key,nonce,live,emit)
+            physical==TodayMaxInput.Result.ACCEPTED
+        }}catch(e:kotlinx.coroutines.CancellationException){throw e}
+          catch(_:RuntimeException){physical=TodayMaxInput.Result.HELD_OR_UNCERTAIN}
+        return when(physical){
+            TodayMaxInput.Result.KNOWN_ZERO->
+                if(CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,"MAX","NOT_ENTERED"){alive()})
+                    MaxBoostEdge.KNOWN_ZERO else MaxBoostEdge.HELD_OR_UNCERTAIN
+            TodayMaxInput.Result.HELD_OR_UNCERTAIN->{
+                CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,"MAX","UNCERTAIN")
+                MaxBoostEdge.HELD_OR_UNCERTAIN
+            }
+            TodayMaxInput.Result.ACCEPTED->{
+                nativeMaxIssued=key to nonce
+                if(CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,"MAX","ACCEPTED"))
+                    MaxBoostEdge.ACCEPTED else MaxBoostEdge.HELD_OR_UNCERTAIN
+            }
+        }
+    }
     private fun send(offer:CurrentOfficialResume.Offer,kind:String,n:AccessibilityNodeInfo,
         beforeEmit:()->Unit={},current:()->Boolean):Boolean {
         val after=NativeResumeHandler.runPreparedPhysicalEdge(
             {alive()&&current()&&CurrentOfficialResumeStore.armNative(svc,ticket,offer,kind,::nativeLive)},
             {current()&&CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,kind,"EDGE",::nativeLive)},
-            {
-                val key=if(kind=="MAX"&&ticket.scope.rail==CurrentOfficialResume.Rail.TODAY)
-                    TodayMaxInput.Key.of(ticket.scope.day,offer.card.mission,offer.card.participant) else null
-                if(key==null)NativeResumeHandler.dispatchEdge(permit={
-                    if(current()&&nativeLive()){beforeEmit();true}else false
-                }){guard->ui.clickExactSemanticOwned(n,owner,guard)}
-                else{
-                    var physical=TodayMaxInput.Result.KNOWN_ZERO
-                    ui.clickExactSemanticOwnedAtBoundary(n,owner,{current()&&nativeLive()}){live,emit->
-                        physical=TodayMaxInput.send(svc,key,live){beforeEmit();emit()}
-                        physical==TodayMaxInput.Result.ACCEPTED
-                    }
-                    when(physical){
-                        TodayMaxInput.Result.KNOWN_ZERO->NativeResumeHandler.Dispatch.NOT_SENT
-                        TodayMaxInput.Result.HELD_OR_UNCERTAIN->NativeResumeHandler.Dispatch.INPUT_UNCERTAIN
-                        TodayMaxInput.Result.ACCEPTED->NativeResumeHandler.Dispatch.SENT
-                    }
-                }
-            },
+            {NativeResumeHandler.dispatchEdge(permit={
+                if(current()&&nativeLive()){beforeEmit();true}else false
+            }){guard->ui.clickExactSemanticOwned(n,owner,guard)}},
             {entered->if(entered)CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,kind,"NOT_ENTERED")},
             {sent->CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,kind,
                 if(sent==NativeResumeHandler.Dispatch.SENT)"ACCEPTED" else "UNCERTAIN")})
         return after==NativeResumeHandler.Dispatch.SENT
     }
-
 
     override suspend fun watch(offer:CurrentOfficialResume.Offer):CurrentOfficialResume.Offer? {
         if(!mayWatch()||!nativeLive()||!offer.nextAllowed()||inFlight)return null
@@ -259,13 +270,18 @@ internal class CurrentNativeBoostWork(
     override suspend fun finishMax(offer:CurrentOfficialResume.Offer):Boolean{
         if(!offer.max||!nativeLive()||last?.offer?.sameScene(offer)!=true)return false
         routed=MaxBoostCoordinator.finishCurrent(svc,engine,ticket.scope,offer,::nativeLive,
-            {read()?.offer?.sameScene(offer)==true},{role,node,still->send(offer,role,node,current=still)})
+            {read()?.offer?.sameScene(offer)==true},{role,node,still->
+                if(role=="MAX"&&ticket.scope.rail==CurrentOfficialResume.Rail.TODAY)todayMaxEdge(offer,node,still)
+                else if(send(offer,role,node,current=still))MaxBoostEdge.ACCEPTED else MaxBoostEdge.HELD_OR_UNCERTAIN
+            })
         return routed!=null
     }
     override suspend fun list():CurrentOfficialResume.ListReturn? {
         val prior=routed?:return null
         val pass=ReserveDay.active?.takeIf{it.target==ticket.scope.target}
         val fresh=engine.observeSharedCategoryStamp(prior.category,prior.day,::nativeLive,pass,menu=pass==null)?:return null
-        return if(fresh==prior)CurrentOfficialResume.ListReturn(fresh.window,fresh.day,fresh.category,fresh.position) else null
+        if(fresh!=prior)return null
+        nativeMaxIssued?.let{(key,nonce)->TodayMaxInput.routed(svc,key,nonce,::nativeLive)}
+        return CurrentOfficialResume.ListReturn(fresh.window,fresh.day,fresh.category,fresh.position)
     }
 }

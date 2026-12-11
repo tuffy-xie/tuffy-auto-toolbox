@@ -1,17 +1,30 @@
 package com.anapocket.auto
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 
-/** Current physical Today MAX exclusivity, not a per-card outcome or historical source of authority. */
+/** Current physical Today MAX only. This is not a card diary or a source of eligibility. */
 internal object TodayMaxInput {
     private const val AREA="today_max_physical_v1"
-    data class Key private constructor(val day:String,val mission:Long,val participant:Long){
-        val identity get()="$mission|$participant"
+    private const val ID="current_issued_edges"
+    data class Key private constructor(val day:String,val category:Cat,val title:String,val meters:Int,
+        val mission:Long?,val participant:Long?){
+        val complete get()=mission!=null&&participant!=null
         companion object {
-            fun of(day:String,mission:Long?,participant:Long?):Key? =
-                if(mission!=null&&mission>0&&participant!=null&&participant>0&&
-                    runCatching{java.time.LocalDate.parse(day)}.getOrNull()?.toString()==day)Key(day,mission,participant) else null
+            fun of(day:String,category:Cat,title:String,meters:Int,mission:Long?,participant:Long?):Key?=
+                Dist.normalize(title).trim().takeIf{it.isNotBlank()&&meters>0&&
+                    runCatching{java.time.LocalDate.parse(day)}.getOrNull()?.toString()==day}?.let{
+                    Key(day,category,it,meters,mission?.takeIf{m->m>0},participant?.takeIf{p->p>0})
+                }
+            fun of(card:CurrentOfficialResume.Card)=of(card.day,card.cat,card.title,card.meters,card.mission,card.participant)
+        }
+        fun overlaps(other:Key):Boolean {
+            if(day!=other.day)return false
+            if(complete&&other.complete)return mission==other.mission&&participant==other.participant
+            if(mission!=null&&other.mission!=null&&mission!=other.mission||
+                participant!=null&&other.participant!=null&&participant!=other.participant)return false
+            return category==other.category&&title==other.title&&meters==other.meters
         }
     }
     enum class Result { KNOWN_ZERO, HELD_OR_UNCERTAIN, ACCEPTED }
@@ -23,18 +36,48 @@ internal object TodayMaxInput {
             catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(_:RuntimeException){Result.HELD_OR_UNCERTAIN}
     }
-    fun send(c:Context,key:Key,live:()->Boolean,emit:()->Boolean):Result {
-        val nonce=java.util.UUID.randomUUID().toString()
-        fun current()=TokyoDate.of()==key.day&&ReserveDay.active==null&&live()
-        fun update(block:(JSONObject?)->JSONObject?):Boolean=
-            runCatching{ReliableLedger.mutate(c,AREA,key.day,key.identity,block)?.optString("nonce")==nonce}
-                .getOrElse{if(it is kotlinx.coroutines.CancellationException)throw it else false}
+    private fun from(day:String,row:JSONObject):Key? {
+        val cat=Cat.ofName(row.optString("category"))?:return null
+        if(row.optString("day")!=day)return null
+        return Key.of(day,cat,row.optString("title"),row.optInt("meters"),row.optLong("mission"),row.optLong("participant"))
+    }
+    internal fun blocks(current:Key,old:Key,phase:String)=
+        current.overlaps(old)&&(phase=="EDGE"||phase=="ROUTED"&&current.complete&&old.complete)
+    private fun entries(j:JSONObject?)=j?.optJSONArray("edges")?:JSONArray()
+    private fun mutate(c:Context,key:Key,block:(JSONArray)->Boolean):Boolean=
+        runCatching{ReliableLedger.mutate(c,AREA,key.day,ID){old->
+            if(old!=null&&old.optJSONArray("edges")==null)return@mutate null
+            val rows=entries(old)
+            if(block(rows))JSONObject().put("edges",rows) else null
+        }!=null}.getOrElse{if(it is kotlinx.coroutines.CancellationException)throw it else false}
+    fun send(c:Context,key:Key,nonce:String,live:()->Boolean,emit:()->Boolean):Result {
+        fun current()=nonce.isNotBlank()&&TokyoDate.of()==key.day&&ReserveDay.active==null&&live()
         return fire(key,::current,{
-            update{old->if(current()&&(old==null||old.optString("state")=="KNOWN_ZERO"))
-                JSONObject().put("state","EDGE").put("nonce",nonce) else null}
+            mutate(c,key){rows->
+                if(!current()||rows.length()>=512)return@mutate false
+                for(i in 0 until rows.length()){
+                    val row=rows.optJSONObject(i)?:return@mutate false
+                    val old=from(key.day,row)?:return@mutate false
+                    if(blocks(key,old,row.optString("phase")))return@mutate false
+                }
+                rows.put(JSONObject().put("day",key.day).put("category",key.category.name).put("title",key.title)
+                    .put("meters",key.meters).put("mission",key.mission?:JSONObject.NULL)
+                    .put("participant",key.participant?:JSONObject.NULL).put("phase","EDGE").put("nonce",nonce));true
+            }
         },{
-            update{old->old?.takeIf{it.optString("nonce")==nonce&&it.optString("state")=="EDGE"}
-                ?.put("state","KNOWN_ZERO")}
+            mutate(c,key){rows->
+                val i=(0 until rows.length()).singleOrNull{index->rows.optJSONObject(index)?.let{
+                    it.optString("phase")=="EDGE"&&it.optString("nonce")==nonce&&from(key.day,it)==key
+                }==true}?:return@mutate false
+                rows.remove(i);true // exactly zero Android call, current nonce only
+            }
         },emit)
+    }
+    fun routed(c:Context,key:Key,nonce:String,live:()->Boolean):Boolean=mutate(c,key){rows->
+        if(!live()||TokyoDate.of()!=key.day||ReserveDay.active!=null)return@mutate false
+        val row=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)}.singleOrNull{
+            it.optString("phase")=="EDGE"&&it.optString("nonce")==nonce&&from(key.day,it)==key
+        }?:return@mutate false
+        row.put("phase","ROUTED");true
     }
 }

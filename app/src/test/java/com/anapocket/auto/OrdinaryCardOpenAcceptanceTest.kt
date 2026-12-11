@@ -235,6 +235,7 @@ class OrdinaryCardOpenAcceptanceTest {
         val canonical="CAR|"+card.title
         assertEquals(canonical,OrdinaryCardOpen.initialJoinSlot(canonical,8L){false})
         assertEquals(canonical+"|CURRENT_OFFICIAL_MISSION:8",OrdinaryCardOpen.initialJoinSlot(canonical,8L){it==canonical})
+        assertEquals("TODAY_LIVE_MISSION:8",OrdinaryCardOpen.initialJoinSlot(canonical,8L){it!= "TODAY_LIVE_MISSION:8"})
         assertNull(OrdinaryCardOpen.initialJoinSlot(canonical,8L){true})
         assertFalse(edges.seen("service","2026-12-12",8L))
     }

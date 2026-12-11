@@ -115,7 +115,7 @@ internal object TodayMenuProof {
         if(!live||scope.cap<=0||!full||!freshDay||scan.unclear.isNotEmpty()||
             scan.cards.any{it.cat!=scope.category||it.meters?.let{m->m>0&&m<=scope.cap}!=true})return Result(scope,State.UNKNOWN)
         if(scan.cards.isEmpty())return if(emptyTail)Result(scope,State.EMPTY,"empty") else Result(scope,State.UNKNOWN)
-        // Opaque elements only; distinct stable qualifying items can disappear even when total count does not move.
+        // Opaque menu labels for exact coverage and counting only, not stable cross-scan business identifiers.
         val hashes=scan.cards.map{card->
             java.security.MessageDigest.getInstance("SHA-256").digest(card.key.toByteArray(Charsets.UTF_8))
                 .joinToString(""){"%02x".format(it.toInt() and 255)}
@@ -148,7 +148,8 @@ internal object TodayMenuProof {
         if(before==null||after==null||before=="empty")return false
         fun ids(s:String)=s.split("+").filter{it.length==64&&it.all{c->c in "0123456789abcdef"}}.toSet()
         val old=ids(before)
-        return old.isNotEmpty()&&(after=="empty"||ids(after).isNotEmpty()&&old.any{it !in ids(after)})
+        val next=ids(after)
+        return old.isNotEmpty()&&(after=="empty"||next.isNotEmpty()&&next.size<old.size)
     }
 }
 

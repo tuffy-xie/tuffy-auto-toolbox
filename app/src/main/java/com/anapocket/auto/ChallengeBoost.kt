@@ -2764,7 +2764,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val mission=observed?.missionId
             val canonical=card.key
             val alias=mission?.let{canonical+"|CURRENT_OFFICIAL_MISSION:"+it}
-            val slots=if(alias==null)emptyMap() else (listOf(canonical,alias).associateWith{ReliableLedger.challengeSlotForDisplay(svc,date,it)})
+            val slots=if(alias==null||mission==null)emptyMap() else linkedMapOf(
+                canonical to ReliableLedger.challengeSlotForDisplay(svc,date,canonical),
+                alias to ReliableLedger.challengeSlotForDisplay(svc,date,alias),
+                OrdinaryCardOpen.activeMissionSlot(mission) to
+                    ReliableLedger.existingDayReviewRow(svc,date,OrdinaryCardOpen.activeMissionSlot(mission)))
             val slot=mission?.let{m->OrdinaryCardOpen.initialJoinSlot(canonical,m){slots[it]!=null}}
             val currentPending=mission!=null&&(OrdinaryCardOpen.durableJoinPending(svc,date,mission)||
                 slots.values.any{OrdinaryCardOpen.unresolvedPhysicalJoin(it,date,mission)})
@@ -2825,7 +2829,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(rejoin!=null&&rejoinRow==null)return false
         val row=rejoinRow?:JSONObject().put("key",identityKey).put("date",date).put("cat",card.cat.name).put("title",card.title)
             .put("meters",card.meters).put("runId",runId).put("joined",false).put("boost",0).put("state","READY").put("ads",JSONArray())
-        if(distinctMission!=null)row.put("independentOfficialAliasMission",distinctMission)
+        if(distinctMission!=null){
+            row.put("independentOfficialAliasMission",distinctMission)
+            if(identityKey==OrdinaryCardOpen.activeMissionSlot(distinctMission))row.put("todayActiveMissionSlot",true)
+        }
         if(ordinaryPanel!=null)row.put("ordinaryLiveJoinNonce",ordinaryPanel.open.ordinaryNonce)
         actualRowKey?.invoke(identityKey)
         val joined=if(!todayCommon)watch(runId,date,row,join,true,rejoin=rejoin) else OrdinaryCardOpen.join(ordinaryPanel,

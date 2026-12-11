@@ -8,7 +8,7 @@ class TodayMaxPhysicalRouteTest {
     @Test fun exactMaxPhysicalEdgeIsSharedAcrossCanonicalAliasAndContinuation() {
         val day="2026-12-12"
         val keys=mutableSetOf<TodayMaxInput.Key>();var inputs=0
-        fun press(m:Long,p:Long,ack:Boolean)=TodayMaxInput.fire(TodayMaxInput.Key.of(day,m,p)!!,
+        fun press(m:Long,p:Long,ack:Boolean)=TodayMaxInput.fire(TodayMaxInput.Key.of(day,Cat.WALK,"ウォーキング 5km",5000,m,p)!!,
             {true},keys::add,keys::remove){inputs++;ack}
         // An actual false receiver is uncertain, not a license for the next route to send.
         assertEquals(TodayMaxInput.Result.HELD_OR_UNCERTAIN,press(41,52,false))
@@ -17,8 +17,20 @@ class TodayMaxPhysicalRouteTest {
         assertEquals(TodayMaxInput.Result.ACCEPTED,press(41,53,true))
         assertEquals(2,inputs)
     }
+    @Test fun exactKnownAndNearbyAnonymousOwnedMaxShareOnlyThePossiblePhysicalEffect(){
+        fun key(title:String,m:Long?=null,p:Long?=null)=TodayMaxInput.Key.of("2026-12-12",Cat.WALK,title,5000,m,p)!!
+        val known=key("Walk 5km",41,52)
+        val unnamed=key("Walk 5km")
+        assertTrue(TodayMaxInput.blocks(unnamed,known,"EDGE"))
+        assertTrue(TodayMaxInput.blocks(known,unnamed,"EDGE"))
+        assertTrue(TodayMaxInput.blocks(key("Renamed walk 5km",41,52),known,"EDGE"))
+        assertFalse(TodayMaxInput.blocks(key("Walk 5km",42,53),known,"EDGE"))
+        assertFalse(TodayMaxInput.blocks(key("Other walk 5km"),known,"EDGE"))
+        assertFalse(TodayMaxInput.blocks(unnamed,known,"ROUTED"))
+        assertTrue(TodayMaxInput.blocks(known,known,"ROUTED"))
+    }
     @Test fun sameNonceProvenZeroCanBeSafelyReconsideredButOnlyOnceInRealFlow()=runBlocking {
-        val key=TodayMaxInput.Key.of("2026-12-12",41,52)!!
+        val key=TodayMaxInput.Key.of("2026-12-12",Cat.WALK,"ウォーキング 5km",5000,41,52)!!
         val keys=mutableSetOf<TodayMaxInput.Key>();var checks=0;var sends=0;var now=0L;var attempts=0
         var reconsiderations=0;var cycles=0;var completed=false;var handedBack=false
         val port=object:MaxBoostCompletionPort {
@@ -34,8 +46,11 @@ class TodayMaxPhysicalRouteTest {
                 val actual=TodayMaxInput.fire(key,{!absent||++checks==1},keys::add,keys::remove){
                     sends++;completed=true;true
                 }
-                return MaxBoostClick(if(actual==TodayMaxInput.Result.KNOWN_ZERO)"NONE" else "NATIVE_ACTION_CLICK",
-                    actual==TodayMaxInput.Result.ACCEPTED,null)
+                return when(actual){
+                    TodayMaxInput.Result.KNOWN_ZERO->MaxBoostEdge.KNOWN_ZERO
+                    TodayMaxInput.Result.HELD_OR_UNCERTAIN->MaxBoostEdge.HELD_OR_UNCERTAIN
+                    TodayMaxInput.Result.ACCEPTED->MaxBoostEdge.ACCEPTED
+                }.asClick()
             }
             override suspend fun actionResult(number:Int,result:MaxBoostClick){}
             override suspend fun reconsiderUnsent(number:Int,result:MaxBoostClick):Boolean {

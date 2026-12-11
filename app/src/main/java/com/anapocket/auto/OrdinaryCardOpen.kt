@@ -164,8 +164,11 @@ internal object OrdinaryCardOpen {
     fun initialJoinSlot(canonical:String,mission:Long,exists:(String)->Boolean):String? {
         if(mission<=0)return null
         if(!exists(canonical))return canonical
-        return (canonical+"|CURRENT_OFFICIAL_MISSION:"+mission).takeUnless(exists)
+        val alias=canonical+"|CURRENT_OFFICIAL_MISSION:"+mission
+        if(!exists(alias))return alias
+        return activeMissionSlot(mission).takeUnless(exists)
     }
+    fun activeMissionSlot(mission:Long)="TODAY_LIVE_MISSION:"+mission
     /** A persisted actual Android edge is unlike an older title row or a mere reservation. */
     fun unresolvedPhysicalJoin(row:JSONObject?,date:String,mission:Long):Boolean {
         if(row==null||row.optString("date")!=date||mission<=0L)return false

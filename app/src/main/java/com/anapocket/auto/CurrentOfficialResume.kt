@@ -316,11 +316,15 @@ internal object CurrentOfficialResume {
             old.optJSONObject("active")?.optJSONObject("offer")?.toString()!=offerJson(offer).toString()||
             (if(kind=="WATCH")!offer.nextAllowed()||!ownedWatchAllowsOrdinal(old,ticket,offer) else !offer.max))return null
         val actionId=kind+"_"+offer.count
-        if(old.optJSONObject("active")?.optJSONObject("nativeActions")?.has(actionId)==true)return null
+        val existing=old.optJSONObject("active")?.optJSONObject("nativeActions")?.optJSONObject(actionId)
+        val reconsider=existing!=null&&kind=="MAX"&&ticket.scope.rail==Rail.TODAY&&
+            existing.optString("phase")=="NOT_ENTERED"&&!existing.optBoolean("knownZeroReconsidered")&&
+            existing.optInt("window")==offer.window&&existing.optLong("generation")==offer.generation
+        if(existing!=null&&!reconsider)return null
         return change(old,ticket,Phase.SENT){active->
             val actions=active.optJSONObject("nativeActions")?:JSONObject().also{active.put("nativeActions",it)}
             actions.put(actionId,JSONObject().put("phase","ARMED").put("window",offer.window)
-                .put("generation",offer.generation).put("at",System.currentTimeMillis()))
+                .put("generation",offer.generation).put("at",System.currentTimeMillis()).apply{if(reconsider)put("knownZeroReconsidered",true)})
         }
     }
     internal fun nativeOutcomeState(old:JSONObject,ticket:Ticket,offer:Offer,kind:String,outcome:String):JSONObject? {

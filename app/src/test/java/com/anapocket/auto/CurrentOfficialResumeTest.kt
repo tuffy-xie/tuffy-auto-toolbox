@@ -33,6 +33,26 @@ class CurrentOfficialResumeTest {
         assertNotNull(CurrentOfficialResume.prepareState(old(day,day,56L,92L),here,null))
     }
 
+    @Test fun onlySameTicketSameNativeMaxConfirmedZeroCanBeReconsideredOnce(){
+        val t=ticket();val max=offer(5)
+        var s=CurrentOfficialResume.prepareState(null,t,null)!!
+        s=CurrentOfficialResume.edgeState(s,t)!!
+        s=CurrentOfficialResume.dispatchState(s,t,true)!!
+        s=CurrentOfficialResume.baselineState(s,t,max)!!
+        val arm=CurrentOfficialResume.nativeActionState(s,t,max,"MAX")!!
+        assertNull(CurrentOfficialResume.nativeActionState(arm,t,max,"MAX"))
+        val edge=CurrentOfficialResume.nativeOutcomeState(arm,t,max,"MAX","EDGE")!!
+        val unknown=CurrentOfficialResume.nativeOutcomeState(edge,t,max,"MAX","UNCERTAIN")!!
+        assertNull(CurrentOfficialResume.nativeActionState(unknown,t,max,"MAX"))
+        val knownZero=CurrentOfficialResume.nativeOutcomeState(edge,t,max,"MAX","NOT_ENTERED")!!
+        assertNull(CurrentOfficialResume.nativeActionState(knownZero,ticket(2),max,"MAX"))
+        assertNull(CurrentOfficialResume.nativeActionState(knownZero,t,max.copy(generation=max.generation+1),"MAX"))
+        val rearmed=CurrentOfficialResume.nativeActionState(knownZero,t,max,"MAX")!!
+        val lastEdge=CurrentOfficialResume.nativeOutcomeState(rearmed,t,max,"MAX","EDGE")!!
+        val lastZero=CurrentOfficialResume.nativeOutcomeState(lastEdge,t,max,"MAX","NOT_ENTERED")!!
+        assertNull(CurrentOfficialResume.nativeActionState(lastZero,t,max,"MAX"))
+    }
+
     @Test fun currentNativeOfferIsNotOwnedByAnUnrelatedHistoricalResumeReceipt()=runBlocking{
         val legacy=JSONObject().put("title","徒歩で1km移動しよう！").put("date","2026-12-10")
             .put("oldOrdinal",5).put("oldFinish","UNCONFIRMED")
@@ -243,6 +263,20 @@ class CurrentOfficialResumeTest {
         finalReceipt.put("participationId",201L)
         assertNull(MaxBoostCompletionStore.fromRow(row,day))
         finalReceipt.put("participationId",200L)
+        val secondHistorical=JSONObject().put("key",key).put("unmatchedDiagnostic","keep exactly")
+        val archived=mapOf(canonical to oldRaw,key to secondHistorical.toString())
+        val activeKey=OrdinaryCardOpen.initialJoinSlot(canonical,20L,archived::containsKey)!!
+        val active=JSONObject(row.toString()).put("key",activeKey).put("todayActiveMissionSlot",true)
+            .put("ordinaryLiveJoinNonce","new-official-live-edge")
+        val activeAttempts=active.getJSONArray("ads")
+        for(i in 0 until activeAttempts.length())activeAttempts.getJSONObject(i)
+            .getJSONObject("officialBinding").put("key",activeKey)
+        val firstActive=activeAttempts.getJSONObject(0)
+        assertNull(MaxBoostCompletionStore.fromRow(active,day))
+        firstActive.put("ordinaryPhysicalJoinEdge","new-official-live-edge")
+        assertEquals(activeKey,MaxBoostCompletionStore.fromRow(active,day)?.key)
+        assertEquals(OfficialChallengeIdentity(20L,200L,5),MaxBoostCompletionStore.verifiedAliasMaxIdentity(active))
+        assertEquals(oldRaw,archived[canonical]);assertEquals(secondHistorical.toString(),archived[key])
         val fenced=JSONObject().put("measuredQueueSession","owned-correct-list").put("attempts",0)
         assertTrue(MaxBoostCompletionStore.allowsMaxIntent(fenced,"owned-correct-list",1))
         assertFalse(MaxBoostCompletionStore.allowsMaxIntent(fenced,null,1))

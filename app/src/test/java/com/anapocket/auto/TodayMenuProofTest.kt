@@ -66,7 +66,8 @@ class TodayMenuProofTest {
         assertFalse(RoutineRetry.nativeProgress(snap(ids=a),snap(ids=a+"+"+b)))
         assertFalse(RoutineRetry.nativeProgress(snap(ids=a),snap(ids="?")))
         assertFalse(RoutineRetry.nativeProgress(snap(ids=a),snap(10000,ids="empty")))
-        assertTrue(RoutineRetry.nativeProgress(snap(ids=a),snap(ids=b)))
+        assertFalse(RoutineRetry.nativeProgress(snap(ids=a),snap(ids=b)))
+        assertTrue(RoutineRetry.nativeProgress(snap(ids=a+"+"+b),snap(ids=b)))
         assertTrue(RoutineRetry.nativeProgress(snap(ids=a),snap(ids="empty")))
         assertNull(RoutineRetryPolicy.nextDelay("BLOCKED","Today menu unverified",false,3,2,90,false,true))
     }

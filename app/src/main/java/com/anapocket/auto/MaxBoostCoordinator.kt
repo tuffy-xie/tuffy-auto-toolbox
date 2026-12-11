@@ -50,10 +50,13 @@ object MaxBoostCompletionStore {
     internal fun verifiedAliasMaxIdentity(row:JSONObject):OfficialChallengeIdentity? {
         val mission=row.optLong("independentOfficialAliasMission")
         val typed=row.optString("cat")+"|"+row.optString("title")+"|CURRENT_OFFICIAL_MISSION:"+mission
-        if(mission<=0||row.optString("key")!=typed||row.optInt("boost")!=5)return null
+        val activeKey=mission>0&&row.optBoolean("todayActiveMissionSlot")&&
+            row.optString("key")==OrdinaryCardOpen.activeMissionSlot(mission)&&row.optString("ordinaryLiveJoinNonce").isNotBlank()
+        if(mission<=0||!(row.optString("key")==typed||activeKey)||row.optInt("boost")!=5)return null
         val ads=row.optJSONArray("ads")?:return null
         val first=ads.optJSONObject(0)?:return null
         val last=ads.optJSONObject(ads.length()-1)?:return null
+        if(activeKey&&first.optString("ordinaryPhysicalJoinEdge")!=row.optString("ordinaryLiveJoinNonce"))return null
         if(!first.optBoolean("initialJoin")||last.optBoolean("initialJoin")||!first.optBoolean("confirmed")||
             !last.optBoolean("confirmed")||!OfficialChallengeBinding.valid(row,first)||!OfficialChallengeBinding.valid(row,last))
             return null
@@ -284,7 +287,7 @@ object MaxBoostCoordinator {
     /** Common MAX completion protocol, bound here to the newly witnessed native session rather than a legacy ad row. */
     internal suspend fun finishCurrent(svc:AutoAccessibilityService,engine:AutomationEngine,scope:CurrentOfficialResume.Scope,
         offer:CurrentOfficialResume.Offer,live:()->Boolean,exactMax:suspend ()->Boolean,
-        dispatch:(String,AccessibilityNodeInfo,()->Boolean)->Boolean):SharedChallengeContinuation.ListStamp? {
+        dispatch:(String,AccessibilityNodeInfo,()->Boolean)->MaxBoostEdge):SharedChallengeContinuation.ListStamp? {
         if(!offer.max||!offer.valid(scope)||!live()||!exactMax())return null
         val screen=MaxBoostUi(svc)
         val ui=Ui(svc)
@@ -320,11 +323,11 @@ object MaxBoostCoordinator {
                 if(number!=1||!exactMax())return MaxBoostClick("NONE",false,null,"current_official_max_changed")
                 val epoch=DetailEvents.generation()
                 val n=screen.exactCurrentOk(frame)?:return MaxBoostClick("NONE",false,null,"current_official_MAX_OK_missing")
-                val sent=dispatch("MAX",n){
+                val edge=dispatch("MAX",n){
                     allowed()&&frame.windowId==offer.window&&DetailEvents.generation()==epoch&&screen.exactCurrentOk(frame)==n
                 }
-                ackAccepted=sent
-                return MaxBoostClick("NATIVE_ACTION_CLICK",sent,null,"current_official_max_postcondition_required")
+                ackAccepted=edge==MaxBoostEdge.ACCEPTED
+                return edge.asClick()
             }
             override suspend fun actionResult(number:Int,result:MaxBoostClick){}
             override suspend fun reconsiderUnsent(number:Int,result:MaxBoostClick):Boolean {
@@ -342,9 +345,9 @@ object MaxBoostCoordinator {
                         it.viewIdResourceName==MaxBoostDialogPolicy.PACKAGE+":id/close"&&
                         it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}}?:return@returnToMeasuredList false
                     val epoch=DetailEvents.generation()
-                    if(!dispatch("DETAIL",n){allowed()&&DetailEvents.generation()==epoch&&
+                    if(dispatch("DETAIL",n){allowed()&&DetailEvents.generation()==epoch&&
                             FocusedOwnedWindow.window(svc,MaxBoostDialogPolicy.PACKAGE)==snap.frame.windowId&&
-                            screen.capture().frame==snap.frame})return@returnToMeasuredList false
+                            screen.capture().frame==snap.frame}!=MaxBoostEdge.ACCEPTED)return@returnToMeasuredList false
                     delay(1300L);true
                 },{
                     list=engine.observeSharedCategoryStamp(offer.card.cat,scope.target,::allowed,pass,menu=pass==null&&scope.rail==CurrentOfficialResume.Rail.TODAY)
@@ -554,6 +557,7 @@ object MaxBoostCoordinator {
                 GridOriginalFront.clear(svc,f.windowId)&&screen.capture(binding).frame==f&&
                 runCatching{AccountRiskPolicy.detect(AccountSafety.frame(svc))==null}.getOrDefault(false)&&
                 DetailEvents.generation()==generation&&AccountSafetyStore.changeSerial==safety&&liveNow()
+        var issuedTodayMax:Pair<TodayMaxInput.Key,String>?=null
         val port=object:MaxBoostCompletionPort {
             override fun now()=SystemClock.elapsedRealtime()
             override fun allowed()=liveNow()&&AccountSafety.authorize(svc,"max_boost_completion")
@@ -602,11 +606,13 @@ object MaxBoostCoordinator {
                     val ui=Ui(svc)
                     if(todayOwner!=null||currentQueue?.verifiedToday==true){
                         val same=queueIdentity?:return MaxBoostClick("NONE",false,null,"current_native_MAX_identity_missing")
-                        val key=TodayMaxInput.Key.of(binding.date,same.missionId,same.participationId)
+                        val key=Cat.ofName(binding.cat)?.let{TodayMaxInput.Key.of(binding.date,it,binding.title,binding.meters,same.missionId,same.participationId)}
                             ?:return MaxBoostClick("NONE",false,null,"current_native_MAX_identity_missing")
                         var edge=TodayMaxInput.Result.KNOWN_ZERO
                         val sent=ui.clickExactSemanticOwnedAtBoundary(node,strictOwner,::exact){live,emit->
-                            edge=TodayMaxInput.send(svc,key,live,emit);edge==TodayMaxInput.Result.ACCEPTED
+                            val nonce=java.util.UUID.randomUUID().toString()
+                            edge=TodayMaxInput.send(svc,key,nonce,live,emit)
+                            (edge==TodayMaxInput.Result.ACCEPTED).also{if(it)issuedTodayMax=key to nonce}
                         }
                         return MaxBoostClick(if(edge==TodayMaxInput.Result.KNOWN_ZERO)"NONE" else "NATIVE_ACTION_CLICK",
                             sent,null,"current_native_max_"+edge.name.lowercase())
@@ -729,6 +735,7 @@ object MaxBoostCoordinator {
                 }
             }
             override suspend fun routed(){
+                issuedTodayMax?.let{(key,nonce)->TodayMaxInput.routed(svc,key,nonce,::liveNow)}
                 MaxBoostCompletionStore.update(svc,binding){it.put("phase","ROUTED")}
                 Logger.i("MAXBOOST","run=$run key=${binding.key} category=${binding.cat} today_verified=true continue_scan=true")
             }
