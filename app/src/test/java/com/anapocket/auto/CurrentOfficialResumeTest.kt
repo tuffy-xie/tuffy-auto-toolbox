@@ -525,6 +525,110 @@ class CurrentOfficialResumeTest {
             measure={changed},hasCandidate={changed=carD;true}))
     }
 
+    @Test fun twoPhysicalRecoveryHandbacksKeepOnlyExactInactiveWatchRowsAndOpenTheNextTask()=runBlocking{
+        suspend fun scenario(change:String):List<String> {
+            val own=scope.copy(limits=mapOf(Cat.CAR to 10_000))
+            val worker="CH6ef5ed54-50e6-4340-b71d-64a40c639bf4"
+            val b=TaskRecoveryJournal.ChallengeEdge(Cat.CAR,"CAR|B",worker,2,100L)
+            val c=TaskRecoveryJournal.ChallengeEdge(Cat.CAR,"CAR|C",worker,2,300L)
+            val incidentB="7934824d-c720-4d5d-8c59-707458e17300"
+            val incidentC="a3a45b7b-405e-4abd-b807-34de82404690"
+            fun persistedRow(edge:TaskRecoveryJournal.ChallengeEdge):String {
+                val prior=JSONObject().put("state","REWARD_CONFIRMED").put("confirmed",true)
+                val last=JSONObject().put("runId",worker).put("index",edge.index).put("startedAt",edge.started)
+                    .put("finishedAt",edge.started+20L).put("state","UNCONFIRMED").put("dispatchPhase","DISPATCHED")
+                    .put("adDepartureObserved",true).put("officialBinding",JSONObject().put("controllerRun",own.owner))
+                return JSONObject().put("key",edge.key).put("cat",edge.category.name).put("date",day).put("meters",1_000)
+                    .put("runId",worker).put("state","UNCONFIRMED")
+                    .put("ads",org.json.JSONArray().put(prior).put(last)).toString()
+            }
+            val bRaw=persistedRow(b)
+            val cRaw=persistedRow(c)
+            val official=mutableMapOf(b.key to bRaw)
+            val faults=mutableMapOf<String,String>()
+            fun newFault(id:String,edge:TaskRecoveryJournal.ChallengeEdge,whenOpened:Long):String =
+                JSONObject().put("state","PROTECTED_PENDING").put("incidentKey",id).put("controller",own.owner)
+                    .put("sourceDay",day).put("targetDay",day).put("normalReopenAt",whenOpened)
+                    .put("reason",TaskRecoveryJournal.Reason.AD_CANNOT_CLOSE.name)
+                    .put("requestedAction",TaskRecoveryJournal.Action.RECENTS.name)
+                    .put("task",JSONObject().put("cardKey",edge.key).put("worker",edge.worker).put("index",edge.index)
+                        .put("started",edge.started).put("lastAction",TaskRecoveryJournal.Action.WATCH_PROVIDER.name)
+                        .put("subject",JSONObject().put("category",edge.category.name))).toString()
+            fun actualList(pos:String)=CurrentOfficialResume.ListReturn(50,day,Cat.CAR,pos)
+            fun neutral(n:Long)=CurrentOfficialResume.Neutral("one-observer",day,n,n+100,50,"NATIVE_LIST")
+            fun readRow(key:String)=official[key]?.let(::JSONObject)
+            fun readFault(key:String)=faults[key]?.let(::JSONObject)
+            val first=actualList("C")
+            val second=actualList("D")
+            val started=mutableListOf<String>()
+            val attempted=mutableSetOf<String>()
+            var shown=first
+            var token="B-owned-physical-recovery"
+            faults[incidentB]=newFault(incidentB,b,150L)
+            var measured=CurrentOfficialResume.navigationReturned(null,own,first,token,160L,null,incidentB,150L,
+                neutral(2L),true)!!
+            fun blockers()=official.values.map(::JSONObject).filter(ChallengeStore::navigationBlockingAd)
+            fun canNavigate(witnesses:Map<String,TaskRecoveryJournal.RecoveredWatch>)=
+                CurrentOfficialResume.unchangedAudit(blockers(),witnesses.mapValues{it.value.raw})
+            val firstToken=token
+            val firstWitness=TaskRecoveryJournal.RecoveredWatch(firstToken,incidentB,b,bRaw)
+            var accepted=TaskRecoveryJournal.rebaseRecoveredWatches(own,measured,firstToken,null,emptyMap(),firstWitness,
+                ::readRow,::readFault)
+            assertEquals(setOf(b.key),accepted.keys)
+            assertTrue(canNavigate(accepted))
+            RebasedColumnSweep.run(true,RebasedColumnSweep.Route(token,first),fresh={
+                val latest=TaskRecoveryJournal.RecoveredWatch(token,incidentC,c,cRaw)
+                accepted=TaskRecoveryJournal.rebaseRecoveredWatches(own,measured,token,firstToken,accepted,latest,
+                    ::readRow,::readFault)
+                RebasedColumnSweep.Route(token,shown)
+            }){route->
+                val actual=route!!
+                ColumnSweepRunner<String>{it}.run(true,attempted,scan={ColumnScan(listOf(actual.list.position))},
+                    mayRetry={false},exempt={false},live={true},process={key->
+                        val sent=CurrentOfficialResume.dispatchMeasuredOpen({
+                            actual.token==token&&actual.list==shown&&canNavigate(accepted)
+                        }){before->before().also{if(it)started+=key}}
+                        if(sent&&key=="C"){
+                            if(change!="unsettled-incident"){
+                                // Accepted NEXT closes this private navigation incident, not the business row.
+                                measured=CurrentOfficialResume.queueDoneState(measured,token,own.owner,250L,
+                                    "ELIGIBLE_IN_SAME_QUEUE",JSONObject().put("started","C"))!!
+                                faults[incidentB]=readFault(incidentB)!!.put("state","WORK_RETURNED")
+                                    .put("closure","NAVIGATION_CLEAR_NOT_OFFICIAL_RECEIPT").put("priorTaskResult","UNVERIFIED")
+                                    .put("closureController",own.owner).put("verifiedListCategory","CAR").put("verifiedListDay",day).toString()
+                            }
+                            official[c.key]=cRaw
+                            faults[incidentC]=newFault(incidentC,c,350L)
+                            token="C-owned-physical-recovery"
+                            shown=second
+                            val prior=measured.getJSONObject("active").toString()
+                            measured=CurrentOfficialResume.navigationReturned(measured,own,second,token,360L,prior,
+                                incidentC,350L,neutral(3L),true)!!
+                            when(change){
+                                "modified-B"->official[b.key]=readRow(b.key)!!.put("lateProgress",true).toString()
+                                "new-active-A"->official["CAR|A"]=JSONObject(cRaw).put("key","CAR|A")
+                                    .put("state","AD_OPENING").toString()
+                                "wrong-prior-route"->measured.getJSONObject("active").put("replaces","unrelated")
+                                "wrong-old-incident"->faults[incidentB]=readFault(incidentB)!!.put("targetDay","2026-12-12").toString()
+                                "changed-live-C"->official[c.key]=readRow(c.key)!!.put("state","AD_PLAYING").toString()
+                            }
+                            throw CurrentOfficialResume.RoutedCurrentWork()
+                        }
+                        CardStep.STOP_COLUMN
+                    },recheck={error("discarded route cannot recheck")})
+            }
+            assertEquals(change=="modified-B",official[b.key]!=bRaw)
+            if(change!="changed-live-C")assertEquals(cRaw,official[c.key])
+            assertFalse(readRow(b.key)!!.getJSONArray("ads").getJSONObject(1).has("officialReceiptIdentity"))
+            if(change=="unsettled-incident")assertEquals("PROTECTED_PENDING",readFault(incidentB)!!.optString("state"))
+            return started
+        }
+        assertEquals(listOf("C","D"),scenario("valid"))
+        assertEquals(listOf("C","D"),scenario("unsettled-incident"))
+        for(conflict in listOf("modified-B","new-active-A","wrong-prior-route","wrong-old-incident","changed-live-C"))
+            assertEquals(conflict,listOf("C"),scenario(conflict))
+    }
+
     @Test fun nativeEmptyWitnessNeedsTheActualCategoryNameNotTheSameScreenSlot(){
         fun selected(vararg values:NativeColumnCategory.Role)=NativeColumnCategory.selected(values.toList())
         fun role(text:String?=null,desc:String?=null,enabled:Boolean=true)=NativeColumnCategory.Role(enabled,text,desc)

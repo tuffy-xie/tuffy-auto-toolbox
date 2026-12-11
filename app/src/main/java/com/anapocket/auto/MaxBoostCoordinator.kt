@@ -10,7 +10,8 @@ import java.security.MessageDigest
 /** Read-only old MAX evidence captured on the exact genuinely clear original queue. */
 internal data class RetiredMaxWitness(val binding:MaxBoostBinding,val row:String,val journal:String)
 internal data class CurrentTravelQueueProof(val scope:CurrentOfficialResume.Scope,val session:String,val owner:UiOwnership.Token,
-    val retiredRows:Map<String,String>,val retiredMax:RetiredMaxWitness?,val oldResumeEdge:String?) {
+    val retiredRows:Map<String,String>,val retiredMax:RetiredMaxWitness?,val oldResumeEdge:String?,
+    val recoveredWatches:Map<String,TaskRecoveryJournal.RecoveredWatch> = emptyMap()) {
     fun live(svc:AutoAccessibilityService)=ReserveDay.active==null&&TokyoDate.of()==scope.day&&scope.owner==owner.run&&
         AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==owner.run&&
         CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!AutoAccessibilityService.stopRequested&&

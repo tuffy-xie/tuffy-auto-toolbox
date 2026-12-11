@@ -3156,36 +3156,57 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         suspend fun receiveCurrentList():Boolean {
             val controller=AutoAccessibilityService.currentRunId
             val own=CurrentOfficialResume.Scope(date,date,controller,CurrentOfficialResume.Rail.TODAY,true,actualIngress)
-            if(!sameHandbackAdmission()||!CurrentOfficialResumeStore.sameMeasuredQueue(svc,own))return false
+            if(!sameHandbackAdmission())return false
+            val owner=CheckinRuntime.ownership.owner()?.takeIf{it.app=="ANA"&&it.run==controller}?:return false
+            val token=CurrentOfficialResumeStore.measuredQueueToken(svc,own)?:return false
             val returned=CurrentOfficialResumeStore.lastMeasuredList(svc,controller,date,date)?:return false
             val after=System.currentTimeMillis()
             val legacy=NativeResumeEpisode.pendingEdgeFingerprint(svc)
             if(returned.cat !in categories||!engine.acceptCurrentOfficialList(returned){
-                    !AutoAccessibilityService.stopRequested&&!blocked()&&TokyoDate.of()==date&&sameHandbackAdmission()
+                    !AutoAccessibilityService.stopRequested&&!blocked()&&TokyoDate.of()==date&&sameHandbackAdmission()&&
+                        CheckinRuntime.ownership.owner()==owner
                 })return false
-            val token=CurrentOfficialResumeStore.measuredQueueToken(svc,own)?:return false
-            if(NativeResumeEpisode.pendingEdgeFingerprint(svc)!=legacy)return false
+            if(CurrentOfficialResumeStore.measuredQueueToken(svc,own)!=token||
+                CurrentOfficialResumeStore.lastMeasuredList(svc,controller,date,date)!=returned||
+                NativeResumeEpisode.pendingEdgeFingerprint(svc)!=legacy)return false
             if(measuredQueueStoreToken!=token){
                 val closed=closedForHandback
-                val active=CurrentOfficialResumeStore.read(svc)?.optJSONObject("active")
-                val observedRecovery=closed?.takeIf{
-                    CurrentOfficialResume.realIncidentId(active)==it.ack.key&&
-                        it.ack.scope.token.run==controller&&it.ack.scope.day==date&&it.ack.scope.target==date&&
-                        it.ack.challenge?.category==returned.cat&&TaskRecoveryJournal.hasLiveNormalReopen(svc,it.ack)
+                val state=CurrentOfficialResumeStore.read(svc)?:return false
+                val active=state.optJSONObject("active")?.takeIf{it.optString("token")==token}?:return false
+                val previous=currentTravelQueue?.takeIf{it.scope==own&&it.owner==owner&&it.oldResumeEdge==legacy&&
+                    it.session==measuredQueueStoreToken}
+                val seed=closed?.let{r->
+                    val ack=r.ack
+                    val edge=ack.challenge
+                    if(edge!=null&&CurrentOfficialResume.realIncidentId(active)==ack.key&&
+                        ack.scope.token==owner&&ack.scope.day==date&&ack.scope.target==date&&edge.category==returned.cat&&
+                        TaskRecoveryJournal.hasLiveNormalReopen(svc,ack))
+                        TaskRecoveryJournal.RecoveredWatch(token,ack.key,edge,r.raw)
+                    else null
                 }
-                fun retired(row:JSONObject)=CurrentOfficialResume.retiredOnMeasuredList(row,controller,runId,after)||
-                    observedRecovery?.let{r->row.toString()==r.raw&&r.ack.challenge?.matchesTerminal(row)==true}==true
+                val recovered=TaskRecoveryJournal.rebaseRecoveredWatches(own,state,token,previous?.session,
+                    previous?.recoveredWatches.orEmpty(),seed,
+                    row={key->ReliableLedger.existingDayReviewRow(svc,date,key)},
+                    fault={key->ReliableLedger.readForDisplay(svc,TaskRecoveryJournal.AREA,date,key)?.let(::JSONObject)})
+                // An earlier runtime-certified row whose bytes change must not inherit a generic historical exemption.
+                fun retired(row:JSONObject):Boolean {
+                    val key=row.optString("key")
+                    if(key in previous?.recoveredWatches.orEmpty()||key==closed?.ack?.challenge?.key)
+                        return recovered[key]?.raw==row.toString()
+                    return CurrentOfficialResume.retiredOnMeasuredList(row,controller,runId,after)
+                }
                 val saved=ReliableLedger.challengesForDisplay(svc,date)
-                auditBlockers=(0 until saved.length()).map(saved::getJSONObject).filter(::retired)
+                val newAudit=(0 until saved.length()).map(saved::getJSONObject).filter(::retired)
                     .associate{it.optString("key") to it.toString()}
-                auditMax=MaxBoostCompletionStore.pending(svc,date,readOnly=true)?.let{v->
+                val newAuditMax=MaxBoostCompletionStore.pending(svc,date,readOnly=true)?.let{v->
                     ChallengeStore.find(svc,date,v.key)?.takeIf(::retired)?.let{
                         MaxBoostCompletionStore.retiredWitness(svc,v)
                     }
                 }
-                val owner=CheckinRuntime.ownership.owner()?.takeIf{it.app=="ANA"&&it.run==controller}?:return false
-                val candidate=CurrentTravelQueueProof(own,token,owner,auditBlockers.orEmpty(),auditMax,legacy)
+                val candidate=CurrentTravelQueueProof(own,token,owner,newAudit,newAuditMax,legacy,recovered)
                 if(!candidate.live(svc))return false
+                auditBlockers=newAudit
+                auditMax=newAuditMax
                 currentTravelQueue=candidate
                 measuredQueueStoreToken=token
             }
