@@ -9,40 +9,54 @@ internal object CurrentResumeUiConflict {
         AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==owner.run&&owner.app=="ANA"&&
             TokyoDate.of()==day&&!AutoAccessibilityService.stopRequested&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&
             AccountSafetyStore.pending(svc)==null&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())
-    private fun neutral(svc:AutoAccessibilityService,day:String,standaloneCap:Boolean=false):CurrentOfficialResume.Neutral? {
-        if(TokyoDate.of()!=day||AutoAccessibilityService.stopRequested||!NativeDailyLaunchRecovery.awakeUnlocked(svc)||
-            AccountSafetyStore.pending(svc)!=null||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||
-            LimitedVideoHold.active(svc,day)||RewardClaimPolicy.nativeRetained(svc,day))return null
-        val state=svc.activityEvent?:return null
+    private fun neutral(svc:AutoAccessibilityService,day:String,standaloneCap:Boolean=false,
+        diagnostic:StandaloneAdsProbeDiagnostics?=null):CurrentOfficialResume.Neutral? {
+        fun no(reason:StandaloneAdsProbeGate):CurrentOfficialResume.Neutral? {diagnostic?.reject(reason);return null}
+        if(TokyoDate.of()!=day||AutoAccessibilityService.stopRequested||!NativeDailyLaunchRecovery.awakeUnlocked(svc))
+            return no(StandaloneAdsProbeGate.DAY_STOP_OR_LOCK)
+        if(AccountSafetyStore.pending(svc)!=null)return no(StandaloneAdsProbeGate.ACCOUNT_SAFETY)
+        if(AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return no(StandaloneAdsProbeGate.SDK_ACTIVITY_STAMP)
+        if(LimitedVideoHold.active(svc,day))return no(StandaloneAdsProbeGate.LIMITED_HOLD_RECORD)
+        if(RewardClaimPolicy.nativeRetained(svc,day))return no(StandaloneAdsProbeGate.NATIVE_REWARD_SCENE)
+        val state=svc.activityEvent?:return no(StandaloneAdsProbeGate.CACHED_EVENT_MISSING)
         val ui=Ui(svc)
         ui.refreshCache()
-        val window=FocusedOwnedWindow.window(svc,StartupPolicy.ANA)?:return null
-        if(state.pkg!=StartupPolicy.ANA||state.window!=window||state.component!=MaxBoostDialogPolicy.ACTIVITY)return null
+        val window=FocusedOwnedWindow.window(svc,StartupPolicy.ANA,diagnostic)?:return null
+        if(state.pkg!=StartupPolicy.ANA)return no(StandaloneAdsProbeGate.CACHED_EVENT_OTHER_APP)
+        if(state.window!=window)return no(StandaloneAdsProbeGate.CACHED_EVENT_WRONG_WINDOW)
+        if(state.component!=MaxBoostDialogPolicy.ACTIVITY)return no(StandaloneAdsProbeGate.CACHED_EVENT_WRONG_HOST)
         val all=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser&&it.packageName?.toString()==StartupPolicy.ANA}
         val labels=all.map(ui::label)
         val ids=all.mapNotNull{it.viewIdResourceName}
         if(ids.any{it=="android:id/message"||it.endsWith("/title_count")||it.endsWith("/current_point")||
-                it.endsWith("/design_bottom_sheet")||it.endsWith("/image_close")}||
-            NativeDailySurface.unverifiedReceiptCopy(svc,ui)||ChallengeSignals.dialog(labels)||
-            AdSignals.receipt(labels)||AdSignals.error(labels)||
-            ReserveHandover.dialogVisible(svc)||MaxBoostCoordinator.visible(svc))return null
+                it.endsWith("/design_bottom_sheet")||it.endsWith("/image_close")})
+            return no(StandaloneAdsProbeGate.VISIBLE_MODAL_OR_SHEET)
+        if(NativeDailySurface.unverifiedReceiptCopy(svc,ui))return no(StandaloneAdsProbeGate.UNVERIFIED_RECEIPT)
+        if(ChallengeSignals.dialog(labels))return no(StandaloneAdsProbeGate.CHALLENGE_DIALOG)
+        if(AdSignals.receipt(labels))return no(StandaloneAdsProbeGate.UNVERIFIED_RECEIPT)
+        if(AdSignals.error(labels))return no(StandaloneAdsProbeGate.ERROR_COPY)
+        if(ReserveHandover.dialogVisible(svc))return no(StandaloneAdsProbeGate.RESERVATION_DIALOG)
+        if(MaxBoostCoordinator.visible(svc))return no(StandaloneAdsProbeGate.MAX_DIALOG)
         val limitCopy=AdSignals.limit(labels)
-        if(limitCopy&&!standaloneCap)return null
+        if(limitCopy&&!standaloneCap)return no(StandaloneAdsProbeGate.LIMIT_COPY_UNVERIFIED)
         val measured=NativeDailySurface.read(svc,ui){TokyoDate.of()==day&&svc.activityEvent==state}?.takeIf{it.window==window}
         val strictShape=if(standaloneCap)StandaloneAdsOnly.nativeDailyShape(measured?.value,limitCopy) else null
-        if(limitCopy&&strictShape==null)return null
+        if(limitCopy&&strictShape==null)return no(StandaloneAdsProbeGate.LIMIT_COPY_UNVERIFIED)
         val shape=when{
             strictShape!=null->strictShape
             measured!=null->"NATIVE_DAILY"
             ManualTomorrow.nativeShape(svc,false,list=true)==window->"NATIVE_LIST"
             ManualTomorrow.landing(svc)==window->"NATIVE_HOME"
-            else->return null
+            else->return no(StandaloneAdsProbeGate.NATIVE_SHAPE_UNRECOGNIZED)
         }
-        return CurrentOfficialResume.Neutral(svc.resumeObservationSession,day,state.sequence,state.atUptime,window,shape)
-            .takeIf{svc.activityEvent==state&&FocusedOwnedWindow.window(svc,StartupPolicy.ANA)==window}
+        val result=CurrentOfficialResume.Neutral(svc.resumeObservationSession,day,state.sequence,state.atUptime,window,shape)
+        if(svc.activityEvent!=state)return no(StandaloneAdsProbeGate.NATIVE_STAMP_CHANGED)
+        if(FocusedOwnedWindow.window(svc,StartupPolicy.ANA,diagnostic)!=window)return no(StandaloneAdsProbeGate.FOCUS_CHANGED)
+        return result
     }
     /** Shared actual neutral ANA reader; ads has to acquire its own lease and verify the target control. */
-    fun nativeForStandaloneAds(svc:AutoAccessibilityService,day:String)=neutral(svc,day,standaloneCap=true)
+    fun nativeForStandaloneAds(svc:AutoAccessibilityService,day:String,diagnostic:StandaloneAdsProbeDiagnostics?=null)=
+        neutral(svc,day,standaloneCap=true,diagnostic=diagnostic)
 
     // Observation only before a lease or for an already narrowly permitted lane. Not an input or receipt grant.
     fun possibleIndependent(svc:AutoAccessibilityService,day:String):Boolean=try{

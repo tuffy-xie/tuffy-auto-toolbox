@@ -225,6 +225,80 @@ class StandaloneAdsOnlyTest {
         assertFalse(b.fits(deadline+1,1000,StandaloneAdsOnly.WATCH_BUDGET_MS))
     }
 
+    @Test fun probeTelemetryUsesExistingFocusReadsAndOnlyClassifiesObservedFailures(){
+        var now=1000L
+        val trace=StandaloneAdsProbeDiagnostics(1000L){now}
+        var checks=0
+        var reads=0
+        trace.beginSample()
+        val absent=StandaloneAdsOnly.inspectFocused<StandaloneAdsOnly.Focused<CurrentOfficialResume.Neutral>>({
+            checks++;trace.reject(StandaloneAdsProbeGate.OTHER_ROOT);null
+        },{error("no focus to lose")}){
+            reads++;error("must not inspect another app")
+        }
+        trace.sample(absent)
+        assertEquals(1,checks)
+        assertEquals(0,reads)
+
+        now=1400L
+        trace.beginSample()
+        val lost=StandaloneAdsOnly.inspectFocused<StandaloneAdsOnly.Focused<CurrentOfficialResume.Neutral>>({
+            ++checks
+            if(checks==2){trace.sawFocus();42}else null
+        },{trace.endEarly(StandaloneAdsProbeGate.FOCUS_CHANGED)}){
+            reads++
+            trace.reject(StandaloneAdsProbeGate.CACHED_EVENT_WRONG_WINDOW)
+            trace.reject(StandaloneAdsProbeGate.NATIVE_SHAPE_UNRECOGNIZED)
+            StandaloneAdsOnly.Probe.WaitForAna
+        }
+        trace.sample(lost)
+        assertEquals(StandaloneAdsOnly.Probe.Blocked,lost)
+        assertEquals(3,checks)
+        assertEquals(1,reads)
+        val line=trace.summary(StandaloneAdsProbeDiagnostics.End.OBSERVATION_ENDED)
+        assertTrue(line.contains("first_focus_ms=400"))
+        assertTrue(line.contains("last_focused_gate=CACHED_EVENT_WRONG_WINDOW"))
+        assertTrue(line.contains("early_stop=FOCUS_CHANGED"))
+        assertFalse(line.contains("NATIVE_SHAPE_UNRECOGNIZED"))
+        assertFalse(line.contains("42"))
+    }
+
+    @Test fun probeTelemetryCountsRealStabilityWithoutLoggingSessionOrWindow()=runBlocking {
+        var t=10L
+        val observe=StandaloneAdsProbeDiagnostics(10L){t}
+        fun shape(epoch:Long)=StandaloneAdsOnly.Focused(
+            CurrentOfficialResume.Neutral("must-not-log", "2026-12-12",41L,42L,98765,"NATIVE_LIST"),
+            "opaque-session-never-log",epoch)
+        var i=0
+        val unstable=StandaloneAdsOnly.awaitNative({true},{
+            observe.beginSample();observe.sawFocus()
+            StandaloneAdsOnly.Probe.Clean(shape((i++ % 2).toLong())).also{observe.sample(it)}
+        },{t+=500L},{prior,next->observe.noteEpochChange(prior.session!=next.session||prior.foreignEpoch!=next.foreignEpoch)})
+        assertNull(unstable)
+        assertEquals(30,i)
+        val wait=observe.summary(StandaloneAdsProbeDiagnostics.End.OBSERVATION_ENDED)
+        assertTrue(wait.contains("samples=30 clean=30"))
+        assertTrue(wait.contains("first_shape=LIST last_shape=LIST"))
+        assertTrue(wait.contains("epoch_changed=true stable_native=false"))
+        assertFalse(wait.contains("opaque-session"))
+        assertFalse(wait.contains("must-not-log"))
+        assertFalse(wait.contains("98765"))
+
+        val stable=StandaloneAdsProbeDiagnostics(t){t}
+        val accepted=StandaloneAdsOnly.awaitNative({true},{
+            stable.beginSample();stable.sawFocus()
+            StandaloneAdsOnly.Probe.Clean(shape(3L)).also{stable.sample(it)}
+        },{t+=500L})!!
+        var reserveCalls=0
+        assertNull(StandaloneAdsOnly.claim("2026-12-12",accepted,{false},{error("no read after admission refused")},
+            {reserveCalls++;null},{error("there is no lease")}))
+        assertEquals(0,reserveCalls)
+        val refused=stable.summary(StandaloneAdsProbeDiagnostics.End.CLAIM_REFUSED)
+        assertTrue(refused.contains("phase=CLAIM_REFUSED"))
+        assertTrue(refused.contains("samples=2 clean=2"))
+        assertTrue(refused.contains("stable_native=true"))
+    }
+
     @Test fun actualStandaloneGateNeverInvokesGenericStartupOrChangesOriginalScheduler() {
         val src=listOf(File("src/main/java/com/anapocket/auto"),File("app/src/main/java/com/anapocket/auto")).first{it.isDirectory}
         val main=File(src,"MainActivity.kt").readText().substringAfter("btn(R.id.btnRun).setOnClickListener{")

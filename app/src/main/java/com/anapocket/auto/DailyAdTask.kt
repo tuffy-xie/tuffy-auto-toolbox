@@ -517,24 +517,32 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         Evidence.write(svc, name + ".txt", note + ui.dump())
         Evidence.capture(svc,ui,name+".png")
     }
-    private fun standaloneScene(day:String):CurrentOfficialResume.Neutral? {
-        val found=FocusedOwnedWindow.window(svc,pkg)?:return null
-        return CurrentResumeUiConflict.nativeForStandaloneAds(svc,day)?.takeIf{
-            it.window==found&&copyVeto.clear()&&FocusedOwnedWindow.window(svc,pkg)==found
+    private fun standaloneRejected(diagnostic:StandaloneAdsProbeDiagnostics?,reason:StandaloneAdsProbeGate):Boolean {
+        diagnostic?.reject(reason)
+        return false
+    }
+    private fun standaloneScene(day:String,diagnostic:StandaloneAdsProbeDiagnostics?=null):CurrentOfficialResume.Neutral? {
+        val found=FocusedOwnedWindow.window(svc,pkg,diagnostic)?:return null
+        return CurrentResumeUiConflict.nativeForStandaloneAds(svc,day,diagnostic)?.takeIf{
+            (it.window==found||standaloneRejected(diagnostic,StandaloneAdsProbeGate.FOCUS_CHANGED))&&
+                (copyVeto.clear()||standaloneRejected(diagnostic,StandaloneAdsProbeGate.UNVERIFIED_RECEIPT))&&
+                (FocusedOwnedWindow.window(svc,pkg,diagnostic)==found||
+                    standaloneRejected(diagnostic,StandaloneAdsProbeGate.FOCUS_CHANGED))
         }
     }
 
-    internal fun standaloneCandidate(day:String)=standaloneScene(day)?.takeIf{
-        FocusedOwnedWindow.window(svc,pkg)==it.window
+    internal fun standaloneCandidate(day:String,diagnostic:StandaloneAdsProbeDiagnostics?=null)=standaloneScene(day,diagnostic)?.takeIf{
+        FocusedOwnedWindow.window(svc,pkg,diagnostic)==it.window||standaloneRejected(diagnostic,StandaloneAdsProbeGate.FOCUS_CHANGED)
     }
 
 
-    internal fun standaloneRequestCandidate(day:String):StandaloneAdsOnly.Focused<CurrentOfficialResume.Neutral>? {
+    internal fun standaloneRequestCandidate(day:String,diagnostic:StandaloneAdsProbeDiagnostics?=null):StandaloneAdsOnly.Focused<CurrentOfficialResume.Neutral>? {
         val session=svc.resumeObservationSession
         val before=svc.anaForeignWindowSequence.get()
-        val measured=standaloneCandidate(day)?:return null
+        val measured=standaloneCandidate(day,diagnostic)?:return null
         return StandaloneAdsOnly.Focused(measured,session,before).takeIf{
-            svc.anaForeignWindowSequence.get()==before&&svc.resumeObservationSession==session
+            (svc.anaForeignWindowSequence.get()==before&&svc.resumeObservationSession==session)||
+                standaloneRejected(diagnostic,StandaloneAdsProbeGate.SESSION_OR_EPOCH_CHANGED)
         }
     }
 
@@ -546,21 +554,41 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             standaloneJournalClear(only.day,own,StandaloneAdsOnly.OwnEdge.WATCH)}
 
 
-    internal suspend fun awaitStandaloneRequest(day:String,live:()->Boolean):StandaloneAdsOnly.Focused<CurrentOfficialResume.Neutral>?=
-        StandaloneAdsOnly.awaitNative({live()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&!blocked()},{
-            StandaloneAdsOnly.inspectFocused({FocusedOwnedWindow.window(svc,pkg)}){window->
-                val measured=standaloneRequestCandidate(day)?.takeIf{it.scene.window==window}
+    internal suspend fun awaitStandaloneRequest(day:String,diagnostic:StandaloneAdsProbeDiagnostics?=null,
+        live:()->Boolean):StandaloneAdsOnly.Focused<CurrentOfficialResume.Neutral>? {
+        fun stillAdmitted():Boolean {
+            if(!live()){diagnostic?.endEarly(StandaloneAdsProbeGate.NO_IDLE_ADMISSION);return false}
+            if(!NativeDailyLaunchRecovery.awakeUnlocked(svc)){diagnostic?.endEarly(StandaloneAdsProbeGate.DEVICE_NOT_AWAKE);return false}
+            if(blocked()){diagnostic?.endEarly(StandaloneAdsProbeGate.SERVICE_OR_KEYGUARD);return false}
+            return true
+        }
+        fun denied(reason:StandaloneAdsProbeGate):StandaloneAdsOnly.Probe.Blocked {
+            diagnostic?.endEarly(reason)
+            return StandaloneAdsOnly.Probe.Blocked
+        }
+        return StandaloneAdsOnly.awaitNative(::stillAdmitted,{
+            diagnostic?.beginSample()
+            StandaloneAdsOnly.inspectFocused(
+                {FocusedOwnedWindow.window(svc,pkg,diagnostic)?.also{diagnostic?.sawFocus()}},
+                {diagnostic?.endEarly(StandaloneAdsProbeGate.FOCUS_CHANGED)}){window->
+                val measured=standaloneRequestCandidate(day,diagnostic)?.takeIf{
+                    it.scene.window==window||standaloneRejected(diagnostic,StandaloneAdsProbeGate.FOCUS_CHANGED)
+                }
                 when{
                     measured!=null->StandaloneAdsOnly.Probe.Clean(measured)
-                    StalledAdRestart.watchSdk(svc)!=null||!copyVeto.clear()||
-                        RewardClaimPolicy.nativeRetained(svc,day)||
-                        NativeResumeHandler.read(svc,NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY){
-                            live()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&FocusedOwnedWindow.window(svc,pkg)==window
-                        })!=null->StandaloneAdsOnly.Probe.Blocked
+                    StalledAdRestart.watchSdk(svc)!=null->denied(StandaloneAdsProbeGate.CURRENT_SDK)
+                    !copyVeto.clear()->denied(StandaloneAdsProbeGate.UNVERIFIED_RECEIPT)
+                    RewardClaimPolicy.nativeRetained(svc,day)->denied(StandaloneAdsProbeGate.NATIVE_REWARD_SCENE)
+                    NativeResumeHandler.read(svc,NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY){
+                        live()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&FocusedOwnedWindow.window(svc,pkg)==window
+                    })!=null->denied(StandaloneAdsProbeGate.CURRENT_RESUME)
                     else->StandaloneAdsOnly.Probe.WaitForAna
                 }
-            }
-        },{delay(500L)})
+            }.also{diagnostic?.sample(it)}
+        },{delay(500L)},{prior,next->
+            diagnostic?.noteEpochChange(prior.session!=next.session||prior.foreignEpoch!=next.foreignEpoch)
+        })
+    }
 
     private suspend fun confirmStandaloneNative(only:StandaloneAdsOnly,expected:StandaloneAdsOnly.Focused<CurrentOfficialResume.Neutral>):Boolean {
         // Re-observe under our own idle lease. No state from a prior challenge is copied, retired or neutralized.

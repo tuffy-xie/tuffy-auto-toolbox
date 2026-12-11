@@ -88,15 +88,17 @@ internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token
 
 
         /** Do not invoke any retained-work/journal read without a truly focused ANA window. */
-        internal fun <T:Any> inspectFocused(focused:()->Int?,inspect:(Int)->Probe<T>):Probe<T> {
+        internal fun <T:Any> inspectFocused(focused:()->Int?,onFocusLost:(()->Unit)?=null,inspect:(Int)->Probe<T>):Probe<T> {
             val window=focused()?:return Probe.WaitForAna
             val found=inspect(window)
-            return if(focused()==window)found else Probe.Blocked
+            if(focused()==window)return found
+            onFocusLost?.invoke()
+            return Probe.Blocked
         }
 
         /** No UI ownership, no busy flag and no input port while the user brings ANA to the foreground. */
         internal suspend fun <T:Any> awaitNative(
-            live:()->Boolean,inspect:()->Probe<T>,pause:suspend ()->Unit
+            live:()->Boolean,inspect:()->Probe<T>,pause:suspend ()->Unit,onDifferent:((T,T)->Unit)?=null
         ):T? {
             var previous:T?=null
             repeat(30) {
@@ -105,7 +107,10 @@ internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token
                     Probe.Blocked->return null
                     Probe.WaitForAna->previous=null
                     is Probe.Clean->{
-                        if(next.frame==previous&&live())return next.frame
+                        val before=previous
+                        val same=next.frame==before
+                        if(same&&live())return next.frame
+                        if(!same&&before!=null)onDifferent?.invoke(before,next.frame)
                         previous=next.frame
                     }
                 }

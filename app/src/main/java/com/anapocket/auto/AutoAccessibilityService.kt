@@ -786,8 +786,14 @@ class AutoAccessibilityService : AccessibilityService() {
         val controller=DailyAdTaskController(this)
         val runId="AD"+java.util.UUID.randomUUID().toString()
         standaloneAdsProbe=scope.launch {
-            val frame=controller.awaitStandaloneRequest(admittedDay){idleForStandaloneAds(admittedDay,budget)}
-            if(frame==null){Logger.i("ADTASK","standalone_read_only_ended_without_native_ana");return@launch}
+            val diagnostic=StandaloneAdsProbeDiagnostics(budget.elapsed,android.os.SystemClock::elapsedRealtime)
+            fun emitProbe(end:StandaloneAdsProbeDiagnostics.End){
+                val prefix=if(end==StandaloneAdsProbeDiagnostics.End.OBSERVATION_ENDED)
+                    "standalone_read_only_ended_without_native_ana" else "standalone_read_only_claim_refused"
+                runCatching{Logger.i("ADTASK",prefix+" "+diagnostic.summary(end))}
+            }
+            val frame=controller.awaitStandaloneRequest(admittedDay,diagnostic){idleForStandaloneAds(admittedDay,budget)}
+            if(frame==null){emitProbe(StandaloneAdsProbeDiagnostics.End.OBSERVATION_ENDED);return@launch}
             val only=synchronized(this@AutoAccessibilityService){
                 StandaloneAdsOnly.claim(admittedDay,frame,{owner->idleForStandaloneAds(admittedDay,budget,owner)},
                     {controller.standaloneRequestCandidate(admittedDay)},{CheckinRuntime.ownership.reserveIdleDailyAds(runId)},
@@ -798,7 +804,8 @@ class AutoAccessibilityService : AccessibilityService() {
                     stopReason=""
                     isRunning=true
                 }
-            }?:return@launch
+            }
+            if(only==null){emitProbe(StandaloneAdsProbeDiagnostics.End.CLAIM_REFUSED);return@launch}
             var foreground=false
             val svc=this@AutoAccessibilityService
             val r=try {
