@@ -3,6 +3,7 @@ package com.anapocket.auto
 /** The public Ads button is not an RT, a challenge recovery, a login, or a Tomorrow lease. */
 internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token,val budget:Budget?=null) {
     data class Request(val reason:String,val maxAttempts:Int=DAILY_AD_LIMIT)
+    data class Focused<T:Any>(val scene:T,val session:String,val foreignEpoch:Long)
 
     fun owns(currentDay:String,currentRun:String,owner:UiOwnership.Token?,now:Long)=
         day==currentDay&&lease.app=="ANA"&&lease.run==currentRun&&lease==owner&&now<lease.expires
