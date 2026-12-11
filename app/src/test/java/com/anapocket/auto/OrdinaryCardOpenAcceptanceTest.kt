@@ -284,6 +284,15 @@ class OrdinaryCardOpenAcceptanceTest {
             .put("controller",ctrl).put("worker",run).put("actual",JSONObject().put("title",card.title)
                 .put("category",card.category.name).put("meters",card.meters).put("mission",mission))
         assertTrue(OrdinaryCardOpen.mayRetireForExactRejoin(prior,verified))
+        // Old app had no prior ordinary archive; after an entered rejoin whose public CAS did not publish,
+        // the new OPENED nonce alone must prohibit another same-worker/controller click.
+        val alreadyAuthorized=JSONObject(prior.toString()).put("nonce","new-fence").put("authorizedRejoinFrom",verified.attempt)
+        assertFalse(alreadyAuthorized.has("priorOrdinaryOpen"))
+        var secondInputs=0
+        val actual=OrdinaryCardOpen.JoinBasisGate(true){true}
+        assertFalse(actual.atEdge({true},{OrdinaryCardOpen.mayRetireForExactRejoin(alreadyAuthorized,verified)},{}){secondInputs++;true})
+        assertEquals(0,secondInputs)
+        assertEquals(oldBytes,old.toString())
         val unknownFence=JSONObject(prior.toString()).put("state",OrdinaryCardOpen.IN_FLIGHT)
         assertFalse(OrdinaryCardOpen.mayRetireForExactRejoin(unknownFence,verified))
         assertNull(verified.prepareForJoin("next",started+2,old,false))

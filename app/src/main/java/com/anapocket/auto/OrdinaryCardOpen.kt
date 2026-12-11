@@ -122,7 +122,7 @@ internal object OrdinaryCardOpen {
     /** Only this same original OPENED nonce may be archived during a confirmed single rejoin. */
     fun mayRetireForExactRejoin(old:JSONObject?,proof:Rejoin):Boolean {
         if(old==null||old.optString("state")!=OPENED||old.optString("nonce").isBlank()||old.has("priorOrdinaryOpen")||
-            old.has("ordinaryConfirmedJoin")||old.optString("sourceDay")!=proof.day||old.optString("targetDay")!=proof.day||
+            old.has("ordinaryConfirmedJoin")||old.optString("authorizedRejoinFrom").isNotBlank()||old.optString("sourceDay")!=proof.day||old.optString("targetDay")!=proof.day||
             old.optString("controller")!=proof.controller||old.optString("worker")!=proof.worker)return false
         val card=old.optJSONObject("actual")?:return false
         return card.optString("category")==proof.card.category.name&&card.optInt("meters")==proof.card.meters&&
