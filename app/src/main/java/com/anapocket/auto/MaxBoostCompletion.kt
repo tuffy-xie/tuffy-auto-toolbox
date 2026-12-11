@@ -8,7 +8,10 @@ data class MaxBoostFrame(val page:MaxBoostPage,val windowId:Int,val signature:St
     val controls:Int=1,val ready:Boolean=true,val reward:Int?=null)
 data class MaxBoostClick(val method:String,val dispatched:Boolean,val completed:Boolean?,val detail:String="")
 internal enum class MaxBoostEdge {
-    KNOWN_ZERO, HELD_OR_UNCERTAIN, ACCEPTED;
+    KNOWN_ZERO, HELD_OR_UNCERTAIN, OWN_ENTERED_UNCERTAIN, ACCEPTED;
+    val physical get()=this==OWN_ENTERED_UNCERTAIN||this==ACCEPTED
+    fun postProved(generationAdvanced:Boolean,sameScope:Boolean,matchingOfficialPost:Boolean)=
+        physical&&generationAdvanced&&sameScope&&matchingOfficialPost
     fun asClick()=MaxBoostClick(if(this==KNOWN_ZERO)"NONE" else "NATIVE_ACTION_CLICK",
         this==ACCEPTED,null,"current_official_max_"+name.lowercase())
 }

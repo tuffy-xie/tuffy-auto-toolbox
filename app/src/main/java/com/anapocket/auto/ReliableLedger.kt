@@ -99,10 +99,13 @@ object ReliableLedger {
     }
     /** Exact business slot, including the existing unimported shape, without migrating a display/inspection. */
     @Synchronized internal fun challengeSlotForDisplay(c:Context,date:String,key:String):JSONObject? {
-        val stored=readExisting(c){d->if(challengesImported(d,date))
-            true to queryPayload(d,"challenge",date,key)?.let(::JSONObject) else false to null}
-        if(stored?.first==true)return stored.second
-        val direct=existingDayReviewRow(c,date,key)
+        fun retained(raw:String)=runCatching{JSONObject(raw)}.getOrElse{
+            // Occupied bytes stay untouched. A corrupt historical payload is not a current effect.
+            JSONObject().put("key",key).put("opaqueRetainedSlot",true)
+        }
+        val stored=readExisting(c){d->challengesImported(d,date) to queryPayload(d,"challenge",date,key)}
+        if(stored?.first==true)return stored.second?.let(::retained)
+        val direct=stored?.second?.let(::retained)
         if(direct!=null)return direct
         // Old malformed/unavailable display data must not migrate, overwrite or veto the new live slot.
         val legacy=runCatching{JSONArray(c.getSharedPreferences("challenge_boost_v1",0).getString("day_"+date,"[]"))}.getOrNull()
@@ -122,6 +125,27 @@ object ReliableLedger {
                 attempt==null||!attempt.optBoolean("initialJoin")||attempt.optBoolean("confirmed")||
                 attempt.has("ordinaryPhysicalJoinEdge")||attempt.optString("dispatchPhase")=="DISPATCHED")return@transaction false
             sql.delete("records","area=? AND scope=? AND identity=? AND payload=?",arrayOf("challenge",date,key,exact))==1
+        }
+    }
+    @Synchronized internal fun archiveRoutedTodayMission(c:Context,day:String,key:String,nonce:String,
+        row:String,maxArea:String,max:String,live:()->Boolean):Boolean {
+        if(nonce.isBlank()||!key.startsWith("TODAY_LIVE_MISSION:")||!live())return false
+        val archive="today_live_slot_closed_v1"
+        val archivalId=key+"|"+nonce
+        val proof=JSONObject().put("challenge",row).put("maxNavigation",max).toString()
+        return transaction(c){sql->
+            if(!live()||queryPayload(sql,"challenge",day,key)!=row||queryPayload(sql,maxArea,day,key)!=max)
+                return@transaction false
+            val older=queryPayload(sql,archive,day,archivalId)
+            if(older!=null&&older!=proof)return@transaction false
+            if(!live())return@transaction false
+            if(older==null)sql.execSQL("INSERT INTO records(area,scope,identity,ordinal,payload) VALUES(?,?,?,0,?)",
+                arrayOf(archive,day,archivalId,proof))
+            check(sql.delete("records","area=? AND scope=? AND identity=? AND payload=?",
+                arrayOf("challenge",day,key,row))==1)
+            check(sql.delete("records","area=? AND scope=? AND identity=? AND payload=?",
+                arrayOf(maxArea,day,key,max))==1)
+            true
         }
     }
     @Synchronized internal fun saveNewChallengeSlot(c:Context,date:String,row:JSONObject,live:()->Boolean):Boolean {

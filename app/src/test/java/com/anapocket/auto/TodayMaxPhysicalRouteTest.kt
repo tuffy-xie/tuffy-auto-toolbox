@@ -11,7 +11,7 @@ class TodayMaxPhysicalRouteTest {
         fun press(m:Long,p:Long,ack:Boolean)=TodayMaxInput.fire(TodayMaxInput.Key.of(day,Cat.WALK,"ウォーキング 5km",5000,m,p)!!,
             {true},keys::add,keys::remove){inputs++;ack}
         // An actual false receiver is uncertain, not a license for the next route to send.
-        assertEquals(TodayMaxInput.Result.HELD_OR_UNCERTAIN,press(41,52,false))
+        assertEquals(TodayMaxInput.Result.OWN_ENTERED_UNCERTAIN,press(41,52,false))
         assertEquals(TodayMaxInput.Result.HELD_OR_UNCERTAIN,press(41,52,true))
         assertEquals(1,inputs)
         assertEquals(TodayMaxInput.Result.ACCEPTED,press(41,53,true))
@@ -27,7 +27,13 @@ class TodayMaxPhysicalRouteTest {
         assertFalse(TodayMaxInput.blocks(key("Walk 5km",42,53),known,"EDGE"))
         assertFalse(TodayMaxInput.blocks(key("Other walk 5km"),known,"EDGE"))
         assertFalse(TodayMaxInput.blocks(unnamed,known,"ROUTED"))
-        assertTrue(TodayMaxInput.blocks(known,known,"ROUTED"))
+        assertFalse(TodayMaxInput.blocks(known,known,"ROUTED"))
+        assertTrue(TodayMaxInput.blocks(key("Renamed walk 5km",41),known,"EDGE"))
+        repeat(513){assertFalse(TodayMaxInput.blocks(known,known,"ROUTED"))}
+        assertFalse(MaxBoostEdge.HELD_OR_UNCERTAIN.postProved(true,true,true))
+        assertFalse(MaxBoostEdge.OWN_ENTERED_UNCERTAIN.postProved(true,true,false))
+        assertFalse(MaxBoostEdge.OWN_ENTERED_UNCERTAIN.postProved(true,false,true))
+        assertTrue(MaxBoostEdge.OWN_ENTERED_UNCERTAIN.postProved(true,true,true))
     }
     @Test fun sameNonceProvenZeroCanBeSafelyReconsideredButOnlyOnceInRealFlow()=runBlocking {
         val key=TodayMaxInput.Key.of("2026-12-12",Cat.WALK,"ウォーキング 5km",5000,41,52)!!
@@ -49,6 +55,7 @@ class TodayMaxPhysicalRouteTest {
                 return when(actual){
                     TodayMaxInput.Result.KNOWN_ZERO->MaxBoostEdge.KNOWN_ZERO
                     TodayMaxInput.Result.HELD_OR_UNCERTAIN->MaxBoostEdge.HELD_OR_UNCERTAIN
+                    TodayMaxInput.Result.OWN_ENTERED_UNCERTAIN->MaxBoostEdge.OWN_ENTERED_UNCERTAIN
                     TodayMaxInput.Result.ACCEPTED->MaxBoostEdge.ACCEPTED
                 }.asClick()
             }

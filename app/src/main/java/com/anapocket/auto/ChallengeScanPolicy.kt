@@ -283,14 +283,20 @@ data class TodayColumnRead(val cards:List<ChallengeCard>,val unclear:List<String
  * Codex review round 3 (B-A): another day's card never settles a title; only placing today's card of it does.
  */
 object TodayColumnFilter {
-    fun read(entries:List<NativeCardText>,date:String,selected:Cat?,maxMeters:Int?):TodayColumnRead {
+    internal fun knownOutsideCategory(title:String,selected:Cat)=
+        ChallengeScanPolicy.onlyKnownNonDaily(listOf(title))||Cards.fromTodayTitle(title)?.let{it.cat!=selected}==true
+    fun read(entries:List<NativeCardText>,date:String,selected:Cat?,maxMeters:Int?,verifiedCategory:Boolean=false):TodayColumnRead {
         val cards=ArrayList<ChallengeCard>();val unclear=ArrayList<String>();val fixed=ArrayList<String>()
         for(e in entries){
             val title=Dist.normalize(e.title).trim()
             val card=Cards.fromTodayTitle(e.title)
             val readable=DailyCardDeadline.readable(e.deadline)
             val today=readable&&DailyCardDeadline.matches(e.deadline,date)
-            if(today&&card!=null){cards.add(if(selected==null)card else card.copy(cat=selected));continue}
+            if(verifiedCategory&&selected!=null){
+                if(e.structureVerified&&(knownOutsideCategory(e.title,selected)||readable&&!today))continue
+                if(!e.structureVerified||card==null){fixed.add(title);continue}
+                if(today&&card.cat==selected){cards.add(card);continue}
+            }else if(today&&card!=null){cards.add(if(selected==null)card else card.copy(cat=selected));continue}
             if(readable&&!today)continue // another day: not this column's card, and not a proof about any other card
             val meters=card?.meters?:Dist.parse(e.title)?.meters
             if(maxMeters!=null&&meters!=null&&meters>maxMeters)continue

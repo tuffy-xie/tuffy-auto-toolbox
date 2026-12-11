@@ -244,7 +244,8 @@ class AutomationEngine(
             val outer=Rect().also(list::getBoundsInScreen)
             if(outer.isEmpty)return null
             val title=ui.foregroundNodes().filter{it.windowId==w&&it.isVisibleToUser&&it.isEnabled&&
-                it.viewIdResourceName=="$pkg:id/text_name"&&sameCardTitle(it,ui.label(it),card.title,meters,card.cat,false)}
+                it.viewIdResourceName=="$pkg:id/text_name"&&(observedToday==null||Cards.fromTodayTitle(ui.label(it))?.cat==card.cat)&&
+                 sameCardTitle(it,ui.label(it),card.title,meters,card.cat,false)}
                 .singleOrNull()?:return null
             val fields=nativeCardFields(title)
             if(fields.isEmpty()||fields.count{it.viewIdResourceName=="$pkg:id/text_name"}!=1||
@@ -373,7 +374,7 @@ class AutomationEngine(
         return emptyList()
     }
     /** [tail]: the verified end of a column: cards below the usual reading band (the list cannot bring them up) are read too. */
-    private fun visibleDailyCards(selectedCategory:Cat?=null,tail:Boolean=false): List<ChallengeCard> {
+    private fun visibleDailyCards(selectedCategory:Cat?=null,tail:Boolean=false,menu:Boolean=false): List<ChallengeCard> {
         ui.refreshCache()
         val (_, h) = screen()
         val visible = ui.activeNodes(pkg = pkg,foregroundOnly=true).filter { it.isVisibleToUser && topOf(it) in 400..(if(tail) h else (h * .86).toInt()) &&
@@ -394,7 +395,7 @@ class AutomationEngine(
             fields.singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }?.let { ui.label(it) },
             fields.any { it.viewIdResourceName == "$pkg:id/unit" && ui.label(it) in setOf("km", "m") },
             fields.count { it.viewIdResourceName == "$pkg:id/icon" }, structureVerified = fields.isNotEmpty()) }
-        val read = TodayColumnFilter.read(entries, TokyoDate.of(), selectedCategory, columnMaxMeters)
+        val read = TodayColumnFilter.read(entries, TokyoDate.of(), selectedCategory, columnMaxMeters,verifiedCategory=menu)
         // 11/12: a campaign card (【LIVE配信前に1km🚶で最大400pt】＋アンケート回答で3,000pt🎁) stopped the whole WALK category.
         // An unknown card is never joined; it stays 待核实 for the column (never a PASS) while the known daily cards still run.
         if(read.unclear.isNotEmpty()||read.fixed.isNotEmpty())Logger.w("CHPLAN","same_day_card_not_placed_pending_review:"+(read.fixed+read.unclear).joinToString())
@@ -1101,12 +1102,12 @@ class AutomationEngine(
             inList(it)&&(menu||Cards.fromTodayTitle(ui.label(it))?.cat==category)
         })
     }
-    internal suspend fun visibleHandedBackCards(cat:Cat,maxMeters:Int,live:()->Boolean):List<ChallengeCard> {
+    internal suspend fun visibleHandedBackCards(cat:Cat,maxMeters:Int,live:()->Boolean,menu:Boolean=false):List<ChallengeCard> {
         if(activeFilteredCategory!=cat||!live()||ReserveDay.active!=null)return emptyList()
-        val proof=observeSharedCategoryStamp(cat,scanDate,live)?:return emptyList()
+        val proof=observeSharedCategoryStamp(cat,scanDate,live,menu=menu)?:return emptyList()
         if(!CurrentResumeUiConflict.unobstructedList(svc,scanDate,proof.window))return emptyList()
         val generation=DetailEvents.generation()
-        val cards=CategoryRunSelection.plan(visibleDailyCards(cat,tail=true),maxMeters)
+        val cards=CategoryRunSelection.plan(visibleDailyCards(cat,tail=true,menu=menu),maxMeters)
         return cards.takeIf{live()&&CurrentResumeUiConflict.unobstructedList(svc,scanDate,proof.window)&&
             DetailEvents.generation()==generation}.orEmpty()
     }
@@ -1272,7 +1273,7 @@ class AutomationEngine(
         val current=observeSharedCategoryStamp(cat,scanDate,live,menu=menu)?:return false
         if(!tail.matches(current,DetailEvents.generation(),Prefs.fixedRevision.get(),scanTailFields(current))||
             !CurrentResumeUiConflict.unobstructedList(svc,scanDate,current.window))return false
-        val visible=CategoryRunSelection.plan(visibleDailyCards(cat,tail=true),maxMeters)
+        val visible=CategoryRunSelection.plan(visibleDailyCards(cat,tail=true,menu=menu),maxMeters)
         return visible.isEmpty()&&live()&&(!menu||nativeTailSelection(current.window)?.let{it==cat}!=false)&&
             tail.matches(current,DetailEvents.generation(),Prefs.fixedRevision.get(),scanTailFields(current))&&
             CurrentResumeUiConflict.unobstructedList(svc,scanDate,current.window)
@@ -1289,7 +1290,7 @@ class AutomationEngine(
             val generationAtPage=DetailEvents.generation()
             val verified=scope?.let{it.observe()?:error("current_queue_measured_page_scope_changed")}
             check(scope==null||(scope.current()&&DetailEvents.generation()==generationAtPage)){"current_queue_native_list_changed"}
-            val cards=visibleDailyCards(cat)
+            val cards=visibleDailyCards(cat,menu=scope?.menu==true)
             seenDailyTitles.addAll(cards.map{it.key});observedDailyTitles=seenDailyTitles.size;observedInScan.addAll(cards.map{it.key})
             CategoryRunSelection.plan(cards,maxMeters).forEach{found[it.key]=it}
             check(found.size<=256){"joinable_plan_capacity_exceeded"}
@@ -1315,12 +1316,14 @@ class AutomationEngine(
             // Codex review B6 (2): once the list has stopped (stable, nothing to scroll, nothing loading) the cards below the
             // usual band are read before the end is judged, so a column whose only card sits low on the screen still ends.
             if(stable>=3&&!canForward&&!loading){
-                val tailCards=visibleDailyCards(cat,tail=true)
+                val tailCards=visibleDailyCards(cat,tail=true,menu=scope?.menu==true)
                 seenDailyTitles.addAll(tailCards.map{it.key});observedDailyTitles=seenDailyTitles.size;observedInScan.addAll(tailCards.map{it.key})
                 CategoryRunSelection.plan(tailCards,maxMeters).forEach{found[it.key]=it}
             }
             val nativeTitles=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/text_name"}.map{ui.label(it)}
-            val onlyNonDaily=observedInScan.isEmpty()&&ChallengeScanPolicy.onlyKnownNonDaily(nativeTitles)
+            val onlyNonDaily=observedInScan.isEmpty()&&if(scope?.menu==true){
+                nativeTitles.isNotEmpty()&&nativeTitles.all{TodayColumnFilter.knownOutsideCategory(it,cat)}
+            }else ChallengeScanPolicy.onlyKnownNonDaily(nativeTitles)
             if(observedInScan.isEmpty()&&!officialEmpty&&nativeTitles.isNotEmpty()&&!onlyNonDaily&&!emptyEndRefusedLogged&&stable>=3){
                 // Review G1: why an apparently finished list was not accepted as empty (count only, no titles).
                 emptyEndRefusedLogged=true;Logger.i("CHPLAN","category=$cat empty_end_refused unplaced_titles=${nativeTitles.size}")

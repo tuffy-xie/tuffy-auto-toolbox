@@ -44,6 +44,13 @@ class CurrentOfficialResumeTest {
         val edge=CurrentOfficialResume.nativeOutcomeState(arm,t,max,"MAX","EDGE")!!
         val unknown=CurrentOfficialResume.nativeOutcomeState(edge,t,max,"MAX","UNCERTAIN")!!
         assertNull(CurrentOfficialResume.nativeActionState(unknown,t,max,"MAX"))
+        val list=CurrentOfficialResume.ListReturn(54,day,max.card.cat,"owned native Today list")
+        val actual=CurrentOfficialResume.nativeOutcomeState(edge,t,max,"MAX","ENTERED_UNCERTAIN")!!
+        assertNull(CurrentOfficialResume.routeState(actual,t,list,999))
+        assertNull(CurrentOfficialResume.verifiedUncertainMaxReturn(unknown,t,max,list))
+        val returned=CurrentOfficialResume.verifiedUncertainMaxReturn(actual,t,max,list)!!
+        assertNotNull(CurrentOfficialResume.routeState(returned,t,list,999))
+        assertNull(CurrentOfficialResume.routeState(returned,t,list.copy(id=55),999))
         val knownZero=CurrentOfficialResume.nativeOutcomeState(edge,t,max,"MAX","NOT_ENTERED")!!
         assertNull(CurrentOfficialResume.nativeActionState(knownZero,ticket(2),max,"MAX"))
         assertNull(CurrentOfficialResume.nativeActionState(knownZero,t,max.copy(generation=max.generation+1),"MAX"))

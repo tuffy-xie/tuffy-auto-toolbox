@@ -2768,10 +2768,20 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 canonical to ReliableLedger.challengeSlotForDisplay(svc,date,canonical),
                 alias to ReliableLedger.challengeSlotForDisplay(svc,date,alias),
                 OrdinaryCardOpen.activeMissionSlot(mission) to
-                    ReliableLedger.existingDayReviewRow(svc,date,OrdinaryCardOpen.activeMissionSlot(mission)))
-            val slot=mission?.let{m->OrdinaryCardOpen.initialJoinSlot(canonical,m){slots[it]!=null}}
+                    ReliableLedger.challengeSlotForDisplay(svc,date,OrdinaryCardOpen.activeMissionSlot(mission)))
+            var slot=mission?.let{m->OrdinaryCardOpen.initialJoinSlot(canonical,m){slots[it]!=null}}
             val currentPending=mission!=null&&(OrdinaryCardOpen.durableJoinPending(svc,date,mission)||
                 slots.values.any{OrdinaryCardOpen.unresolvedPhysicalJoin(it,date,mission)})
+            if(slot==null&&mission!=null&&observed?.participationId==null&&!currentPending&&
+                !OrdinaryCardOpen.currentJoinEdges.seen(svc.resumeObservationSession,date,mission)){
+                val activeKey=OrdinaryCardOpen.activeMissionSlot(mission)
+                val active=slots[activeKey]
+                val currentNode=TaskRecoveryJournal.readJoinBasis(svc,ordinaryPanel)?.node
+                fun exactNew()=currentNode!=null&&currentOpen()&&
+                    TaskRecoveryJournal.readJoinBasis(svc,ordinaryPanel)?.node==currentNode&&
+                    !OrdinaryCardOpen.durableJoinPending(svc,date,mission)
+                if(active!=null&&exactNew()&&MaxBoostCompletionStore.archiveRoutedLiveMission(svc,active,::exactNew))slot=activeKey
+            }
             if(observed==null||observed.participationId!=null||slot==null||currentPending||
                 OrdinaryCardOpen.currentJoinEdges.seen(svc.resumeObservationSession,date,observed.missionId)){
                 val close=TaskRecoveryJournal.ordinaryClose(svc,ordinaryPanel)?:return false
@@ -3816,7 +3826,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             fun scopedLive()=live()&&(viewportSession==null||sameHandbackAdmission()&&
                                 currentTravelQueue?.let{it.session==viewportSession&&it.live(svc)}==true)
                             suspend fun currentViewport()=if(viewportSession!=null){
-                                engine.visibleHandedBackCards(cat,cap,::scopedLive).filter{c->
+                                engine.visibleHandedBackCards(cat,cap,::scopedLive,menu=menuMode).filter{c->
                                     if(menuMode)return@filter c.key !in attemptedKeys
                                     val existing=ReliableLedger.existingDayReviewRow(svc,date,c.key)?.toString()
                                     val probe="CURRENT_NATIVE_INSPECT:"+viewportSession+":"+c.key
@@ -4128,7 +4138,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             hasCandidate={now->
                                 val cap=actualIngress[now.cat]
                                 cap!=null&&engine.acceptCurrentOfficialList(now,live=::sameLateQueue)&&
-                                    engine.visibleHandedBackCards(now.cat,cap,::sameLateQueue).any{card->
+                                    engine.visibleHandedBackCards(now.cat,cap,::sameLateQueue,menu=menuMode).any{card->
+                                        if(menuMode)return@any card.key !in attemptedKeys
                                         val row=ReliableLedger.existingDayReviewRow(svc,date,card.key)?.toString()
                                         CurrentOfficialResume.visibleNext(card.key in attemptedKeys,row,auditBlockers?.get(card.key),
                                             ("CURRENT_NATIVE_INSPECT:"+token+":"+card.key) in attemptedKeys)!=null

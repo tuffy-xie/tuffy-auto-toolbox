@@ -24,17 +24,18 @@ internal object TodayMaxInput {
             if(complete&&other.complete)return mission==other.mission&&participant==other.participant
             if(mission!=null&&other.mission!=null&&mission!=other.mission||
                 participant!=null&&other.participant!=null&&participant!=other.participant)return false
+            if(mission!=null&&mission==other.mission||participant!=null&&participant==other.participant)return true
             return category==other.category&&title==other.title&&meters==other.meters
         }
     }
-    enum class Result { KNOWN_ZERO, HELD_OR_UNCERTAIN, ACCEPTED }
+    enum class Result { KNOWN_ZERO, HELD_OR_UNCERTAIN, OWN_ENTERED_UNCERTAIN, ACCEPTED }
     internal fun fire(key:Key,live:()->Boolean,acquire:(Key)->Boolean,cancelZero:(Key)->Boolean,emit:()->Boolean):Result {
         if(!live())return Result.KNOWN_ZERO
         if(!acquire(key))return Result.HELD_OR_UNCERTAIN
         if(!live())return if(cancelZero(key))Result.KNOWN_ZERO else Result.HELD_OR_UNCERTAIN
-        return try{if(emit())Result.ACCEPTED else Result.HELD_OR_UNCERTAIN}
+        return try{if(emit())Result.ACCEPTED else Result.OWN_ENTERED_UNCERTAIN}
             catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(_:RuntimeException){Result.HELD_OR_UNCERTAIN}
+            catch(_:RuntimeException){Result.OWN_ENTERED_UNCERTAIN}
     }
     private fun from(day:String,row:JSONObject):Key? {
         val cat=Cat.ofName(row.optString("category"))?:return null
@@ -42,7 +43,7 @@ internal object TodayMaxInput {
         return Key.of(day,cat,row.optString("title"),row.optInt("meters"),row.optLong("mission"),row.optLong("participant"))
     }
     internal fun blocks(current:Key,old:Key,phase:String)=
-        current.overlaps(old)&&(phase=="EDGE"||phase=="ROUTED"&&current.complete&&old.complete)
+        current.overlaps(old)&&phase=="EDGE"
     private fun entries(j:JSONObject?)=j?.optJSONArray("edges")?:JSONArray()
     private fun mutate(c:Context,key:Key,block:(JSONArray)->Boolean):Boolean=
         runCatching{ReliableLedger.mutate(c,AREA,key.day,ID){old->
@@ -54,7 +55,9 @@ internal object TodayMaxInput {
         fun current()=nonce.isNotBlank()&&TokyoDate.of()==key.day&&ReserveDay.active==null&&live()
         return fire(key,::current,{
             mutate(c,key){rows->
-                if(!current()||rows.length()>=512)return@mutate false
+                if(!current())return@mutate false
+                // Only an actual potentially unsettled edge belongs in the authority index.
+                for(i in rows.length()-1 downTo 0)if(rows.optJSONObject(i)?.optString("phase")=="ROUTED")rows.remove(i)
                 for(i in 0 until rows.length()){
                     val row=rows.optJSONObject(i)?:return@mutate false
                     val old=from(key.day,row)?:return@mutate false
@@ -75,9 +78,9 @@ internal object TodayMaxInput {
     }
     fun routed(c:Context,key:Key,nonce:String,live:()->Boolean):Boolean=mutate(c,key){rows->
         if(!live()||TokyoDate.of()!=key.day||ReserveDay.active!=null)return@mutate false
-        val row=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)}.singleOrNull{
+        val index=(0 until rows.length()).singleOrNull{i->rows.optJSONObject(i)?.let{
             it.optString("phase")=="EDGE"&&it.optString("nonce")==nonce&&from(key.day,it)==key
-        }?:return@mutate false
-        row.put("phase","ROUTED");true
+        }==true}?:return@mutate false
+        rows.remove(index);true
     }
 }

@@ -106,4 +106,18 @@ class TodayMenuProofTest {
         val freshness=java.io.File(root,"ChallengeScanStore.kt").readText()
         assertTrue(freshness.contains("resumeObservationSession==it.observationSession"))
     }
+    @Test fun genuineMixedTodayNativeCardsAreNotRelabelledToTheSelectedColumn(){
+        val date="2026-12-11"
+        val period="2026/12/11まで"
+        val walk=NativeCardText("徒歩で5kmチャレンジしよう！",period)
+        val car=NativeCardText("車で3kmチャレンジしよう！",period)
+        val notReadable=NativeCardText("認証不明のカード",null)
+        val mixed=TodayColumnFilter.read(listOf(walk,car),date,Cat.WALK,5000,verifiedCategory=true)
+        assertEquals(listOf(Cat.WALK),mixed.cards.map{it.cat})
+        assertTrue(mixed.unclear.isEmpty()&&mixed.fixed.isEmpty())
+        assertTrue(TodayColumnFilter.knownOutsideCategory(car.title,Cat.WALK))
+        assertFalse(TodayColumnFilter.knownOutsideCategory(notReadable.title,Cat.WALK))
+        assertTrue(TodayColumnFilter.read(listOf(car),date,Cat.WALK,5000,verifiedCategory=true).cards.isEmpty())
+        assertTrue(TodayColumnFilter.read(listOf(notReadable),date,Cat.WALK,5000,verifiedCategory=true).fixed.isNotEmpty())
+    }
 }

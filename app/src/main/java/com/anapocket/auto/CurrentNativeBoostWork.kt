@@ -30,7 +30,7 @@ internal class CurrentNativeBoostWork(
         return CurrentOfficialResume.Departure(ticket.token,ticket.prompt.window,next.window,true,true,rebuilt.key)
     }
     override fun begin(ticket:CurrentOfficialResume.Ticket,owner:UiOwnership.Token,live:()->Boolean){
-        this.ticket=ticket;this.owner=owner;alive=live;nativeMaxIssued=null
+        this.ticket=ticket;this.owner=owner;alive=live;nativeMaxIssued=null;nativeMaxUncertain=null
         resumeBeforeEvent=svc.activityEvent?.sequence?:0L
         availableCurrentOpen=ticket.actualCardBefore
     }
@@ -77,6 +77,7 @@ internal class CurrentNativeBoostWork(
         !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
         !RewardClaimPolicy.nativeRetained(svc,ticket.scope.day)&&!NativeDailySurface.unverifiedReceiptCopy(svc,ui)
     private var nativeMaxIssued:Pair<TodayMaxInput.Key,String>?=null
+    private var nativeMaxUncertain:CurrentOfficialResume.Offer?=null
     private fun todayMaxEdge(offer:CurrentOfficialResume.Offer,n:AccessibilityNodeInfo,current:()->Boolean):MaxBoostEdge {
         val key=TodayMaxInput.Key.of(offer.card)?:return MaxBoostEdge.HELD_OR_UNCERTAIN
         fun exact()=alive()&&nativeLive()&&current()
@@ -93,14 +94,22 @@ internal class CurrentNativeBoostWork(
             TodayMaxInput.Result.KNOWN_ZERO->
                 if(CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,"MAX","NOT_ENTERED"){alive()})
                     MaxBoostEdge.KNOWN_ZERO else MaxBoostEdge.HELD_OR_UNCERTAIN
+            TodayMaxInput.Result.OWN_ENTERED_UNCERTAIN->{
+                nativeMaxIssued=key to nonce
+                if(!CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,"MAX","ENTERED_UNCERTAIN"))
+                    MaxBoostEdge.HELD_OR_UNCERTAIN
+                else {nativeMaxUncertain=offer;MaxBoostEdge.OWN_ENTERED_UNCERTAIN}
+            }
             TodayMaxInput.Result.HELD_OR_UNCERTAIN->{
                 CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,"MAX","UNCERTAIN")
                 MaxBoostEdge.HELD_OR_UNCERTAIN
             }
             TodayMaxInput.Result.ACCEPTED->{
                 nativeMaxIssued=key to nonce
-                if(CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,"MAX","ACCEPTED"))
-                    MaxBoostEdge.ACCEPTED else MaxBoostEdge.HELD_OR_UNCERTAIN
+                if(CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,"MAX","ACCEPTED"))MaxBoostEdge.ACCEPTED
+                else if(CurrentOfficialResumeStore.nativeOutcome(svc,ticket,offer,"MAX","ENTERED_UNCERTAIN")){
+                    nativeMaxUncertain=offer;MaxBoostEdge.OWN_ENTERED_UNCERTAIN
+                }else MaxBoostEdge.HELD_OR_UNCERTAIN
             }
         }
     }
@@ -281,7 +290,10 @@ internal class CurrentNativeBoostWork(
         val pass=ReserveDay.active?.takeIf{it.target==ticket.scope.target}
         val fresh=engine.observeSharedCategoryStamp(prior.category,prior.day,::nativeLive,pass,menu=pass==null)?:return null
         if(fresh!=prior)return null
+        val actual=CurrentOfficialResume.ListReturn(fresh.window,fresh.day,fresh.category,fresh.position)
+        val uncertain=nativeMaxUncertain
+        if(uncertain!=null&&!CurrentOfficialResumeStore.verifyUncertainMaxReturn(svc,ticket,uncertain,actual,::nativeLive))return null
         nativeMaxIssued?.let{(key,nonce)->TodayMaxInput.routed(svc,key,nonce,::nativeLive)}
-        return CurrentOfficialResume.ListReturn(fresh.window,fresh.day,fresh.category,fresh.position)
+        return actual
     }
 }

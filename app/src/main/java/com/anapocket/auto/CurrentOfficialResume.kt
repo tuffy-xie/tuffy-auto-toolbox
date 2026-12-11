@@ -329,7 +329,8 @@ internal object CurrentOfficialResume {
     }
     internal fun nativeOutcomeState(old:JSONObject,ticket:Ticket,offer:Offer,kind:String,outcome:String):JSONObject? {
         val id=kind+"_"+offer.count
-        if(outcome !in setOf("EDGE","NOT_ENTERED","ACCEPTED","UNCERTAIN")||
+        if((outcome=="ENTERED_UNCERTAIN"&&(kind!="MAX"||ticket.scope.rail!=Rail.TODAY))||
+            outcome !in setOf("EDGE","NOT_ENTERED","ACCEPTED","UNCERTAIN","ENTERED_UNCERTAIN")||
             kind=="WATCH"&&outcome=="EDGE"&&!ownedWatchAllowsOrdinal(old,ticket,offer))return null
         val oldAction=old.optJSONObject("active")?.optJSONObject("nativeActions")?.optJSONObject(id)?:return null
         val expected=if(outcome=="EDGE")"ARMED" else "EDGE"
@@ -374,12 +375,28 @@ internal object CurrentOfficialResume {
         return change(old,ticket,Phase.SENT){it.put("reopened",JSONObject().put("incident",incident)
             .put("attemptedOrdinal",offer?.let{it.count+1}?:JSONObject.NULL).put("normalReopenAt",at))}
     }
+    private fun exactListJson(list:ListReturn)=JSONObject().put("id",list.id).put("day",list.day)
+        .put("cat",list.cat.name).put("position",list.position)
+    internal fun verifiedUncertainMaxReturn(old:JSONObject,ticket:Ticket,offer:Offer,list:ListReturn):JSONObject? {
+        val act=old.optJSONObject("active")?:return null
+        val max=act.optJSONObject("nativeActions")?.optJSONObject("MAX_5")?:return null
+        if(ticket.scope.rail!=Rail.TODAY||!offer.max||offer.count!=5||!offer.valid(ticket.scope)||
+            act.optJSONObject("offer")?.toString()!=offerJson(offer).toString()||
+            max.optString("phase")!="ENTERED_UNCERTAIN"||max.optInt("window")!=offer.window||
+            max.optLong("generation")!=offer.generation||list.day!=offer.card.day||list.cat!=offer.card.cat||
+            list.day!=ticket.scope.target||list.id<0||list.position.isBlank())return null
+        return change(old,ticket,Phase.SENT){row->
+            row.getJSONObject("nativeActions").getJSONObject("MAX_5").put("verifiedNativeReturn",exactListJson(list))
+        }
+    }
     internal fun routeState(old:JSONObject,ticket:Ticket,list:ListReturn,at:Long):JSONObject? {
         val active=old.optJSONObject("active")?:return null
         val final=active.optJSONObject("offer")?:return null
         val card=final.optJSONObject("card")?:return null
         val max=active.optJSONObject("nativeActions")?.optJSONObject("MAX_5")?:return null
-        if(max.optString("phase")!="ACCEPTED"||final.optInt("count")!=5||!final.optBoolean("max")||list.day!=ticket.scope.target||
+        val routedAfterUncertain=max.optString("phase")=="ENTERED_UNCERTAIN"&&ticket.scope.rail==Rail.TODAY&&
+            max.optJSONObject("verifiedNativeReturn")?.toString()==exactListJson(list).toString()
+        if((max.optString("phase")!="ACCEPTED"&&!routedAfterUncertain)||final.optInt("count")!=5||!final.optBoolean("max")||list.day!=ticket.scope.target||
             card.optString("day")!=list.day||card.optString("cat")!=list.cat.name||
             list.id<0||list.position.isBlank()||at<ticket.openedAt)return null
         return change(old,ticket,Phase.SENT){it.put("phase",Phase.ROUTED.name).put("routedAt",at)
@@ -648,6 +665,9 @@ internal object CurrentOfficialResumeStore {
     fun nativeOutcome(c:android.content.Context,t:CurrentOfficialResume.Ticket,offer:CurrentOfficialResume.Offer,
         kind:String,state:String,live:()->Boolean={true})=
         update(c,live){it?.let{old->CurrentOfficialResume.nativeOutcomeState(old,t,offer,kind,state)}}
+    fun verifyUncertainMaxReturn(c:android.content.Context,t:CurrentOfficialResume.Ticket,offer:CurrentOfficialResume.Offer,
+        list:CurrentOfficialResume.ListReturn,live:()->Boolean)=update(c,live){old->
+            old?.let{CurrentOfficialResume.verifiedUncertainMaxReturn(it,t,offer,list)}}
     fun firstProviderObserved(c:android.content.Context,t:CurrentOfficialResume.Ticket,window:Int,activity:String,event:Long,
         live:()->Boolean)=update(c,live){old->old?.let{CurrentOfficialResume.observedFirstProvider(it,t,window,activity,event)}}
     fun endedWatch(c:android.content.Context,t:CurrentOfficialResume.Ticket,offer:CurrentOfficialResume.Offer?,
