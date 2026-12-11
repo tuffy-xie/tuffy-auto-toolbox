@@ -43,9 +43,14 @@ internal object CurrentResumeUiConflict {
             neutral(svc,day)!=null
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
      catch(_:RuntimeException){false}
+    fun unobstructedList(svc:AutoAccessibilityService,day:String,window:Int)=
+        neutral(svc,day)?.let{it.shape=="NATIVE_LIST"&&it.window==window}==true
+    fun witnessedNeutralList(svc:AutoAccessibilityService,day:String,window:Int):CurrentOfficialResume.Neutral? =
+        neutral(svc,day)?.takeIf{it.shape=="NATIVE_LIST"&&it.window==window}
+            ?.copy(atUptime=SystemClock.uptimeMillis())
     /** Same raw native recognition, no action permission by itself; a scheduler still requires its existing admission. */
     fun possibleCurrentAfterNeutral(svc:AutoAccessibilityService,day:String):Boolean=try{
-        if(TokyoDate.of()!=day||NativeResumeEpisode.activeLegacyInput(svc))false else {
+        if(TokyoDate.of()!=day)false else {
             val saved=CurrentOfficialResumeStore.read(svc)
             val past=saved?.optJSONObject("active")
             val neutral=saved?.optJSONObject("neutralObserved")
@@ -53,9 +58,13 @@ internal object CurrentResumeUiConflict {
                 TokyoDate.of()==day&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&AccountSafetyStore.pending(svc)==null
             })
             val next=scene?.let{qualifiedNewPrompt(svc,it)}
-            past!=null&&neutral!=null&&next!=null&&neutral.optString("token")==past.optString("token")&&
-                neutral.optString("sourceDay")==day&&next.observationSession==neutral.optString("observationSession")&&
-                next.sequence>neutral.optLong("sequence")&&next.atUptime>neutral.optLong("elapsed")
+            val v2=CurrentOfficialResumeStore.pending(svc)!=null
+            val legacy=NativeResumeEpisode.activeLegacyInput(svc)
+            (v2||legacy)&&next!=null&&
+                (!v2||past!=null&&neutral!=null&&neutral.optString("token")==past.optString("token")&&
+                    neutral.optString("sourceDay")==day&&next.observationSession==neutral.optString("observationSession")&&
+                    next.sequence>neutral.optLong("sequence")&&next.atUptime>neutral.optLong("elapsed"))&&
+                (!legacy||CurrentOfficialResume.legacyRenewed(saved,NativeResumeEpisode.pendingEdgeFingerprint(svc),day,next))
         }
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
      catch(_:RuntimeException){false}
@@ -73,7 +82,9 @@ internal object CurrentResumeUiConflict {
                     !AutoAccessibilityService.stopRequested&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())
             }
         val saved=CurrentOfficialResumeStore.pending(svc)
-        if(saved==null&&!NativeResumeEpisode.activeLegacyInput(svc))return true
+        val legacy=NativeResumeEpisode.activeLegacyInput(svc)
+        if(saved==null&&!legacy)return true
+        val oldFingerprint=if(legacy)NativeResumeEpisode.pendingEdgeFingerprint(svc)?:return false else null
         if(!live(svc,day,owner))return false
         if(saved?.optString("owner")==owner.run)return false
         val a=neutral(svc,day)?:return false
@@ -82,11 +93,14 @@ internal object CurrentResumeUiConflict {
         // An already queued WINDOW_STATE event must be older than this actual second neutral observation,
         // even if the stale Home Activity's event source timestamp was earlier.
         val second=a.copy(atUptime=SystemClock.uptimeMillis())
-        if(saved!=null&&!CurrentOfficialResumeStore.rememberNeutral(svc,saved.optString("token"),owner.run,second){
-                live(svc,day,owner)&&svc.activityEvent?.sequence==a.sequence&&
-                    FocusedOwnedWindow.window(svc,StartupPolicy.ANA)==a.window
+        fun stillWitnessed()=live(svc,day,owner)&&svc.activityEvent?.sequence==a.sequence&&
+            FocusedOwnedWindow.window(svc,StartupPolicy.ANA)==a.window
+        if(saved!=null&&!CurrentOfficialResumeStore.rememberNeutral(svc,saved.optString("token"),owner.run,second,::stillWitnessed))
+            return false
+        if(oldFingerprint!=null&&!CurrentOfficialResumeStore.rememberLegacyNeutral(svc,oldFingerprint,second){
+                stillWitnessed()&&NativeResumeEpisode.pendingEdgeFingerprint(svc)==oldFingerprint
             })return false
-        return live(svc,day,owner)
+        return stillWitnessed()
     }
     fun qualifiedNewPrompt(svc:AutoAccessibilityService,scene:NativeResumeHandler.Scene):CurrentOfficialResume.NativeRenewal? {
         val event=svc.activityEvent?:return null

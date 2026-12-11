@@ -40,6 +40,7 @@ internal object TaskRecoveryJournal {
     data class Owner(val token:UiOwnership.Token,val day:String,val target:String,val pass:ReserveDay.Pass?)
     data class Surface(val window:Int,val generation:Long,val activity:String,val risk:Long,val provider:Boolean)
     data class Opening(val id:String,val scope:Owner,val worker:String,val planned:Subject)
+    class OpenPanel internal constructor(val open:Opening,internal val surface:Surface,internal val card:CurrentOfficialResume.Card)
     data class OpenPurpose(val worker:String,val expected:Subject,val live:()->Boolean)
     private data class LiveRecovery(val ack:Ack,val reopenedAt:Long,val nativeEvent:ForegroundActivityEvent,
         val attached:String?=null,val returned:CurrentOfficialResume.Card?=null)
@@ -56,14 +57,60 @@ internal object TaskRecoveryJournal {
         return found.opened
     }
     /** Unlike a title/clock lookup, only a currently visible, authoritative M/P pair can carry an OPEN through recovery. */
-    fun exactOpenOnCurrentPanel(svc:AutoAccessibilityService,pass:ReserveDay.Pass,category:Cat):Opening? {
+    suspend fun exactOpenOnCurrentPanel(svc:AutoAccessibilityService,pass:ReserveDay.Pass,category:Cat):OpenPanel? {
         val found=liveOpen?:return null
-        if(!owned(svc,found.opened.scope)||found.opened.scope.pass!==pass||found.card.cat!=category)return null
+        if(!owned(svc,found.opened.scope)||found.opened.scope.pass!==pass||found.card.cat!=category||
+            found.card.mission==null||found.card.participant==null)return null
         val pin=surface(svc,found.opened.scope)?.takeUnless{it.provider}?:return null
-        val observed=Ui(svc).officialChallengeIdentity()?:return null
-        return found.opened.takeIf{found.card.mission==observed.missionId&&
-            found.card.participant==observed.participationId&&observed.missionId>0L&&observed.participationId>0L&&
-            sameSurface(svc,found.opened.scope,pin)}
+        val ui=Ui(svc)
+        val one=ui.officialChallengeIdentity()?:return null
+        kotlinx.coroutines.delay(350)
+        if(liveOpen!==found||!sameSurface(svc,found.opened.scope,pin))return null
+        val two=ui.officialChallengeIdentity()?:return null
+        return OpenPanel(found.opened,pin,found.card).takeIf{one==two&&two.missionId==found.card.mission&&
+            two.participationId==found.card.participant&&liveOpen===found&&sameSurface(svc,found.opened.scope,pin)}
+    }
+    fun sameOpenPanel(svc:AutoAccessibilityService,pinned:OpenPanel)=liveOpen?.let{
+        it.opened===pinned.open&&it.card==pinned.card
+    }==true&&sameSurface(svc,pinned.open.scope,pinned.surface)
+
+    internal fun promoteCurrentOpen(current:CurrentOfficialResume.Card,verified:OfficialChallengeIdentity,
+        dispatchedMission:Long,verifiedNativeOrdinal:Int?):CurrentOfficialResume.Card? {
+        val participant=verified.participationId?.takeIf{it>0}?:return null
+        if(verified.missionId<=0||verified.missionId!=dispatchedMission||verifiedNativeOrdinal!=0||
+            verified.boostCount?.let{it!=verifiedNativeOrdinal}==true||
+            current.mission?.let{it!=verified.missionId}==true||
+            current.participant?.let{it!=participant}==true)return null
+        return current.copy(mission=verified.missionId,participant=participant)
+    }
+    /** One actual just-accepted initial join enriches only the exact live OPEN, never guessed past records. */
+    fun confirmedCurrentJoin(svc:AutoAccessibilityService,open:Opening?,row:JSONObject,attempt:JSONObject,
+        verified:OfficialChallengeIdentity,verifiedNativeOrdinal:Int?,live:()->Boolean) {
+        if(open==null||!live())return
+        val found=liveOpen?.takeIf{it.opened===open}?:return
+        val fixed=attempt.optJSONObject("officialBinding")?:return
+        val observed=attempt.optJSONObject("officialReceiptIdentity")?:return
+        val worker=attempt.optString("runId")
+        if(row.optString("date")!=open.scope.target||row.optString("cat")!=found.card.cat.name||
+            row.optInt("meters")!=found.card.meters||!Cards.sameListTitle(row.optString("title"),found.card.title)||
+            row.optString("runId")!=worker||fixed.optString("controllerRun")!=open.scope.token.run||
+            (open.worker!=worker&&(open.scope.pass==null||open.worker!=open.scope.token.run))||
+            !attempt.optBoolean("initialJoin")||!attempt.optBoolean("confirmed")||
+            observed.optLong("missionId")!=verified.missionId||observed.optLong("participationId")!=verified.participationId||
+            observed.optString("source")!=OfficialChallengeBinding.SOURCE)return
+        val learned=promoteCurrentOpen(found.card,verified,fixed.optLong("missionId"),verifiedNativeOrdinal)?:return
+        val pin=surface(svc,open.scope)?.takeUnless{it.provider}?:return
+        readSafely{
+            val changed=ReliableLedger.mutate(svc,AREA,open.scope.day,open.id){prior->
+                if(prior==null||prior.optString("state")!="OPENED"||prior.optString("controller")!=open.scope.token.run||
+                    prior.optString("worker")!=open.worker||liveOpen!==found||!sameSurface(svc,open.scope,pin)||!live())null
+                else prior.put("actual",Subject(learned.title,learned.meters,category=learned.cat,count=0,
+                    mission=learned.mission,participant=learned.participant).json())
+                    .put("initialReceiptAttempt",ResumeQuota.attemptOf(attempt))
+            }?:return@readSafely
+            if(ReliableLedger.readForDisplay(svc,AREA,open.scope.day,open.id)==changed.toString()&&
+                sameSurface(svc,open.scope,pin)&&liveOpen===found&&live())liveOpen=RuntimeOpened(open,learned)
+        }
     }
     fun nativeScopeBeforeResume(svc:AutoAccessibilityService,scope:CurrentOfficialResume.Scope):CurrentOfficialResume.Card? {
         val current=liveOpen?:return null
@@ -250,24 +297,76 @@ internal object TaskRecoveryJournal {
             live()&&owned(svc,scope)&&FocusedOwnedWindow.window(svc,StartupPolicy.ANA)==list.id
         }
     }
+    /** User's requested fallback: a genuinely clean, exact current list can release navigation alone.
+     * This does not confirm MAX, a receipt, an old card, or give a read-only caller dispatch authority. */
+    suspend fun navigationOnlyReturn(svc:AutoAccessibilityService,engine:AutomationEngine,limits:Map<Cat,Int>,
+        expected:Cat?=null,onlyRecovery:Boolean=false,live:()->Boolean):CurrentOfficialResume.ListReturn? {
+        val scope=owner(svc)?:return null
+        if(!live()||limits.isEmpty()||scope.pass?.let{it.manualUnit!=null||it.gridContinue!=null}==true)return null
+        val prior=CurrentOfficialResumeStore.read(svc)?.optJSONObject("active")
+        val typed=CurrentOfficialResume.Scope(scope.day,scope.target,scope.token.run,
+            if(scope.pass==null)CurrentOfficialResume.Rail.TODAY else CurrentOfficialResume.Rail.TOMORROW,true,limits)
+        val revision=Prefs.fixedRevision.get()
+        val start=surface(svc,scope)?.takeUnless{it.provider}?:return null
+        val legacy=NativeResumeEpisode.pendingEdgeFingerprint(svc)
+        val recovery=liveRecovery?.takeIf{r->r.ack.scope==scope&&hasLiveNormalReopen(svc,r.ack)}
+        if(onlyRecovery&&recovery==null)return null
+        if(!CurrentOfficialResume.canAdoptSafeList(prior,scope.token.run,recovery!=null))return null
+        fun nativeClear()=live()&&owned(svc,scope)&&Prefs.fixedLive(revision)&&sameSurface(svc,scope,start)&&
+            CurrentResumeUiConflict.unobstructedList(svc,scope.day,start.window)
+        if(!nativeClear()||OfficialAdStore.attempts(svc,scope.day,readOnly=true).any{!it.terminal})return null
+        val allowed=if(expected==null)limits.keys else limits.keys.intersect(setOf(expected))
+        val list=verifiedNavigationList(typed,start.window,::nativeClear){
+            engine.measureCurrentOfficialList(allowed,scope.target,scope.pass,::nativeClear)
+        }?:return null
+        val ticket=recovery?.takeIf{r->liveRecovery===r&&hasLiveNormalReopen(svc,r.ack)&&
+            svc.activityEvent?.let{a->a.pkg==StartupPolicy.ANA&&a.window==list.id&&
+                (a==r.nativeEvent||a.sequence==r.nativeEvent.sequence+1&&a.atUptime>r.nativeEvent.atUptime)}==true}
+        if(onlyRecovery&&ticket==null)return null
+        val shadow=legacy?.let{digest->
+            val neutral=CurrentResumeUiConflict.witnessedNeutralList(svc,scope.day,list.id)?:return null
+            digest to neutral
+        }
+        val token=java.util.UUID.randomUUID().toString()
+        val saved=CurrentOfficialResumeStore.navigationReturn(svc,typed,list,token,System.currentTimeMillis(),
+            prior?.toString(),ticket?.ack?.key,ticket?.reopenedAt,shadow){
+            nativeClear()&&NativeResumeEpisode.pendingEdgeFingerprint(svc)==legacy&&
+                OfficialAdStore.attemptsInLedger(svc,scope.day,readOnly=true).none{!it.terminal}
+        }
+        if(!saved)return null
+        Logger.i("RECOVERY","run="+scope.token.run+" verified_actual_selected_list_without_resume_or_receipt old_business_result_unverified")
+        return list
+    }
+
+    internal suspend fun verifiedNavigationList(scope:CurrentOfficialResume.Scope,originalWindow:Int,clear:()->Boolean,
+        measured:suspend ()->CurrentOfficialResume.ListReturn?):CurrentOfficialResume.ListReturn? {
+        if(!scope.valid()||originalWindow<0||!clear())return null
+        val list=measured()?:return null
+        return list.takeIf{it.id==originalWindow&&it.day==scope.target&&it.cat in scope.limits.orEmpty()&&
+            it.position.isNotBlank()&&clear()}
+    }
+
     /** The selected next actual original action was accepted and its own provider departure was observed. */
     fun nextAccepted(svc:AutoAccessibilityService,row:JSONObject,ad:JSONObject){
         val scope=owner(svc)?:return
-        val proof=ad.optJSONObject("officialBinding")?:return
+        val next=actualNextWatchEvidence(row,ad,scope.target,scope.token.run,StalledAdRestart.watchSdk(svc)!=null)?:return
+        conclude(svc,scope,Return.Next.ELIGIBLE_IN_SAME_QUEUE,next)
+    }
+    internal fun actualNextWatchEvidence(row:JSONObject,ad:JSONObject,target:String,controller:String,verifiedSdk:Boolean):JSONObject? {
+        val proof=ad.optJSONObject("officialBinding")?:return null
         val mission=proof.optLong("missionId")
         val title=row.optString("title")
         val meter=row.optInt("meters")
-        val category=Cat.ofName(row.optString("cat"))?:return
+        val category=Cat.ofName(row.optString("cat"))?:return null
         val sent=ad.optLong("dispatchCompletedAt")
-        if(StalledAdRestart.watchSdk(svc)==null||
+        if(!verifiedSdk||ad.optString("state")!=AdState.AD_PLAYING.name||
             !ad.optBoolean("initialJoin")&&(!row.optBoolean("joined")||proof.optLong("participationId")<=0)||
             ad.optString("dispatchPhase")!="DISPATCHED"||!ad.optBoolean("adDepartureObserved")||
-            !OfficialChallengeBinding.valid(row,ad)||proof.optString("controllerRun")!=scope.token.run||
-            row.optString("date")!=scope.target||mission<=0||title.isBlank()||meter<=0||sent<=0)return
-        val next=JSONObject().put("kind","ACCEPTED_NEXT_OFFICIAL_INPUT").put("run",ad.optString("runId"))
+            !OfficialChallengeBinding.valid(row,ad)||proof.optString("controllerRun")!=controller||
+            row.optString("date")!=target||mission<=0||title.isBlank()||meter<=0||sent<=0)return null
+        return JSONObject().put("kind","ACCEPTED_NEXT_OFFICIAL_INPUT").put("run",ad.optString("runId"))
             .put("index",ad.optInt("index")).put("startedAt",ad.optLong("startedAt")).put("acceptedAt",sent)
             .put("category",category.name).put("mission",mission).put("title",title.take(180)).put("meters",meter)
-        conclude(svc,scope,Return.Next.ELIGIBLE_IN_SAME_QUEUE,next)
     }
     fun verifiedEmpty(svc:AutoAccessibilityService,controller:String,measured:Map<Cat,Int>,live:()->Boolean):Boolean{
         val scope=owner(svc)?:return false
@@ -300,7 +399,8 @@ internal object TaskRecoveryJournal {
         val session=active.optString("token")
         val key=active.optString("linkedIncident")
         val listed=active.optLong("routedAt")
-        val card=active.optJSONObject("offer")?.optJSONObject("card")?:return@readSafely false
+        val navigationOnly=active.optBoolean("navigationOnly")
+        val card=active.optJSONObject("offer")?.optJSONObject("card")?:if(navigationOnly)JSONObject() else return@readSafely false
         val wanted=active.optJSONObject("limits")?:return@readSafely false
         val queueFrom=when(scope.token.run){
             active.optString("owner")->listed
@@ -321,8 +421,23 @@ internal object TaskRecoveryJournal {
         if(!nextWitnessValid(outcome,next,queueFrom,card,now))return@readSafely false
         if(key.isBlank())return@readSafely CurrentOfficialResumeStore.markQueue(svc,session,scope.token.run,now,outcome.name,next){owned(svc,scope)}
         val done=ReliableLedger.finishPrivateRecoveryPair(svc,scope.day,key){previous,fault->
+            if(!owned(svc,scope))return@finishPrivateRecoveryPair null
+            if(navigationOnly){
+                if(fault.optString("state")!="PROTECTED_PENDING"||fault.optString("incidentKey")!=key||
+                    fault.optString("sourceDay")!=scope.day||fault.optString("targetDay")!=scope.target||
+                    fault.optLong("normalReopenAt")<=0||fault.optLong("normalReopenAt")!=active.optLong("navigationReopenAt")||
+                    fault.optString("currentSession").let{it.isNotBlank()&&it!=active.optString("replaces")})
+                    return@finishPrivateRecoveryPair null
+                val revised=CurrentOfficialResume.queueDoneState(previous,session,scope.token.run,now,outcome.name,next)
+                    ?:return@finishPrivateRecoveryPair null
+                val finished=JSONObject(fault.toString()).put("state","WORK_RETURNED").put("returnedAt",now)
+                    .put("closure","NAVIGATION_CLEAR_NOT_OFFICIAL_RECEIPT").put("priorTaskResult","UNVERIFIED")
+                    .put("verifiedListCategory",active.optString("listCategory")).put("verifiedListDay",scope.target)
+                    .put("nextKind",outcome.name).put("nextWitness",next).put("closureController",scope.token.run)
+                return@finishPrivateRecoveryPair revised to finished
+            }
             val current=fault.optJSONObject("currentOfficialCard")?:return@finishPrivateRecoveryPair null
-            if(!owned(svc,scope)||fault.optString("currentSession")!=session||fault.optLong("verifiedMaxAndListAt")!=listed||
+            if(fault.optString("currentSession")!=session||fault.optLong("verifiedMaxAndListAt")!=listed||
                 fault.optString("verifiedListDay")!=scope.target||fault.optString("verifiedListCategory")!=active.optString("listCategory")||
                 fault.optString("verifiedListPosition")!=active.optString("listPosition"))return@finishPrivateRecoveryPair null
             val revised=CurrentOfficialResume.queueDoneState(previous,session,scope.token.run,now,outcome.name,next)

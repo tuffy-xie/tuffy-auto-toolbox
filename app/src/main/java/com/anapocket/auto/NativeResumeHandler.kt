@@ -124,7 +124,8 @@ internal object NativeResumeHandler {
         val scene=prepare(svc,ui,input)?:return CurrentOfficialResume.Outcome.NOT_SENT
         if(!input.live()||!AccountSafety.authorize(svc,"current_official_native_resume"))return CurrentOfficialResume.Outcome.NOT_SENT
         val ticket=CurrentOfficialResume.Ticket(java.util.UUID.randomUUID().toString(),workScope,
-            CurrentOfficialResume.Prompt(scene.window,scene.activity,scene.generation,true),System.currentTimeMillis())
+            CurrentOfficialResume.Prompt(scene.window,scene.activity,scene.generation,true),System.currentTimeMillis(),
+            TaskRecoveryJournal.nativeScopeBeforeResume(svc,workScope))
         work.begin(ticket,owner,exact.live)
         var currentCard:CurrentOfficialResume.Card?=null
         var linked:TaskRecoveryJournal.Ack?=null

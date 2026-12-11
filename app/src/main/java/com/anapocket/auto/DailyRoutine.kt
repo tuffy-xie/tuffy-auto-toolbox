@@ -146,7 +146,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     val observed=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),
                         first.associateWith{latest.kmOf(it)}),first,allCards=true,allowLogin=false,currentHandoff=current)
                     val next=CurrentOfficialResumeStore.queueDone(svc,run,date,date)
-                    if(!next)return NativeResumeEpisode.hold().copy(detail="Current MAX and selected list verified; next authorized work not yet verified")
+                    if(!next)return NativeResumeEpisode.hold().copy(detail="Current selected list verified; next authorized work not yet verified")
                     realTravelHandback=null
                     return observed
                 }
@@ -350,22 +350,25 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             var lateProgress=NativeResumeEpisode.LateProgress.NONE
             if(preflight==CurrentOfficialResume.Outcome.ROUTED||handoff==NativeResumeEpisode.LegacyHandoff.RESOLVED)
                 realTravelHandback=CurrentOfficialResumeStore.lastMeasuredList(svc,run,date,date)
-            if(realTravelHandback==null&&preflight==CurrentOfficialResume.Outcome.NOT_SENT&&
-                legacyApproval==null&&!copyAlreadyHeld&&!rewardHeld){
-                val selectedScope=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,settings)
+            if(realTravelHandback==null&&legacyApproval==null&&!copyAlreadyHeld&&!rewardHeld){
+                val allowed=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,settings)
                     .associateWith{settings.kmOf(it)*1000}
-                if(TaskRecoveryJournal.adoptAfterMeasuredReturn(svc,AutomationEngine(svc,settings),selectedScope){
-                        copyVeto.clear()&&!RewardClaimPolicy.nativeRetained(svc,date)})
+                val engine=AutomationEngine(svc,settings)
+                fun clear()=copyVeto.clear()&&!RewardClaimPolicy.nativeRetained(svc,date)
+                if(preflight==CurrentOfficialResume.Outcome.NOT_SENT&&
+                    TaskRecoveryJournal.adoptAfterMeasuredReturn(svc,engine,allowed,::clear))
                     realTravelHandback=CurrentOfficialResumeStore.lastMeasuredList(svc,run,date,date)
+                if(realTravelHandback==null)
+                    realTravelHandback=TaskRecoveryJournal.navigationOnlyReturn(svc,engine,allowed,live=::clear)
             }
-            val independent=preflight==CurrentOfficialResume.Outcome.ROUTED||
+            val independent=realTravelHandback!=null||preflight==CurrentOfficialResume.Outcome.ROUTED||
                 (!copyAlreadyHeld&&!rewardHeld&&legacyApproval==null&&CurrentResumeUiConflict.permitIndependent(svc,date))
             if(copyAlreadyHeld){exitFence.retainedNativePreflight();result=DailyNativePosition.heldOutcome()}
             else if(rewardHeld){exitFence.retainedNativePreflight();result=RewardClaimPolicy.heldOutcome()}
-            else if(preflight==CurrentOfficialResume.Outcome.HELD||
+            else if(realTravelHandback==null&&(preflight==CurrentOfficialResume.Outcome.HELD||
                 (handoff!=null&&handoff!=NativeResumeEpisode.LegacyHandoff.RESOLVED)||
                 legacyApproval==null&&!independent&&(CurrentOfficialResumeStore.pending(svc)!=null||
-                    NativeResumeEpisode.activeLegacyInput(svc)&&NativeResumeEpisode.retainsHold(svc,run,date){lateProgress=it})){
+                    NativeResumeEpisode.activeLegacyInput(svc)&&NativeResumeEpisode.retainsHold(svc,run,date){lateProgress=it}))){
 
                 exitFence.retainedNativePreflight()
                 val owner=CheckinRuntime.ownership.owner()

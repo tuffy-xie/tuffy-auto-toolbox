@@ -344,6 +344,11 @@ internal object NativeResumeEpisode {
         }
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
      catch(_:RuntimeException){emptyList()}
+    /** Only an opaque fingerprint crosses into the new event witness. The v1 row itself is unchanged. */
+    internal fun pendingEdgeFingerprint(c:Context):String? = pending(c)?.takeIf{
+        it.optBoolean("edge")&&it.optString("token").isNotBlank()
+    }?.let{java.security.MessageDigest.getInstance("SHA-256").digest(it.toString().toByteArray(Charsets.UTF_8))
+        .joinToString(""){b->(b.toInt() and 255).toString(16).padStart(2,'0')}}
     private fun pending(c:Context):JSONObject?=read(c)?.let{if(it.has("pending"))it.getJSONObject("pending") else null}
     private fun ticket(p:JSONObject)=Ticket(p.getString("token"),p.getString("day"),p.getLong("started"),
         if(p.isNull("origin"))null else p.getString("origin"))

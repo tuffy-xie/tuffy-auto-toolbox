@@ -426,6 +426,22 @@ class AutomationEngine(
         return measured?.takeIf{verified&&live()}
     }
 
+    /** Read the one actually selected native category first, then use the same two-frame list proof as MAX. */
+    internal suspend fun measureCurrentOfficialList(allowed:Set<Cat>,target:String,pass:ReserveDay.Pass?=null,
+        live:()->Boolean):CurrentOfficialResume.ListReturn? {
+        if(allowed.isEmpty()||!live()||ReserveDay.active!==pass)return null
+        val window=ManualTomorrow.nativeShape(svc,pass!=null,list=true)?:return null
+        val epoch=DetailEvents.generation()
+        val tiles=try{tomorrowTiles().second}catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:RuntimeException){return null}
+        val picked=tiles.singleOrNull{it.kind==TomorrowCategoryStart.Kind.SELECTED}?.cat?.takeIf{it in allowed}?:return null
+        if(TomorrowCategoryStart.decide(picked,tiles).action!=TomorrowCategoryStart.Action.ACCEPT||
+            DetailEvents.generation()!=epoch||ManualTomorrow.nativeShape(svc,pass!=null,list=true)!=window)return null
+        val measured=observeSharedCategoryStamp(picked,target,live,pass)?:return null
+        return CurrentOfficialResume.ListReturn(measured.window,measured.day,measured.category,measured.position)
+            .takeIf{live()&&measured.window==window&&DetailEvents.generation()==epoch}
+    }
+
     /** Admit only the exact round-tripped current list into the normal column scanner; performs no input. */
     internal suspend fun acceptCurrentOfficialList(returned:CurrentOfficialResume.ListReturn,pass:ReserveDay.Pass?=null,
         live:()->Boolean):Boolean {

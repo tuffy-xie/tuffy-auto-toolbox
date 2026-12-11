@@ -32,7 +32,7 @@ internal class CurrentNativeBoostWork(
     override fun begin(ticket:CurrentOfficialResume.Ticket,owner:UiOwnership.Token,live:()->Boolean){
         this.ticket=ticket;this.owner=owner;alive=live
         resumeBeforeEvent=svc.activityEvent?.sequence?:0L
-        availableCurrentOpen=TaskRecoveryJournal.nativeScopeBeforeResume(svc,ticket.scope)
+        availableCurrentOpen=ticket.actualCardBefore
     }
     override fun markResumeEdge(atUptime:Long){resumeEdgeAt=atUptime}
     private fun currentSdk(since:Long)=StalledAdRestart.watchSdk(svc)?.takeIf{sdk->
@@ -90,8 +90,10 @@ internal class CurrentNativeBoostWork(
         val first=read()?.takeIf{it.offer.sameScene(offer)}?:return null
         val atEdge=first.offer
         val action=first.control?:return null
+        val scopeRevision=Prefs.fixedRevision.get()
+        if(!ticket.scope.allowsCurrentCard(atEdge.card,Prefs.loadBlocking(svc))||!Prefs.fixedLive(scopeRevision))return null
         var edgeAt=Long.MAX_VALUE
-        fun fresh()=mayWatch()&&nativeLive()&&AccountSafetyStore.changeSerial==first.safety&&
+        fun fresh()=mayWatch()&&Prefs.fixedLive(scopeRevision)&&nativeLive()&&AccountSafetyStore.changeSerial==first.safety&&
             FocusedOwnedWindow.window(svc,StartupPolicy.ANA)==atEdge.window&&DetailEvents.generation()==atEdge.generation&&
             AutoAccessibilityService.foregroundActivity==first.activity&&
             LiveCurrentBoostOffer.nativeControl(ui.foregroundNodes().filter{it.windowId==offer.window&&

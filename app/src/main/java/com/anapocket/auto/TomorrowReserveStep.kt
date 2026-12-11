@@ -87,10 +87,20 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             return true
         }
         // A real current modal needs its own scoped authority before any generic category navigation.
+        suspend fun retainedRealList():Boolean {
+            if(stopped())return false
+            val settings=Prefs.loadBlocking(ctx)
+            val allowed=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,settings).filterNot{it.longDistance}
+                .associateWith{settings.kmOf(it)*1000}
+            val list=TaskRecoveryJournal.navigationOnlyReturn(ctx,e,allowed,expected=cat,onlyRecovery=true){!stopped()}
+                ?:return false
+            return e.acceptCurrentOfficialList(list,pass){!stopped()}
+        }
         resumed()?.let{return it}
+        if(retainedRealList()){failed=failedBefore;return true}
         var ok = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
         if (!ok && !stopped() && guarded("prior reservation ad", false) { recoverPriorReservationAd() }) {
-            ok=resumed()?:guarded("prepare $cat after prior ad restart",false){e.prepareTomorrowCategory(cat)}
+            ok=resumed()?:if(retainedRealList())true else guarded("prepare $cat after prior ad restart",false){e.prepareTomorrowCategory(cat)}
             if (ok) failed = failedBefore
         }
         if (!ok && !stopped() && guarded("visible reservation boost", false) { TomorrowReserveStep.resumeVisible(ctx,e,pass) }) {
@@ -126,9 +136,9 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         resumed()?.let { return it }
         if (promptRestarts >= 1) return false
         val w1 = promptWindow() ?: return false
-        val open=TaskRecoveryJournal.exactOpenOnCurrentPanel(ctx,pass,cat)?:return false
-        val owner=CheckinRuntime.ownership.owner()?.takeIf{it==open.scope.token}?:return false
-        fun original()=promptWindow()==w1&&TaskRecoveryJournal.exactOpenOnCurrentPanel(ctx,pass,cat)==open&&!stopped()
+        val panel=TaskRecoveryJournal.exactOpenOnCurrentPanel(ctx,pass,cat)?:return false
+        val owner=CheckinRuntime.ownership.owner()?.takeIf{it==panel.open.scope.token}?:return false
+        fun original()=promptWindow()==w1&&TaskRecoveryJournal.sameOpenPanel(ctx,panel)&&!stopped()
         kotlinx.coroutines.delay(800)
         if(!original()||!AccountSafety.authorize(ctx,"tomorrow_leftover_prompt_restart"))return false
         promptRestarts++
@@ -138,12 +148,13 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         val out=ManagedAppCleanup.run(ctx,StartupPolicy.ANA,{!stopped()},{block->
             CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){if(!stopped())block()}
         },foregroundOnly=true,originalBeforeRecents=::original,strictAdRecovery=true,rememberRemoval={stillRemoved=it},
-            recoveryReason=TaskRecoveryJournal.Reason.RESERVATION_RECOVERY,recoveryTask=TaskRecoveryJournal.openingTask(open),
+            recoveryReason=TaskRecoveryJournal.Reason.RESERVATION_RECOVERY,recoveryTask=TaskRecoveryJournal.openingTask(panel.open),
             rememberIncident={saved=it})
         if(!out.optBoolean("recentTaskRemoved")||stopped())return false
         kotlinx.coroutines.delay(1500)
         if(!TaskRecoveryJournal.launchAfterVerifiedRemoval(ctx,ui,saved,stillRemoved){!stopped()})return false
         resumed()?.let{return it}
+        if(retainedRealList()){failed=failedBefore;return true}
         val again = guarded("prepare $cat after_prompt_restart", false) { e.prepareTomorrowCategory(cat) }
         if (again) { failed = failedBefore; return true }
         // The restarted ANA can present the same genuine official prompt during navigation; don't take generic action on it.

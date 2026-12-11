@@ -355,7 +355,124 @@ class CurrentOfficialResumeTest {
         assertNotNull(CurrentOfficialResume.baselineState(inProgress(day,direct),resumed,offer(5)))
         assertNotNull(CurrentOfficialResume.baselineState(inProgress("2026-12-10",direct),resumed,offer(2)))
         val independentlyVisible=offer(2,proof.copy(mission=103L,participant=404L))
-        assertNotNull(CurrentOfficialResume.baselineState(inProgress(day,"AFTER_INDEPENDENT_NATIVE_NEUTRAL"),resumed,independentlyVisible))
+        val neutral=inProgress(day,"AFTER_INDEPENDENT_NATIVE_NEUTRAL")
+        assertNull(CurrentOfficialResume.baselineState(neutral,resumed,independentlyVisible))
+        val previous=neutral.getJSONObject("history").getJSONObject("older")
+        previous.put("currentCardBeforeInput",proof.copy(mission=3L,participant=4L).json())
+        assertNotNull(CurrentOfficialResume.baselineState(neutral,resumed,independentlyVisible))
+        assertNull(CurrentOfficialResume.baselineState(neutral,resumed,offer(2,proof.copy(mission=3L,participant=4L))))
+    }
+
+    @Test fun actualFirstTodayOrTomorrowJoinCanEnrichTheSameCurrentOpenButCannotReplaceAParticipant(){
+        val target="2026-12-12"
+        val opened=proof.copy(day=target,mission=194L,participant=null)
+        val official=OfficialChallengeIdentity(194L,820L,0)
+        assertEquals(opened.copy(participant=820L),TaskRecoveryJournal.promoteCurrentOpen(opened,official,194L,0))
+        assertEquals(opened.copy(participant=820L),TaskRecoveryJournal.promoteCurrentOpen(opened,official.copy(boostCount=null),194L,0))
+        assertNull(TaskRecoveryJournal.promoteCurrentOpen(opened,official,194L,null))
+        assertNull(TaskRecoveryJournal.promoteCurrentOpen(opened,official.copy(missionId=195L),194L,0))
+        assertNull(TaskRecoveryJournal.promoteCurrentOpen(opened.copy(participant=79L),official,194L,0))
+        assertNull(TaskRecoveryJournal.promoteCurrentOpen(opened,official.copy(boostCount=1),194L,0))
+    }
+
+    @Test fun olderV1RawInputNeedsThisRuntimeNeutralThenGenuineNewerWindowEvent(){
+        val untouched=JSONObject().put("pending",JSONObject().put("edge",true).put("sent",false).put("token","v1"))
+        val before=untouched.toString()
+        val fingerprint="ab".repeat(32)
+        val saved=CurrentOfficialResume.parkLegacyNeutral(null,fingerprint,
+            CurrentOfficialResume.Neutral("this-observer",day,12L,500L,71,"NATIVE_LIST"))!!
+        val fresh=CurrentOfficialResume.NativeRenewal("this-observer",13L,501L,72,"android.app.AlertDialog")
+        assertTrue(CurrentOfficialResume.legacyRenewed(saved,fingerprint,day,fresh))
+        assertFalse(CurrentOfficialResume.legacyRenewed(saved,fingerprint,day,fresh.copy(atUptime=499L)))
+        assertFalse(CurrentOfficialResume.legacyRenewed(saved,fingerprint,day,fresh.copy(atUptime=500L)))
+        assertFalse(CurrentOfficialResume.legacyRenewed(saved,fingerprint,day,fresh.copy(observationSession="old-observer")))
+        assertFalse(CurrentOfficialResume.legacyRenewed(saved,"cd".repeat(32),day,fresh))
+        assertFalse(CurrentOfficialResume.legacyRenewed(saved,fingerprint,"2026-12-12",fresh))
+        assertEquals(before,untouched.toString())
+    }
+
+    @Test fun optOutOfTheActualCardDoesNotBorrowAnotherEnabledCategoryAtTheWatchEdge(){
+        val lane=scope.copy(limits=mapOf(Cat.CAR to 12_000,Cat.WALK to 5_000))
+        val yes=AppSettings().copy(catEnabled=mapOf(Cat.CAR.name to true,Cat.WALK.name to true),
+            catKm=mapOf(Cat.CAR.name to 12,Cat.WALK.name to 5))
+        assertTrue(lane.allowsCurrentCard(proof,yes))
+        assertFalse(lane.allowsCurrentCard(proof,yes.copy(catEnabled=mapOf(Cat.CAR.name to false,Cat.WALK.name to true))))
+        assertFalse(lane.allowsCurrentCard(proof,yes.copy(catKm=mapOf(Cat.CAR.name to 9,Cat.WALK.name to 5))))
+        assertFalse(lane.copy(limits=mapOf(Cat.WALK to 5_000)).allowsCurrentCard(proof,yes))
+    }
+
+    @Test fun clearCorrectNoPromptListFeedsActualNextColumnAndAdPlayingWithoutAnyOldReceipt()=runBlocking{
+        val lane=scope.copy(limits=mapOf(Cat.CAR to 12_000))
+        val list=CurrentOfficialResume.ListReturn(27,day,Cat.CAR,"measured native list")
+        val freshNext=proof.copy(mission=107L,participant=null)
+        fun old(mission:Long,owner:String="retired-run")=JSONObject().put("active",JSONObject()
+            .put("token","prior").put("owner",owner).put("phase","SENT").put("sent",true)
+            .put("offer",JSONObject().put("card",proof.copy(mission=mission,participant=882L).json()).put("count",2)))
+        suspend fun verify(raw:JSONObject?,returned:CurrentOfficialResume.ListReturn=list,blocking:String?=null):Int {
+            val pinned=raw?.optJSONObject("active")?.toString()
+            val snapshot=raw?.toString()
+            val admission=TaskRecoveryJournal.verifiedNavigationList(lane,27,{blocking==null}){returned}
+                ?:return 0
+            var sealed=CurrentOfficialResume.navigationReturned(raw,lane,admission,"verified-native-list",1500L,pinned)
+                ?:return 0
+            assertEquals("UNVERIFIED",sealed.getJSONObject("active").getString("officialBusinessResult"))
+            assertFalse(sealed.getJSONObject("active").has("offer"))
+            var emissions=0
+            var observed:JSONObject?=null
+            var frames=0
+            var time=0L
+            ColumnSweepRunner<CurrentOfficialResume.Card>({it.title}).run(false,mutableSetOf(),
+                scan={ColumnScan(listOf(freshNext))},mayRetry={false},exempt={false},live={true},process={card->
+                    val worker="CH-next"
+                    val row=JSONObject().put("date",day).put("key","CAR-next")
+                        .put("cat",card.cat.name).put("meters",card.meters).put("title",card.title)
+                    val ad=JSONObject().put("index",1).put("startedAt",1510L)
+                        .put("runId",worker).put("initialJoin",true).put("officialBinding",
+                            OfficialChallengeBinding.reserve(OfficialChallengeIdentity(107L,null,null),day,"CAR-next",
+                                worker,1,1510L,lane.owner,0,null,true,1505L))
+                    assertTrue(AdDispatchProtocol.dispatch({phase->
+                        ad.put("dispatchPhase",phase)
+                        if(phase=="DISPATCHED")ad.put("dispatchCompletedAt",1520L)
+                    },{emissions++;true}))
+                    AdInteraction(object:AdInteractionPort{
+                        override fun now()=time
+                        override fun stopped()=false
+                        override suspend fun frame()=when(frames++){
+                            0,1->AdFrame(true,false,adSurface=true)
+                            else->AdFrame(true,true,watched=1,receipt=true)
+                        }
+                        override suspend fun close()=false
+                        override suspend fun dismissReceipt()=Unit
+                        override suspend fun pause(ms:Long){time+=ms}
+                        override suspend fun state(state:AdState){
+                            ad.put("state",state.name)
+                            if(state==AdState.AD_PLAYING){
+                                ad.put("adDepartureObserved",true)
+                                observed=TaskRecoveryJournal.actualNextWatchEvidence(row,ad,day,lane.owner,verifiedSdk=true)
+                            }
+                        }
+                    }).awaitReceipt(0)
+                    CardStep.NEXT
+                },recheck={})
+            val actual=observed?:error("actual next did not enter provider playback")
+            assertTrue(TaskRecoveryJournal.nextWitnessValid(TaskRecoveryJournal.Return.Next.ELIGIBLE_IN_SAME_QUEUE,
+                actual,1500L,JSONObject(),1600L))
+            sealed=CurrentOfficialResume.queueDoneState(sealed,"verified-native-list",lane.owner,1600L,
+                "ELIGIBLE_IN_SAME_QUEUE",actual)!!
+            assertEquals("ACCEPTED_NEXT_OFFICIAL_INPUT",sealed.getJSONObject("active").getJSONObject("queueEvidence")
+                .getJSONObject("witness").getString("kind"))
+            assertEquals(snapshot,raw?.toString())
+            if(raw!=null)assertEquals(pinned,sealed.getJSONObject("history").getJSONObject("prior").toString())
+            return emissions
+        }
+        assertEquals(1,verify(null))
+        assertEquals(1,verify(old(107L)))
+        assertEquals(1,verify(old(999L)))
+        assertEquals(0,verify(old(107L,scope.owner)))
+        for(blocker in listOf("SDK","LOADING","OVERLAY","ACTUAL_RESUME_PROMPT"))assertEquals(0,verify(null,blocking=blocker))
+        assertEquals(0,verify(null,list.copy(day="2026-12-12")))
+        assertEquals(0,verify(null,list.copy(cat=Cat.WALK)))
+        assertEquals(0,verify(null,list.copy(id=99)))
     }
 
     @Test fun twoCardsInOneWorkerWithSameOrdinalDoNotShareALinkedRecoveryOutcome(){

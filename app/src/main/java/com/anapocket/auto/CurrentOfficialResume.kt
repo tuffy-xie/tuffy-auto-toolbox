@@ -16,6 +16,8 @@ internal object CurrentOfficialResume {
         val limits:Map<Cat,Int>?=null) {
         fun allowedCard(cat:Cat,meters:Int)=meters>0&&(rail!=Rail.TOMORROW||!cat.longDistance)&&
             (limits==null||limits[cat]?.let{meters<=it}==true)
+        fun allowsCurrentCard(card:Card,latest:AppSettings)=card.validFor(this)&&
+            latest.catOn(card.cat)&&card.meters<=latest.kmOf(card.cat)*1000
         fun permitsInitialNative(generalToday:Boolean,verifiedCurrentCard:Card?)=valid()&&
             (rail==Rail.TODAY&&generalToday||verifiedCurrentCard?.validFor(this)==true)
         fun queueKey():String=rail.name+"|"+day+"|"+target+"|"+
@@ -30,8 +32,10 @@ internal object CurrentOfficialResume {
     data class Prompt(val window:Int,val activity:String,val generation:Long,val oneEnabledNativeControl:Boolean){
         fun valid()=window>=0&&activity.isNotBlank()&&generation>=0&&oneEnabledNativeControl
     }
-    data class Ticket(val token:String,val scope:Scope,val prompt:Prompt,val openedAt:Long){
-        fun valid()=token.isNotBlank()&&scope.valid()&&prompt.valid()&&openedAt>0
+    data class Ticket(val token:String,val scope:Scope,val prompt:Prompt,val openedAt:Long,
+        val actualCardBefore:Card?=null){
+        fun valid()=token.isNotBlank()&&scope.valid()&&prompt.valid()&&openedAt>0&&
+            (actualCardBefore==null||actualCardBefore.validFor(scope))
     }
     /** Only a verified, causal transition out of an earlier accepted prompt can prove its UI is no longer in flight.
      * A newer window id, clock, task restart or inaccessible SDK is not that proof. */
@@ -100,6 +104,20 @@ internal object CurrentOfficialResume {
             seen.atUptime<=marker.optLong("elapsed")||seen.window!=ticket.prompt.window||seen.activity!=ticket.prompt.activity)return false
         return prior.optString("phase") in setOf(Phase.SENT.name,Phase.INPUT_UNCERTAIN.name,Phase.EDGE.name)
     }
+    internal fun parkLegacyNeutral(old:JSONObject?,fingerprint:String,neutral:Neutral):JSONObject? {
+        if(fingerprint.length!=64||fingerprint.any{it !in "0123456789abcdef"}||neutral.observationSession.isBlank()||
+            neutral.sequence<=0||neutral.atUptime<=0||neutral.window<0||neutral.shape.isBlank())return null
+        return (old?.let{JSONObject(it.toString())}?:JSONObject()).put("legacyNeutralObserved",JSONObject()
+            .put("fingerprint",fingerprint).put("sourceDay",neutral.sourceDay).put("window",neutral.window)
+            .put("observationSession",neutral.observationSession).put("sequence",neutral.sequence)
+            .put("elapsed",neutral.atUptime).put("shape",neutral.shape).put("creditApplied",false))
+    }
+    internal fun legacyRenewed(saved:JSONObject?,fingerprint:String?,date:String,seen:NativeRenewal?):Boolean {
+        val a=saved?.optJSONObject("legacyNeutralObserved")?:return false
+        return fingerprint!=null&&a.optString("fingerprint")==fingerprint&&a.optString("sourceDay")==date&&
+            seen!=null&&seen.observationSession==a.optString("observationSession")&&seen.sequence>a.optLong("sequence")&&
+            seen.atUptime>a.optLong("elapsed")&&seen.window>=0&&seen.activity.isNotBlank()
+    }
     internal fun parkNeutral(old:JSONObject?,expected:String,owner:String,neutral:Neutral):JSONObject? {
         val prior=old?.optJSONObject("active")?:return null
         if(expected.isBlank()||prior.optString("token")!=expected||prior.optString("owner")==owner||
@@ -152,6 +170,7 @@ internal object CurrentOfficialResume {
             .put("window",ticket.prompt.window).put("activity",ticket.prompt.activity)
             .put("generation",ticket.prompt.generation).put("openedAt",ticket.openedAt).put("phase",Phase.PREPARED.name)
             .put("accepted",false).put("admission",mode).put("futureOrdinals",JSONArray())
+            .put("currentCardBeforeInput",ticket.actualCardBefore?.json()?:JSONObject.NULL)
             .put("replaces",prior?.optString("token")?:JSONObject.NULL))
     }
     internal fun edgeState(old:JSONObject,ticket:Ticket):JSONObject? =
@@ -184,14 +203,29 @@ internal object CurrentOfficialResume {
     internal fun baselineState(old:JSONObject,ticket:Ticket,baseline:Offer):JSONObject? {
         val active=old.optJSONObject("active")?:return null
         if(!baseline.valid(ticket.scope)||active.has("offer"))return null
-        val previous=old.optJSONObject("history")?.optJSONObject(active.optString("replaces"))
-        val replaced=previous
-        if(!baseline.max&&active.optString("admission")=="AFTER_CONTROLLED_CURRENT_REOPEN"&&
-            replaced?.optString("targetDay")==ticket.scope.target&&replaced.optJSONObject("firstProvider")?.has("endedUnknown")==true&&
-            replaced.optJSONObject("offer")==null)return null
-        if(!safeNewOrdinal(old,ticket,baseline))return null
+        if(!firstProviderDoesNotReplay(old,ticket,baseline)||!safeNewOrdinal(old,ticket,baseline))return null
         return change(old,ticket,Phase.SENT){it.put("offer",offerJson(baseline))}
     }
+    /** An anonymous first playback is not evidence of which WATCH was consumed.
+     * It never vetoes a true MAX or navigation. A different JST task-day, verified disjoint prior scope,
+     * or positively distinct official identity is needed before another WATCH can be attributed. */
+    internal fun firstProviderDoesNotReplay(state:JSONObject,ticket:Ticket,baseline:Offer):Boolean {
+        if(baseline.max)return true
+        val history=state.optJSONObject("history")?:return true
+        val current=baseline.card
+        return history.keys().asSequence().mapNotNull{history.optJSONObject(it)}.none{past->
+            if(past.optString("targetDay")!=ticket.scope.target||past.optJSONObject("offer")!=null||
+                past.optJSONObject("firstProvider")?.has("endedUnknown")!=true)return@none false
+            val limit=past.optJSONObject("limits")
+            if(limit!=null&&limit.length()>0&&limit.optInt(current.cat.name,0)<current.meters)return@none false
+            val original=past.optJSONObject("currentCardBeforeInput")
+            val m=original?.optLong("mission")?:0L;val p=original?.optLong("participant")?:0L
+            // No historical absence infers that a positively matching UI belongs to a different run.
+            !(m>0&&p>0&&current.mission!=null&&current.participant!=null&&
+                (m!=current.mission||p!=current.participant))
+        }
+    }
+
     /** An exact current case keeps its physical unknown ordinal across unrelated current sessions. This is
      * never a global historical-owner gate: known distinct current M/P is positive evidence of another card. */
     internal fun safeNewOrdinal(old:JSONObject,ticket:Ticket,baseline:Offer):Boolean {
@@ -283,6 +317,37 @@ internal object CurrentOfficialResume {
             list.id<0||list.position.isBlank()||at<ticket.openedAt)return null
         return change(old,ticket,Phase.SENT){it.put("phase",Phase.ROUTED.name).put("routedAt",at)
             .put("listDay",list.day).put("listCategory",list.cat.name).put("listPosition",list.position).put("listWindow",list.id)}
+    }
+
+    internal fun canAdoptSafeList(prior:JSONObject?,owner:String,verifiedReopen:Boolean):Boolean {
+        prior?:return true
+        if(prior.optString("owner")!=owner)return true
+        return prior.optString("phase")==Phase.ROUTED.name||verifiedReopen&&
+            prior.optString("phase")==Phase.SENT.name&&prior.optJSONObject("reopened")!=null
+    }
+    /** This is physical navigation proof, not official completion. Preserve the entire old episode independently. */
+    internal fun navigationReturned(old:JSONObject?,scope:Scope,list:ListReturn,
+        token:String,at:Long,expectedActive:String?,incident:String?=null,reopenAt:Long?=null):JSONObject? {
+        val limits=scope.limits?:return null
+        if(!scope.valid()||list.day!=scope.target||list.cat !in limits||list.id<0||list.position.isBlank()||
+            token.isBlank()||at<=0||expectedActive!=old?.optJSONObject("active")?.toString()||
+            (incident==null)!=(reopenAt==null)||reopenAt?.let{it !in 1..at}==true)return null
+        val state=old?.let{JSONObject(it.toString())}?:JSONObject()
+        val predecessor=state.optJSONObject("active")
+        if(!canAdoptSafeList(predecessor,scope.owner,incident!=null))return null
+        if(predecessor!=null){
+            val priorToken=predecessor.optString("token")
+            val archive=state.optJSONObject("history")?:JSONObject().also{state.put("history",it)}
+            if(priorToken.isBlank()||priorToken==token||archive.has(priorToken))return null
+            archive.put(priorToken,JSONObject(predecessor.toString()))
+        }
+        return state.put("active",JSONObject().put("token",token).put("phase",Phase.ROUTED.name)
+            .put("owner",scope.owner).put("sourceDay",scope.day).put("targetDay",scope.target)
+            .put("queueKey",scope.queueKey()).put("limits",JSONObject(limits.mapKeys{it.key.name}))
+            .put("listDay",list.day).put("listCategory",list.cat.name).put("listWindow",list.id).put("listPosition",list.position)
+            .put("routedAt",at).put("navigationOnly",true).put("officialBusinessResult","UNVERIFIED")
+            .put("linkedIncident",incident?:JSONObject.NULL).put("navigationReopenAt",reopenAt?:JSONObject.NULL)
+            .put("replaces",predecessor?.optString("token")?:JSONObject.NULL))
     }
 
     internal fun queueDoneState(old:JSONObject?,expected:String,owner:String,at:Long,kind:String,witness:JSONObject):JSONObject? {
@@ -385,15 +450,23 @@ internal object CurrentOfficialResumeStore {
     fun prepare(c:android.content.Context,t:CurrentOfficialResume.Ticket,departure:CurrentOfficialResume.Departure?,
         live:()->Boolean,renewed:CurrentOfficialResume.NativeRenewal?=null)=
         update(c,live){CurrentOfficialResume.prepareState(it,t,departure,renewed)}
-    fun sameMeasuredQueue(c:android.content.Context,scope:CurrentOfficialResume.Scope):Boolean =
-        read(c)?.optJSONObject("active")?.let{a->
+    fun measuredQueueToken(c:android.content.Context,scope:CurrentOfficialResume.Scope):String? =
+        read(c)?.optJSONObject("active")?.takeIf{a->
             a.optString("phase")==CurrentOfficialResume.Phase.ROUTED.name&&a.optString("queueKey")==scope.queueKey()&&
                 (a.optString("owner")==scope.owner||a.optString("adoptedBy")==scope.owner)
-        }==true
+        }?.optString("token")?.takeIf{it.isNotBlank()}
+    fun sameMeasuredQueue(c:android.content.Context,scope:CurrentOfficialResume.Scope)=measuredQueueToken(c,scope)!=null
     fun queueDone(c:android.content.Context,owner:String,source:String,target:String):Boolean = read(c)?.optJSONObject("active")?.let{a->
         a.optString("phase")==CurrentOfficialResume.Phase.ROUTED.name&&a.optString("sourceDay")==source&&
             a.optString("targetDay")==target&&(a.optString("owner")==owner||a.optString("adoptedBy")==owner)&&a.has("queueEvidence")
     }==true
+    fun navigationReturn(c:android.content.Context,scope:CurrentOfficialResume.Scope,list:CurrentOfficialResume.ListReturn,
+        token:String,at:Long,old:String?,incident:String?,reopenAt:Long?,
+        legacyWitness:Pair<String,CurrentOfficialResume.Neutral>?,live:()->Boolean)=update(c,live){
+        val routed=CurrentOfficialResume.navigationReturned(it,scope,list,token,at,old,incident,reopenAt)
+            ?:return@update null
+        if(legacyWitness==null)routed else CurrentOfficialResume.parkLegacyNeutral(routed,legacyWitness.first,legacyWitness.second)
+    }
     fun markQueue(c:android.content.Context,expected:String,owner:String,at:Long,kind:String,witness:JSONObject,live:()->Boolean)=
         update(c,live){CurrentOfficialResume.queueDoneState(it,expected,owner,at,kind,witness)}
     fun adoptQueue(c:android.content.Context,scope:CurrentOfficialResume.Scope,expected:String,
@@ -403,6 +476,8 @@ internal object CurrentOfficialResumeStore {
         update(c,live){CurrentOfficialResume.retireOrphanPrepared(it,expected,owner)}
     fun rememberNeutral(c:android.content.Context,expected:String,owner:String,neutral:CurrentOfficialResume.Neutral,live:()->Boolean)=
         update(c,live){CurrentOfficialResume.parkNeutral(it,expected,owner,neutral)}
+    fun rememberLegacyNeutral(c:android.content.Context,fingerprint:String,neutral:CurrentOfficialResume.Neutral,live:()->Boolean)=
+        update(c,live){CurrentOfficialResume.parkLegacyNeutral(it,fingerprint,neutral)}
     fun edge(c:android.content.Context,t:CurrentOfficialResume.Ticket,live:()->Boolean)=
         update(c,live){it?.let{old->CurrentOfficialResume.edgeState(old,t)}}
     fun dispatch(c:android.content.Context,t:CurrentOfficialResume.Ticket,accepted:Boolean)=
