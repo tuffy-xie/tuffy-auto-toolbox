@@ -45,9 +45,9 @@ object RoutineSummary {
    when(b){LimitedStepReport.Bucket.DONE->done.add(t);LimitedStepReport.Bucket.PENDING->pending.add(t);LimitedStepReport.Bucket.UNKNOWN->unknown.add(t);LimitedStepReport.Bucket.DISABLED->disabled.add(t)}}
   val safety=AccountSafetyStore.pending(c)
   if(safety!=null)unknown.add(safety.optString("title"))
-  val ls=LoginBonusStore.read(c,date)?.optString("state");val login=when(ls){"REWARD_CONFIRMED"->"已领取";"NOT_PRESENT"->"本次未出现弹窗";"UNCONFIRMED","FAILED"->"领奖结果待核对";else->"未检查"}
+  val ls=DayReceiptFacts.login(date,LoginBonusStore.readForDisplay(c,date)).displayState;val login=when(ls){"REWARD_CONFIRMED"->"已领取";"NOT_PRESENT"->"本次未出现弹窗";"UNCONFIRMED","FAILED"->"领奖结果待核对";else->"未检查"}
   if(ls=="REWARD_CONFIRMED")done.add(0,"签到") else if(ls in setOf("UNCONFIRMED","FAILED"))unknown.add("签到")
-  val counts=DailyAdStore.counters(c,date);val official=OfficialAdStore.counter(c,date);val own=DailyAdStore.allAttempts(c,date).filter{it.runId==runId||it.runId==RoutineStore.read(c,date)?.optString("adRunId")}
+  val counts=DailyAdStore.counters(c,date);val official=DayReceiptFacts.counter(c,date).official;val own=DailyAdStore.allAttempts(c,date).filter{it.runId==runId||it.runId==RoutineStore.read(c,date)?.optString("adRunId")}
   val ads=if(!s.adEnabled){disabled.add("每日广告");"未开启"} else {
    if(official!=25)pending.add("每日广告")
    if(counts.unconfirmed>0)unknown.add("广告"+counts.unconfirmed+"次")

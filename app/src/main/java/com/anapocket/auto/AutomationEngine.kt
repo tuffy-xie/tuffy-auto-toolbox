@@ -363,17 +363,21 @@ class AutomationEngine(
     }
 
     /** Observation only; a fresh engine has no selected-category cache and may not navigate to establish it. */
-    internal suspend fun observeSharedToday(cat:Cat,day:String,owner:()->Boolean):Boolean {
+    internal suspend fun observeSharedCategory(cat:Cat,day:String,owner:()->Boolean,pass:ReserveDay.Pass?=null):Boolean {
         val deadline=android.os.SystemClock.elapsedRealtime()+6500L
-        fun live()=owner()&&!stop&&scanDate==day&&TokyoDate.of()==day&&android.os.SystemClock.elapsedRealtime()<=deadline
+        val expectedClock=pass?.runDay?:day
+        val expectedPage=if(pass==null)"今日" else "明日"
+        fun live()=owner()&&!stop&&scanDate==expectedClock&&TokyoDate.of()==expectedClock&&
+            (if(pass==null)ReserveDay.active==null else ReserveDay.active===pass&&pass.target==day)&&
+            android.os.SystemClock.elapsedRealtime()<=deadline
         fun stamp():SharedChallengeContinuation.ListStamp? {
             if(!live())return null
-            val window=ManualTomorrow.nativeShape(svc,false,list=true)?:return null
+            val window=ManualTomorrow.nativeShape(svc,pass!=null,list=true)?:return null
             val ns=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.windowId==window&&it.isVisibleToUser}
             if(ns.count{it.viewIdResourceName=="$pkg:id/list"}!=1||
                 ns.count{it.viewIdResourceName=="$pkg:id/category_filter_compose_view"}!=1)return null
             val ctl=dateControls().singleOrNull()?:return null
-            if(ctl.windowId!=window||ui.label(ctl)!="今日")return null
+            if(ctl.windowId!=window||ui.label(ctl)!=expectedPage)return null
             val cards=ns.filter{it.viewIdResourceName=="$pkg:id/text_name"}
             if(cards.isEmpty()||cards.any{Cards.fromTodayTitle(ui.label(it))?.cat!=cat})return null
             val host=svc.windows.singleOrNull{it.id==window}?:return null

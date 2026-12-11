@@ -29,7 +29,7 @@ class H14X2HomeCardsTest {
 
     @Test fun todayLineFollowsCheckinThenTravelThenCounterAndNeedsEvidenceForEach() {
         assertEquals("签到 ✓ → 出行 ✓ → 25次 ✓", HomeStatusPolicy.todayLine("REWARD_CONFIRMED", false, emptyList(), true, 25))
-        assertEquals("签到 ✓ → 出行 ✓ → 25次 ✓", HomeStatusPolicy.todayLine("NOT_PRESENT", false, emptyList(), true, 25))
+        assertEquals("本次无签到弹窗 → 出行 ✓ → 25次 ✓", HomeStatusPolicy.todayLine("NOT_PRESENT", false, emptyList(), true, 25))
         // A missing item is listed, never skipped; the counter is still shown after it.
         val open = HomeStatusPolicy.todayLine("REWARD_CONFIRMED", true, listOf("步行（栏目未扫完）"), true, 24)
         assertEquals("签到 ✓ → 出行 未完成 → 25次 官方 24/25\n· 步行（栏目未扫完）", open)

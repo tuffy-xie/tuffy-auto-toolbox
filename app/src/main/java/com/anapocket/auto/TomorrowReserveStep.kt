@@ -29,9 +29,19 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         TokyoDate.of() != day || TomorrowClock.nowMinute() >= TomorrowWindowPolicy.STOP_MINUTE || !ReserveDay.mayDispatch(TomorrowClock.nowMinute())
     private suspend fun <T> guarded(tag: String, fallback: T, block: suspend () -> T): T {
         val m=manualFault
-        if(m!=null)return m.step(fallback,{failed=true;Logger.w("TM_MANUAL","step=$tag safely_stopped type="+it.javaClass.simpleName)},block)
-        return runCatching { block() }
-        .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; failed = true; Logger.w("TOMORROW", "$tag failed: " + it.message); fallback }
+        if(m!=null){
+            val v=m.step(fallback,{failed=true;Logger.w("TM_MANUAL","step=$tag safely_stopped type="+it.javaClass.simpleName)},block)
+            if(NativeResumeEpisode.hasPending(ctx)){failed=true;throw NativeResumeEpisode.PendingOutcome()}
+            return v
+        }
+        val v=runCatching { block() }.getOrElse {
+            if(it is kotlinx.coroutines.CancellationException)throw it
+            failed=true
+            if(it is NativeResumeEpisode.PendingOutcome||NativeResumeEpisode.hasPending(ctx))throw NativeResumeEpisode.PendingOutcome()
+            Logger.w("TOMORROW","$tag failed: "+it.message);fallback
+        }
+        if(NativeResumeEpisode.hasPending(ctx)){failed=true;throw NativeResumeEpisode.PendingOutcome()}
+        return v
     }
     /** Codex B18i-4: the foreground window is HyperOS's launcher (Recents), read from the live active root. */
     private fun launcherInFront(): Boolean { val r = ctx.rootInActiveWindow ?: return false; return r.packageName?.toString() == "com.miui.home" }
@@ -174,7 +184,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         if (stopped()||grid&&!gridInitialAvailable(card,regular)) return ReserveOutcome(if(grid)"GRID_NO_SUBMIT" else "UNCONFIRMED", "stopped_before_dispatch")
         val child = "CH" + java.util.UUID.randomUUID()
         val (row, why) = try { controller.reserveCard(e, child, pass, regular, openedListCard=ownOpened?.takeIf{it==card}) to "done" } catch (t: Exception) {
-            if (t is kotlinx.coroutines.CancellationException) throw t
+            if(t is kotlinx.coroutines.CancellationException||t is NativeResumeEpisode.PendingOutcome)throw t
             Logger.w("TOMORROW", "reserve ${regular.key} stopped: " + t.message)
             ChallengeStore.find(ctx, pass.target, regular.key) to ("error:" + (t.message ?: t.javaClass.simpleName)).take(160)
         }
@@ -446,6 +456,7 @@ object TomorrowReserveStep {
     private suspend fun execute(svc: AutoAccessibilityService, run: String,onPartial:((DayReviewFacts.End)->Unit)?,manual:ManualTomorrowPolicy.Snapshot?,manualLive:(()->Boolean)?,grid:GridOriginalFront.Ticket?=null): TomorrowSummary {
         val settings = Prefs.loadBlocking(svc); val day = TokyoDate.of()
         // A caller cannot bypass admission by jumping straight into the original controller.
+        if(NativeResumeEpisode.hasPending(svc))throw NativeResumeEpisode.PendingOutcome()
         val dayProof=checkNotNull(DayFirstReservation.read(svc,day).ticket){"today_unconfirmed_or_outside_window"}
         val engine = AutomationEngine(svc, settings)
         // R5b: [ReserveDay] lets the challenge flow record under the target day while every action is gated by today and 23:30.

@@ -209,6 +209,7 @@ class AutoAccessibilityService : AccessibilityService() {
     }
     /** Second native observation before this point had no business rights. This is the real existing idle-TM lease. */
     @Synchronized internal fun startManualTomorrow(v:ManualTomorrowPolicy.Visit,window:Int):Boolean{
+        if(NativeResumeEpisode.hasPending(this))return false
         val me=this;val snap=v.snapshot
         if(window!=v.window||v.service!==me||instance!==me||isRunning||CheckinRuntime.activeApp!=null||!ManualTomorrow.awake(me)||
             !ManualTomorrowPolicy.timely(v.started,android.os.SystemClock.elapsedRealtime())||AccountSafetyStore.pending(me)!=null)return false
@@ -336,6 +337,7 @@ class AutoAccessibilityService : AccessibilityService() {
      * so the 00:03 run always finds the phone free. Returns false when something else holds the phone.
      */
     @Synchronized internal fun startTomorrowReserve(reason:String,canStart:()->Boolean={true},origin:DayReviewFacts.Origin?=null,dayProof:DayFirstReservation.Ticket?=null,arrival:DayFirstGrid.Arrival?=null):Boolean{
+        if(NativeResumeEpisode.hasPending(this))return false
         if(arrival==null||dayProof==null||arrival.day!=dayProof.day||DayFirstGrid.arrival(arrival.at,System.currentTimeMillis(),dayProof.start)!=arrival||!DayFirstReservation.current(dayProof))return false
         val secondary=!arrival.primary
         if(!canStart())return false
@@ -361,11 +363,12 @@ class AutoAccessibilityService : AccessibilityService() {
                 fun ongoing()=instance===this@AutoAccessibilityService&&currentRunId==run&&!stopRequested&&CheckinRuntime.activeApp==null&&
                     CheckinRuntime.ownership.valid(idle,android.os.SystemClock.elapsedRealtime())&&DayFirstReservation.current(dayProof,entry=false)
                 fun owner()=ongoing()&&DayFirstReservation.current(dayProof)&&DayFirstGrid.arrival(arrival.at,System.currentTimeMillis(),dayProof.start)==arrival
-                if(!owner())return@launch
+                if(!owner()||NativeResumeEpisode.hasPending(this@AutoAccessibilityService))return@launch
                 // On secondary slots the screen may only be prepared by the proven fixed-sweep path, never a generic wake or swipe.
                 if(!secondary)wake.acquire(untilStop)
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"预约明日任务")){"foreground_execution_unavailable"}
                 val me=this@AutoAccessibilityService
+                if(NativeResumeEpisode.hasPending(me))return@launch
                 val scene=if(secondary)GridOriginalFront.prepare(me,run,::owner) else null
                 if(secondary&&scene==null){Logger.i("TOMORROW","run=$run fixed_native_unverified_no_business");return@launch}
                 if(!secondary){overlay.show();val ready=DeviceReady.ensure(me,run);check(ready.ready){"device_not_ready:"+ready.reason}}
@@ -585,7 +588,8 @@ class AutoAccessibilityService : AccessibilityService() {
                     Notifier.routineSummary(this@AutoAccessibilityService,run,message)
                 }.onFailure{Logger.w("ROUTINE","run=$run summary_publish_failed "+it.javaClass.simpleName)}}
                 Logger.i("ROUTINE","run=$run terminal=$finalState reported=$endState cancelled=$cancelled")
-                RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)
+                if(!mode.challengesOnly)RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)
+                else Logger.i("RETRY","run=$run scope=challenges_only no_full_routine_retry")
                 DailyDigest.evaluate(this@AutoAccessibilityService)
             }
         }
@@ -617,22 +621,29 @@ class AutoAccessibilityService : AccessibilityService() {
             return
         }
         val runId = "AD" + java.util.UUID.randomUUID().toString()
+        val admittedDay=TokyoDate.of()
         currentRun=ActiveRun(runId)
         stopRequested = false
         isRunning = true
         scope.launch {
             var result: DailyAdResult? = null
             try {
+                if(TokyoDate.of()!=admittedDay){
+                    result=DailyAdResult(runId,admittedDay,0,0,0,0,0,false,false,"date_changed","手机日期已变化")
+                    Logger.i("ADTASK","run=$runId rejected=admitted_day_expired")
+                    return@launch
+                }
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"广告任务 $runId")){"foreground_execution_unavailable"}
                 Logger.i("ADTASK", "=== $runId START reason=$reason ===")
-                val r = DailyAdTaskController(this@AutoAccessibilityService).run(runId, reason, maxAttempts, manualNew)
+                val r = DailyAdTaskController(this@AutoAccessibilityService).run(runId, reason, maxAttempts, manualNew,admittedDay=admittedDay)
                 result = r
                 DailyAdStore.saveResult(this@AutoAccessibilityService, r)
                 Logger.i("ADTASK", "=== $runId END ${r.line()} detail=${r.detail} ===")
                 RunStore.appendHistory(this@AutoAccessibilityService, runId, "AD ${r.line()}")
                 lastSummary = r.line()
                 Notifier.dailyAdSummary(this@AutoAccessibilityService, r)
-                TaskExit.finish(this@AutoAccessibilityService,runId,r.limitReached&&!r.stopped&&r.blockedReason.isBlank())
+                TaskExit.finish(this@AutoAccessibilityService,runId,r.limitReached&&!r.stopped&&r.blockedReason.isBlank()&&
+                    DayReceiptFacts.counter(this@AutoAccessibilityService,r.date).complete)
             } catch (t: Throwable) {
                 Logger.e("ADTASK", "run crashed: ${t.message}", t)
             } finally {
@@ -642,7 +653,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 }
                 RunStore.setLastRunAt(this@AutoAccessibilityService, System.currentTimeMillis())
                 if (result == null) {
-                    val date = TokyoDate.of()
+                    val date = admittedDay
                     val c = runCatching { DailyAdStore.counters(this@AutoAccessibilityService, date) }.getOrNull()
                     if (c != null) {
                     val fallback = DailyAdResult(

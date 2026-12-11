@@ -79,7 +79,7 @@ object OfficialAdStore {
             old.runId==next.runId&&old.index==next.index&&old.startedAt==next.startedAt&&old.officialBinding==next.officialBinding}){"daily_original_binding_changed"}
         val a=JSONArray();rows.forEach{a.put(it.toJson())};ReliableLedger.put(c,"officialAds",date,"day",a.toString())}
     @Synchronized fun observation(c:Context,date:String):JSONObject?=sp(c).getString("counter_"+date,null)?.let{JSONObject(it)}
-    fun counter(c:Context,date:String=TokyoDate.of()):Int?=observation(c,date)?.optInt("watched",-1)?.takeIf{it in 0..25}
+    fun counter(c:Context,date:String=TokyoDate.of()):Int?=DayReceiptFacts.observed(observation(c,date))
     private fun recoveryKey(a:AdAttempt)="recovery_"+a.date+"_"+a.runId+"_"+a.index
     @Synchronized fun beginBoundRecovery(c:Context,date:String,a:AdAttempt,departureProof:Boolean):Boolean {
         val rows=attempts(c,date);val last=rows.lastOrNull()?:return false

@@ -6,11 +6,133 @@ import org.json.JSONObject
 /** Resume intent is independent of card attribution. Never synthesizes a challenge or ad receipt. */
 internal object NativeResumeEpisode {
     const val HOLD = "official_native_resume_episode_outcome_unverified"
+    class PendingOutcome:IllegalStateException(HOLD)
     private const val AREA="ana_native_resume_episode"
     private const val SCOPE="ordinary"
     private const val ID="once_v1"
     data class Ticket(val token:String,val day:String,val started:Long,val origin:String?)
     enum class Terminal { EXACT_ROUTED, NO_CREDIT }
+    enum class MatchedOutcome { STABLE_OFFER_NO_GAIN, OFFICIAL_ADVANCED }
+    data class Match(val key:String,val run:String,val index:Int,val started:Long,val mission:Long,val participant:Long,
+                     val beforeBoost:Int,val before:Int,val expected:Int,val steps:List<Int>) {
+        val identity get()=OfficialChallengeIdentity(mission,participant,beforeBoost)
+        fun valid(t:Ticket)=key.isNotBlank()&&run.isNotBlank()&&index>0&&started in 1..t.started&&
+            mission>0&&participant>0&&beforeBoost in 0..4&&steps.size==5&&steps.all{it>0}&&before>0&&
+            before+steps[beforeBoost]==expected
+        // Closed receipt recovery after process loss, never an entrance to the active continuation.
+        fun reachedExactEnd(t:Ticket,row:JSONObject?,routed:(MaxBoostBinding)->Boolean)=valid(t)&&
+            SharedChallengeContinuation.Original(t.day,key,index,"$run|$index|$started",identity,t.token).reachedEnd(row,routed)
+        fun json()=JSONObject().put("key",key).put("run",run).put("index",index).put("started",started)
+            .put("mission",mission).put("participant",participant).put("boost",beforeBoost).put("before",before)
+            .put("expected",expected).put("steps",org.json.JSONArray(steps))
+        fun classify(shown:OfficialChallengeIdentity,labels:List<String>):MatchedOutcome? {
+            if(!identity.sameParticipation(shown))return null
+            return when(OpaqueRecoveryPolicy.outcome(beforeBoost,before,expected,steps,labels)){
+                "NO_GAIN"->MatchedOutcome.STABLE_OFFER_NO_GAIN.takeIf{shown.boostCount==beforeBoost}
+                "ADVANCED"->MatchedOutcome.OFFICIAL_ADVANCED.takeIf{shown.boostCount==beforeBoost+1}
+                else->null
+            }
+        }
+    }
+
+    private fun matched(p:JSONObject,t:Ticket):Match? {
+        val m=p.optJSONObject("matchedOriginal")?:return null
+        val steps=m.optJSONArray("steps")?:return null
+        return Match(m.optString("key"),m.optString("run"),m.optInt("index"),m.optLong("started"),
+            m.optLong("mission"),m.optLong("participant"),m.optInt("boost",-1),m.optInt("before"),m.optInt("expected"),
+            (0 until steps.length()).map{steps.optInt(it)}).takeIf{it.valid(t)}
+    }
+
+    private fun sentPending(old:JSONObject?,t:Ticket):JSONObject? = old?.optJSONObject("pending")?.takeIf{
+        ticket(it)==t&&it.optBoolean("edge")&&it.optBoolean("sent")
+    }
+
+    internal fun matchState(old:JSONObject?,t:Ticket,m:Match):JSONObject? {
+        val p=sentPending(old,t)?:return null
+        if(!m.valid(t)||p.has("matchedOriginal")||p.has("terminalWitness"))return null
+        return JSONObject(old.toString()).also{it.getJSONObject("pending").put("matchedOriginal",m.json())}
+    }
+
+    internal fun observationState(old:JSONObject?,t:Ticket,m:Match,kind:MatchedOutcome):JSONObject? {
+        val p=sentPending(old,t)?:return null
+        if(matched(p,t)!=m||p.optString("matchedOutcome")==kind.name||
+            p.optString("matchedOutcome")==MatchedOutcome.OFFICIAL_ADVANCED.name)return null
+        return JSONObject(old.toString()).also{it.getJSONObject("pending").put("matchedOutcome",kind.name)}
+    }
+
+    data class BoundOwner(val day:String,val key:String,val index:Int,val attempt:String,val mission:Long,val participant:Long) {
+        private val identity get()=OfficialChallengeIdentity(mission,participant,null)
+        fun keepsOriginal(row:JSONObject?):Boolean {
+            if(row==null||row.optString("date")!=day||row.optString("key")!=key||!row.optBoolean("joined"))return false
+            val a=row.optJSONArray("ads")?.optJSONObject(index-1)?:return false
+            return a.optString("dispatchPhase")=="DISPATCHED"&&ResumeQuota.attemptOf(a)==attempt&&
+                OfficialChallengeBinding.participation(row,a)?.sameParticipation(identity)==true
+        }
+        fun acceptsAdvance(row:JSONObject?,ordinal:Int):Boolean {
+            if(row==null||ordinal !in 1..5||!keepsOriginal(row)||row.optInt("boost")!=ordinal)return false
+            val ads=row.optJSONArray("ads")?:return false
+            val tail=ads.optJSONObject(ads.length()-1)?:return false
+            val receipt=tail.optJSONObject("officialReceiptIdentity")
+            return tail.optInt("index")==ads.length()&&tail.optString("dispatchPhase")=="DISPATCHED"&&
+                tail.optBoolean("confirmed")&&tail.optInt("afterSerial")==ordinal+1&&!tail.optBoolean("officialNoGain")&&
+                OfficialChallengeBinding.participation(row,tail)?.sameParticipation(identity)==true&&
+                (if(tail.has("officialReceiptIdentity"))receipt?.optLong("missionId")==mission&&
+                    receipt?.optLong("participationId")==participant&&receipt?.optString("source")==OfficialChallengeBinding.SOURCE&&
+                    (receipt?.optLong("observedAt")?:0)>0
+                 else tail.optString("officialPromptOutcome")=="ADVANCED"&&
+                    tail.optString("reason")=="bound_official_resume_confirms_boost_advance")
+        }
+        fun finalBinding(row:JSONObject?):MaxBoostBinding? {
+            if(row==null||row.optString("state")!="BOOST_MAX_CONFIRMED"||!acceptsAdvance(row,5))return null
+            return MaxBoostCompletionStore.fromRow(row,day)
+        }
+        fun scoped(reserve:ReserveDay.Pass?,liveUnappliedEpisode:String?)=SharedChallengeContinuation.Original(
+            day,key,index,attempt,identity,liveUnappliedEpisode,reserve?.runDay,true)
+        fun json()=JSONObject().put("day",day).put("key",key).put("index",index).put("attempt",attempt)
+            .put("mission",mission).put("participant",participant)
+    }
+    fun ownerCandidate(row:JSONObject,a:JSONObject,shown:OfficialChallengeIdentity):BoundOwner? {
+        if(!OfficialChallengeBinding.matches(row,a,shown))return null
+        return BoundOwner(row.optString("date"),row.optString("key"),a.optInt("index"),ResumeQuota.attemptOf(a),
+            shown.missionId,shown.participationId?:return null).takeIf{it.keepsOriginal(row)}
+    }
+    /** Terminal-only proof: adapter mode (including a reservation target) never falls back to Today scope. */
+    internal fun adapterRouted(t:Ticket,owner:BoundOwner,alsoMatched:Match?,row:JSONObject?,
+        routed:(MaxBoostBinding)->Boolean):Boolean {
+        if(t.origin?.startsWith(ADAPTER)!=true||owner.day!=t.day)return false
+        if(alsoMatched!=null&&(!alsoMatched.valid(t)||owner.key!=alsoMatched.key||owner.index!=alsoMatched.index||
+            owner.attempt!="${alsoMatched.run}|${alsoMatched.index}|${alsoMatched.started}"||
+            owner.mission!=alsoMatched.mission||owner.participant!=alsoMatched.participant))return false
+        return owner.finalBinding(row)?.let(routed)==true
+    }
+    private fun adapterOwner(p:JSONObject):BoundOwner?=p.optJSONObject("adapterOwner")?.let{
+        BoundOwner(it.optString("day"),it.optString("key"),it.optInt("index"),it.optString("attempt"),
+            it.optLong("mission"),it.optLong("participant"))
+    }
+    fun rememberAdapterOwner(c:Context,t:Ticket,owner:BoundOwner,live:()->Boolean):Boolean =
+        ReliableLedger.mutate(c,AREA,SCOPE,ID){old->
+            val p=sentPending(old,t)?:return@mutate null
+            if(!live()||owner.day!=t.day||owner.index<=0||owner.mission<=0||owner.participant<=0||
+                owner.key.isBlank()||owner.attempt.isBlank()||adapterOwner(p)?.let{it!=owner}==true)return@mutate null
+            if(!p.has("adapterOwner"))p.put("adapterOwner",owner.json())
+            old
+        }!=null
+
+    fun rememberMatch(c:Context,t:Ticket,m:Match,live:()->Boolean):Boolean =
+        ReliableLedger.mutate(c,AREA,SCOPE,ID){old->if(live())matchState(old,t,m) else null}!=null
+
+    fun rememberOutcome(c:Context,t:Ticket,m:Match,kind:MatchedOutcome,live:()->Boolean):Boolean =
+        ReliableLedger.mutate(c,AREA,SCOPE,ID){old->if(live())observationState(old,t,m,kind) else null}!=null
+
+    /** The known ANA action has an unlabeled container and distinct visible text child. */
+    internal fun <T> selectNativeBoostControl(nodes:List<T>,id:(T)->String?,label:(T)->String,clickable:(T)->Boolean,
+        directChild:(T,T)->Boolean):T? {
+        val pkg=StartupPolicy.ANA
+        val control=nodes.singleOrNull{id(it)=="$pkg:id/button_see_ad"}?:return null
+        val copy=nodes.singleOrNull{id(it)=="$pkg:id/button_see_ad_text"}?:return null
+        return control.takeIf{clickable(it)&&label(copy)=="動画を見て報酬をブースト"&&directChild(it,copy)}
+    }
+
     data class TerminalFrame(val window:Int,val generation:Long,val kind:String,val signature:String)
     data class Witness(val promptWindow:Int,val promptGeneration:Long,val frame:TerminalFrame,val observedAt:Long) {
         fun valid(t:Ticket)=promptWindow>=0&&frame.window>=0&&frame.window!=promptWindow&&frame.generation>promptGeneration&&
@@ -54,6 +176,19 @@ internal object NativeResumeEpisode {
             .put("origin",t.origin?:JSONObject.NULL).put("sent",false))
         return next
     }
+    private const val ADAPTER="verified_caller:"
+    fun adapterTicket(day:String,entry:String,started:Long)=Ticket(java.util.UUID.randomUUID().toString(),day,started,ADAPTER+entry)
+    internal fun adapterState(old:JSONObject?,t:Ticket,max:MaxBoostBinding?=null):JSONObject? {
+        if(old?.has("pending")==true||t.token.isBlank()||t.started<=0||t.origin?.startsWith(ADAPTER)!=true)return null
+        val maxLane=t.origin==ADAPTER+"MAX_FINAL"
+        if(maxLane!=(max!=null)||max!=null&&max.date!=t.day)return null
+        val p=JSONObject().put("token",t.token).put("day",t.day).put("started",t.started).put("origin",t.origin).put("sent",false)
+        if(max!=null)p.put("adapterMax",MaxBoostCompletionStore.json(max))
+        return (old?.let{JSONObject(it.toString())}?:JSONObject()).put("pending",p)
+    }
+    fun claimAdapter(c:Context,t:Ticket,max:MaxBoostBinding?,live:()->Boolean)=
+        ReliableLedger.mutate(c,AREA,SCOPE,ID){old->if(live())adapterState(old,t,max) else null}!=null
+
     fun claim(c:Context,t:Ticket,freshAt:Long?,live:()->Boolean):Boolean =
         ReliableLedger.mutate(c,AREA,SCOPE,ID){old->if(live())next(old,t,freshAt) else null}!=null
     internal fun edgeState(old:JSONObject?,t:Ticket):JSONObject? {
@@ -62,7 +197,8 @@ internal object NativeResumeEpisode {
         val next=JSONObject(old.toString())
         next.getJSONObject("pending").put("edge",true)
         if(t.origin==null)next.put("migrationUsed",true)
-        else (next.optJSONObject("origins")?:JSONObject().also{next.put("origins",it)}).put(t.origin,true)
+        else if(!t.origin.startsWith(ADAPTER))
+            (next.optJSONObject("origins")?:JSONObject().also{next.put("origins",it)}).put(t.origin,true)
         return next
     }
     fun enterEdge(c:Context,t:Ticket,live:()->Boolean):Boolean =
@@ -75,7 +211,7 @@ internal object NativeResumeEpisode {
             it.remove("pending");it.put("lastNotSent",t.token)
             // Only the owning synchronous callback can know no native call was made after the edge.
             if(p.optBoolean("edge")&&localCallbackRefused){
-                if(t.origin==null)it.remove("migrationUsed") else it.optJSONObject("origins")?.remove(t.origin)
+                if(t.origin==null)it.remove("migrationUsed") else if(!t.origin.startsWith(ADAPTER))it.optJSONObject("origins")?.remove(t.origin)
             }
         }
     }
@@ -84,7 +220,7 @@ internal object NativeResumeEpisode {
     fun sent(c:Context,t:Ticket):Boolean=change(c,t){p->if(p.optBoolean("edge"))p.put("sent",true)}
     fun witnessedUnmatchedTerminal(c:Context,t:Ticket,proof:Witness):Boolean =
         proof.valid(t)&&change(c,t){p->
-            if(p.optBoolean("edge")&&p.optBoolean("sent")&&!p.has("terminalWitness"))p.put("terminalWitness",proof.json())
+            if(p.optBoolean("edge")&&p.optBoolean("sent")&&!p.has("terminalWitness")&&!p.has("matchedOriginal"))p.put("terminalWitness",proof.json())
         }
     private fun change(c:Context,t:Ticket,change:(JSONObject)->Unit):Boolean =
         ReliableLedger.mutate(c,AREA,SCOPE,ID){old->
@@ -95,9 +231,13 @@ internal object NativeResumeEpisode {
     internal fun finishState(old:JSONObject?,t:Ticket,terminal:Terminal,closedAt:Long,proof:Boolean):JSONObject? {
         val p=old?.optJSONObject("pending")?:return null
         if(!proof||p.optString("token")!=t.token||p.optString("day")!=t.day||!p.optBoolean("edge")||
-            !p.optBoolean("sent")||closedAt<t.started||terminal==Terminal.NO_CREDIT&&witness(p,t)==null)return null
+            !p.optBoolean("sent")||closedAt<t.started||terminal==Terminal.NO_CREDIT&&(p.has("matchedOriginal")||p.has("adapterOwner")||p.has("adapterMax")||witness(p,t)==null))return null
         return JSONObject(old.toString()).also{
             it.remove("pending")
+            if(p.has("adapterOwner"))it.put("lastAdapterOwner",p.getJSONObject("adapterOwner"))
+            if(p.has("adapterMax"))it.put("lastAdapterMax",p.getJSONObject("adapterMax"))
+            if(p.has("matchedOriginal"))it.put("lastMatched",JSONObject().put("day",t.day)
+                .put("original",p.getJSONObject("matchedOriginal")).put("observation",p.optString("matchedOutcome")))
             it.put("terminalAt",closedAt).put("terminal",terminal.name).put("closedDay",t.day)
         }
     }
@@ -118,13 +258,32 @@ internal object NativeResumeEpisode {
         val t=ticket(p)
         if(!p.optBoolean("edge")&&!p.optBoolean("sent"))return !notSent(svc,t)
         // A new date is not evidence. A positively witnessed prior terminal can be retired without touching that day's row.
-        if(!p.optBoolean("sent")||witness(p,t)==null)return true
+        if(!p.optBoolean("sent"))return true
+        val original=matched(p,t)
+        val adapter=adapterOwner(p)
+        val max=p.optJSONObject("adapterMax")?.let(MaxBoostCompletionStore::decode)
+        if(original==null&&adapter==null&&max==null&&(p.has("matchedOriginal")||p.has("adapterOwner")||p.has("adapterMax")||witness(p,t)==null))return true
+        if((original!=null||adapter!=null||max!=null)&&t.day!=date)return true
         val owner=CheckinRuntime.ownership.owner()?:return true
         fun live()=AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==run&&
             AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date&&!AutoAccessibilityService.stopRequested&&
             owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&
             NativeDailyLaunchRecovery.awakeUnlocked(svc)&&AccountSafetyStore.pending(svc)==null
         if(!live())return true
+        if(adapter!=null){
+            if(!adapterRouted(t,adapter,original,ChallengeStore.find(svc,date,adapter.key)){
+                MaxBoostCompletionStore.routedExactly(svc,it)})return true
+        }else if(original!=null){
+            val row=ChallengeStore.find(svc,date,original.key)
+            if(!original.reachedExactEnd(t,row){MaxBoostCompletionStore.routedExactly(svc,it)}){
+                ChallengeTaskController(svc).observeMatchedEpisode(run,t,original,::live)
+                return true
+            }
+        }
+        if(max!=null){
+            val current=ChallengeStore.find(svc,date,max.key)?.let{MaxBoostCompletionStore.fromRow(it,date)}
+            if(current!=max||!MaxBoostCompletionStore.routedExactly(svc,max))return true
+        }
         val stableGeneration=DetailEvents.generation()
         val stableActivity=AutoAccessibilityService.foregroundActivity
         fun stable()=live()&&DetailEvents.generation()==stableGeneration&&AutoAccessibilityService.foregroundActivity==stableActivity
@@ -133,7 +292,8 @@ internal object NativeResumeEpisode {
         kotlinx.coroutines.delay(350)
         if(!stable()||neutral(svc,date)!=first||!stable())return true
         // No read-only SQLite session inside the exclusive write transaction.
-        return !finish(svc,t,Terminal.NO_CREDIT){stable()&&GridOriginalFront.clear(svc,first)}
+        val terminal=if(original==null&&adapter==null&&max==null)Terminal.NO_CREDIT else Terminal.EXACT_ROUTED
+        return !finish(svc,t,terminal){stable()&&GridOriginalFront.clear(svc,first)}
     }
 
     /** Historical possible-owner charges are deliberately absent. Armed/active/positive prior resume are separate. */

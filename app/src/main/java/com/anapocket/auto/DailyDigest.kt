@@ -68,8 +68,8 @@ object DailyDigest {
         val s=Prefs.loadBlocking(c);if(!s.enabled||(!s.mode.today&&RoutineStore.read(c,date)==null))return null
         val cats=travel.filter{s.catOn(it)}
         val all=ChallengeStore.rows(c,date);val rows=(0 until all.length()).map{all.getJSONObject(it)}.filter{r->cats.any{it.name==r.optString("cat")}}
-        val official=OfficialAdStore.counter(c,date)
-        val login=LoginBonusStore.read(c,date)?.optString("state").orEmpty()
+        val official=DayReceiptFacts.counter(c,date).official
+        val login=DayReceiptFacts.login(date,LoginBonusStore.readForDisplay(c,date)).displayState
         val safety=AccountSafetyStore.pending(c)
         val routine=RoutineStore.read(c,date)
         // H14 X5: 「ANA 已完成」 is the shared evidence verdict (DayCompletion: check-in REWARD_CONFIRMED/NOT_PRESENT, travel incl.

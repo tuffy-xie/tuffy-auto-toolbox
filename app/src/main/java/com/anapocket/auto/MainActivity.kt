@@ -329,7 +329,7 @@ class MainActivity:AppCompatActivity(){
   }};dialog.show()
  }
 
- private fun showAdHistory(){val date=TokyoDate.of();val official=OfficialAdStore.counter(this,date);val f=SimpleDateFormat("HH:mm:ss",Locale.US).apply{timeZone=TimeZone.getTimeZone("Asia/Tokyo")}
+ private fun showAdHistory(){val date=TokyoDate.of();val official=DayReceiptFacts.counter(this,date).official;val f=SimpleDateFormat("HH:mm:ss",Locale.US).apply{timeZone=TimeZone.getTimeZone("Asia/Tokyo")}
   val body="官方观看次数："+(official?.let{it.toString()+"/25"}?:"尚未核对")+"\n\n"+DailyAdStore.history(this,date,60,readOnly=true).joinToString("\n\n"){"#"+it.index+" · "+f.format(Date(it.startedAt))+"\n"+(if(it.completed)"完成已确认" else "完成待核对")+" · "+(if(it.rewardConfirmed)"奖励回执已确认" else "奖励待核对")+(if(it.failureReason.isNotBlank())"\n"+TelegramText.reason(it.failureReason) else "")}
   AlertDialog.Builder(this).setTitle("今日广告记录").setMessage(body).setPositiveButton("关闭",null).show()
  }
@@ -347,9 +347,10 @@ class MainActivity:AppCompatActivity(){
   val evidenceComplete:Boolean)
  private fun snapshot(s:AppSettings,records:Boolean,settings:Boolean,diagnostics:Boolean):Snap{
   val date=TokyoDate.of();val running=AutoAccessibilityService.isRunning
-  val c=DailyAdStore.counters(this,date,readOnly=true);val official=OfficialAdStore.counter(this,date)
-  val a=ReliableLedger.challengesForDisplay(this,date);val items=(0 until a.length()).map{a.getJSONObject(it)};val routine=RoutineStore.read(this,date);val login=LoginBonusStore.readForDisplay(this,date)?.optString("state").orEmpty()
-  val facts=DayCompletion.facts(this,date,s,a,login)
+  val c=DailyAdStore.counters(this,date,readOnly=true);val official=DayReceiptFacts.counter(this,date).official
+  val a=ReliableLedger.challengesForDisplay(this,date);val items=(0 until a.length()).map{a.getJSONObject(it)};val routine=RoutineStore.read(this,date);val loginRecord=LoginBonusStore.readForDisplay(this,date)
+  val facts=DayCompletion.facts(this,date,s,a,loginRecord)
+  val login=facts.login
   val tiles=modes.associateWith{cat->val enabled=s.catOn(cat);val km=s.kmOf(cat);val catRows=items.filter{it.optString("cat")==cat.name}
    // H14 cross-day (user 12/06): last evening's reservations count only when settled (HomeStatusPolicy.rowDone).
    val unknown=catRows.any{!HomeStatusPolicy.rowDone(it,date)}

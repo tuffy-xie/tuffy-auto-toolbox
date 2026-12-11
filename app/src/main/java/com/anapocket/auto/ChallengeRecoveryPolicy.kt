@@ -34,7 +34,7 @@ interface ResumeTapPort {
     fun note(tag:String,detail:String="")
 }
 /** [SET_ASIDE_NOT_RECORDED]: the set-aside could not be written; the caller reports it by name (Codex review round 3). */
-enum class ResumeEnd { RESOLVED, SET_ASIDE, SET_ASIDE_NOT_RECORDED }
+enum class ResumeEnd { RESOLVED, SET_ASIDE, SET_ASIDE_NOT_RECORDED, SENT_UNVERIFIED }
 enum class ResumeTapResult { SENT, NOT_SENT, REFUSED_FOR_TODAY }
 enum class JoinedPromptAction { RESUME_BOUND, SET_ASIDE }
 /**
@@ -45,17 +45,19 @@ enum class JoinedPromptAction { RESUME_BOUND, SET_ASIDE }
  * the tap can never yield a sixth tap. A stop is never recorded as a set-aside.
  */
 object ResumeTapLoop {
-    suspend fun run(p:ResumeTapPort,limit:Int=ChallengeRecoveryPolicy.RESUME_TAP_LIMIT):ResumeEnd {
+    suspend fun run(p:ResumeTapPort,limit:Int=ChallengeRecoveryPolicy.RESUME_TAP_LIMIT,
+        oneVerifiedEpisode:Boolean=false):ResumeEnd {
         suspend fun aside(restart:Boolean,why:String):ResumeEnd{
             check(!p.stopped()){"official_resume_stopped"}
             return if(p.setAside(restart,why))ResumeEnd.SET_ASIDE else ResumeEnd.SET_ASIDE_NOT_RECORDED
         }
         while(true){
             val used=p.used()
-            if(used>=limit)return aside(true,"tap_limit_reached")
+            if(used>=limit)return aside(!oneVerifiedEpisode,"tap_limit_reached")
             if(p.otherOpen())return aside(false,"prompt_may_belong_to_another_open_interruption")
             // Codex review A5: the restart between two taps is proved on the account, across entries and runs.
             if(p.needsRestart()){
+                if(oneVerifiedEpisode)return ResumeEnd.SENT_UNVERIFIED
                 check(!p.stopped()){"official_resume_stopped"}
                 if(!p.restart())return aside(false,"restart_failed")
                 p.note("restart_before_next_tap","used=$used")
@@ -68,9 +70,12 @@ object ResumeTapLoop {
                 p.note("count_moved","used=$used now=$now");continue // another writer counted: re-read, the limit still holds
             }
             when(p.tapResume()){
-                ResumeTapResult.SENT->if(p.resolved())return ResumeEnd.RESOLVED
+                ResumeTapResult.SENT->{
+                    if(p.resolved())return ResumeEnd.RESOLVED
+                    if(oneVerifiedEpisode)return ResumeEnd.SENT_UNVERIFIED
+                }
                 ResumeTapResult.REFUSED_FOR_TODAY->return aside(false,"prompt_may_belong_to_another_open_interruption")
-                ResumeTapResult.NOT_SENT->Unit
+                ResumeTapResult.NOT_SENT->if(oneVerifiedEpisode)return aside(false,"verified_prompt_no_input") else Unit
             }
             if(used+1>=limit)return aside(true,"tap_limit_reached")
             if(!p.restart())return aside(false,"restart_failed")

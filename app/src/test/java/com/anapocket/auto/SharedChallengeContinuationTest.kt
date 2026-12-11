@@ -68,6 +68,61 @@ class SharedChallengeContinuationTest {
             {error("no another viewing")},{error("no final read")},{error("no route")}))
     }
 
+    @Test fun exactLiveSettledNoGainUsesCommonOriginalUntilAllThreeNewOrdinalsAndRouted()=runBlocking {
+        val originalAd=ad(4,2).put("officialNoGain",true).put("confirmed",false).put("officialPromptOutcome","NO_GAIN")
+            .put("state","FAILED").put("reason","official_resumed_session_confirms_boost_not_applied")
+            .put("nativeResumeNoGainEpisode","sent-once")
+        val original=row(2,originalAd).put("ads",JSONArray().put(ad(1,0)).put(ad(2,0)).put(ad(3,1)).put(originalAd))
+        assertEquals(7,VerifiedLoadFailurePolicy.startLimit(1,0))
+        val old=originalAd.toString()
+        val final=JSONObject(original.toString())
+        var routeCalls=0
+        assertFalse(SharedChallengeContinuation.finishOriginal(day,original,{true},{error("unscoped watch")},
+            {null},{false},liveUnappliedEpisode="wrong"))
+        assertTrue(SharedChallengeContinuation.finishOriginal(day,original,{true},advance={ scoped->
+            for(before in 2..4){
+                val fresh=ad(before+3,before).put("dispatchPhase","ARMED").put("confirmed",false)
+                val observed=OfficialChallengeIdentity(mission,participation,before)
+                assertTrue(scoped.acceptsOffer(final,observed))
+                assertTrue(scoped.requiresNativeOfferControl(before+3))
+                final.getJSONArray("ads").put(fresh)
+                assertFalse(scoped.acceptsDispatch(final,fresh,observed.copy(participationId=participation+1)))
+                assertTrue(scoped.acceptsDispatch(final,fresh,observed))
+                fresh.put("dispatchPhase","DISPATCHED")
+                assertFalse(scoped.acceptsReceipt(final,fresh,observed,before+1))
+                assertTrue(scoped.acceptsReceipt(final,fresh,observed.copy(boostCount=before+1),before+1))
+                fresh.put("confirmed",true).put("officialReceiptIdentity",JSONObject()
+                    .put("missionId",mission).put("participationId",participation)
+                    .put("source",OfficialChallengeBinding.SOURCE).put("observedAt",20000L))
+                final.put("boost",before+1).put("offeredReward",40+20*before)
+                assertTrue(scoped.madeProgress(before,final))
+                assertFalse(scoped.reachedEnd(final){error("no premature route")})
+            }
+            final.put("state","BOOST_MAX_CONFIRMED")
+        },read={final},routed={routeCalls++;MaxBoostCompletionStore.isExactlyRouted(journal(it),it)},liveUnappliedEpisode="sent-once"))
+        assertEquals(1,routeCalls)
+        assertEquals(old,final.getJSONArray("ads").getJSONObject(3).toString())
+        val ticket=NativeResumeEpisode.Ticket("sent-once",day,30000L,null)
+        val durableOriginal=NativeResumeEpisode.Match(key,"CH-real-4",4,10004L,mission,participation,2,60,80,List(5){20})
+        assertTrue(durableOriginal.reachedExactEnd(ticket,final){MaxBoostCompletionStore.isExactlyRouted(journal(it),it)})
+        assertFalse(durableOriginal.reachedExactEnd(ticket.copy(token="different"),final){error("wrong episode")})
+        assertFalse(durableOriginal.reachedExactEnd(ticket,final){MaxBoostCompletionStore.isExactlyRouted(journal(it,"DISMISSED"),it)})
+        assertEquals(old,final.getJSONArray("ads").getJSONObject(3).toString())
+    }
+
+    @Test fun reservationNoGainDualEvidenceCanRetireOnlyTheExactRoutedAdapterAfterRestart(){
+        val pending=row(4,ad(1,4).put("confirmed",false).put("officialNoGain",true).put("officialPromptOutcome","NO_GAIN"))
+            .put("reserveSource",ReserveDay.SOURCE).put("reserveRunDay","2026-12-10")
+        val terminal=finished(pending)
+        val t=NativeResumeEpisode.Ticket("reserved-sent",day,12000L,"verified_caller:TOMORROW")
+        val match=NativeResumeEpisode.Match(key,"CH-real-1",1,10001L,mission,participation,4,100,120,List(5){20})
+        val owner=NativeResumeEpisode.BoundOwner(day,key,1,"CH-real-1|1|10001",mission,participation)
+        assertFalse(match.reachedExactEnd(t,terminal){error("today reader does not own a reservation")})
+        assertTrue(NativeResumeEpisode.adapterRouted(t,owner,match,terminal){MaxBoostCompletionStore.isExactlyRouted(journal(it),it)})
+        assertFalse(NativeResumeEpisode.adapterRouted(t,owner,match.copy(participant=participation+1),terminal){error("mismatch")})
+        assertFalse(NativeResumeEpisode.adapterRouted(t,owner,match,terminal){MaxBoostCompletionStore.isExactlyRouted(journal(it,"DISMISSED"),it)})
+    }
+
     @Test fun newAnchorReplacementWrongReceiptAndDayRemainBlocked() {
         val original=row(4)
         val proof=checkNotNull(SharedChallengeContinuation.pin(day,original))

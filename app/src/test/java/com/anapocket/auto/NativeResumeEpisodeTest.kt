@@ -38,6 +38,90 @@ class NativeResumeEpisodeTest {
         assertNull(NativeResumeEpisode.next(ended,first.copy(token="fresh",started=1100,origin="same-old"),1004))
         assertNotNull(NativeResumeEpisode.next(ended,first.copy(token="fresh",started=1100,origin="new-original"),1006))
     }
+    @Test fun adapterEdgeSurvivesWindowAndOtherEntryWithoutMintingNextSession(){
+        val old=JSONObject().put("migrationUsed",true)
+        val a=NativeResumeEpisode.Ticket("adapter",first.day,1500,"verified_caller:TOMORROW")
+        val b=a.copy(token="other-entry",origin="verified_caller:MAX_FINAL")
+        val pointer=MaxBoostBinding(first.day,"CAR|original","CAR","original",10000,"CH-max",7,1200L,300,"exact")
+        assertNull(NativeResumeEpisode.adapterState(old,b))
+        assertNull(NativeResumeEpisode.adapterState(old,b,pointer.copy(date="2026-12-12")))
+        val max=checkNotNull(NativeResumeEpisode.adapterState(old,b,pointer))
+        val durable=JSONObject(checkNotNull(NativeResumeEpisode.edgeState(max,b)).toString())
+        assertEquals(pointer,MaxBoostCompletionStore.decode(durable.getJSONObject("pending").getJSONObject("adapterMax")))
+        assertNull(NativeResumeEpisode.adapterState(durable,a))
+        val armed=checkNotNull(NativeResumeEpisode.adapterState(old,a))
+        val edge=checkNotNull(NativeResumeEpisode.edgeState(armed,a))
+        val reopened=JSONObject(edge.toString())
+        assertNull(NativeResumeEpisode.adapterState(reopened,b))
+        assertNull(NativeResumeEpisode.next(reopened,first,null))
+        assertNull(NativeResumeEpisode.releasePrepared(reopened,a))
+        assertNull(NativeResumeEpisode.finishState(reopened,a,NativeResumeEpisode.Terminal.EXACT_ROUTED,1600,true))
+        reopened.getJSONObject("pending").put("sent",true)
+        assertNull(NativeResumeEpisode.finishState(reopened,a,NativeResumeEpisode.Terminal.EXACT_ROUTED,1600,false))
+        val completed=checkNotNull(NativeResumeEpisode.finishState(reopened,a,NativeResumeEpisode.Terminal.EXACT_ROUTED,1600,true))
+        assertTrue(completed.optBoolean("migrationUsed"))
+        assertFalse(completed.has("pending"))
+    }
+
+    @Test fun commonActionBoundaryDoesNotRetryUncertainNativeDelivery() {
+        var calls=0
+        fun perform(accepted:Boolean):(()->Boolean)->Boolean={allow->
+            if(allow()){calls++;accepted}else false
+        }
+        assertEquals(NativeResumeHandler.Dispatch.NOT_SENT,NativeResumeHandler.dispatchEdge({false},perform(true)))
+        assertEquals(0,calls)
+        assertEquals(NativeResumeHandler.Dispatch.INPUT_UNCERTAIN,NativeResumeHandler.dispatchEdge({true},perform(false)))
+        assertEquals(1,calls)
+        assertEquals(NativeResumeHandler.Dispatch.SENT,NativeResumeHandler.dispatchEdge({true},perform(true)))
+        assertEquals(2,calls)
+    }
+
+    @Test fun nativeBoostOfferChoosesBlankClickableParentNotItsExactJapaneseTextChild(){
+        val prefix=StartupPolicy.ANA+":id/"
+        data class Node(val id:String,val label:String,val clickable:Boolean,val parentId:String="")
+        val parent=Node(prefix+"button_see_ad","",true)
+        val label=Node(prefix+"button_see_ad_text","動画を見て報酬をブースト",false,parent.id)
+        fun read(vararg visible:Node)=NativeResumeEpisode.selectNativeBoostControl(visible.toList(),
+            {it.id},{it.label},{it.clickable},{p,c->c.parentId==p.id})
+        assertEquals(parent,read(parent,label))
+        assertNull(read(label))
+        assertNull(read(parent,label.copy(parentId="other")))
+        assertNull(read(parent.copy(clickable=false),label))
+        assertNull(read(parent,label,label))
+        assertNull(read(parent,label.copy(label="再開する")))
+    }
+
+    @Test fun exactMatchedOfferObservationIsNotAReceiptAndCannotBeReplayed(){
+        val claim=checkNotNull(NativeResumeEpisode.next(null,first,null))
+        val edge=checkNotNull(NativeResumeEpisode.edgeState(claim,first))
+        val m=NativeResumeEpisode.Match("CAR|test","CH1",4,500,42,43,2,150,200,List(5){50})
+        assertNull(NativeResumeEpisode.matchState(edge,first,m))
+        edge.getJSONObject("pending").put("sent",true)
+        assertNull(NativeResumeEpisode.matchState(edge,first.copy(token="other"),m))
+        assertNull(NativeResumeEpisode.matchState(edge,first.copy(day="2026-12-12"),m))
+        val pinned=checkNotNull(NativeResumeEpisode.matchState(edge,first,m))
+        assertNull(NativeResumeEpisode.matchState(pinned,first,m.copy(participant=101)))
+        val offer=listOf("3回目のブーストをしますか？","現在のチャレンジ達成後の報酬：","150pt")+List(5){"+50"}
+        val noGain=NativeResumeEpisode.MatchedOutcome.STABLE_OFFER_NO_GAIN
+        val advanced=NativeResumeEpisode.MatchedOutcome.OFFICIAL_ADVANCED
+        assertEquals(noGain,m.classify(m.identity,offer))
+        assertNull(m.classify(m.identity.copy(participationId=44),offer))
+        assertNull(m.classify(m.identity.copy(boostCount=3),offer))
+        assertEquals(advanced,m.classify(m.identity.copy(boostCount=3),
+            listOf("4回目のブーストをしますか？","現在のチャレンジ達成後の報酬：","200pt")+List(5){"+50"}))
+        assertNull(NativeResumeEpisode.observationState(pinned,first.copy(token="other"),m,noGain))
+        assertNull(NativeResumeEpisode.observationState(pinned,first,m.copy(started=501),noGain))
+        val sawNoGain=checkNotNull(NativeResumeEpisode.observationState(pinned,first,m,noGain))
+        assertTrue(sawNoGain.has("pending"))
+        assertFalse(sawNoGain.has("receipt"))
+        assertNull(NativeResumeEpisode.observationState(sawNoGain,first,m,noGain))
+        assertNull(NativeResumeEpisode.finishState(sawNoGain,first,NativeResumeEpisode.Terminal.NO_CREDIT,17000,true))
+        assertNull(NativeResumeEpisode.next(sawNoGain,first.copy(token="other"),null))
+        val sawAdvance=checkNotNull(NativeResumeEpisode.observationState(sawNoGain,first,m,advanced))
+        assertNull(NativeResumeEpisode.observationState(sawAdvance,first,m,noGain))
+        assertNull(NativeResumeEpisode.observationState(sawAdvance,first,m,advanced))
+    }
+
     @Test fun armedAndActuallySentUnsettledOriginalAreNotAnAuditCount(){
         val tail=JSONObject().put("startedAt",5).put("runId","old").put("index",1)
             .put("dispatchPhase","DISPATCHED").put("finishedAt",8).put("state","FAILED")

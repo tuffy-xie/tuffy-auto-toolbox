@@ -730,9 +730,14 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         return true
     }
     suspend fun run(runId: String, reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false,
-                    onNativeLoadingTimeout:((AdAttempt,NativeLoadingObservation)->Unit)?=null): DailyAdResult {
-        val date = AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
-        if(TokyoDate.of()!=date)return DailyAdResult(runId,date,0,0,0,0,0,false,false,"date_changed","手机日期已变化")
+                    admittedDay:String?=null,onNativeLoadingTimeout:((AdAttempt,NativeLoadingObservation)->Unit)?=null): DailyAdResult {
+        val now=TokyoDate.of()
+        val date=admittedDay?:AutoAccessibilityService.activeRoutineDay()?:now
+        if(now!=date)return DailyAdResult(runId,date,0,0,0,0,0,false,false,"date_changed","手机日期已变化")
+        // A separate manual ADS run has no authority to replace a sent, unresolved native continuation.
+        // Read-only quota evidence remains available through DayReceiptFacts; this active runner does not launch.
+        if(NativeResumeEpisode.hasPending(svc))return DailyAdResult(runId,date,0,0,0,0,0,false,
+            AutoAccessibilityService.stopRequested,NativeResumeEpisode.HOLD,"原生续领奖励仍待核对，未进入每日广告")
         // Codex B18b gate (1): every daily-ad entry (routine or manual): a leftover ad window of an unproven limited video
         // join is never taken over as a daily ad.
         if (LimitedVideoHold.active(svc, date) && AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)) {

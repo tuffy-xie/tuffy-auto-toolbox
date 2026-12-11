@@ -659,6 +659,12 @@ class Ui(private val svc: AutoAccessibilityService) {
         return synchronized(ReliableLedger){mayDispatch()&&svc.dispatchGesture(gd,null,null)}
     }
     /** [clickSemantic] with the same stop/dispatch serialization as [tapSent]. */
+    /** Exact existing native action only: unlike clickSemanticSent, cannot climb to a different clickable ancestor. */
+    fun clickExactSemanticSent(n:AccessibilityNodeInfo,mayDispatch:()->Boolean):Boolean = synchronized(ReliableLedger){
+        actionAllowed()&&n.refresh()&&n.isVisibleToUser&&n.isEnabled&&n.isClickable&&
+            mayDispatch()&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
     fun clickSemanticSent(n:AccessibilityNodeInfo,mayDispatch:()->Boolean):Boolean {
         if(!actionAllowed())return false
         var cur:AccessibilityNodeInfo?=n;var guard=0

@@ -36,9 +36,23 @@ internal object SharedChallengeContinuation {
     }
 
     /** The archived original stays fixed even as legitimate later Boost ordinals append on this same participation. */
-    data class Original(val day: String,val key: String,val index: Int,val attempt: String,val identity: OfficialChallengeIdentity) {
+    data class Original(val day: String,val key: String,val index: Int,val attempt: String,val identity: OfficialChallengeIdentity,
+        private val originalUnappliedEpisode:String?=null,private val reservationRunDay:String?=null,
+        private val nativeOfferOnly:Boolean=false) {
+        private fun originalSettled(ad:JSONObject)=confirmed(ad)||originalUnappliedEpisode?.let{episode->
+            episode.isNotBlank()&&ad.optInt("index")==index&&ResumeQuota.attemptOf(ad)==attempt&&
+                ad.optString("nativeResumeNoGainEpisode")==episode&&ad.optString("state")=="FAILED"&&
+                ad.optBoolean("officialNoGain")&&!ad.optBoolean("confirmed")&&
+                ad.optString("officialPromptOutcome")=="NO_GAIN"&&
+                ad.optString("reason")=="official_resumed_session_confirms_boost_not_applied"
+        }==true
+        private fun confirmed(ad:JSONObject)=ad.optBoolean("confirmed")&&!ad.optBoolean("officialNoGain")
+        private fun settledPrevious(ad:JSONObject)=confirmed(ad)||ad.optInt("index")==index&&originalSettled(ad)
+        fun requiresNativeOfferControl(nextIndex:Int)=(nativeOfferOnly||originalUnappliedEpisode!=null)&&nextIndex>index
         private fun original(row: JSONObject): JSONObject? {
-            if(row.optString("date")!=day||row.optString("key")!=key||!row.optBoolean("joined")||ReserveDay.handedOver(row,day))return null
+            if(row.optString("date")!=day||row.optString("key")!=key||!row.optBoolean("joined"))return null
+            if(ReserveDay.handedOver(row,day)&&
+                (reservationRunDay==null||row.optString("reserveRunDay")!=reservationRunDay))return null
             return row.optJSONArray("ads")?.optJSONObject(index-1)?.takeIf{
                 ResumeQuota.attemptOf(it)==attempt&&it.optString("dispatchPhase")=="DISPATCHED"&&
                     OfficialChallengeBinding.participation(row,it)?.sameParticipation(identity)==true
@@ -55,8 +69,7 @@ internal object SharedChallengeContinuation {
         fun canStart(row: JSONObject): Boolean {
             val ad=original(row)?:return false
             val tail=latest(row)?:return false
-            return row.optInt("boost",-1) in 0..5&&ad.optBoolean("confirmed")&&!ad.optBoolean("officialNoGain")&&
-                tail.optBoolean("confirmed")&&!tail.optBoolean("officialNoGain")
+            return row.optInt("boost",-1) in 0..5&&originalSettled(ad)&&settledPrevious(tail)
         }
 
         fun acceptsOffer(row: JSONObject, observed: OfficialChallengeIdentity) =
@@ -71,8 +84,7 @@ internal object SharedChallengeContinuation {
                 !identity.sameParticipation(observed)||observed.boostCount!=row.optInt("boost",-1))return false
             val actual=ads.optJSONObject(ads.length()-1)?:return false
             val prior=ads.optJSONObject(ads.length()-2)?:return false
-            return kept.optBoolean("confirmed")&&!kept.optBoolean("officialNoGain")&&
-                prior.optString("dispatchPhase")=="DISPATCHED"&&prior.optBoolean("confirmed")&&!prior.optBoolean("officialNoGain")&&
+            return originalSettled(kept)&&prior.optString("dispatchPhase")=="DISPATCHED"&&settledPrevious(prior)&&
                 OfficialChallengeBinding.participation(row,prior)?.sameParticipation(identity)==true&&
                 ResumeQuota.attemptOf(actual)==ResumeQuota.attemptOf(pending)&&actual.optString("dispatchPhase")=="ARMED"&&
                 !actual.optBoolean("confirmed")&&OfficialChallengeBinding.participation(row,actual)?.sameParticipation(identity)==true
@@ -83,7 +95,7 @@ internal object SharedChallengeContinuation {
             val kept=original(row)?:return false
             val tail=latest(row)?:return false
             return ordinal in 1..5&&row.optInt("boost")==ordinal-1&&observed.boostCount==ordinal&&
-                identity.sameParticipation(observed)&&kept.optBoolean("confirmed")&&!kept.optBoolean("officialNoGain")&&
+                identity.sameParticipation(observed)&&originalSettled(kept)&&
                 tail.optInt("index")>index&&ResumeQuota.attemptOf(tail)==ResumeQuota.attemptOf(pending)
         }
 
@@ -114,8 +126,8 @@ internal object SharedChallengeContinuation {
 
     /** One admitted episode: no further task starts until the original is proved complete. */
     suspend fun finishOriginal(day:String,row:JSONObject,live:()->Boolean,advance:suspend (Original)->Unit,
-        read:(String)->JSONObject?,routed:(MaxBoostBinding)->Boolean):Boolean {
-        val original=pin(day,row)?:return false
+        read:(String)->JSONObject?,routed:(MaxBoostBinding)->Boolean,liveUnappliedEpisode:String?=null):Boolean {
+        val original=pin(day,row)?.copy(originalUnappliedEpisode=liveUnappliedEpisode)?:return false
         if(!live()||!original.canStart(row))return false
         advance(original)
         if(!live())return false

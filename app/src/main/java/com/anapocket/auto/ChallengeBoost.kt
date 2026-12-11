@@ -113,6 +113,52 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private var active: JSONObject? = null
     private var activeRow: JSONObject? = null
     private var navigationEpoch = 0
+    private var pendingAdapter:NativeResumeHandler.Started?=null
+    private var pendingAdapterOwner:NativeResumeEpisode.BoundOwner?=null
+    private var pendingAdapterMatch:NativeResumeEpisode.Match?=null
+    private fun trackAdapter(started:NativeResumeHandler.Started):NativeResumeHandler.Dispatch {
+        if(started.dispatch!=NativeResumeHandler.Dispatch.NOT_SENT){
+            pendingAdapter=started
+            pendingAdapterOwner=null
+            pendingAdapterMatch=null
+        }
+        if(started.dispatch==NativeResumeHandler.Dispatch.INPUT_UNCERTAIN)throw NativeResumeEpisode.PendingOutcome()
+        return started.dispatch
+    }
+    private fun bindAdapter(row:JSONObject,ad:JSONObject,shown:OfficialChallengeIdentity){
+        val started=pendingAdapter?:return
+        val ticket=started.ticket?:throw NativeResumeEpisode.PendingOutcome()
+        val exact=NativeResumeEpisode.ownerCandidate(row,ad,shown)?:throw NativeResumeEpisode.PendingOutcome()
+        if(!NativeResumeEpisode.rememberAdapterOwner(svc,ticket,exact,started.live))
+            throw NativeResumeEpisode.PendingOutcome()
+        pendingAdapterOwner=exact
+    }
+    private fun finishAdapter(date:String){
+        val started=pendingAdapter?:return
+        val owner=pendingAdapterOwner?.takeIf{it.day==date}?:throw NativeResumeEpisode.PendingOutcome()
+        if(!NativeResumeHandler.finishExact(svc,started){
+            val exact=owner.finalBinding(ChallengeStore.find(svc,date,owner.key))
+            exact!=null&&MaxBoostCompletionStore.routedExactly(svc,exact)
+        })throw NativeResumeEpisode.PendingOutcome()
+        pendingAdapter=null
+        pendingAdapterOwner=null
+        pendingAdapterMatch=null
+    }
+    private suspend fun settleAdapterUnapplied(row:JSONObject,ad:JSONObject):Boolean {
+        val started=pendingAdapter?:return false
+        val ticket=started.ticket?:return false
+        val shown=ui.officialChallengeIdentity()?:return false
+        if(!started.live())return false
+        bindAdapter(row,ad,shown)
+        val exact=originalCandidate(ticket,row,shown)?:return false
+        if(pendingAdapterMatch==null){
+            val frame=matchedFrame(exact,started.live)?:return false
+            if(frame.kind!=NativeResumeEpisode.MatchedOutcome.STABLE_OFFER_NO_GAIN||
+                !NativeResumeEpisode.rememberMatch(svc,ticket,exact){frameCurrent(frame,started.live)})return false
+            pendingAdapterMatch=exact
+        }
+        return pendingAdapterMatch==exact&&adjudicateExactLiveUnapplied(ticket,exact,row,ad,started.live)!=null
+    }
     private fun nodes() = if (ui.currentPackage() == pkg) ui.foregroundNodes().filter { it.isVisibleToUser } else emptyList()
     private fun labels() = nodes().map { ui.label(it) }.filter { it.isNotBlank() }
     private fun byId(id: String) = nodes().singleOrNull { it.isEnabled && it.viewIdResourceName == "$pkg:id/$id" }
@@ -418,6 +464,18 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(!sharedFront())return false
             val official=ui.officialChallengeIdentity()?:return false
             if(!original.acceptsDispatch(row,a,official)||DetailEvents.generation()!=generation||!sharedFront())return false
+            if(original.requiresNativeOfferControl(a.getInt("index"))){
+                if(!AccountSafety.authorize(svc,"challenge_ad"))return false
+                val safety=AccountSafetyStore.changeSerial
+                val activity=AutoAccessibilityService.foregroundActivity
+                val nativeTerms=exactNativeOffer(a,previous,rewardBefore,steps)?:return false
+                val fresh=availableNativeBoost(priorButton.windowId,nativeTerms)?:return false
+                return ui.clickExactSemanticSent(fresh){
+                    DetailEvents.generation()==generation&&AccountSafetyStore.changeSerial==safety&&
+                        AutoAccessibilityService.foregroundActivity==activity&&sharedFront()&&
+                        availableNativeBoost(priorButton.windowId,nativeTerms)==fresh&&DetailEvents.generation()==generation
+                }
+            }
             val fresh=nodes().singleOrNull{n->n.windowId==priorButton.windowId&&n.isEnabled&&
                 n.viewIdResourceName==priorButton.viewIdResourceName&&ui.label(n).contains("動画を見て報酬をブースト")}?:return false
             val r=Rect();fresh.getBoundsInScreen(r)
@@ -719,6 +777,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&sharedFront()&&
                 // R5b review 2/5: a reservation taps the control it re-verified just before writing, after cheap checks only.
                 (if(ReserveDay.reserving(date))freshKey?.let{k->
+                    if(shared!=null)return@let ReserveDay.active?.gridQuick?.invoke()!=false&&
+                        reserveTapKey(date,row,initial,previous,rewardBefore,k.windowId)!=null&&sharedTap()
                     val fast=ReserveDay.active?.gridQuick
                     if(fast==null)reserveTapKey(date,row,initial,previous,rewardBefore,k.windowId)?.let{tap(it)}
                     else {
@@ -772,6 +832,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         evidence(runId, "${row.getString("cat")}_${a.getInt("index")}_result", row.toString())
         // R5b review: no late-receipt, blank-Google, opaque or 再開する recovery for a reservation; UNKNOWN stays UNKNOWN.
         if(reserving||shared!=null)return verified /* no generic recovery of an unproven protected ordinal */
+        if(pendingAdapter!=null)return verified
         return verified || reconcilePangleLateAdvance(runId, date, row, a) || recoverBlankGoogle(runId,date,row,a) || recoverOpaque(runId, date, row, a)
     }
 
@@ -1061,13 +1122,18 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         diagnostic: ResumeGuardEvidence.Route? = null,
         alreadySent: Boolean = false,
         observeEpisode: (suspend () -> Unit)? = null,
-        onEpisodeMatched: (() -> Unit)? = null,
+        onEpisodeMatched: (suspend (JSONObject,OfficialChallengeIdentity) -> Unit)? = null,
+        settleExactUnapplied: (suspend (JSONObject,JSONObject)->Boolean)? = null,
         possibleOwners: () -> List<JSONObject>
     ): JSONObject? {
         fun report(e:ResumeGuardEvidence) {
             if(diagnostic!=null)Logger.i("CHBOOST","run=$runId "+e.log(diagnostic))
         }
-        fun stopped(reason:ResumeGuardEvidence.Reason):JSONObject? {report(ResumeGuardEvidence(reason));return null}
+        fun stopped(reason:ResumeGuardEvidence.Reason):JSONObject? {
+            report(ResumeGuardEvidence(reason))
+            if(!alreadySent&&pendingAdapter!=null)throw NativeResumeEpisode.PendingOutcome()
+            return null
+        }
         val day = TokyoDate.of()
         val owner = CheckinRuntime.ownership.owner() ?: return stopped(ResumeGuardEvidence.Reason.NO_LEASE)
         fun safe() = ReserveDay.live(date) && TokyoDate.of() == day && !reserveResumeClosed(date) &&
@@ -1090,6 +1156,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(!safe())return stopped(ResumeGuardEvidence.Reason.SAFETY_OR_SCOPE)
         if(!AccountSafety.authorize(svc, "official_boost_resume"))return stopped(ResumeGuardEvidence.Reason.ACCOUNT_SAFETY)
         if(!alreadySent){
+        if(NativeResumeEpisode.hasPending(svc))throw NativeResumeEpisode.PendingOutcome()
         val before = possibleOwners()
         if (!restartedAfterAd && before.any { ResumeQuota.counted(it) > 0 || UnassignedResumeBudget.used(svc, day, it) > 0 }) {
             // Do not restart for an already-ineligible owner. Final atomic charge still rechecks all owners.
@@ -1108,16 +1175,19 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         var refused=ResumeGuardEvidence(ResumeGuardEvidence.Reason.DISPATCH_GATE_NOT_REACHED)
         val observeCharge:((ResumeGuardEvidence)->Unit)?=if(diagnostic==null)null else { e->refused=e }
-        val sent = tapSent(button) {
+        val entry=if(ReserveDay.reserving(date))NativeResumeHandler.Entry.TOMORROW else NativeResumeHandler.Entry.UNASSIGNED_CHALLENGE
+        val scope=NativeResumeHandler.Scope(entry){safe()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)}
+        val scene=NativeResumeHandler.prepare(svc,ui,scope,button.windowId)
+            ?:return stopped(ResumeGuardEvidence.Reason.NATIVE_BUTTON_CHANGED)
+        val started=NativeResumeHandler.startAdapter(svc,ui,scope,scene,date) {
             when {
                 !safe()->{refused=ResumeGuardEvidence(ResumeGuardEvidence.Reason.SAFETY_OR_SCOPE);false}
-                officialResumePrompt()?.windowId != button.windowId->{refused=ResumeGuardEvidence(ResumeGuardEvidence.Reason.NATIVE_BUTTON_CHANGED);false}
                 !UnassignedResumeBudget.charge(svc,day,possibleOwners(),observeCharge){safe()}->false
                 !safe()->{refused=ResumeGuardEvidence(ResumeGuardEvidence.Reason.SAFETY_OR_SCOPE);false}
                 else->{refused=ResumeGuardEvidence(ResumeGuardEvidence.Reason.DISPATCH_NOT_CONFIRMED);true}
             }
         }
-        if(!sent){report(refused);return null}
+        if(trackAdapter(started)!=NativeResumeHandler.Dispatch.SENT){report(refused);return null}
         Logger.i("CHBOOST", "run=$runId relaxed_resume_tap unassigned=true")
         }
         val observeUntil=android.os.SystemClock.elapsedRealtime()+55_000L
@@ -1129,8 +1199,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(alreadySent&&ui.currentPackage()!=pkg)return stopped(ResumeGuardEvidence.Reason.SAFETY_OR_SCOPE)
             val shown = ui.officialChallengeIdentity() ?: return@repeat
             val row = readRow(shown) ?: return@repeat
-            onEpisodeMatched?.invoke()
+            onEpisodeMatched?.invoke(row,shown)
             val ad = last(row) ?: return stopped(ResumeGuardEvidence.Reason.BINDING_MISSING)
+            if(!alreadySent)bindAdapter(row,ad,shown)
             if (ResumeQuota.attempt(row) != ResumeQuota.attemptOf(ad)) return stopped(ResumeGuardEvidence.Reason.IDENTITY_OR_PROGRESS_MISMATCH)
             val ads = row.getJSONArray("ads")
             val confirmed = JoinedChallengeResumePolicy.confirmedOffer(row, ad)
@@ -1140,7 +1211,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if (confirmed == null) {
                 if (ad.optBoolean("confirmed") || ad.optBoolean("initialJoin") || ad.optBoolean("officialNoGain"))
                     return stopped(ResumeGuardEvidence.Reason.IDENTITY_OR_PROGRESS_MISMATCH)
-                return row.takeIf { awaitResumedBoost(runId, date, row, ad, steps, readOnly = true, positiveOnly=alreadySent) }
+                return row.takeIf { awaitResumedBoost(runId, date, row, ad, steps, readOnly=true,positiveOnly=alreadySent||pendingAdapter!=null,
+                    settleExactUnapplied=if(alreadySent)settleExactUnapplied else ::settleAdapterUnapplied) }
                     ?: stopped(ResumeGuardEvidence.Reason.OFFICIAL_PANEL_UNPROVEN)
             }
             fun stableOffer() = JoinedChallengeResumePolicy.matches(true, ad.getInt("index"), ads.length(),
@@ -1150,6 +1222,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if (safe() && ui.officialChallengeIdentity() == shown && stableOffer()) return row
         }
         Logger.i("CHBOOST", "run=$runId unassigned_resume_panel_not_proven")
+        if(!alreadySent&&pendingAdapter!=null)throw NativeResumeEpisode.PendingOutcome()
         return stopped(ResumeGuardEvidence.Reason.OFFICIAL_PANEL_UNPROVEN)
     }
     /** Codex B18j round 2 (1)+(2): a reservation's tap is refused when today may own the prompt or the 23:23 cutoff passed. */
@@ -1199,11 +1272,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 // Codex review A5: the last stop check and the dispatch under one lock; Android accepting the gesture is a
                 // sent tap (one ordinal per tap, the close needs five sent); a tap refused because of a stop is a stop.
                 var todayMayOwn=false
-                val sent=tapSent(button){
+                val kind=if(ReserveDay.reserving(date))NativeResumeHandler.Entry.TOMORROW else NativeResumeHandler.Entry.KNOWN_CHALLENGE
+                val scope=NativeResumeHandler.Scope(kind){safe()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)}
+                val scene=NativeResumeHandler.prepare(svc,ui,scope,button.windowId)?:return ResumeTapResult.NOT_SENT
+                val started=NativeResumeHandler.startAdapter(svc,ui,scope,scene,date){
                     todayMayOwn=ReserveDay.reserving(date)&&todayMayOwnResumePrompt()
                     !todayMayOwn&&!reserveResumeClosed(date)
                 }
-                if(!sent){
+                if(trackAdapter(started)!=NativeResumeHandler.Dispatch.SENT){
                     check(!AutoAccessibilityService.stopRequested&&!reserveResumeClosed(date)){"official_resume_stopped"}
                     return if(todayMayOwn)ResumeTapResult.REFUSED_FOR_TODAY else ResumeTapResult.NOT_SENT
                 }
@@ -1229,6 +1305,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             }
                             delay(1000);check(safe()){"official_resume_stopped"};ui.refreshCache()
                             if(matchesPanel()&&ui.officialChallengeIdentity()==official){
+                                bindAdapter(row,ad,official)
                                 resolved=markJoinedResume(date,row,ResumeQuota.counted(ledgerRow())){cur->
                                     if(ResumeQuota.attempt(cur)!=ResumeQuota.attemptOf(ad))return@markJoinedResume false
                                     ResumeQuota.settle(cur);true
@@ -1241,8 +1318,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     }
                     return officialResumePrompt()==null
                 }
-                if(awaitResumedBoost(runId,date,row,ad,steps)){
+                if(awaitResumedBoost(runId,date,row,ad,steps,readOnly=pendingAdapter!=null,
+                    positiveOnly=pendingAdapter!=null,settleExactUnapplied=::settleAdapterUnapplied)){
                     if(ad.optString("recoveryTrigger")=="official_ad_display_failed_restart_requested")loadFailureCooldown(runId)
+                    val official=ui.officialChallengeIdentity()?:throw NativeResumeEpisode.PendingOutcome()
+                    bindAdapter(row,ad,official)
                     settleResumeQuota(date,row,ad);resolved=true;return true
                 }
                 // The attempt moved on by itself (a new ad, a receipt or ANA's no-gain): nothing more to tap here.
@@ -1260,8 +1340,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             }
             override fun note(tag:String,detail:String){Logger.i("CHBOOST","run=$runId relaxed_resume_$tag $detail")}
         }
-        return when(ResumeTapLoop.run(port)){
-            ResumeEnd.RESOLVED->resolved
+        if(NativeResumeEpisode.hasPending(svc))throw NativeResumeEpisode.PendingOutcome()
+        return when(ResumeTapLoop.run(port,oneVerifiedEpisode=true)){
+            ResumeEnd.RESOLVED->if(resolved)true else throw NativeResumeEpisode.PendingOutcome()
+            ResumeEnd.SENT_UNVERIFIED->throw NativeResumeEpisode.PendingOutcome()
             ResumeEnd.SET_ASIDE->false
             // Codex review rounds 3–5: named, and held at this card only; a stop is never held as a set-aside.
             ResumeEnd.SET_ASIDE_NOT_RECORDED->{holdAside(date,row);evidence(runId,"official_resume_set_aside_not_recorded",row.toString());false}
@@ -1454,6 +1536,18 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         startupHandover:Boolean=false,manualPass:ReserveDay.Pass?=null,
         shared:SharedChallengeContinuation.Original?=null,sharedLive:(()->Boolean)?=null) {
         val selectedCat=Cat.ofName(row.optString("cat"))?:error("category_missing")
+        val adapter=pendingAdapter
+        val reserve=ReserveDay.active?.takeIf{it.target==date}
+        val adapterOriginal=if(adapter==null)null else {
+            val bound=pendingAdapterOwner?.takeIf{it.keepsOriginal(row)}?:throw NativeResumeEpisode.PendingOutcome()
+            val originalAd=row.optJSONArray("ads")?.optJSONObject(bound.index-1)?:throw NativeResumeEpisode.PendingOutcome()
+            val noGain=adapter.ticket?.token?.takeIf{originalAd.optString("nativeResumeNoGainEpisode")==it}
+            bound.scoped(reserve,noGain).takeIf{it.canStart(row)}?:throw NativeResumeEpisode.PendingOutcome()
+        }
+        val original=shared?:adapterOriginal
+        val adapterLive:()->Boolean={adapter?.live?.invoke()==true&&sharedLive?.invoke()!=false&&
+            (if(reserve==null)ReserveDay.active==null else ReserveDay.active===reserve&&ReserveDay.live(date))}
+        val originalLive=if(shared!=null)sharedLive else adapterLive.takeIf{adapter!=null}
         while (row.getInt("boost") < 5 && row.getJSONArray("ads").length() < minOf(adBudget + (startLimit(row)-6).coerceAtLeast(0), startLimit(row))) {
             check(!AutoAccessibilityService.stopRequested && !blocked() && ReserveDay.live(date)) { "stopped_or_date_changed" }
             if(!TravelSelection.enabled(svc,selectedCat)){TravelSelection.audit(svc,date,runId,selectedCat);return}
@@ -1467,8 +1561,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(ReserveDay.reserving(date)&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute())){Logger.i("CHBOOST","run=$runId reserve_boost_window_closed_after_wait boost="+row.getInt("boost"));break}
             val adsBefore=row.getJSONArray("ads").length()
             val before=row.getInt("boost")
-            val watched=watch(runId,date,row,button,false,shared=shared,sharedLive=sharedLive)
-            if(shared!=null&&(!watched||!shared.madeProgress(before,row)))return
+            if(pendingAdapter?.live?.invoke()==false)throw NativeResumeEpisode.PendingOutcome()
+            val watched=watch(runId,date,row,button,false,shared=original,sharedLive=originalLive)
+            if(pendingAdapter!=null&&(!watched||pendingAdapterOwner?.acceptsAdvance(row,before+1)!=true))throw NativeResumeEpisode.PendingOutcome()
+            if(original!=null&&(!watched||!original.madeProgress(before,row)))return
             // R5b review 4: watch wrote nothing because 23:23 passed during its id read: same exit as the check above.
             if(!watched&&ReserveDay.reserving(date)&&row.getJSONArray("ads").length()==adsBefore&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))break
             if(!watched&&!TravelSelection.enabled(svc,selectedCat)){TravelSelection.audit(svc,date,runId,selectedCat);return}
@@ -1476,8 +1572,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(!watched&&heldAside(row)){Logger.w("CHBOOST","run=$runId resume_abandoned_card_set_aside key="+row.getString("key"));break}
             check(watched) { "boost_not_confirmed_${row.getString("cat")}_$next" }
         }
-        // An exact in-progress shared continuation may not dismiss its partial offer or move to a different card.
-        if(shared!=null&&(sharedLive?.invoke()!=true||row.getInt("boost")!=5||!shared.canStart(row)))return
+        // Neither a journaled native continuation nor the protected ordinary path may move away on a partial offer.
+        if(pendingAdapter!=null&&row.getInt("boost")!=5)throw NativeResumeEpisode.PendingOutcome()
+        if(original!=null&&(originalLive?.invoke()!=true||row.getInt("boost")!=5||!original.canStart(row))){
+            if(pendingAdapter!=null)throw NativeResumeEpisode.PendingOutcome()
+            return
+        }
         row.put("state", if (row.getInt("boost") == 5) "BOOST_MAX_CONFIRMED" else "AD_BUDGET_REACHED")
         // Codex review A7 (6): written with the 5/5 state, before the Max journal exists: until that journal routes the final
         // dialog, this card may own ANA's anonymous prompt (a crash in between never leaves it unowned).
@@ -1491,7 +1591,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 check(ReserveDay.handedOver(row,date)&&ReserveHandover.closeLeftover(svc,runId)==ReserveHandover.Close.CLOSED){
                     "startup_handover_max_close_not_verified"
                 }
-            }else MaxBoostCoordinator.finish(svc,engine,runId,row,manualPass,shared,sharedLive)
+            }else MaxBoostCoordinator.finish(svc,engine,runId,row,manualPass,original,originalLive)
+            finishAdapter(date)
         }
     }
 
@@ -1660,11 +1761,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         evidence(runId,"recorded_initial_receipt_after",row.toString());return true
     }
 
-    private fun commitReviewedBoost(date:String,row:JSONObject,ad:JSONObject,change:(JSONObject,JSONObject)->Unit):Boolean {
+    private fun commitReviewedBoost(date:String,row:JSONObject,ad:JSONObject,observationGuard:()->Boolean={true},
+        change:(JSONObject,JSONObject)->Unit):Boolean {
         val expected=PendingInitialJoinStore.binding(row)?:return false
         if(expected.runId!=ad.optString("runId")||expected.index!=ad.optInt("index")||expected.startedAt!=ad.optLong("startedAt"))return false
         val saved=ReliableLedger.updateChallenge(svc,date,row.getString("key")){current->
-            if(!ReserveDay.live(date)||!NativeChallengeReceiptPolicy.samePendingBoost(expected,PendingInitialJoinStore.binding(current),date))return@updateChallenge null
+            if(!ReserveDay.live(date)||!observationGuard()||!NativeChallengeReceiptPolicy.samePendingBoost(expected,PendingInitialJoinStore.binding(current),date))return@updateChallenge null
             val latest=current.getJSONArray("ads").getJSONObject(expected.index-1)
             if(current.optInt("offeredReward")!=row.optInt("offeredReward")||latest.optInt("offeredBefore")!=ad.optInt("offeredBefore")||
                 latest.optInt("expectedOfferedAfter")!=ad.optInt("expectedOfferedAfter")||latest.optJSONArray("boostSteps")?.toString()!=ad.optJSONArray("boostSteps")?.toString())return@updateChallenge null
@@ -1810,9 +1912,166 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return true
     }
 
+    private data class MatchedNativeFrame(val window:Int,val generation:Long,val activity:String,val safety:Long,
+        val kind:NativeResumeEpisode.MatchedOutcome)
+
+    private fun officialLoading(visible:List<AccessibilityNodeInfo>)=visible.any{n->
+        val b=Rect();n.getBoundsInScreen(b)
+        ChallengeRecoveryPolicy.blockingOfficialLoading(n.viewIdResourceName,n.className.toString(),
+            b.contains(svc.resources.displayMetrics.widthPixels/2,svc.resources.displayMetrics.heightPixels/2))
+    }
+    private data class NativeOfferTerms(val ordinal:Int,val offered:Int,val steps:List<Int>)
+    private fun exactNativeOffer(ad:JSONObject,ordinal:Int,before:Int?,steps:List<Int>):NativeOfferTerms? {
+        val value=before?:return null
+        val capture=ad.optJSONArray("boostSteps")?:return null
+        return if(ordinal in 1..5&&steps.size==5&&ad.optInt("offeredBefore",-1)==value&&
+            (0 until capture.length()).map{capture.optInt(it)}==steps)
+            NativeOfferTerms(ordinal,value,steps) else null
+    }
+    private fun availableNativeBoost(window:Int,expected:NativeOfferTerms?=null):AccessibilityNodeInfo? {
+        if(!GridOriginalFront.clear(svc,window)||closeDriver.isRecoverableSurface()||
+            !MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity))return null
+        val visible=nodes().filter{it.windowId==window&&it.packageName?.toString()==pkg}
+        val labels=visible.map{ui.label(it)}
+        if(AdSignals.error(labels)||AdSignals.limit(labels)||officialLoading(visible)||officialResumePrompt()!=null)return null
+        if(expected!=null) {
+            fun read(id:String)=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/$id"}?.let{ui.label(it)}
+            val points=visible.filter{it.viewIdResourceName=="$pkg:id/point"}.map{ui.label(it)}
+            if(read("title_count")?.let{ChallengeSignals.nextBoost(listOf(it))}!=expected.ordinal||
+                read("current_point")?.trim()?.replace(",","")?.removeSuffix("pt")?.toIntOrNull()!=expected.offered||
+                ChallengeSignals.increments(points)!=expected.steps)return null
+        }
+        return NativeResumeEpisode.selectNativeBoostControl(visible, {it.viewIdResourceName},{ui.label(it)},
+            {it.isEnabled&&it.isClickable&&it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}},
+            {control,copy->copy.isEnabled&&copy.parent==control})
+    }
+
+    /** Only the active native Boost surface. No launch, Close, Back, or separate ad request. */
+    private suspend fun matchedFrame(m:NativeResumeEpisode.Match,live:()->Boolean):MatchedNativeFrame? {
+        if(!live())return null
+        val window=ui.root()?.windowId?:return null
+        val generation=DetailEvents.generation()
+        val activity=AutoAccessibilityService.foregroundActivity
+        val safety=AccountSafetyStore.changeSerial
+        fun current()=live()&&generation==DetailEvents.generation()&&safety==AccountSafetyStore.changeSerial&&
+            activity==AutoAccessibilityService.foregroundActivity&&GridOriginalFront.clear(svc,window)
+        if(!current()||!MaxBoostDialogPolicy.nativeHost(activity)||closeDriver.isRecoverableSurface()||officialResumePrompt()!=null)return null
+        val shown=ui.officialChallengeIdentity()?:return null
+        if(!current())return null
+        val visible=nodes().filter{it.windowId==window&&it.isVisibleToUser&&it.packageName?.toString()==pkg}
+        val labels=visible.map{ui.label(it)}.filter{it.isNotBlank()}
+        val loading=officialLoading(visible)
+        val kind=m.classify(shown,labels)?:return null
+        fun field(id:String)=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/$id"}
+        val ids=visible.mapNotNull{it.viewIdResourceName}.toSet()
+        val max=kind==NativeResumeEpisode.MatchedOutcome.OFFICIAL_ADVANCED&&m.beforeBoost==4
+        if(loading||AdSignals.error(labels)||AdSignals.limit(labels)||
+            (if(max) !MaxBoostCoordinator.visible(svc)||!MaxBoostDialogPolicy.hasCopy(labels)
+             else !NativeChallengeReceiptPolicy.panel(pkg,ids,labels)||field("boost_list")==null||
+                 field("current_bonus_label")?.let{ui.label(it).trim()} !in setOf("現在のチャレンジ達成後の報酬：","現在のチャレンジ達成後の報酬:")||
+                 field("title_count")?.let{ChallengeSignals.nextBoost(listOf(ui.label(it)))}!=shown.boostCount?.plus(1)||
+                 field("current_point")?.let{ui.label(it).trim().replace(",","").removeSuffix("pt").toIntOrNull()}!=
+                    (if(kind==NativeResumeEpisode.MatchedOutcome.STABLE_OFFER_NO_GAIN)m.before else m.expected)||
+                 ChallengeSignals.increments(visible.filter{it.viewIdResourceName=="$pkg:id/point"}.map{ui.label(it)})!=m.steps)||
+            (kind==NativeResumeEpisode.MatchedOutcome.STABLE_OFFER_NO_GAIN&&availableNativeBoost(window)==null)||
+            !current()||closeDriver.isRecoverableSurface())return null
+        return MatchedNativeFrame(window,generation,activity,safety,kind)
+    }
+
+    private fun lastMatchedAd(row:JSONObject)=row.optJSONArray("ads")?.let{it.optJSONObject(it.length()-1)}
+
+    private fun matchedCurrent(row:JSONObject,m:NativeResumeEpisode.Match,date:String):JSONObject? {
+        val reserve=ReserveDay.active?.takeIf{it.target==date&&ReserveDay.live(date)}
+        if(row.optString("date")!=date||row.optString("key")!=m.key||!row.optBoolean("joined")||
+            ReserveDay.handedOver(row,date)&&(reserve==null||row.optString("reserveRunDay")!=reserve.runDay)||
+            row.optInt("boost",-1)!=m.beforeBoost||
+            row.optInt("offeredReward",-1)!=m.before||row.optJSONArray("ads")?.length()!=m.index)return null
+        val ad=lastMatchedAd(row)?:return null
+        val steps=ad.optJSONArray("boostSteps")?:return null
+        return ad.takeIf{ad.optString("runId")==m.run&&ad.optInt("index")==m.index&&ad.optLong("startedAt")==m.started&&
+            ad.optString("dispatchPhase")=="DISPATCHED"&&!ad.optBoolean("initialJoin")&&!ad.optBoolean("confirmed")&&
+            !ad.optBoolean("officialNoGain")&&ad.optInt("offeredBefore",-1)==m.before&&ad.optInt("expectedOfferedAfter",-1)==m.expected&&
+            (0 until steps.length()).map{steps.optInt(it)}==m.steps&&OfficialChallengeBinding.matches(row,ad,m.identity)}
+    }
+
+    private fun originalCandidate(t:NativeResumeEpisode.Ticket,row:JSONObject,shown:OfficialChallengeIdentity):NativeResumeEpisode.Match? {
+        val ad=lastMatchedAd(row)?:return null
+        val n=NativeResumeEpisode.Match(row.optString("key"),ad.optString("runId"),ad.optInt("index"),ad.optLong("startedAt"),
+            shown.missionId,shown.participationId?:return null,row.optInt("boost",-1),ad.optInt("offeredBefore",-1),
+            ad.optInt("expectedOfferedAfter",-1),ad.optJSONArray("boostSteps")?.let{a->(0 until a.length()).map{a.optInt(it)}}?:return null)
+        return n.takeIf{it.valid(t)&&matchedCurrent(row,it,t.day)!=null}
+    }
+
+    private suspend fun rememberMatchedOffer(t:NativeResumeEpisode.Ticket,n:NativeResumeEpisode.Match,
+        promptWindow:Int,promptGeneration:Long,live:()->Boolean):NativeResumeEpisode.Match? {
+        val measured=matchedFrame(n,live)?:return null
+        if(measured.window==promptWindow||measured.generation<=promptGeneration)return null
+        return n.takeIf{NativeResumeEpisode.rememberMatch(svc,t,n){
+            live()&&measured.generation==DetailEvents.generation()&&measured.activity==AutoAccessibilityService.foregroundActivity&&
+                measured.safety==AccountSafetyStore.changeSerial&&GridOriginalFront.clear(svc,measured.window)
+        }}
+    }
+
+    /** A delayed positive may be credited to the saved original only; unchanged is an observation, not action authority. */
+    internal suspend fun observeMatchedEpisode(runId:String,t:NativeResumeEpisode.Ticket,m:NativeResumeEpisode.Match,live:()->Boolean){
+        fun current()=live()&&ReserveDay.live(t.day)
+        if(!current())return
+        val row=ChallengeStore.find(svc,t.day,m.key)?:return
+        val ad=matchedCurrent(row,m,t.day)?:return
+        val first=matchedFrame(m,::current)?:return
+        if(first.kind==NativeResumeEpisode.MatchedOutcome.STABLE_OFFER_NO_GAIN&&System.currentTimeMillis()-t.started<15_000)return
+        delay(1500)
+        if(matchedFrame(m,::current)!=first)return
+        fun still()=current()&&first.generation==DetailEvents.generation()&&first.activity==AutoAccessibilityService.foregroundActivity&&
+            first.safety==AccountSafetyStore.changeSerial&&GridOriginalFront.clear(svc,first.window)
+        if(!still())return
+        if(first.kind==NativeResumeEpisode.MatchedOutcome.OFFICIAL_ADVANCED){
+            if(!commitOfficialBoostOutcome(t.day,row,ad,"ADVANCED",m.expected,::still))return
+        }
+        if(NativeResumeEpisode.rememberOutcome(svc,t,m,first.kind,::still))
+            Logger.i("CHBOOST","run=$runId native_resume_matched_outcome "+first.kind.name)
+    }
+
+    /** All admitted resumed Boost observations use the same original receipt writer. */
+    private fun commitOfficialBoostOutcome(date:String,row:JSONObject,ad:JSONObject,outcome:String,offered:Int?,
+        guard:()->Boolean={true},liveUnappliedEpisode:String?=null)=
+        commitReviewedBoost(date,row,ad,observationGuard=guard){current,latest->
+            latest.put("previousFailure",latest.optString("reason")).put("finishedAt",System.currentTimeMillis())
+                .put("officialPromptOutcome",outcome).put("offeredAfter",offered)
+            if(outcome=="ADVANCED"){
+                latest.put("state",AdState.REWARD_CONFIRMED.name).put("confirmed",true).put("afterSerial",current.getInt("boost")+2)
+                    .put("reason","bound_official_resume_confirms_boost_advance")
+                current.put("boost",current.getInt("boost")+1).put("offeredReward",latest.getInt("expectedOfferedAfter"))
+            }else{
+                latest.put("state",AdState.FAILED.name).put("confirmed",false).put("officialNoGain",true)
+                    .put("reason","official_resumed_session_confirms_boost_not_applied")
+                if(liveUnappliedEpisode!=null)latest.put("nativeResumeNoGainEpisode",liveUnappliedEpisode)
+            }
+            current.put("state","JOINED").remove("error")
+        }
+
+    /** Adjudicate a proved old attempt, never replay it; only the same live caller can admit normal continuation. */
+    private suspend fun adjudicateExactLiveUnapplied(t:NativeResumeEpisode.Ticket,m:NativeResumeEpisode.Match,row:JSONObject,
+        ad:JSONObject,live:()->Boolean):MatchedNativeFrame? {
+        val expected=matchedCurrent(row,m,t.day)?:return null
+        if(ResumeQuota.attemptOf(expected)!=ResumeQuota.attemptOf(ad)||System.currentTimeMillis()-t.started<15_000)return null
+        val first=matchedFrame(m,live)?:return null
+        if(first.kind!=NativeResumeEpisode.MatchedOutcome.STABLE_OFFER_NO_GAIN)return null
+        delay(1500)
+        if(matchedFrame(m,live)!=first)return null
+        fun still()=frameCurrent(first,live)
+        if(!still()||!NativeResumeEpisode.rememberOutcome(svc,t,m,first.kind,::still)||!still())return null
+        if(!commitOfficialBoostOutcome(t.day,row,ad,"NO_GAIN",m.before,::still,t.token))return null
+        return first.takeIf{still()}
+    }
+
+    private fun frameCurrent(frame:MatchedNativeFrame,live:()->Boolean)=live()&&
+        frame.generation==DetailEvents.generation()&&frame.activity==AutoAccessibilityService.foregroundActivity&&
+        frame.safety==AccountSafetyStore.changeSerial&&GridOriginalFront.clear(svc,frame.window)
+
     /** One outcome loop for both cold rebuild and an observed official resume; never dispatches a replacement ad. */
     private suspend fun awaitResumedBoost(runId:String,date:String,row:JSONObject,ad:JSONObject,steps:List<Int>,readOnly:Boolean=false,
-        positiveOnly:Boolean=false):Boolean {
+        positiveOnly:Boolean=false,settleExactUnapplied:(suspend (JSONObject,JSONObject)->Boolean)?=null):Boolean {
         fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&AccountSafety.authorize(svc,"official_boost_resume")
         val resumeDispatchedAt=android.os.SystemClock.elapsedRealtime()
         val until=android.os.SystemClock.elapsedRealtime()+45_000
@@ -1827,7 +2086,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 return watch(runId,date,row,null,false,ad)
             }
             val proposed=OpaqueRecoveryPolicy.outcome(row.getInt("boost"),ad.getInt("offeredBefore"),ad.getInt("expectedOfferedAfter"),steps,labels())?:continue
-            if(proposed=="NO_GAIN"&&(positiveOnly||android.os.SystemClock.elapsedRealtime()-resumeDispatchedAt<15_000))continue
+            if(proposed=="NO_GAIN"){
+                if(android.os.SystemClock.elapsedRealtime()-resumeDispatchedAt<15_000)continue
+                if(positiveOnly){
+                    if(settleExactUnapplied?.invoke(row,ad)==true)return true
+                    continue
+                }
+            }
             val official=if(ad.has("officialBinding"))ui.officialChallengeIdentity() else null
             val identityBound=if(ad.has("officialBinding"))OfficialChallengeBinding.matches(row,ad,official) else boundNativeIdentity(row)
             val outcome=if(identityBound)OpaqueRecoveryPolicy.outcome(row.getInt("boost"),ad.getInt("offeredBefore"),ad.getInt("expectedOfferedAfter"),steps,labels()) else null
@@ -1850,19 +2115,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // the same evidence the normal reservation receipt needs.
             if(outcome=="ADVANCED"&&(ReserveDay.reserving(date)||ReserveDay.handedOver(row,date))&&row.getInt("boost")==4&&!MaxBoostDialogPolicy.hasCopy(finalLabels))continue
             val finalOffered=ChallengeSignals.offeredReward(finalLabels)
-            if(!commitReviewedBoost(date,row,ad){current,latest->
-                latest.put("previousFailure",latest.optString("reason")).put("finishedAt",System.currentTimeMillis()).put("officialPromptOutcome",outcome)
-                .put("offeredAfter",finalOffered)
-            if(outcome=="ADVANCED"){
-                latest.put("state",AdState.REWARD_CONFIRMED.name).put("confirmed",true).put("afterSerial",current.getInt("boost")+2)
-                    .put("reason","bound_official_resume_confirms_boost_advance")
-                current.put("boost",current.getInt("boost")+1).put("offeredReward",latest.getInt("expectedOfferedAfter"))
-            }else{
-                latest.put("state",AdState.FAILED.name).put("confirmed",false).put("officialNoGain",true)
-                    .put("reason","official_resumed_session_confirms_boost_not_applied")
-            }
-            current.put("state","JOINED").remove("error")
-            })return false
+            if(!commitOfficialBoostOutcome(date,row,ad,outcome,finalOffered))return false
             evidence(runId,"bound_official_resume_outcome_after",row.toString());return true
         }
         evidence(runId,"bound_official_resume_unconfirmed",row.toString());return false
@@ -2040,28 +2293,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 !NativeResumeEpisode.noInputInFlight(all.getJSONObject(it),controller)
             }}
         fun inFlight()=!OfficialAdStore.allResolved(svc,date,readOnly=true)||challengeFlight()
-        fun button(scene:NativeDailyRewardHandoff.ResumeScene):AccessibilityNodeInfo? {
-            if(!live()||!GridOriginalFront.clear(svc,scene.window)||AutoAccessibilityService.foregroundActivity!=scene.activity)return null
-            val root=ui.root()?:return null
-            val ns=nodes()
-            if(ns.count{it.windowId==scene.window&&it.viewIdResourceName=="android:id/message"&&
-                    ui.label(it)==ReserveHandover.RESUME_MESSAGE}!=1)return null
-            val labels=ns.filter{it.windowId==scene.window}.map{ui.label(it)}
-            if(AdSignals.limit(labels)||AdSignals.error(labels))return null
-            return root.findAccessibilityNodeInfosByViewId("android:id/button1").singleOrNull{
-                it.windowId==scene.window&&it.isVisibleToUser&&it.isEnabled&&it.isClickable&&it.packageName?.toString()==pkg&&
-                    NativeDailyRewardHandoff.nativeViewClass(it.className)&&ui.label(it)=="再開する"
-            }
+        val scope=NativeResumeHandler.Scope(NativeResumeHandler.Entry.ORDINARY_ROUTINE){
+            live()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)
         }
-        if(!live()||NativeResumeEpisode.hasPending(svc)||inFlight())return false
-        val first=NativeDailyRewardHandoff.readResume(svc,controller,date)?:return false
-        if(button(first)==null)return false
-        delay(350)
-        if(NativeDailyRewardHandoff.readResume(svc,controller,date)!=first||!live()||inFlight()||
-            !AccountSafety.authorize(svc,"official_boost_resume"))return false
-        val generation=DetailEvents.generation()
+        if(!scope.live()||NativeResumeEpisode.hasPending(svc)||inFlight())return false
+        val first=NativeResumeHandler.prepare(svc,ui,scope)?:return false
+        if(!scope.live()||inFlight()||!AccountSafety.authorize(svc,"official_boost_resume"))return false
+        val generation=first.generation
         val riskSerial=AccountSafetyStore.changeSerial
-        val target=button(first)?:return false
         val owners=openResumeRows(date)
         // A future non-migration episode needs a newly admitted exact original after prior closure, not a new window or timer.
         val fresh=owners.singleOrNull()?.let{r->
@@ -2074,22 +2313,20 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         val origin=if(NativeResumeEpisode.useMigration(svc))null else fresh?.first?:return false
         val ticket=NativeResumeEpisode.Ticket(java.util.UUID.randomUUID().toString(),date,System.currentTimeMillis(),origin)
-        fun maySend()=live()&&AccountSafetyStore.changeSerial==riskSerial&&DetailEvents.generation()==generation&&button(first)!=null
+        fun maySend()=scope.live()&&AccountSafetyStore.changeSerial==riskSerial&&
+            DetailEvents.generation()==generation&&NativeResumeHandler.control(svc,ui,scope,first)!=null
         var prepared=false
         var entered=false
-        var callbackPermitted=false
-        val sent=ui.clickSemanticSent(target){
-            if(!maySend()||challengeFlight())return@clickSemanticSent false
+        val dispatched=NativeResumeHandler.dispatch(svc,ui,scope,first){
+            if(!maySend()||challengeFlight())return@dispatch false
             prepared=NativeResumeEpisode.claim(svc,ticket,fresh?.second,::maySend)
-            if(!prepared||!maySend()||!target.refresh()||!target.isVisibleToUser||!target.isEnabled||!target.isClickable)return@clickSemanticSent false
+            if(!prepared||!maySend())return@dispatch false
             entered=NativeResumeEpisode.enterEdge(svc,ticket,::maySend)
-            // Real action follows only after the FULL write and the same live current control check.
-            callbackPermitted=entered&&maySend()&&target.refresh()&&target.isVisibleToUser&&target.isEnabled&&
-                target.isClickable&&DetailEvents.generation()==generation
-            callbackPermitted
+            entered&&maySend()
         }
-        if(!sent){
-            if(prepared&&!callbackPermitted)NativeResumeEpisode.notSent(svc,ticket,localCallbackRefused=entered)
+        if(dispatched!=NativeResumeHandler.Dispatch.SENT){
+            if(prepared&&dispatched==NativeResumeHandler.Dispatch.NOT_SENT)
+                NativeResumeEpisode.notSent(svc,ticket,localCallbackRefused=entered)
             return false
         }
         if(!NativeResumeEpisode.sent(svc,ticket))return false
@@ -2102,6 +2339,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         var terminal:NativeResumeEpisode.Witness?=null
         var previous:NativeResumeEpisode.TerminalFrame?=null
         var matchedSeen=false
+        var firstOriginalCandidate:NativeResumeEpisode.Match?=null
+        var matchedOriginal:NativeResumeEpisode.Match?=null
+        var adjudicatedUnapplied:MatchedNativeFrame?=null
         var observationLost=false
         suspend fun terminalRead(){
             if(!live()||ui.currentPackage()!=pkg){observationLost=true;terminal=null;previous=null;return}
@@ -2136,15 +2376,37 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         val row=kotlinx.coroutines.withTimeoutOrNull(60_000L){
             openUnassignedResume(runId,date,eligible,alreadySent=true,observeEpisode=::terminalRead,
-                onEpisodeMatched={matchedSeen=true}){emptyList()}
+                onEpisodeMatched={candidate,shown->
+                    matchedSeen=true
+                    if(!observationLost){
+                        firstOriginalCandidate=originalCandidate(ticket,candidate,shown)
+                        matchedOriginal=firstOriginalCandidate?.let{rememberMatchedOffer(ticket,it,first.window,generation,::live)}
+                    }
+                },settleExactUnapplied={candidate,ad->
+                    if(matchedOriginal==null&&!observationLost)matchedOriginal=firstOriginalCandidate?.let{
+                        rememberMatchedOffer(ticket,it,first.window,generation,::live)
+                    }
+                    val exact=matchedOriginal
+                    if(exact==null||observationLost||inFlight())false else{
+                        adjudicatedUnapplied=adjudicateExactLiveUnapplied(ticket,exact,candidate,ad,::live)
+                        adjudicatedUnapplied!=null
+                    }
+                }){emptyList()}
         }
         if(row!=null&&!ReserveDay.handedOver(row,date)){
+            val adjudicated=adjudicatedUnapplied
+            if(adjudicated!=null&&(inFlight()||!frameCurrent(adjudicated,::live)))return false
             val done=SharedChallengeContinuation.finishOriginal(date,row,::live,
                 advance={boost(runId,date,row,adBudget,engine,shared=it,sharedLive=::live)},
-                read={ChallengeStore.find(svc,date,it)},routed={MaxBoostCompletionStore.routedExactly(svc,it)})
-            return done&&NativeResumeEpisode.finish(svc,ticket,NativeResumeEpisode.Terminal.EXACT_ROUTED,::live)
+                read={ChallengeStore.find(svc,date,it)},routed={MaxBoostCompletionStore.routedExactly(svc,it)},
+                liveUnappliedEpisode=ticket.token.takeIf{adjudicated!=null})
+            return done&&NativeResumeHandler.finishExact(svc,
+                NativeResumeHandler.Started(NativeResumeHandler.Dispatch.SENT,ticket,::live),::live)
         }
-        if(matchedSeen||row!=null)return false // never fall through to NO_CREDIT for a known task
+        if(matchedSeen||row!=null){
+            if(!observationLost)matchedOriginal?.let{observeMatchedEpisode(runId,ticket,it,::live)}
+            return false // never fall through to NO_CREDIT for a known task
+        }
         fun neutral():Int? {
             if(!live()||observationLost||MaxBoostCoordinator.hasPending(svc,date,readOnly=true)||MaxBoostCoordinator.visible(svc)||
                 ReserveHandover.dialogVisible(svc)||officialResumePrompt()!=null)return null
@@ -2164,7 +2426,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 if(firstNeutral!=null&&stable()){
                     delay(350)
                     if(stable()&&neutral()==firstNeutral&&stable()&&NativeResumeEpisode.witnessedUnmatchedTerminal(svc,ticket,proof)){
-                        return NativeResumeEpisode.finish(svc,ticket,NativeResumeEpisode.Terminal.NO_CREDIT){
+                        return NativeResumeHandler.finishAnonymous(svc,ticket){
                             stable()&&GridOriginalFront.clear(svc,firstNeutral)
                         }
                     }
@@ -2199,6 +2461,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val date=pass.target
         check(ReserveDay.active==pass&&ReserveDay.live(date)&&!AutoAccessibilityService.stopRequested&&!blocked()){"tomorrow_reserve_stopped"}
         check(ReserveDay.mayDispatch(TomorrowClock.nowMinute())){"tomorrow_reserve_dispatch_window_closed"}
+        if(NativeResumeEpisode.hasPending(svc))return null
         ui.refreshCache()
         if(officialResumePrompt()==null)return null
         val rows=ChallengeStore.rows(svc,date)
@@ -2216,7 +2479,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             Logger.i("CHBOOST", "run=$runId tomorrow_resume_resolving_anonymous candidates="+open.size)
             val row = openUnassignedResume(runId, date, open, restartedAfterAd) {
                 openResumeRows(pass.runDay) + openResumeRows(date) + open
-            } ?: return null
+            } ?: if(pendingAdapter!=null)throw NativeResumeEpisode.PendingOutcome() else return null
             Logger.i("TOMORROW", "run=$runId resume_reserved key="+row.getString("key")+" resumed=true")
             try { boost(runId,date,row,adBudget,engine) }
             finally { active=null;activeRow=null }
@@ -2297,6 +2560,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             allowLogin:Boolean=false): RoutineStepResult {
         val date = AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
         if(TokyoDate.of()!=date)return RoutineStepResult("BLOCKED","手机日期已变化",false)
+        if(NativeResumeEpisode.hasPending(svc))return NativeResumeEpisode.hold()
         val settings = settingsOverride ?: Prefs.loadBlocking(svc)
         val engine = AutomationEngine(svc, settings)
         val overlay = OverlayKeeper(svc)
@@ -2402,13 +2666,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     if(!ordinaryNativeEpisode(runId,date,engine,adBudget))return NativeResumeEpisode.hold()
                 }else{
                 val row = openUnassignedResume(runId,date,candidates,diagnostic=ResumeGuardEvidence.Route.SHARED_CHALLENGES) { openResumeRows(date) + candidates }
-                    ?: error("shared_resume_prompt_owner_unproven")
+                    ?: if(pendingAdapter!=null)throw NativeResumeEpisode.PendingOutcome() else error("shared_resume_prompt_owner_unproven")
                 // This branch is scoped only after the existing resolver returns a positively bound native panel.
                 val completed=try{
-                    SharedChallengeContinuation.finishOriginal(date,row,::originalLive,
-                        advance={boost(runId,date,row,adBudget,engine,shared=it,sharedLive=::originalLive)},
-                        read={ChallengeStore.find(svc,date,it)},
-                        routed={MaxBoostCompletionStore.routedExactly(svc,it)})
+                    if(!originalLive()||pendingAdapter==null)return NativeResumeEpisode.hold()
+                    // boost pins the exact live adapter token, not an old persisted NO_GAIN history entry.
+                    boost(runId,date,row,adBudget,engine,sharedLive=::originalLive)
+                    pendingAdapter==null
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){
                     Logger.w("CHBOOST","run=$runId shared_original_completion_unverified "+e.javaClass.simpleName)
@@ -2477,7 +2741,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                         val resume = nodes().singleOrNull { it.viewIdResourceName == "android:id/button1" && ui.label(it) == "再開する" }
                                         // Round 4–A5: a counted tap whose button is gone, or that did not go out, holds only this card;
                                         // a sent tap is recorded by its ordinal on the account.
-                                        val sent=resume!=null&&tapSent(resume)
+                                        val scope=NativeResumeHandler.Scope(NativeResumeHandler.Entry.KNOWN_CHALLENGE){
+                                            live()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&
+                                                AccountSafetyStore.pending(svc)==null
+                                        }
+                                        val scene=resume?.let{NativeResumeHandler.prepare(svc,ui,scope,it.windowId)}
+                                        val dispatched=scene?.let{p->NativeResumeHandler.startAdapter(svc,ui,scope,p,date){scope.live()}}
+                                        val sent=dispatched?.let(::trackAdapter)==NativeResumeHandler.Dispatch.SENT
                                         if(!sent){evidence(runId,"known_joined_resume_not_sent_set_aside",row.toString());setAside=true}
                                         else{
                                             // Codex review A6 (2): a sent tap is a fact: recorded on this attempt's account even if a
@@ -2504,6 +2774,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         // only by its own bound panel; without that identity no next Boost is started over it (a new attempt
                         // would open a fresh account while ANA may still hold the old interruption): only this card waits.
                         val openHere=ResumeQuota.counted(ChallengeStore.find(svc,date,row.getString("key"))?:row)>0
+                        if(joinedTapped){
+                            val one=ui.officialChallengeIdentity()?:throw NativeResumeEpisode.PendingOutcome()
+                            if(one.boostCount!=row.optInt("boost")||!valid())throw NativeResumeEpisode.PendingOutcome()
+                            delay(1500)
+                            if(!live()||!valid()||ui.officialChallengeIdentity()!=one)throw NativeResumeEpisode.PendingOutcome()
+                            bindAdapter(row,last,one)
+                        }
                         if(joinedTapped&&!(valid()&&run{delay(1500);valid()})||openHere&&!boundNativeIdentity(row)){
                             evidence(runId,"known_joined_resume_not_settled_set_aside","tapped=$joinedTapped "+row.toString())
                             check(!AutoAccessibilityService.stopRequested){"official_resume_stopped"};setAside=true
@@ -2551,6 +2828,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         if(heldAside(row)){check(!AutoAccessibilityService.stopRequested){"official_resume_stopped"};setAside=true}
                         else error("existing_ad_receipt_not_confirmed")}
                     }
+                    if(setAside&&pendingAdapter!=null)throw NativeResumeEpisode.PendingOutcome()
                     if(!setAside)boost(runId, date, row, adBudget,engine)
                 }
                 prior = ChallengeStore.rows(svc, date)
@@ -2647,6 +2925,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     if(saved==null)"selection_changed_no_dispatch" else "",observedRow=saved)
                             }catch(t:Exception){
                                 if(t is kotlinx.coroutines.CancellationException)throw t
+                                if(t is NativeResumeEpisode.PendingOutcome||pendingAdapter!=null)throw NativeResumeEpisode.PendingOutcome()
                                 val row=ChallengeStore.find(svc,date,card.key)
                                 val submitted= row?.let{ChallengeStore.unconfirmedAd(it)}==true
                                 if(submitted&&cleanIsolationPage())isolateSubmittedUnknowns(engine,runId,date,listOf(row!!))
@@ -2758,6 +3037,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     partial=partial||joinIssues||boostPending||!committed
                 }catch(t:Exception){
                     if(t is kotlinx.coroutines.CancellationException)throw t
+                    if(t is NativeResumeEpisode.PendingOutcome||pendingAdapter!=null)throw NativeResumeEpisode.PendingOutcome()
                     if(t is MaxBoostCompletionFailure||t.message.orEmpty().contains("durable_ledger")||t.message.orEmpty().contains("identity")||!independentPage())throw t
                     partial=true
                     // Codex review B5 (4): a failed column never keeps a coverage written before the failure.
@@ -2776,6 +3056,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val journalOpen=ChallengeScanStore.journalOpen(svc,date,categories.filter{TravelSelection.enabled(svc,it)}.map{Triple(it,true,settings.kmOf(it)*1000)})
             return RoutineStepResult(if(partial||!scopeComplete||journalOpen||TravelSelection.hasUnresolvedAd(svc,date))"PARTIALLY_COMPLETED" else "DONE",summary)
         } catch (t: Exception) {
+            if(t is kotlinx.coroutines.CancellationException)throw t
+            if(t is NativeResumeEpisode.PendingOutcome||pendingAdapter!=null)return NativeResumeEpisode.hold()
             for(cat in TravelSelectionPolicy.queue(categories,Prefs.loadBlocking(svc))){
                 if(!ChallengeScanStore.complete(svc,date,cat,settings.kmOf(cat))){
                     ChallengeStore.setCoverage(svc,date,cat,0)

@@ -17,24 +17,12 @@ internal object FixedSweepEvidence {
         check(rows.size<=1){"travel_identity_ambiguous"}
         return rows.singleOrNull()
     }
-    fun goodCounter(date:String,o:JSONObject?,closed:Boolean):Boolean=o!=null&&o.opt("watched")==25&&o.optString("date")==date&&
-        UnifiedSweepFacts.id(o.optString("runId"),"AD")&&o.optString("source") in setOf("fresh_native_reopened_entry_stable_4samples_3seconds","fresh_native_counter_past_original_position_no_receipt_attributed","new_reserved_ad_fresh_receipt_and_exact_plus_one","same_original_ad_fresh_reward_receipt_and_exact_plus_one_after_recovery","original_durable_receipt_fresh_exact_counter_no_new_start","uncounted_receipt_counted_after_ana_restart_no_new_start","reviewed_uncounted_receipt_counted_late_before_next_start")&&
-        o.optLong("checkedAt")>0&&TokyoDate.of(o.getLong("checkedAt"))==date&&closed
-    /** Shared official day quota is not credit for an individual local viewing. Never settles a transaction. */
-    fun dayQuota(date:String,o:JSONObject?):Boolean {
-        if(o==null)return false
-        val source=o.optString("source")
-        return if(source in setOf("fresh_native_shared_counter_advance_between_viewings","fresh_native_shared_counter_advance_original_receipt_unattributed",
-                "stable_native_daily_quota_cap","stable_official_counter_after_unconfirmed_receipt_no_local_credit","new_reserved_ad_own_receipt_plus_prior_reviewed_late_count")){
-            o.opt("watched")==25&&o.optString("date")==date&&UnifiedSweepFacts.id(o.optString("runId"),"AD")&&
-                o.optLong("checkedAt")>0&&TokyoDate.of(o.getLong("checkedAt"))==date
-        }else goodCounter(date,o,true)
-    }
-    fun goodLogin(day:String,row:JSONObject?):Boolean=row!=null&&row.optString("date")==day&&row.optString("state")=="REWARD_CONFIRMED"&&
-        row.optString("runId").isNotBlank()&&row.optString("dispatchPhase")=="DISPATCHED"&&
-        (row.optString("evidence") in setOf("fresh_foreground_ANA_reward_receipt_after_reserved_login_ad","same_bound_login_fresh_native_reward_receipt_after_blank_return")||
-            row.optString("evidence")==LoginHistoryPolicy.SOURCE&&row.optInt("historyPoints")>0&&row.optLong("historyCheckedAt")>=row.optLong("startedAt"))&&
-        row.opt("rewardConfirmed")==true&&row.opt("completed")==true&&row.optLong("startedAt")>0&&TokyoDate.of(row.getLong("startedAt"))==day
+    fun goodCounter(date:String,o:JSONObject?,closed:Boolean):Boolean=closed&&
+        DayReceiptFacts.counter(date,o).let{it.complete&&it.source==DayReceiptFacts.CountSource.OFFICIAL_NATIVE}
+    /** Shared official quota is not a receipt for an individual local viewing. */
+    fun dayQuota(date:String,o:JSONObject?):Boolean=DayReceiptFacts.counter(date,o).complete
+    fun goodLogin(day:String,row:JSONObject?):Boolean=
+        DayReceiptFacts.login(day,row)==DayReceiptFacts.LoginSource.CONFIRMED_NATIVE_OR_HISTORY
     fun carryover(state:String,rows:List<JSONObject>,prior:()->Boolean):Boolean {
         if(state=="COMPLETED")return true
         if(state!="NO_ELIGIBLE_TASK"||rows.isEmpty())return false

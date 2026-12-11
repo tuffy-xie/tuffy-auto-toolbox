@@ -26,9 +26,31 @@ class H14X5DayEvidenceTest {
         rows: List<JSONObject> = listOf(row("WALK", "A", "BOOST_MAX_CONFIRMED", 5)),
         journal: List<String> = emptyList(), adsOn: Boolean = true, official: Int? = 25, login: String = "REWARD_CONFIRMED",
         rewardOn: Boolean = false, rewardDone: Boolean = false, limited: Boolean = false, safety: Boolean = false,
-    ) = DayCompletion.Facts(d1, columns, rows, journal, adsOn, official, login, rewardOn, rewardDone, limited, safety)
+    ) = DayCompletion.Facts(d1, columns, rows, journal, adsOn, official, login, rewardOn, rewardDone, limited, safety,
+        officialSourceVerified=official!=null,loginReceiptVerified=login=="REWARD_CONFIRMED")
 
     /** The three readers' conclusions for one synthetic input, as each caller now derives them. */
+    @Test fun raw25WithoutVerifiedSameDaySourceDoesNotCompleteTheDay() {
+        val loose=facts().copy(official=25,officialSourceVerified=false)
+        assertFalse(DayCompletion.judge(loose).counter)
+        assertFalse(DayCompletion.judge(loose).complete)
+        val stamp=java.time.LocalDate.parse(d1).atStartOfDay(java.time.ZoneId.of("Asia/Tokyo")).toInstant().toEpochMilli()+1000
+        val row=JSONObject().put("watched",25).put("date",d1).put("checkedAt",stamp)
+            .put("runId","AD12345678-1234-1234-1234-123456789abc").put("source","local_estimate")
+        assertEquals(25,DayReceiptFacts.counter(d1,row).observed)
+        assertFalse(DayReceiptFacts.counter(d1,row).complete)
+        row.put("source","stable_native_daily_quota_cap")
+        assertTrue(DayReceiptFacts.counter(d1,row).complete)
+        assertFalse(DayReceiptFacts.counter("2026-01-15",row).complete)
+        assertFalse(DayReceiptFacts.counter(d1,row.put("watched","25")).complete)
+        val absence=JSONObject().put("state","NOT_PRESENT")
+        assertEquals(DayReceiptFacts.LoginSource.VERIFY_NEEDED,DayReceiptFacts.login(d1,absence))
+        absence.put("date",d1).put("runId","RT-observed").put("checkedAt",stamp).put("completed",false).put("rewardConfirmed",false)
+        assertEquals(DayReceiptFacts.LoginSource.NO_PROMPT_OBSERVED,DayReceiptFacts.login(d1,absence))
+        assertFalse(DayCompletion.judge(facts(login="NOT_PRESENT")).checkin)
+        assertFalse(DayCompletion.judge(facts().copy(loginReceiptVerified=false)).checkin)
+    }
+
     private fun conclusions(f: DayCompletion.Facts): Triple<Boolean, Boolean, Boolean> {
         val v = DayCompletion.judge(f)
         val homeComplete = !(true && !v.complete)                     // MainActivity: incomplete = hasTodayWork && !verdict.complete
@@ -42,7 +64,7 @@ class H14X5DayEvidenceTest {
     @Test fun everyItemNeedsItsOwnEvidenceAndAllThreeReadersAgree() {
         val cases = mapOf(
             "all evidence" to (facts() to true),
-            "check-in without popup is evidence" to (facts(login = "NOT_PRESENT") to true),
+            "without popup is not a signup receipt" to (facts(login = "NOT_PRESENT") to false),
             "check-in unconfirmed" to (facts(login = "UNCONFIRMED") to false),
             "check-in failed" to (facts(login = "FAILED") to false),
             "check-in mid ad" to (facts(login = "AD_PLAYING") to false),

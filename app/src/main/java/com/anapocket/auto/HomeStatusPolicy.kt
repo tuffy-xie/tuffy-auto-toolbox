@@ -47,7 +47,7 @@ object HomeStatusPolicy {
      * travel (open items listed by name, never skipped), then the official 25 counter. Display only.
      */
     fun todayLine(login: String, travelIncomplete: Boolean, travelOpen: List<String>, adsOn: Boolean, official: Int?): String {
-        val checkin = if (login in LOGIN_EVIDENCE) "签到 ✓" else if (login in setOf("UNCONFIRMED", "FAILED")) "签到 待核实" else "签到 未确认"
+        val checkin = when(login){"REWARD_CONFIRMED"->"签到 ✓";"NOT_PRESENT"->"本次无签到弹窗";"UNCONFIRMED","FAILED"->"签到 待核实";else->"签到 未确认"}
         val travel = if (!travelIncomplete && travelOpen.isEmpty()) "出行 ✓" else "出行 未完成"
         val count = if (!adsOn) "25次 未开启" else if (official == 25) "25次 ✓" else "25次 " + (official?.let { "官方 $it/25" } ?: "官方未核对")
         return listOf(checkin, travel, count).joinToString(" → ") + travelOpen.joinToString("") { "\n· $it" }

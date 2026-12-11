@@ -47,6 +47,10 @@ internal object NativeDailyRewardHandoff {
             AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date&&!AutoAccessibilityService.stopRequested&&
             owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&
             NativeDailyLaunchRecovery.awakeUnlocked(svc)&&AccountSafetyStore.pending(svc)==null
+        return readObservedResume(svc,::live)
+    }
+    /** Read-only recognition for all native-popup routes; local observation is not action authority. */
+    fun readObservedResume(svc:AutoAccessibilityService,live:()->Boolean):ResumeScene? {
         val ui=Ui(svc)
         fun observe():ResumeScene? {
             val root=svc.rootInActiveWindow?:return null

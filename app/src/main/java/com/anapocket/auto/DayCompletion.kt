@@ -26,6 +26,8 @@ object DayCompletion {
         val rewardOn: Boolean, val rewardDone: Boolean,
         val limitedHold: Boolean,
         val safetyHold: Boolean,
+        val officialSourceVerified: Boolean = false,
+        val loginReceiptVerified: Boolean = false,
     )
     data class Verdict(val checkin: Boolean, val travel: Boolean, val counter: Boolean, val reward: Boolean,
                        val limited: Boolean, val safety: Boolean, val travelOpen: List<String>) {
@@ -44,8 +46,10 @@ object DayCompletion {
     /** The stores read once for [judge] (same reads the three callers made before; no write of its own). */
     fun facts(c: android.content.Context,date:String,s:AppSettings,
         a:JSONArray=ReliableLedger.challengesForDisplay(c,date),
-        login:String=LoginBonusStore.readForDisplay(c,date)?.optString("state").orEmpty()): Facts {
+        loginRecord:JSONObject?=LoginBonusStore.readForDisplay(c,date)): Facts {
         val routine = RoutineStore.read(c, date)
+        val count=DayReceiptFacts.counter(c,date)
+        val receipt=DayReceiptFacts.login(date,loginRecord)
         return Facts(
             today = date,
             columns = Cat.values().filter { s.catOn(it) }.associate { it.name to ChallengeScanStore.complete(c, date, it, s.kmOf(it), a) },
@@ -56,8 +60,8 @@ object DayCompletion {
             journalOpen = (runCatching { ChallengeScanStore.journalOpenTitles(c, date) }.getOrElse { listOf(JOURNAL_UNREADABLE) }).let { l ->
                 val handover = (0 until a.length()).any { i -> ReserveDay.handedOver(a.getJSONObject(i), date) }
                 journalInScope(l, Cat.values().any { s.catOn(it) } || handover) },
-            adsOn = s.adEnabled, official = OfficialAdStore.counter(c, date),
-            login = login,
+            adsOn = s.adEnabled, official = count.observed, officialSourceVerified = count.official!=null,
+            login=receipt.displayState, loginReceiptVerified=receipt==DayReceiptFacts.LoginSource.CONFIRMED_NATIVE_OR_HISTORY,
             rewardOn = s.rewardEnabled, rewardDone = s.rewardEnabled && RewardClaimStore.done(c, date, RewardRange.of(s.rewardRange)),
             limitedHold = LimitedStepReport.dayHold(s.limitedEnabled, LimitedStepReport.rowsNewestFirst(routine, RoutineStore.history(c)), date) != null,
             safetyHold = AccountSafetyStore.pending(c) != null,
@@ -76,9 +80,9 @@ object DayCompletion {
         val openCats = f.columns.filterValues { !it }.keys.mapNotNull { Cat.ofName(it)?.title ?: it }
         val open = (HomeStatusPolicy.todayOpen(inScope(f), f.today, openCats) + f.journalOpen).distinct()
         return Verdict(
-            checkin = f.login in HomeStatusPolicy.LOGIN_EVIDENCE,
+            checkin = f.loginReceiptVerified&&f.login=="REWARD_CONFIRMED",
             travel = open.isEmpty(),
-            counter = !f.adsOn || f.official == DAILY_AD_LIMIT,
+            counter = !f.adsOn || f.officialSourceVerified && f.official == DAILY_AD_LIMIT,
             reward = !f.rewardOn || f.rewardDone,
             limited = !f.limitedHold,
             safety = !f.safetyHold,
