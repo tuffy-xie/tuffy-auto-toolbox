@@ -148,10 +148,8 @@ class AutomationEngine(
     }
 
     /** This is the ordinary Today intake only, not the current-resume queue or Tomorrow. */
-    internal suspend fun openOrdinaryChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose,
-        rejoin:OrdinaryCardOpen.Rejoin?=null):TaskRecoveryJournal.OrdinaryOpenPanel? {
+    internal suspend fun openOrdinaryChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose):TaskRecoveryJournal.OrdinaryOpenPanel? {
         val meters=card.meters?:return null
-        if(!TaskRecoveryJournal.mayOpenNewCard(svc,scanDate,card,rejoin=rejoin))return null
         var admitted:TaskRecoveryJournal.OrdinaryOpenPanel?=null
         seekChallenge(card){fresh->
             val window=fresh.windowId
@@ -202,25 +200,23 @@ class AutomationEngine(
                 return@seekChallenge false
             }
             fun stillExact()=control()==exact
-            val result=OrdinaryCardOpen.execute(
-                intend={TaskRecoveryJournal.beginOpen(svc,purpose.worker,purpose.expected,purpose.live,scanDate,rejoin)},
-                reserve={TaskRecoveryJournal.reserveOrdinaryInput(svc,it,::stillExact)},
+            val result=OrdinaryCardOpen.observe(
+                owner={TaskRecoveryJournal.beginOrdinaryObservation(svc,purpose,scanDate)},
+                ownsExactUi={stillExact()},
                 beforeEmit={TaskRecoveryJournal.ordinaryEdge(svc,it,window,gen,::stillExact)},
-                recordNoInput={TaskRecoveryJournal.acknowledgeOrdinaryNoInput(svc,it)},
                 send={ticket,atBoundary->ui.clickExactSemanticOwnedAtBoundary(exact.parent,ticket.scope.token,::stillExact,atBoundary)},
                 observeAndBind=bind@{ticket,accepted->
                     var previous:TaskRecoveryJournal.OrdinaryDetail?=null
                     repeat(24){
                         if(!TaskRecoveryJournal.ordinaryContinuity(svc,ticket,accepted.edge,purpose.live))return@bind null
                         val seen=TaskRecoveryJournal.ordinaryDetail(svc,ticket,accepted.edge,purpose.live)
-                        if(seen!=null&&seen==previous)return@bind TaskRecoveryJournal.opened(svc,ticket,accepted,seen,purpose.live)
+                        if(seen!=null&&seen==previous)return@bind TaskRecoveryJournal.observeOrdinaryOpened(svc,ticket,accepted,seen,purpose.live)
                         previous=seen
                         delay(300)
                     }
                     null
-                })
+                },audit={Logger.i("CARDOPEN","run=${purpose.worker} observational_open=$it")})
             admitted=result.binding
-            Logger.i("CARDOPEN","run=${purpose.worker} ordinary=${result.result}")
             admitted!=null
         }
         return admitted

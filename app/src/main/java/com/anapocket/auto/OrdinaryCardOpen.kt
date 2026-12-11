@@ -83,6 +83,15 @@ internal object OrdinaryCardOpen {
         return if(bound!=null)Outcome(Result.BOUND,bound) else Outcome(Result.DISPATCHED_UNVERIFIED)
     }
 
+
+    /** Opening a verified item only reveals its detail. Auditing is a best-effort sink, never a native input permit. */
+    suspend fun <T:Any,P:Any,B:Any> observe(owner:()->T?,ownsExactUi:(T)->Boolean,beforeEmit:(T)->P?,
+        send:(T, (()->Boolean,()->Boolean)->Boolean)->Boolean,observeAndBind:suspend (T,Accepted<P>)->B?,
+        audit:(Result)->Unit):Outcome<B> =
+        execute(intend=owner,reserve=ownsExactUi,beforeEmit=beforeEmit,send=send,observeAndBind=observeAndBind).also{
+            try{audit(it.result)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:RuntimeException){Unit}
+        }
+
     // The observed OPENED facts are immutable. A verified later Join on this nonce can enrich only its own
     // continuation facts; old receipts are never used as substitutes for this row or altered by opening it.
     private const val CONFIRMED="ordinaryConfirmedJoin"

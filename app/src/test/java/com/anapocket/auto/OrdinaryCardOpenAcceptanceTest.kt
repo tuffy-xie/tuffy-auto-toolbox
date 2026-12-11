@@ -196,6 +196,29 @@ class OrdinaryCardOpenAcceptanceTest {
         assertEquals(1,differentFixture.joins)
     }
 
+
+    @Test fun ordinaryObservationIsLiveOnlyEvenIfItsOptionalAuditSinkFails()=runBlocking {
+        var physical=0
+        var watched=0
+        suspend fun observe(focus:Boolean,accept:Boolean)=OrdinaryCardOpen.observe(
+            owner={"owned Today"},
+            ownsExactUi={focus},
+            beforeEmit={card},
+            send={_,edge->edge({focus}){physical++;accept}},
+            observeAndBind={_,receipt->Bound(receipt.edge)},
+            audit={error("optional logging unavailable")})
+        val refused=observe(false,true)
+        assertEquals(OrdinaryCardOpen.Result.REFUSED_BEFORE_INPUT,refused.result)
+        val uncertain=observe(true,false)
+        assertEquals(OrdinaryCardOpen.Result.DISPATCH_RESULT_UNKNOWN,uncertain.result)
+        assertNull(uncertain.binding)
+        val visible=observe(true,true)
+        assertEquals(OrdinaryCardOpen.Result.BOUND,visible.result)
+        assertTrue(OrdinaryCardOpen.join(visible.binding,{it.card==card}){watched++;true})
+        assertEquals(2,physical)
+        assertEquals(1,watched)
+    }
+
     @Test fun acceptedEdgeRequiresFreshFocusNativeHostAndGeneration(){
         val home=MaxBoostDialogPolicy.ACTIVITY
         val edge=OrdinaryCardOpen.Edge(7,11,1,2,15,100L,"svc")

@@ -64,7 +64,7 @@ internal object TaskRecoveryJournal {
     data class Opening(val id:String,val scope:Owner,val worker:String,val planned:Subject,val ordinaryNonce:String?=null)
     class OpenPanel internal constructor(val open:Opening,internal val surface:Surface,internal val card:CurrentOfficialResume.Card)
     class OrdinaryOpenPanel internal constructor(val open:Opening,val surface:Surface,val card:CurrentOfficialResume.Card,
-        internal val immutableOpened:String)
+        internal val edge:OrdinaryCardOpen.Edge)
     data class OpenPurpose(val worker:String,val expected:Subject,val live:()->Boolean)
     private data class LiveRecovery(val ack:Ack,val reopenedAt:Long,val nativeEvent:ForegroundActivityEvent,
         val attached:String?=null,val returned:CurrentOfficialResume.Card?=null)
@@ -126,6 +126,11 @@ internal object TaskRecoveryJournal {
             observed.optString("source")!=OfficialChallengeBinding.SOURCE)return
         val learned=promoteCurrentOpen(found.card,verified,fixed.optLong("missionId"),verifiedNativeOrdinal)?:return
         val pin=surface(svc,open.scope)?.takeUnless{it.provider}?:return
+        if(open.ordinaryNonce!=null){
+            // The official business receipt already passed its own checks above. Missing OPEN diagnostics do not veto live M/P.
+            if(sameSurface(svc,open.scope,pin)&&liveOpen===found&&live())liveOpen=RuntimeOpened(open,learned)
+            return
+        }
         readSafely{
             val changed=ReliableLedger.mutate(svc,AREA,open.scope.day,open.id){prior->
                 if(prior==null||prior.optString("state")!="OPENED"||prior.optString("controller")!=open.scope.token.run||
@@ -872,6 +877,14 @@ internal object TaskRecoveryJournal {
     }==true
 
 
+
+    fun beginOrdinaryObservation(svc:AutoAccessibilityService,purpose:OpenPurpose,day:String):Opening? {
+        val scope=owner(svc)?.takeIf{it.day==day&&it.target==day&&it.pass==null}?:return null
+        if(!purpose.live()||purpose.worker.isBlank()||purpose.expected.category==null||purpose.expected.meters?.let{it>0}!=true)return null
+        val ephemeral=java.util.UUID.randomUUID().toString()
+        return Opening("observed-"+ephemeral,scope,purpose.worker,purpose.expected.copy(mission=null,participant=null),ephemeral)
+    }
+
     fun ordinaryEdge(svc:AutoAccessibilityService,ticket:Opening,window:Int,generation:Long,stillExact:()->Boolean):OrdinaryCardOpen.Edge? {
         val pin=surface(svc,ticket.scope)?:return null
         val source=svc.activityEvent?.takeIf{it.pkg==StartupPolicy.ANA&&it.window==window&&
@@ -941,37 +954,22 @@ internal object TaskRecoveryJournal {
     }
 
 
-    /** Exact same-nonce OPEN -> IN_FLIGHT -> OPENED chain; failed proof or readback cannot authorize Join. */
-    suspend fun opened(svc:AutoAccessibilityService,ticket:Opening,accepted:OrdinaryCardOpen.Accepted<OrdinaryCardOpen.Edge>,
-        detail:OrdinaryDetail,live:()->Boolean):OrdinaryOpenPanel?=readSafely {
-        val scope=ticket.scope
-        val pin=detail.surface
-        val edge=accepted.edge
-        if(ordinaryDetail(svc,ticket,edge,live)!=detail)return@readSafely null
-        val official=Ui(svc).officialChallengeIdentity()?:return@readSafely null
-        if(ticket.planned.mission?.let{it!=official.missionId||official.participationId!=null}==true||
-            ordinaryDetail(svc,ticket,edge,live)!=detail)return@readSafely null
-        val s=detail.subject.copy(mission=official.missionId,participant=official.participationId)
-        val title=s.title?:return@readSafely null
-        val meters=s.meters?:return@readSafely null
-        val cat=s.category?:return@readSafely null
-        val changed=ReliableLedger.mutate(svc,AREA,scope.day,ticket.id){row->
-            row?.takeIf{sameOrdinaryIntent(it,ticket,OrdinaryCardOpen.IN_FLIGHT)&&sameSurface(svc,scope,pin)&&
-                    ordinaryContinuity(svc,ticket,edge,live)}
-                ?.put("state",OrdinaryCardOpen.OPENED)?.put("openedAt",System.currentTimeMillis())?.put("actual",s.json())
-                ?.put("openWindow",pin.window)?.put("openActivity",pin.activity)?.put("openGeneration",pin.generation)
-                ?.put("sourceWindow",edge.window)?.put("sourceGeneration",edge.generation)?.put("sourceEvent",edge.sequence)
-                ?.put("foreignSequence",edge.foreignSerial)?.put("serviceSession",edge.session)?.put("detailDay",scope.target)?.put("identifiedAt",System.currentTimeMillis())
-        }?:return@readSafely null
-        val card=CurrentOfficialResume.Card(scope.target,cat,title,meters,s.mission,s.participant)
-        val cap=OrdinaryOpenPanel(ticket,pin,card,OrdinaryCardOpen.immutableOpened(changed))
-        if(!sameOrdinaryPanel(svc,cap)||!live())return@readSafely null
-        // Runtime witness remains available to the existing official recovery consumer; it is not authority to Join.
-        liveOpen=RuntimeOpened(ticket,card)
-        Logger.i("CARDOPEN","run=${ticket.worker} phase=ordinary_opened_bound")
-        cap
-    }
 
+    /** Only actual native evidence binds the current ephemeral panel. Attempt/business storage is separate. */
+    suspend fun observeOrdinaryOpened(svc:AutoAccessibilityService,ticket:Opening,accepted:OrdinaryCardOpen.Accepted<OrdinaryCardOpen.Edge>,
+        detail:OrdinaryDetail,live:()->Boolean):OrdinaryOpenPanel? {
+        val edge=accepted.edge
+        if(ordinaryDetail(svc,ticket,edge,live)!=detail)return null
+        val official=try{Ui(svc).officialChallengeIdentity()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:RuntimeException){null}
+        if(ordinaryDetail(svc,ticket,edge,live)!=detail)return null
+        val item=detail.subject
+        val card=CurrentOfficialResume.Card(ticket.scope.target,item.category?:return null,item.title?:return null,
+            item.meters?:return null,official?.missionId,official?.participationId)
+        val cap=OrdinaryOpenPanel(ticket,detail.surface,card,edge)
+        if(!sameOrdinaryPanel(svc,cap)||!live())return null
+        liveOpen=RuntimeOpened(ticket,card)
+        return cap
+    }
 
     fun sameOrdinaryPanel(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel):Boolean=readOrdinaryPanel(svc,cap)!=null
 
@@ -983,18 +981,12 @@ internal object TaskRecoveryJournal {
         return OrdinaryJoinBasis(node,bounds).takeIf{!bounds.isEmpty&&sameSurface(svc,cap.open.scope,cap.surface)}
     }
 
-    private fun readOrdinaryPanel(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel):OrdinaryDetail?=readSafely {
-        val t=cap.open
-        if(!sameSurface(svc,t.scope,cap.surface))return@readSafely null
-        val row=ReliableLedger.readForDisplay(svc,AREA,t.scope.day,t.id)?.let(::JSONObject)?:return@readSafely null
-        if(!sameOrdinaryIntent(row,t,OrdinaryCardOpen.OPENED)||
-            row.optString("serviceSession")!=svc.resumeObservationSession||
-            row.optLong("foreignSequence",-1)!=svc.anaForeignWindowSequence.get()||
-            OrdinaryCardOpen.immutableOpened(row)!=cap.immutableOpened)return@readSafely null
-        ordinaryPanelFields(svc,t,cap.surface){true}?.takeIf{sameSurface(svc,t.scope,cap.surface)&&
-            row.optLong("foreignSequence",-1)==svc.anaForeignWindowSequence.get()}
-    }
 
+    private fun readOrdinaryPanel(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel):OrdinaryDetail? {
+        val t=cap.open
+        if(!ordinaryContinuity(svc,t,cap.edge){true}||!sameSurface(svc,t.scope,cap.surface))return null
+        return ordinaryPanelFields(svc,t,cap.surface){ordinaryContinuity(svc,t,cap.edge){true}}
+    }
 
     class RejoinCall internal constructor(val cap:OrdinaryOpenPanel,val proof:OrdinaryCardOpen.Rejoin,
         val id:String,val planned:String)

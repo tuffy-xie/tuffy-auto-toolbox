@@ -2689,24 +2689,37 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         probe&&(row==null||old==null||row.toString()!=old)
 
     private suspend fun processChallenge(engine: AutomationEngine, runId: String, date: String, card: ChallengeCard,
-        adBudget: Int,pilot:Boolean,rejoin:OrdinaryCardOpen.Rejoin?=null,oldTitleAlias:JSONObject?=null,
+        adBudget: Int,pilot:Boolean,queuedRejoin:OrdinaryCardOpen.Rejoin?=null,oldTitleAlias:JSONObject?=null,
         actualRowKey:((String)->Unit)?=null):Boolean {
         if(!TravelSelection.enabled(svc,card.cat)){TravelSelection.audit(svc,date,runId,card.cat);return false}
-        // A durable ordinary native enrolment (even interrupted before its last tap) is never replayed by the primary.
-        if(FixedPlainJoin.held(svc,date,card)){Logger.i("CHPLAN","fixed_plain_already_dispatched no_new_join");return false}
-        if(rejoin==null&&oldTitleAlias==null&&ChallengeStore.find(svc,date,card.key)?.optJSONArray("ads")?.length()?.let{it>0}==true)return false
-        check(!AutoAccessibilityService.stopRequested && !blocked() && ReserveDay.live(date)) { "stopped_or_date_changed" }
+
+        val queue=currentTravelQueue
+        var rejoin=queuedRejoin
+        // Queue/legacy business admission stays as before in this stage. The ordinary native detail is a read-only observation.
+        if(queue!=null){
+            if(FixedPlainJoin.held(svc,date,card))return false
+            if(rejoin==null&&oldTitleAlias==null&&ChallengeStore.find(svc,date,card.key)?.optJSONArray("ads")?.length()?.let{it>0}==true)return false
+            check(TaskRecoveryJournal.mayOpenNewCard(svc,date,card,ordinary=false,rejoin=rejoin)){"owned_queue_open_unavailable_"+card.cat}
+        }
+        check(!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)){"stopped_or_date_changed"}
         fun currentOpen()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&TravelSelection.enabled(svc,card.cat)
         val purpose=TaskRecoveryJournal.OpenPurpose(runId,TaskRecoveryJournal.Subject(card.title,card.meters,category=card.cat,mission=rejoin?.mission),::currentOpen)
-        val queue=currentTravelQueue
         currentTaskOpen=null
-        check(TaskRecoveryJournal.mayOpenNewCard(svc,date,card,ordinary=queue==null,rejoin=rejoin)){"ordinary_open_already_held_or_unverified_"+card.cat}
-        val ordinaryPanel=if(queue==null)
-            withTimeoutOrNull(20_000L){engine.openOrdinaryChallenge(card,purpose,rejoin)}
-        else null
+        val ordinaryPanel=if(queue==null)withTimeoutOrNull(20_000L){engine.openOrdinaryChallenge(card,purpose)}else null
         check(if(queue==null)ordinaryPanel!=null&&TaskRecoveryJournal.sameOrdinaryPanel(svc,ordinaryPanel)
             else withTimeoutOrNull(45_000L){engine.openCurrentQueueCard(card,purpose,queue)}==true){
-            "target_detail_or_durable_open_unverified_"+card.cat
+            "target_detail_unverified_"+card.cat
+        }
+        if(queue==null){
+            val saved=ChallengeStore.find(svc,date,card.key)
+            if(FixedPlainJoin.held(svc,date,card)||saved?.let{ReserveDay.handedOver(it)}==true)return false
+            if(saved?.optJSONArray("ads")?.length()?.let{it>0}==true){
+                rejoin=OrdinaryCardOpen.verifiedRejoin(saved,date,card)
+                if(rejoin==null||ordinaryPanel?.card?.mission!=rejoin.mission){
+                    Logger.i("ACQUIRE","run=$runId ordinary_detail_observed_older_attempt_unchanged")
+                    return false
+                }
+            }
         }
         // 12/06 Codex review C: the detail title's distance is read like the scan read it (a tag's own number is not it).
         // Codex review B3: the node's text is compared as the full normalized title (a tagged or full-width title included).
@@ -3740,12 +3753,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             scanned=true;lastPlan=s.cards;seenInPlans.addAll(s.cards.map{it.key})
                             s
                         },
-                        mayRetry={c->c.key !in viewKeys&&ChallengeStore.find(svc,date,c.key).let{r->
+                        mayRetry={c->c.key !in viewKeys&&(currentTravelQueue==null||ChallengeStore.find(svc,date,c.key).let{r->
                             val proof=r?.let{OrdinaryCardOpen.verifiedRejoin(it,date,c)}
                             (r==null||(r.optJSONArray("ads")?.length()?:0)==0||proof!=null)&&
-                                TaskRecoveryJournal.mayOpenNewCard(svc,date,c,ordinary=currentTravelQueue==null,rejoin=proof)
-                        }},
-                        exempt={c->ChallengeStore.find(svc,date,c.key)?.let{ReserveDay.handedOver(it)}==true},
+                                TaskRecoveryJournal.mayOpenNewCard(svc,date,c,ordinary=false,rejoin=proof)
+                        })},
+                        exempt={c->currentTravelQueue!=null&&ChallengeStore.find(svc,date,c.key)?.let{ReserveDay.handedOver(it)}==true},
                         live={live()},
                         process=process@{card->
                             if(!TravelSelection.enabled(svc,cat))return@process CardStep.STOP_COLUMN
@@ -3756,7 +3769,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 val exact=card.meters?.let{m->m>0&&m<=(actualIngress[cat]?:0)&&m<=current.kmOf(cat)*1000}==true
                                 if(!current.catOn(cat)||!exact)return@process CardStep.STOP_COLUMN
                             }
-                            val existing=ChallengeStore.find(svc,date,card.key)
+                            val existing=if(currentTravelQueue!=null)ChallengeStore.find(svc,date,card.key) else null
                             var rejoin:OrdinaryCardOpen.Rejoin?=null
                             var examineSameTitle:JSONObject?=null
                             // R5b review 2: last evening's reservation of this same card is history: never re-joined, never a category issue.
@@ -3777,7 +3790,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     categoryIssues++;if(!allCards)partial=true;record(card,"UNCERTAIN","recorded_attempt_kept_no_rejoin");return@process CardStep.NEXT
                                 }
                             }
-                            record(card,"INSPECTING")
+                            if(currentTravelQueue!=null)record(card,"INSPECTING") else runCatching{record(card,"INSPECTING")}
                             var actualKey:String?=if(examineSameTitle==null)card.key else null
                             try{
                                 if(categoryEpoch!=navigationEpoch){
