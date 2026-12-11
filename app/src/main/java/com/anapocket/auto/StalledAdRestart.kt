@@ -394,7 +394,8 @@ object StalledAdRestart {
             ad.optString("dispatchPhase")=="DISPATCHED"&&ad.optLong("dispatchCompletedAt")>0L,ad.optBoolean("adDepartureObserved"),
             ad.optString("state")=="UNCONFIRMED"&&!ad.optBoolean("confirmed")&&ad.optLong("finishedAt")>0L,
             ad.has("nativeRecoveryStartedAt")||ad.has("nativeRecoveryStage")||ad.optInt("nativeRecoveryAttempts")>0,
-            FaultStore.recoveryId(ad.optString("runId"),"challenge",key.substringBefore('|')+"_"+ad.optInt("index"))),
+            FaultStore.recoveryId(ad.optString("runId"),"challenge",key.substringBefore('|')+"_"+ad.optInt("index")),
+            legacyCapture=!ad.optBoolean("measuredQueueWatch")),
             owner,scene,quietInWatch,watchLive,boundStillUnknown,enteredExactCloseStillStuck,progressProbe,reservation,recoveryTask,onIncident)
 
     /** Same already-admitted watch executor; reservation has its own owner/date/cutoff and once accounting. */

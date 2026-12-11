@@ -356,11 +356,17 @@ internal object TaskRecoveryJournal {
     }
 
     /** The selected next actual original action was accepted and its own provider departure was observed. */
-    fun nextAccepted(svc:AutoAccessibilityService,row:JSONObject,ad:JSONObject){
+    fun nextAccepted(svc:AutoAccessibilityService,row:JSONObject,ad:JSONObject,edge:CurrentOfficialResume.WatchEdge?=null){
         val scope=owner(svc)?:return
-        val next=actualNextWatchEvidence(row,ad,scope.target,scope.token.run,StalledAdRestart.watchSdk(svc)!=null)?:return
+        val sdk=StalledAdRestart.watchSdk(svc)
+        val event=svc.activityEvent
+        if(!nextDeparture(ad,edge,event,sdk)||sdk?.current(svc)!=true||!owned(svc,scope))return
+        val next=actualNextWatchEvidence(row,ad,scope.target,scope.token.run,true)?:return
         conclude(svc,scope,Return.Next.ELIGIBLE_IN_SAME_QUEUE,next)
     }
+    internal fun nextDeparture(ad:JSONObject,edge:CurrentOfficialResume.WatchEdge?,event:ForegroundActivityEvent?,
+        sdk:StalledAdRestart.WatchSdk?):Boolean =
+        if(ad.optBoolean("measuredQueueWatch"))edge?.ownsProvider(event,sdk)==true else sdk!=null
     internal fun actualNextWatchEvidence(row:JSONObject,ad:JSONObject,target:String,controller:String,verifiedSdk:Boolean):JSONObject? {
         val proof=ad.optJSONObject("officialBinding")?:return null
         val mission=proof.optLong("missionId")

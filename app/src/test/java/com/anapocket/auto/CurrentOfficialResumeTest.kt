@@ -225,15 +225,27 @@ class CurrentOfficialResumeTest {
         finalReceipt.put("participationId",201L)
         assertNull(MaxBoostCompletionStore.fromRow(row,day))
         finalReceipt.put("participationId",200L)
+        val fenced=JSONObject().put("measuredQueueSession","owned-correct-list").put("attempts",0)
+        assertTrue(MaxBoostCompletionStore.allowsMaxIntent(fenced,"owned-correct-list",1))
+        assertFalse(MaxBoostCompletionStore.allowsMaxIntent(fenced,null,1))
+        assertFalse(MaxBoostCompletionStore.allowsMaxIntent(fenced,"other-process-scope",1))
+        fenced.put("attempts",1)
+        assertFalse(MaxBoostCompletionStore.allowsMaxIntent(fenced,null,2))
+        assertFalse(MaxBoostCompletionStore.allowsMaxIntent(fenced,"owned-correct-list",2))
+        assertTrue(MaxBoostCompletionStore.allowsMaxIntent(JSONObject().put("attempts",1),null,2))
         val marker=MaxBoostCompletionStore.retiredMarker(witness,fresh,"owned-correct-list")!!
         assertTrue(MaxBoostCompletionStore.retiredMarkerMatches(marker,JSONObject(oldRaw),oldMaxRaw,
-            MaxBoostCompletionStore.json(fresh)))
-        assertFalse(MaxBoostCompletionStore.retiredMarkerMatches(marker,JSONObject(oldRaw).put("lateProgress",true),
-            oldMaxRaw,MaxBoostCompletionStore.json(fresh)))
+            MaxBoostCompletionStore.json(fresh),"owned-correct-list"))
         assertFalse(MaxBoostCompletionStore.retiredMarkerMatches(marker,JSONObject(oldRaw),oldMaxRaw,
-            MaxBoostCompletionStore.json(fresh.copy(adStarted=fresh.adStarted+1))))
+            MaxBoostCompletionStore.json(fresh),null))
+        assertFalse(MaxBoostCompletionStore.retiredMarkerMatches(marker,JSONObject(oldRaw),oldMaxRaw,
+            MaxBoostCompletionStore.json(fresh),"different-old-scope"))
+        assertFalse(MaxBoostCompletionStore.retiredMarkerMatches(marker,JSONObject(oldRaw).put("lateProgress",true),
+            oldMaxRaw,MaxBoostCompletionStore.json(fresh),"owned-correct-list"))
+        assertFalse(MaxBoostCompletionStore.retiredMarkerMatches(marker,JSONObject(oldRaw),oldMaxRaw,
+            MaxBoostCompletionStore.json(fresh.copy(adStarted=fresh.adStarted+1)),"owned-correct-list"))
         assertFalse(MaxBoostCompletionStore.retiredMarkerMatches(marker,JSONObject(oldRaw),oldMaxRaw+" ",
-            MaxBoostCompletionStore.json(fresh)))
+            MaxBoostCompletionStore.json(fresh),"owned-correct-list"))
         assertNull(MaxBoostCompletionStore.retiredMarker(witness,old,"owned-correct-list"))
         var clock=0L
         var actions=0
@@ -536,14 +548,17 @@ class CurrentOfficialResumeTest {
                     val worker="CH-next"
                     val row=JSONObject().put("date",day).put("key","CAR-next")
                         .put("cat",card.cat.name).put("meters",card.meters).put("title",card.title)
-                    val ad=JSONObject().put("index",1).put("startedAt",1510L)
+                    val ad=JSONObject().put("index",1).put("startedAt",1510L).put("measuredQueueWatch",true)
                         .put("runId",worker).put("initialJoin",true).put("officialBinding",
                             OfficialChallengeBinding.reserve(OfficialChallengeIdentity(107L,null,null),day,"CAR-next",
                                 worker,1,1510L,lane.owner,0,null,true,1505L))
+                    var edge:CurrentOfficialResume.WatchEdge?=null
                     assertTrue(AdDispatchProtocol.dispatch({phase->
                         ad.put("dispatchPhase",phase)
                         if(phase=="DISPATCHED")ad.put("dispatchCompletedAt",1520L)
-                    },{emissions++;true}))
+                    },{edge=CurrentOfficialResume.WatchEdge(42,7L,200L);emissions++;true}))
+                    val sdk=StalledAdRestart.WatchSdk(45,"com.mbridge.msdk.reward.player.MBRewardVideoActivity",22L,1L)
+                    val fresh=ForegroundActivityEvent.fromWindowState(sdk.activity,StartupPolicy.ANA,45,203L){8L}!!
                     AdInteraction(object:AdInteractionPort{
                         override fun now()=time
                         override fun stopped()=false
@@ -557,8 +572,20 @@ class CurrentOfficialResumeTest {
                         override suspend fun state(state:AdState){
                             ad.put("state",state.name)
                             if(state==AdState.AD_PLAYING){
-                                ad.put("adDepartureObserved",true)
-                                observed=TaskRecoveryJournal.actualNextWatchEvidence(row,ad,day,lane.owner,verifiedSdk=true)
+                                val copiedOld=fresh.copy(sequence=6L,atUptime=198L)
+                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,copiedOld,sdk))
+                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,fresh.copy(window=42),sdk))
+                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,fresh.copy(pkg="not.ana"),sdk))
+                                val verifiedSdk=TaskRecoveryJournal.nextDeparture(ad,edge,fresh,sdk)
+                                assertTrue(verifiedSdk)
+                                ad.put("adDepartureObserved",verifiedSdk)
+                                assertNull(TaskRecoveryJournal.actualNextWatchEvidence(row,ad,day,lane.owner,verifiedSdk=false))
+                                observed=TaskRecoveryJournal.actualNextWatchEvidence(row,ad,day,lane.owner,verifiedSdk)
+                                val back=ForegroundActivityEvent.fromWindowState(MaxBoostDialogPolicy.ACTIVITY,
+                                    StartupPolicy.ANA,42,211L){9L}!!
+                                assertFalse(edge!!.ownsNativeReturn(back.copy(atUptime=201L),fresh,42))
+                                assertFalse(edge!!.ownsNativeReturn(back.copy(window=43),fresh,42))
+                                assertTrue(edge!!.ownsNativeReturn(back,fresh,42))
                             }
                         }
                     }).awaitReceipt(0)
@@ -604,6 +631,12 @@ class CurrentOfficialResumeTest {
                 .put("startedAt",301L).put("finishedAt",800L).put("state","UNCONFIRMED").put("dispatchPhase","DISPATCHED")))
         val controller="RT-current"
         assertTrue(CurrentOfficialResume.retiredOnMeasuredList(old,controller,"CH-current",1100L))
+        val quota=JSONObject().put("attempt",ResumeQuota.attempt(old)).put("counted",1)
+            .put("sent",org.json.JSONArray().put(1)).put("countedAt",950L)
+        val oldDifferent=JSONObject(old.toString()).put(ResumeQuota.FIELD,quota)
+        assertTrue(CurrentOfficialResume.retiredOnMeasuredList(oldDifferent,controller,"CH-current",1100L))
+        quota.put("countedAt",1101L)
+        assertFalse(CurrentOfficialResume.retiredOnMeasuredList(oldDifferent,controller,"CH-current",1100L))
         val snapshot=mapOf(old.getString("key") to old.toString())
         assertTrue(CurrentOfficialResume.unchangedAudit(listOf(old),snapshot))
         val new=JSONObject(old.toString()).put("runId","CH-current")
@@ -640,6 +673,12 @@ class CurrentOfficialResumeTest {
         val next=ticket(2)
         assertFalse(CurrentOfficialResume.firstProviderDoesNotReplay(fresh,next,offer(2)))
         assertTrue(CurrentOfficialResume.firstProviderDoesNotReplay(fresh,next,offer(5)))
+        fun historical(raw:JSONObject)=JSONObject().put("history",JSONObject().put(t.token,raw.getJSONObject("active")))
+        assertTrue(CurrentOfficialResume.firstProviderDoesNotReplay(historical(armed),next,offer(2)))
+        assertFalse(CurrentOfficialResume.firstProviderDoesNotReplay(historical(entered),next,offer(2)))
+        val uncertain=CurrentOfficialResume.dispatchState(entered,t,false)!!
+        assertFalse(CurrentOfficialResume.firstProviderDoesNotReplay(historical(uncertain),next,offer(2)))
+        assertTrue(CurrentOfficialResume.firstProviderDoesNotReplay(historical(uncertain),next,offer(5)))
         assertNull(CurrentOfficialResume.observedFirstProvider(observed,t,82,"sample.sdk.Activity",301L))
     }
 

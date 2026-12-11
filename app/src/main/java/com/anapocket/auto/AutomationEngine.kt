@@ -204,8 +204,30 @@ class AutomationEngine(
                 if(!CurrentOfficialResume.dispatchMeasuredOpen(
                         {DetailEvents.generation()==gen&&stable()&&control()==key},
                         {guard->ui.clickExactSemanticOwned(key.parent,queue.owner,guard)}))return false
-                val result=awaitDetailReady(card,DetailVisual())
-                return result.state==DetailState.DETAIL_READY&&live()&&CardOpenObserver.observed(svc,purpose,begun)
+                // Unlike the ordinary diagnostic path, never inspect other app windows or capture a screenshot here.
+                var previous:Triple<Int,String,String>?=null
+                repeat(14){
+                    if(!live())return false
+                    val current=FocusedOwnedWindow.window(svc,pkg)?:return false
+                    val activity=AutoAccessibilityService.foregroundActivity
+                    if(!MaxBoostDialogPolicy.nativeHost(activity)||AdSdkWindows.contains(activity))return false
+                    ui.refreshCache()
+                    val visible=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==current}
+                    fun field(id:String)=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/$id"}?.let(ui::label)
+                    val title=field("text_name")
+                    val dayLabel=field("text_date")
+                    val labels=visible.map(ui::label)
+                    val ids=visible.mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet()
+                    val seen=if(title!=null&&dayLabel!=null&&Cards.sameListTitle(title,card.title)&&
+                        Cards.fromTodayTitle(title)?.meters==meters&&ReserveDay.detailDate(dayLabel,labels,scanDate)&&
+                        HomeNavigationPolicy.nativeDetail(pkg,labels,ids)&&!ChallengeSignals.dialog(labels)&&
+                        NativeResumeHandler.read(svc,NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY,::live))==null&&
+                        live()&&FocusedOwnedWindow.window(svc,pkg)==current)Triple(current,title,dayLabel) else null
+                    if(seen!=null&&seen==previous)return CardOpenObserver.observed(svc,purpose,begun)
+                    previous=seen
+                    delay(300)
+                }
+                return false
             }
             val list=listNode()?:return false
             val acts=list.actionList.map{it.id}.toSet()

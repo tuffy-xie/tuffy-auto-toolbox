@@ -217,9 +217,10 @@ internal object CurrentOfficialResume {
         return history.keys().asSequence().mapNotNull{history.optJSONObject(it)}.none{past->
             if(past.optString("targetDay")!=ticket.scope.target||past.optJSONObject("offer")!=null)return@none false
             val first=past.optJSONObject("firstProvider")
-            val activeNativeWasAlreadyAccepted=past.optString("phase")==Phase.SENT.name&&past.optBoolean("accepted")
+            val possibleFirstProvider=past.optString("phase") in setOf(Phase.EDGE.name,Phase.INPUT_UNCERTAIN.name)||
+                past.optString("phase")==Phase.SENT.name&&past.optBoolean("accepted")
             if(first?.has("endedUnknown")!=true&&first?.optLong("observedSdkUptime",0L)?.let{it>0}!=true&&
-                !activeNativeWasAlreadyAccepted)return@none false
+                !possibleFirstProvider)return@none false
             val limit=past.optJSONObject("limits")
             if(limit!=null&&limit.length()>0&&limit.optInt(current.cat.name,0)<current.meters)return@none false
             val original=past.optJSONObject("currentCardBeforeInput")
@@ -354,9 +355,25 @@ internal object CurrentOfficialResume {
         if(controller.isBlank()||worker.isBlank()||recordedController==controller||
             tail.optString("runId")==worker||row.optString("runId")==worker||
             started<=0L||finished !in started..witnessedAt)return false
+        val activeQuota=row.optJSONObject(ResumeQuota.FIELD)
+        if(!ResumeQuota.ended(row)&&activeQuota?.let{q->
+                maxOf(q.optLong("countedAt"),q.optLong("closeIntentAt"))>=witnessedAt
+            }==true)return false
+        // An earlier unresolved quota stays in that row. It is not an excuse to bypass a newly entered action.
         return tail.optString("state") in setOf("UNCONFIRMED","FAILED","REWARD_CONFIRMED","AD_FINISHED")&&
             (tail.optString("dispatchPhase") in setOf("DISPATCHED","NOT_DISPATCHED")||
                 tail.optBoolean("confirmed")||tail.optBoolean("officialNoGain"))
+    }
+    /** Uptime and last observed Android state captured inside the truly owned semantic WATCH edge. */
+    internal data class WatchEdge(val entryWindow:Int,val sequence:Long,val uptime:Long) {
+        fun ownsProvider(event:ForegroundActivityEvent?,sdk:StalledAdRestart.WatchSdk?):Boolean =
+            event!=null&&sdk!=null&&entryWindow>=0&&uptime>0L&&event.sequence>sequence&&event.atUptime>uptime&&
+                event.pkg==StartupPolicy.ANA&&event.window==sdk.window&&event.component==sdk.activity&&
+                event.window>=0&&AdSdkWindows.contains(event.component)
+        fun ownsNativeReturn(event:ForegroundActivityEvent?,provider:ForegroundActivityEvent?,window:Int):Boolean =
+            event!=null&&provider!=null&&window>=0&&event.window==window&&event.pkg==StartupPolicy.ANA&&
+                MaxBoostDialogPolicy.nativeHost(event.component)&&!AdSdkWindows.contains(event.component)&&
+                event.sequence>provider.sequence&&event.atUptime>provider.atUptime
     }
     /** The durable OPEN intent has already committed. A moved frame emits no click and never falls through. */
     internal fun dispatchMeasuredOpen(current:()->Boolean,emit:((()->Boolean)->Boolean):Boolean =
