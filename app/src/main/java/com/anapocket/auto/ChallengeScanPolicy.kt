@@ -102,7 +102,7 @@ object ColumnSweepPolicy {
 data class ColumnScan<C>(val cards:List<C>,val unclear:List<String> = emptyList())
 /** Last measured frame that actually belonged to the complete scan, not a later same-category list guess. */
 internal data class NativeColumnTail(val stamp:SharedChallengeContinuation.ListStamp,val generation:Long,val revision:Long,
-    val nativeFields:String) {
+    val nativeFields:String,val nativeSelection:String?=null) {
     fun matches(current:SharedChallengeContinuation.ListStamp?,currentGeneration:Long,currentRevision:Long,
         fields:String?)=current==stamp&&generation==currentGeneration&&revision==currentRevision&&
             nativeFields.isNotBlank()&&nativeFields==fields
@@ -113,6 +113,19 @@ enum class CardStep { NEXT, STOP_COLUMN }
 
 /** An actual exceptional UI handback discards the previous runner, not merely its next index. */
 internal object RebasedColumnSweep {
+    /** One final precommit opportunity. Nothing here grants permission to open an unproved view. */
+    class LateReturn<T> {
+        private var used=false
+        suspend fun take(live:()->Boolean,read:suspend ()->T?):T? {
+            if(used||!live())return null
+            val candidate=read()?:return null
+            if(!live())return null
+            used=true
+            return candidate
+        }
+    }
+    fun frozenScopeValid(admittedRevision:Long,currentRevision:Long,liveSettingsMatch:Boolean)=
+        liveSettingsMatch&&admittedRevision==currentRevision
     data class Route<T>(val token:String,val list:T)
     suspend fun <T,R> run(allCards:Boolean,initial:Route<T>?,fresh:suspend ()->Route<T>?,
         runPlan:suspend (Route<T>?)->R):R {

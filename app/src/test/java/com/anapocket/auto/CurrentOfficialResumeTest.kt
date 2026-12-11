@@ -450,6 +450,40 @@ class CurrentOfficialResumeTest {
             CurrentOfficialResume.WatchEdge.fromFocusedNative(30,30,host,native,true,550L))
     }
 
+    @Test fun lateRealCandidateAfterTheFinalColumnCanReenterActualScopedRunnerOnce()=runBlocking{
+        val seam=RebasedColumnSweep.LateReturn<String>()
+        var stillNative=true
+        var calls=0
+        val actions=mutableListOf<String>()
+        suspend fun lateCandidate():String?=seam.take({stillNative}){
+            calls++
+            "same-JST-CAR-native-list-new-C"
+        }
+        val fresh=lateCandidate()!!
+        RebasedColumnSweep.run<String,ColumnSweepResult>(true,RebasedColumnSweep.Route("owned-recovery",fresh),{null}){route->
+            ColumnSweepRunner<String>{it}.run(true,mutableSetOf(),scan={
+                assertEquals(fresh,route!!.list)
+                ColumnScan(listOf("C"))
+            },mayRetry={false},exempt={false},live={stillNative},process={card->
+                assertTrue(CurrentOfficialResume.dispatchMeasuredOpen({stillNative}){edge->edge().also{if(it)actions+=card}})
+                CardStep.STOP_COLUMN
+            },recheck={error("no ordinary planner fallback")})
+        }
+        assertEquals(listOf("C"),actions)
+        assertNull(lateCandidate())
+        assertEquals(1,calls)
+
+        val wrong=RebasedColumnSweep.LateReturn<String>()
+        assertNull(wrong.take({stillNative}){stillNative=false;"now a foreign/wrong-date list"})
+        assertEquals(listOf("C"),actions)
+    }
+
+    @Test fun preferenceChangeBeforeFirstScanDoesNotAuthorizeOldCapsOrFalseNoNext(){
+        assertTrue(RebasedColumnSweep.frozenScopeValid(17L,17L,true))
+        assertFalse(RebasedColumnSweep.frozenScopeValid(17L,18L,true))
+        assertFalse(RebasedColumnSweep.frozenScopeValid(17L,17L,false))
+    }
+
     @Test fun normalListUsesOrdinaryOrderButAnExactRecoveredChallengeMayHandBackWithoutItsReceipt(){
         val limits=scope.copy(limits=mapOf(Cat.CAR to 12_000))
         // Absence of old business data is acceptable with real recovery, not a synthetic shortcut for ordinary work.

@@ -1024,9 +1024,67 @@ class AutomationEngine(
         return java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
             .joinToString(""){"%02x".format(it.toInt()and 255)}
     }
-    internal fun emptyTailStillCurrent(tail:NativeColumnTail)=
-        tail.matches(tail.stamp,DetailEvents.generation(),Prefs.fixedRevision.get(),scanTailFields(tail.stamp))&&
+    /** Focus and a genuine native selected role, not merely a cached expected category or the drawn color.
+     * The pixel-certified category binds this role before the transaction; absence is unverified. */
+    private fun nativeTailSelection(window:Int):String? {
+        if(FocusedOwnedWindow.window(svc,pkg)!=window)return null
+        val nodes=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser}
+        val strip=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/category_filter_compose_view"}?:return null
+        val outer=Rect().also(strip::getBoundsInScreen)
+        fun inside(node:AccessibilityNodeInfo):Boolean{
+            var parent=node.parent
+            repeat(12){
+                val p=parent?:return false
+                if(p.windowId!=window)return false
+                if(p==strip)return true
+                parent=p.parent
+            }
+            return false
+        }
+        val selected=nodes.singleOrNull{n->
+            n.isSelected&&n.isEnabled&&inside(n)&&Rect().also(n::getBoundsInScreen).let{
+                !it.isEmpty&&outer.contains(it)&&it.width()<outer.width()
+            }
+        }?:return null
+        return Rect().also(selected::getBoundsInScreen).toShortString()
+    }
+
+    private fun freshTailDay(tail:NativeColumnTail,pass:ReserveDay.Pass?):Boolean{
+        val expected=if(pass==null)"\u4eca\u65e5" else "\u660e\u65e5"
+        if(ReserveDay.active!==pass||TokyoDate.of()!=(pass?.runDay?:scanDate)||
+            tail.stamp.day!=(pass?.target?:scanDate))return false
+        return ManualTomorrow.nativeShape(svc,pass!=null,list=true)==tail.stamp.window&&
+            dateControls().singleOrNull()?.let{it.windowId==tail.stamp.window&&ui.label(it)==expected}==true
+    }
+
+    internal suspend fun certifyEmptyTailSelector(tail:NativeColumnTail,pass:ReserveDay.Pass?=null,
+        live:()->Boolean):NativeColumnTail? {
+        if(!live()||!freshTailDay(tail,pass)||DetailEvents.generation()!=tail.generation||!Prefs.fixedLive(tail.revision))return null
+        val (nodes,tiles)=try{tomorrowTiles()}catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){return null}
+        if(TomorrowCategoryStart.decide(tail.stamp.category,tiles).action!=TomorrowCategoryStart.Action.ACCEPT)return null
+        val selected=tiles.indices.singleOrNull{it in nodes.indices&&tiles[it].kind==TomorrowCategoryStart.Kind.SELECTED&&
+            tiles[it].cat==tail.stamp.category}?:return null
+        val bounds=Rect().also(nodes[selected]::getBoundsInScreen).toShortString()
+        val sealed=tail.copy(nativeSelection=bounds)
+        return sealed.takeIf{live()&&emptyTailStillCurrent(it,pass)}
+    }
+
+    internal fun emptyTailStillCurrent(tail:NativeColumnTail,pass:ReserveDay.Pass?=null):Boolean {
+        val expectedSelection=tail.nativeSelection?:return false
+        ui.refreshCache()
+        if(!freshTailDay(tail,pass)||nativeTailSelection(tail.stamp.window)!=expectedSelection||
+            !Prefs.fixedLive(tail.revision)||DetailEvents.generation()!=tail.generation)return false
+        val fields=scanTailFields(tail.stamp)?:return false
+        val position=if(tail.stamp.position.startsWith("VERIFIED_NATIVE_EMPTY:")){
+            // scanTailFields just identified the actual native empty copy inside this current list.
+            "VERIFIED_NATIVE_EMPTY:"+tail.stamp.category.name+":"+(if(pass==null)"\u4eca\u65e5" else "\u660e\u65e5")
+        }else dailyPositionSignature()
+        val actual=SharedChallengeContinuation.ListStamp(tail.stamp.window,pass?.target?:scanDate,tail.stamp.category,position)
+        return tail.matches(actual,DetailEvents.generation(),Prefs.fixedRevision.get(),fields)&&
+            freshTailDay(tail,pass)&&nativeTailSelection(tail.stamp.window)==expectedSelection&&
             DetailEvents.generation()==tail.generation&&Prefs.fixedLive(tail.revision)
+    }
 
     internal suspend fun confirmScannedEmpty(tail:NativeColumnTail,cat:Cat,maxMeters:Int,live:()->Boolean):Boolean {
         if(!live()||tail.stamp.category!=cat||tail.stamp.day!=scanDate||
