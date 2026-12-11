@@ -212,9 +212,10 @@ class DailyAggregatePassTest {
     @Test fun pendingGraceIgnoresEarlyStableFlatAndOnlyUsesAnAnchoredLaterRise(){
         val d="2026-12-12";val edge=DailyAggregatePass.Edge(d,"AD-live",12,"exact")
         val baseline=DailyAdBaseline()
-        val samples=listOf(0L to 12,1500L to 12,3000L to 12,9000L to 13,10500L to 13,12000L to 13)
-        val measured=samples.mapNotNull{(at,n)->baseline.observe(at,n,true)
-            ?.takeIf{DailyAggregatePass.pendingRise(edge,it,anchored=true)}}
+        val samples=listOf(0L to 12,750L to 12,1500L to 12,3000L to 12,9000L to 13,9750L to 13,10500L to 13,12000L to 13)
+        val confirmed=samples.mapNotNull{(at,n)->baseline.observe(at,n,true)}
+        assertEquals(listOf(12,13),confirmed.distinct())
+        val measured=confirmed.filter{DailyAggregatePass.pendingRise(edge,it,anchored=true)}
         assertEquals(listOf(13),measured.distinct())
         assertFalse(DailyAggregatePass.pendingRise(edge,25,anchored=false))
     }
