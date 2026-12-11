@@ -373,7 +373,7 @@ internal object CurrentOfficialResume {
         fun ownsNativeReturn(event:ForegroundActivityEvent?,provider:ForegroundActivityEvent?,window:Int):Boolean =
             event!=null&&provider!=null&&window>=0&&event.window==window&&event.pkg==StartupPolicy.ANA&&
                 MaxBoostDialogPolicy.nativeHost(event.component)&&!AdSdkWindows.contains(event.component)&&
-                event.sequence>provider.sequence&&event.atUptime>provider.atUptime
+                event.sequence==provider.sequence+1L&&event.atUptime>provider.atUptime
     }
     /** The durable OPEN intent has already committed. A moved frame emits no click and never falls through. */
     internal fun dispatchMeasuredOpen(current:()->Boolean,emit:((()->Boolean)->Boolean):Boolean =
@@ -389,6 +389,14 @@ internal object CurrentOfficialResume {
         (state?.opt("linkedIncident") as? String)?.takeIf{
             runCatching{java.util.UUID.fromString(it).toString()==it}.getOrDefault(false)
         }
+    /** An ordinary pre-opened list is not a recovery handback. Old receipts/mission IDs are never required. */
+    internal fun exceptionalListHandoff(prior:JSONObject?,scope:Scope,verifiedReopen:Boolean):Boolean {
+        if(verifiedReopen)return true
+        return prior!=null&&prior.optString("sourceDay")==scope.day&&prior.optString("targetDay")==scope.target&&
+            prior.optString("rail")==scope.rail.name&&prior.optString("queueKey")==scope.queueKey()&&
+            prior.optLong("openedAt")>0L&&prior.optString("phase") in setOf(Phase.EDGE.name,Phase.SENT.name,Phase.INPUT_UNCERTAIN.name)
+    }
+
     internal fun canAdoptSafeList(prior:JSONObject?,owner:String,verifiedReopen:Boolean):Boolean {
         prior?:return true
         if(prior.optString("owner")!=owner)return true

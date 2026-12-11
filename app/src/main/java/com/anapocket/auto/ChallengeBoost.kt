@@ -103,6 +103,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private var currentRecoveryIncident:TaskRecoveryJournal.Ack?=null
     private var currentTaskOpen:TaskRecoveryJournal.Opening?=null
     private var currentTravelQueue:CurrentTravelQueueProof?=null
+    private var activeTravelIngress:Map<Cat,Int>?=null
+    /** One locally verified physical removal + ANA relaunch, never a historical receipt or broadly reusable skip. */
+    private data class ClosedForHandback(val ack:TaskRecoveryJournal.Ack,val raw:String)
+    private var closedForHandback:ClosedForHandback?=null
     private fun startLimit(row: JSONObject): Int {
         val a = row.getJSONArray("ads")
         val verifiedFailures = (0 until a.length()).count { a.getJSONObject(it).optBoolean("officialNoGain") }
@@ -550,7 +554,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val event=svc.activityEvent?:return null
             if(measuredInput?.ownsProvider(event,sdk)!=true||!sdk.current(svc))return null
             val before=measuredDeparture
-            if(before!=null&&before.stamp()!=event.stamp())return null
+            if(before!=null&&before!=event)return null
             if(before==null)measuredDeparture=event
             return sdk
         }
@@ -838,7 +842,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 check(OfficialChallengeBinding.matches(row,persisted,official)){"official_receipt_participation_mismatch"}
                 val recognized=checkNotNull(official)
                 check(measuredQueue==null||liveReceipt()&&receiptWindow!=null&&
-                    measuredInput?.ownsNativeReturn(svc.activityEvent,measuredDeparture,receiptWindow)==true&&
+                    (postRestartReceiptFence?.invoke()==true||
+                        measuredInput?.ownsNativeReturn(svc.activityEvent,measuredDeparture,receiptWindow)==true)&&
                     a.optBoolean("adDepartureObserved")&&a.optString("dispatchPhase")=="DISPATCHED"&&
                     (initial||recognized.boostCount==previous)){
                     "measured_queue_receipt_not_bound_to_current_dispatched_work"}
@@ -904,7 +909,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 if (state == AdState.AD_PLAYING&&(measuredQueue==null||measuredSdk()!=null)) a.put("adDepartureObserved", true)
                 if(!a.optBoolean("confirmed"))a.put("state", state.name)
                 ChallengeStore.save(svc, date, row)
-                if(state==AdState.AD_PLAYING&&recovering==null)TaskRecoveryJournal.nextAccepted(svc,row,a,measuredInput)
+                if(state==AdState.AD_PLAYING&&recovering==null)
+                    TaskRecoveryJournal.nextAccepted(svc,row,a,measuredInput,measuredDeparture)
                 if (state == AdState.AD_CLOSE_AVAILABLE && closeDriver.recentlyRevealed) {
                     Logger.i("CHBOOST", "run=$runId ephemeral_close_available_after_single_tap")
                 } else watchNote( "${row.getString("cat")}_${a.getInt("index")}_${state.name}")
@@ -1093,11 +1099,16 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 }
                 val sameQuiet=quietDigest?.takeIf{quietSdk==restartSdk&&
                     OpaqueRecoveryPolicy.freshStallReview(OpaqueRecoveryPolicy.STALL_QUIET_MS,quietAt,System.currentTimeMillis())}
+                var ownRecovery:TaskRecoveryJournal.Ack?=null
                 if(panel!=null&&StalledAdRestart.recoverOwnedChallengeWatch(svc,date,watchController,panel.key,a,watchOwner,restartSdk,
                         sameQuiet,::live,::stillUnknown,{mayRemoveScene(restartSdk)},{force->measureStallScene(restartSdk,force)},watchReserve,
-                        TaskRecoveryJournal.challengeTask(row,a,currentTaskOpen)){currentRecoveryIncident=it}){
+                        TaskRecoveryJournal.challengeTask(row,a,currentTaskOpen)){
+                            ownRecovery=it
+                            currentRecoveryIncident=it
+                        }){
                     navigationEpoch++
-                    // No resume click, no new viewing, no native navigation on return. Only the same ad's positive receipt.
+                    // Prefer the exact original receipt. If ANA instead reopened straight onto its rightful list,
+                    // carry only this same own physical recovery; never credit or replay the original viewing.
                     repeat(8){
                         if(!live())throw StalledAdRestartPolicy.OwnedWatchUnverified()
                         ui.refreshCache()
@@ -1119,6 +1130,24 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             active=null;activeRow=null
                             val refreshedEngine=AutomationEngine(svc,Prefs.loadBlocking(svc))
                             resumeFromKnownError(date,row,a,refreshedEngine)
+                        }
+                        val ingress=activeTravelIngress
+                        val ack=ownRecovery
+                        val exact=ack?.challenge
+                        if(watchReserve==null&&ingress!=null&&ack!=null&&exact!=null&&exact.category in ingress&&
+                            exact.matches(row,a)&&TaskRecoveryJournal.hasLiveNormalReopen(svc,ack)){
+                            val original=ReliableLedger.existingDayReviewRow(svc,date,exact.key)
+                            val snapshot=original?.takeIf(exact::matchesTerminal)?.toString()
+                            if(snapshot!=null){
+                                fun sameOwnedClose()=live()&&TaskRecoveryJournal.hasLiveNormalReopen(svc,ack)&&
+                                    ReliableLedger.existingDayReviewRow(svc,date,exact.key)?.toString()==snapshot
+                                val list=TaskRecoveryJournal.navigationOnlyReturn(svc,AutomationEngine(svc,Prefs.loadBlocking(svc)),ingress,
+                                    expected=exact.category,onlyRecovery=true,callerRecovery=ack,live=::sameOwnedClose)
+                                if(list!=null){
+                                    closedForHandback=ClosedForHandback(ack,snapshot)
+                                    throw CurrentOfficialResume.RoutedCurrentWork()
+                                }
+                            }
                         }
                         delay(600)
                     }
@@ -3062,6 +3091,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val direct=AutoAccessibilityService.nativeDirectLimits()
         val actualIngress=TravelSelectionPolicy.queue(categories,settings).filter{direct==null||it in direct}
             .associateWith{minOf(settings.kmOf(it)*1000,direct?.get(it)?:Int.MAX_VALUE)}
+        activeTravelIngress=actualIngress
         var queueHandoff=currentHandoff
         var auditBlockers:Map<String,String>?=null
         var auditMax:RetiredMaxWitness?=null
@@ -3095,7 +3125,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val token=CurrentOfficialResumeStore.measuredQueueToken(svc,own)?:return false
             if(NativeResumeEpisode.pendingEdgeFingerprint(svc)!=legacy)return false
             if(measuredQueueStoreToken!=token){
-                fun retired(row:JSONObject)=CurrentOfficialResume.retiredOnMeasuredList(row,controller,runId,after)
+                val closed=closedForHandback
+                val active=CurrentOfficialResumeStore.read(svc)?.optJSONObject("active")
+                val observedRecovery=closed?.takeIf{
+                    CurrentOfficialResume.realIncidentId(active)==it.ack.key&&
+                        it.ack.scope.token.run==controller&&it.ack.scope.day==date&&it.ack.scope.target==date&&
+                        it.ack.challenge?.category==returned.cat&&TaskRecoveryJournal.hasLiveNormalReopen(svc,it.ack)
+                }
+                fun retired(row:JSONObject)=CurrentOfficialResume.retiredOnMeasuredList(row,controller,runId,after)||
+                    observedRecovery?.let{r->row.toString()==r.raw&&r.ack.challenge?.matchesTerminal(row)==true}==true
                 val saved=ReliableLedger.challengesForDisplay(svc,date)
                 auditBlockers=(0 until saved.length()).map(saved::getJSONObject).filter(::retired)
                     .associate{it.optString("key") to it.toString()}
@@ -3703,6 +3741,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 activeRow?.let { row -> row.put("state", "UNCONFIRMED"); ChallengeStore.save(svc, date, row) }
             }
             currentTravelQueue=null
+            closedForHandback=null
+            activeTravelIngress=null
             overlay.hide()
         }
     }

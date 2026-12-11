@@ -36,7 +36,29 @@ internal object TaskRecoveryJournal {
     }
     /** Receipt of a successful FULL SQLite transaction and positive re-read; held only by its own recovery port. */
     class Ack internal constructor(internal val key:String,internal val scope:Owner,internal val original:Surface,
-        internal val originalActivityOpen:String?)
+        internal val originalActivityOpen:String?,internal val challenge:ChallengeEdge?=null)
+    internal data class ChallengeEdge(val category:Cat,val key:String,val worker:String,val index:Int,val started:Long){
+        fun matches(row:JSONObject,ad:JSONObject)=row.optString("key")==key&&row.optString("cat")==category.name&&
+            ad.optString("runId")==worker&&ad.optInt("index")==index&&ad.optLong("startedAt")==started
+        fun matchesTerminal(row:JSONObject):Boolean {
+            val ads=row.optJSONArray("ads")?:return false
+            val latest=ads.optJSONObject(ads.length()-1)?:return false
+            return matches(row,latest)&&row.optString("state")=="UNCONFIRMED"&&latest.optString("state")=="UNCONFIRMED"&&
+                latest.optLong("finishedAt")>=started&&!latest.optBoolean("confirmed")&&
+                latest.optString("dispatchPhase")=="DISPATCHED"&&latest.optBoolean("adDepartureObserved")
+        }
+        companion object{
+            fun from(task:ClosingTask?):ChallengeEdge? {
+                val source=task?:return null
+                val cat=source.subject?.category?:return null
+                val key=source.cardKey?.takeIf{it.isNotBlank()}?:return null
+                val worker=source.worker?.takeIf{UnifiedSweepFacts.id(it,"CH")}?:return null
+                val index=source.index?.takeIf{it>0}?:return null
+                val started=source.started?.takeIf{it>0L}?:return null
+                return ChallengeEdge(cat,key,worker,index,started).takeIf{source.lastAction==Action.WATCH_PROVIDER}
+            }
+        }
+    }
     data class Owner(val token:UiOwnership.Token,val day:String,val target:String,val pass:ReserveDay.Pass?)
     data class Surface(val window:Int,val generation:Long,val activity:String,val risk:Long,val provider:Boolean)
     data class Opening(val id:String,val scope:Owner,val worker:String,val planned:Subject)
@@ -308,15 +330,17 @@ internal object TaskRecoveryJournal {
         val typed=CurrentOfficialResume.Scope(scope.day,scope.target,scope.token.run,
             if(scope.pass==null)CurrentOfficialResume.Rail.TODAY else CurrentOfficialResume.Rail.TOMORROW,true,limits)
         val revision=Prefs.fixedRevision.get()
-        val start=surface(svc,scope)?.takeUnless{it.provider}?:return null
-        val legacy=NativeResumeEpisode.pendingEdgeFingerprint(svc)
+        fun exactCaller(r:LiveRecovery):Boolean=callerRecovery===r.ack&&expected!=null&&
+            (scope.pass!=null||r.ack.challenge?.category==expected)
         fun authenticatedLink(r:LiveRecovery):Boolean =
-            (prior?.optJSONObject("reopened")?.optString("incident")==r.ack.key||
-                callerRecovery===r.ack&&scope.pass!=null&&expected!=null)&&
+            (prior?.optJSONObject("reopened")?.optString("incident")==r.ack.key||exactCaller(r))&&
                 r.ack.scope==scope&&hasLiveNormalReopen(svc,r.ack)
         val recovery=liveRecovery?.takeIf(::authenticatedLink)
         if(onlyRecovery&&recovery==null)return null
-        if(!CurrentOfficialResume.canAdoptSafeList(prior,scope.token.run,recovery!=null))return null
+        if(!CurrentOfficialResume.exceptionalListHandoff(prior,typed,recovery!=null)||
+            !CurrentOfficialResume.canAdoptSafeList(prior,scope.token.run,recovery!=null))return null
+        val start=surface(svc,scope)?.takeUnless{it.provider}?:return null
+        val legacy=NativeResumeEpisode.pendingEdgeFingerprint(svc)
         fun nativeClear()=live()&&owned(svc,scope)&&Prefs.fixedLive(revision)&&sameSurface(svc,scope,start)&&
             CurrentResumeUiConflict.unobstructedList(svc,scope.day,start.window)
         if(!nativeClear()||OfficialAdStore.attempts(svc,scope.day,readOnly=true).any{!it.terminal})return null
@@ -330,8 +354,11 @@ internal object TaskRecoveryJournal {
         if(onlyRecovery&&verifiedReturn==null)return null
         val previouslyBoundCat=prior?.optJSONObject("offer")?.optJSONObject("card")?.optString("cat")
             ?.takeIf{it.isNotBlank()}?.let{Cat.ofName(it)}
-        val insteadBoundAtSource=if(verifiedReturn?.ack===callerRecovery&&scope.pass!=null)expected else null
-        val ticket=verifiedReturn?.takeIf{incidentCategoryMatches(previouslyBoundCat?:insteadBoundAtSource,list.cat)}
+        // A current caller's exact acknowledged watch category takes precedence over an older prior episode.
+        val measuredCaller=verifiedReturn?.takeIf(::exactCaller)
+        val sourceCategory=measuredCaller?.let{expected}?:previouslyBoundCat
+        val ticket=verifiedReturn?.takeIf{incidentCategoryMatches(sourceCategory,list.cat)}
+        if(onlyRecovery&&callerRecovery!=null&&ticket?.ack!==callerRecovery)return null
         val neutral=CurrentResumeUiConflict.witnessedNeutralList(svc,scope.day,list.id)?:return null
         val token=java.util.UUID.randomUUID().toString()
         val saved=CurrentOfficialResumeStore.navigationReturn(svc,typed,list,token,System.currentTimeMillis(),
@@ -356,17 +383,35 @@ internal object TaskRecoveryJournal {
     }
 
     /** The selected next actual original action was accepted and its own provider departure was observed. */
-    fun nextAccepted(svc:AutoAccessibilityService,row:JSONObject,ad:JSONObject,edge:CurrentOfficialResume.WatchEdge?=null){
+    fun nextAccepted(svc:AutoAccessibilityService,row:JSONObject,ad:JSONObject,
+        edge:CurrentOfficialResume.WatchEdge?=null,witness:ForegroundActivityEvent?=null){
         val scope=owner(svc)?:return
-        val sdk=StalledAdRestart.watchSdk(svc)
-        val event=svc.activityEvent
-        if(!nextDeparture(ad,edge,event,sdk)||sdk?.current(svc)!=true||!owned(svc,scope))return
+        val measured=ad.optBoolean("measuredQueueWatch")
+        val key=row.optString("key")
+        fun sameCausalEvent():Boolean {
+            val sdk=StalledAdRestart.watchSdk(svc)
+            val event=svc.activityEvent
+            return nextDeparture(ad,edge,event,sdk,witness)&&sdk?.current(svc)==true&&
+                (!measured||svc.activityEvent==witness)&&owned(svc,scope)
+        }
+        if(!sameCausalEvent())return
         val next=actualNextWatchEvidence(row,ad,scope.target,scope.token.run,true)?:return
-        conclude(svc,scope,Return.Next.ELIGIBLE_IN_SAME_QUEUE,next)
+        val acceptedAt=ad.optLong("dispatchCompletedAt")
+        conclude(svc,scope,Return.Next.ELIGIBLE_IN_SAME_QUEUE,next){
+            if(!measured)true else{
+                val stored=ReliableLedger.existingDayReviewRow(svc,scope.target,key)
+                val entries=stored?.optJSONArray("ads")
+                val latest=entries?.optJSONObject(entries.length()-1)
+                latest!=null&&ResumeQuota.attemptOf(latest)==ResumeQuota.attemptOf(ad)&&
+                    latest.optBoolean("measuredQueueWatch")&&latest.optLong("dispatchCompletedAt")==acceptedAt&&
+                    latest.optJSONObject("officialBinding")?.toString()==ad.optJSONObject("officialBinding")?.toString()&&
+                    latest.optString("state")==AdState.AD_PLAYING.name&&latest.optBoolean("adDepartureObserved")&&sameCausalEvent()
+            }
+        }
     }
     internal fun nextDeparture(ad:JSONObject,edge:CurrentOfficialResume.WatchEdge?,event:ForegroundActivityEvent?,
-        sdk:StalledAdRestart.WatchSdk?):Boolean =
-        if(ad.optBoolean("measuredQueueWatch"))edge?.ownsProvider(event,sdk)==true else sdk!=null
+        sdk:StalledAdRestart.WatchSdk?,witness:ForegroundActivityEvent?=null):Boolean =
+        if(ad.optBoolean("measuredQueueWatch"))witness!=null&&witness==event&&edge?.ownsProvider(witness,sdk)==true else sdk!=null
     internal fun actualNextWatchEvidence(row:JSONObject,ad:JSONObject,target:String,controller:String,verifiedSdk:Boolean):JSONObject? {
         val proof=ad.optJSONObject("officialBinding")?:return null
         val mission=proof.optLong("missionId")
@@ -409,7 +454,8 @@ internal object TaskRecoveryJournal {
             Return.Next.UNKNOWN->false
         }
     }
-    private fun conclude(svc:AutoAccessibilityService,scope:Owner,outcome:Return.Next,next:JSONObject):Boolean=readSafely{
+    private fun conclude(svc:AutoAccessibilityService,scope:Owner,outcome:Return.Next,next:JSONObject,
+        exactAction:()->Boolean={true}):Boolean=readSafely{
         val active=CurrentOfficialResumeStore.read(svc)?.optJSONObject("active")?:return@readSafely false
         val session=active.optString("token")
         val listed=active.optLong("routedAt")
@@ -432,12 +478,14 @@ internal object TaskRecoveryJournal {
             })return@readSafely false
         }
         val now=System.currentTimeMillis()
-        if(!nextWitnessValid(outcome,next,queueFrom,card,now))return@readSafely false
+        if(!nextWitnessValid(outcome,next,queueFrom,card,now)||!exactAction())return@readSafely false
         completeMeasuredQueue(active,independent={
-            CurrentOfficialResumeStore.markQueue(svc,session,scope.token.run,now,outcome.name,next){owned(svc,scope)}
+            CurrentOfficialResumeStore.markQueue(svc,session,scope.token.run,now,outcome.name,next){
+                owned(svc,scope)&&exactAction()
+            }
         },onlyLinked={key->
         val done=ReliableLedger.finishPrivateRecoveryPair(svc,scope.day,key){previous,fault->
-            if(!owned(svc,scope))return@finishPrivateRecoveryPair null
+            if(!owned(svc,scope)||!exactAction())return@finishPrivateRecoveryPair null
             if(navigationOnly){
                 if(fault.optString("state")!="PROTECTED_PENDING"||fault.optString("incidentKey")!=key||
                     fault.optString("sourceDay")!=scope.day||fault.optString("targetDay")!=scope.target||
@@ -616,7 +664,8 @@ internal object TaskRecoveryJournal {
         if(ReliableLedger.readForDisplay(svc,AREA,scope.day,key)!=next.toString()||!sameSurface(svc,scope,pin)||!live())
             return@readSafely null
         Logger.i("RECOVERY","private_task_snapshot_committed incident=$key reason=${reason.name} action=${action.name}")
-        Ack(key,scope,pin,openId?.takeIf{prior!=null})
+        Ack(key,scope,pin,openId?.takeIf{prior!=null},if(reason==Reason.AD_CANNOT_CLOSE&&action==Action.RECENTS)
+            ChallengeEdge.from(task) else null)
     }
     fun dailyTask(a:AdAttempt)=ClosingTask(worker=a.runId,index=a.index,started=a.startedAt,
         lastAction=Action.WATCH_PROVIDER.takeIf{a.dispatchPhase=="DISPATCHED"&&a.dispatchCompletedAt>0L},

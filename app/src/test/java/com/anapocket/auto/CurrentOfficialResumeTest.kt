@@ -282,6 +282,35 @@ class CurrentOfficialResumeTest {
         assertEquals(oldMaxRaw,witness.journal)
     }
 
+    @Test fun normalListUsesOrdinaryOrderButAnExactRecoveredChallengeMayHandBackWithoutItsReceipt(){
+        val limits=scope.copy(limits=mapOf(Cat.CAR to 12_000))
+        // Absence of old business data is acceptable with real recovery, not a synthetic shortcut for ordinary work.
+        assertFalse(CurrentOfficialResume.exceptionalListHandoff(null,limits,false))
+        assertTrue(CurrentOfficialResume.exceptionalListHandoff(null,limits,true))
+        val prior=JSONObject().put("sourceDay",day).put("targetDay",day)
+            .put("rail","TODAY").put("queueKey",limits.queueKey()).put("openedAt",800L)
+        assertFalse(CurrentOfficialResume.exceptionalListHandoff(prior.put("phase","PREPARED"),limits,false))
+        assertFalse(CurrentOfficialResume.exceptionalListHandoff(prior.put("phase","ROUTED"),limits,false))
+        assertTrue(CurrentOfficialResume.exceptionalListHandoff(prior.put("phase","INPUT_UNCERTAIN"),limits,false))
+        assertFalse(CurrentOfficialResume.exceptionalListHandoff(prior.put("sourceDay","2026-12-10"),limits,false))
+
+        val worker="CH12345678-1234-4789-8123-123456789012"
+        val row=JSONObject().put("date",day).put("cat","CAR").put("key","CAR|same-owned-recovery")
+            .put("title","same-owned-recovery").put("meters",10_000).put("state","UNCONFIRMED").put("runId",worker)
+        val unknown=JSONObject().put("runId",worker).put("index",3).put("startedAt",950L).put("finishedAt",1050L)
+            .put("state","UNCONFIRMED").put("dispatchPhase","DISPATCHED").put("adDepartureObserved",true)
+        row.put("ads",org.json.JSONArray().put(unknown))
+        val before=row.toString()
+        val exact=TaskRecoveryJournal.ChallengeEdge.from(TaskRecoveryJournal.challengeTask(row,unknown))!!
+        assertTrue(exact.matchesTerminal(row))
+        assertFalse(CurrentOfficialResume.retiredOnMeasuredList(row,scope.owner,worker,1100L)) // cannot take ordinary old exemption
+        assertFalse(TaskRecoveryJournal.incidentCategoryMatches(exact.category,Cat.WALK))
+        val liveOther=JSONObject(before)
+        liveOther.getJSONArray("ads").getJSONObject(0).put("index",4).put("state","AD_PLAYING")
+        assertFalse(exact.matchesTerminal(liveOther))
+        assertEquals(before,row.toString())
+    }
+
     @Test fun realReissuedPromptDoesNotGivePermissionToReplayAnAlreadyAcceptedUnknownOrdinal() {
         val t=ticket()
         val first=offer(2)
@@ -573,10 +602,16 @@ class CurrentOfficialResumeTest {
                             ad.put("state",state.name)
                             if(state==AdState.AD_PLAYING){
                                 val copiedOld=fresh.copy(sequence=6L,atUptime=198L)
-                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,copiedOld,sdk))
-                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,fresh.copy(window=42),sdk))
-                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,fresh.copy(pkg="not.ana"),sdk))
-                                val verifiedSdk=TaskRecoveryJournal.nextDeparture(ad,edge,fresh,sdk)
+                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,copiedOld,sdk,fresh))
+                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,fresh.copy(window=42),sdk,fresh))
+                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,fresh.copy(pkg="not.ana"),sdk,fresh))
+                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,fresh,sdk))
+                                val nextComponent="com.google.android.gms.ads.AdActivity"
+                                val otherSdk=StalledAdRestart.WatchSdk(69,nextComponent,27,1)
+                                val other=ForegroundActivityEvent.fromWindowState(nextComponent,StartupPolicy.ANA,69,207L){9L}!!
+                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,other,otherSdk,fresh))
+                                assertFalse(TaskRecoveryJournal.nextDeparture(ad,edge,fresh.copy(sequence=10L,atUptime=210L),sdk,fresh))
+                                val verifiedSdk=TaskRecoveryJournal.nextDeparture(ad,edge,fresh,sdk,fresh)
                                 assertTrue(verifiedSdk)
                                 ad.put("adDepartureObserved",verifiedSdk)
                                 assertNull(TaskRecoveryJournal.actualNextWatchEvidence(row,ad,day,lane.owner,verifiedSdk=false))
@@ -585,6 +620,7 @@ class CurrentOfficialResumeTest {
                                     StartupPolicy.ANA,42,211L){9L}!!
                                 assertFalse(edge!!.ownsNativeReturn(back.copy(atUptime=201L),fresh,42))
                                 assertFalse(edge!!.ownsNativeReturn(back.copy(window=43),fresh,42))
+                                assertFalse(edge!!.ownsNativeReturn(back.copy(sequence=11L),fresh,42))
                                 assertTrue(edge!!.ownsNativeReturn(back,fresh,42))
                             }
                         }
