@@ -297,6 +297,62 @@ class OrdinaryCardOpenAcceptanceTest {
         assertEquals(oldBytes,old.toString()) // only the actual authorized watch reservation saves the new row
     }
 
+
+    @Test fun actualJoinBasisAndPrivateBoundaryVetoNeverSpendOriginalPublicMarker(){
+        data class JoinBasis(val window:Int,val generation:Long,val card:String,val ownNode:String)
+        val exact=JoinBasis(14,127L,"original","sheet button")
+        var current:JoinBasis?=exact
+        val guard=OrdinaryCardOpen.JoinBasisGate(exact){current}
+        var original="original exact unconfirmed bytes"
+        val initial=original
+        var privatePhase="JOIN_RESERVED"
+        var publishes=0
+        var input=0
+        fun send(outer:Boolean=true,changeAfterArm:Boolean=false,failPublish:Boolean=false,throws:Boolean=false):Boolean {
+            return guard.atEdge({outer},{
+                if(original!=initial)false else {
+                    privatePhase="EDGE_ARMED"
+                    if(changeAfterArm)current=exact.copy(card="different in same host generation")
+                    true
+                }
+            },{privatePhase="JOIN_NO_INPUT"},{
+                OrdinaryCardOpen.emitThenPublish({
+                    input++
+                    if(throws)error("Android response unknown")
+                    true
+                }){
+                    if(!failPublish&&original==initial){publishes++;original="one public marker + original bytes retained"}
+                }
+            })
+        }
+        current=exact.copy(card="other card")
+        assertFalse(send())
+        current=null // sibling with same button id is not an owned same-sheet basis
+        assertFalse(send())
+        current=exact
+        original="old row changed during queue"
+        assertFalse(send())
+        assertEquals("old row changed during queue",original)
+        original=initial
+        assertFalse(send(outer=false))
+        assertFalse(send(changeAfterArm=true))
+        assertEquals("JOIN_NO_INPUT",privatePhase)
+        assertEquals(initial,original)
+        assertEquals(0,input)
+        assertEquals(0,publishes)
+        current=exact
+        try{send(failPublish=true,throws=true);fail("expected uncertain native exception")}catch(_:IllegalStateException){Unit}
+        assertEquals(1,input)
+        assertEquals(0,publishes)
+        assertEquals("EDGE_ARMED",privatePhase)  // possible real call persisted even though public CAS did not succeed
+        assertEquals(initial,original)
+        // One independent successful call (different fixture nonce, not a redispatch of the armed unknown).
+        privatePhase="JOIN_RESERVED"
+        assertTrue(send())
+        assertEquals(2,input)
+        assertEquals(1,publishes)
+    }
+
     @Test fun nativeItemCanBeUnderListWrapperButForeignOrAmbiguousControlsAreRejected(){
         val title=Node("title");val item=Node("item");val wrapper=Node("wrapper");val list=Node("list")
         val foreign=Node("foreign",9)

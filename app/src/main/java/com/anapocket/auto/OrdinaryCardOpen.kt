@@ -130,6 +130,20 @@ internal object OrdinaryCardOpen {
             card.optLong("participant",0)==0L
     }
 
+
+    /** Shared seam for actual reservations and the existing one-shot physical gesture. The last proof and CAS
+     * run within the native owned dispatch lock. A failed final proof can restore only our exact own pre-input write. */
+    fun emitThenPublish(emit:()->Boolean,publish:()->Unit):Boolean=try{emit()}finally{publish()}
+
+    class JoinBasisGate<B:Any>(private val basis:B,private val refresh:()->B?) {
+        fun matches()=refresh()==basis
+        fun atEdge(allowed:()->Boolean,prepare:()->Boolean,cancel:()->Unit,emit:()->Boolean):Boolean {
+            if(!allowed()||!matches()||!prepare())return false
+            if(!allowed()||!matches()){cancel();return false}
+            return emit()
+        }
+    }
+
     /** Used just before the initial watch, including its ledger reservation. No binding means no Join. */
     suspend fun <B:Any> join(binding:B?,stillBound:(B)->Boolean,watch:suspend (B)->Boolean):Boolean =
         binding?.takeIf(stillBound)?.let{watch(it)}==true

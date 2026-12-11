@@ -907,17 +907,23 @@ internal object TaskRecoveryJournal {
         if(!sameSurface(svc,scope,pin)||!live())return@readSafely null
         val pkg=StartupPolicy.ANA
         val ui=Ui(svc)
+        ui.refreshCache()
+        val fresh=ui.root()?.takeIf{it.windowId==pin.window&&it.packageName?.toString()==pkg&&it.refresh()}?:return@readSafely null
+        if(!fresh.isVisibleToUser||!sameSurface(svc,scope,pin))return@readSafely null
         val visible=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==pin.window&&it.packageName?.toString()==pkg}
         val sheet=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/design_bottom_sheet"}?:return@readSafely null
         fun native(n:android.view.accessibility.AccessibilityNodeInfo)=n.windowId==pin.window&&n.isVisibleToUser&&
             n.packageName?.toString()==pkg&&NativeDailyRewardHandoff.nativeViewClass(n.className)&&
             !ChallengeScanPolicy.adContainer(n.viewIdResourceName)
-        if(!native(sheet))return@readSafely null
+        if(!sheet.refresh()||!native(sheet))return@readSafely null
         val children=visible.filter{CardOwnershipPolicy.belongsTo(it,sheet,{n->n.parent},::native)}
-        fun field(id:String)=children.singleOrNull{it.viewIdResourceName=="$pkg:id/$id"&&native(it)}
+        fun field(id:String)=children.singleOrNull{it.viewIdResourceName=="$pkg:id/$id"}?.takeIf{
+            it.refresh()&&native(it)&&it.viewIdResourceName=="$pkg:id/$id"&&
+                CardOwnershipPolicy.belongsTo(it,sheet,{n->n.parent},::native)
+        }
         val title=field("text_name")?.let(ui::label)?:return@readSafely null
         val date=field("text_date")?.let(ui::label)?:return@readSafely null
-        if(field("close")==null||field("text_attended")!=null)return@readSafely null
+        if(field("close")==null||children.any{it.viewIdResourceName=="$pkg:id/text_attended"})return@readSafely null
         val labels=children.map(ui::label)
         val ids=children.mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet()
         val parsed=OrdinaryCardOpen.detailCard(scope.target,title,date,labels)?:return@readSafely null
@@ -969,7 +975,13 @@ internal object TaskRecoveryJournal {
 
     fun sameOrdinaryPanel(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel):Boolean=readOrdinaryPanel(svc,cap)!=null
 
-    fun ordinaryJoinControl(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel)=readOrdinaryPanel(svc,cap)?.join
+    data class OrdinaryJoinBasis(val node:android.view.accessibility.AccessibilityNodeInfo,val bounds:android.graphics.Rect)
+    fun readJoinBasis(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel):OrdinaryJoinBasis? {
+        val node=readOrdinaryPanel(svc,cap)?.join?:return null
+        if(!node.refresh()||!node.isVisibleToUser||!node.isEnabled||node.windowId!=cap.surface.window)return null
+        val bounds=android.graphics.Rect().also(node::getBoundsInScreen)
+        return OrdinaryJoinBasis(node,bounds).takeIf{!bounds.isEmpty&&sameSurface(svc,cap.open.scope,cap.surface)}
+    }
 
     private fun readOrdinaryPanel(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel):OrdinaryDetail?=readSafely {
         val t=cap.open
@@ -981,6 +993,63 @@ internal object TaskRecoveryJournal {
             OrdinaryCardOpen.immutableOpened(row)!=cap.immutableOpened)return@readSafely null
         ordinaryPanelFields(svc,t,cap.surface){true}?.takeIf{sameSurface(svc,t.scope,cap.surface)&&
             row.optLong("foreignSequence",-1)==svc.anaForeignWindowSequence.get()}
+    }
+
+
+    class RejoinCall internal constructor(val cap:OrdinaryOpenPanel,val proof:OrdinaryCardOpen.Rejoin,
+        val id:String,val planned:String)
+
+    /** Private intent only. The public original business row has not been modified. */
+    fun reserveOrdinaryRejoin(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel,proof:OrdinaryCardOpen.Rejoin,
+        planned:JSONObject,live:()->Boolean):RejoinCall?=readSafely {
+        val opening=cap.open
+        val nonce=opening.ordinaryNonce?:return@readSafely null
+        val id=opening.id+":join:"+nonce
+        val date=proof.day
+        if(opening.scope.day!=date||cap.card.mission!=proof.mission||!live()||
+            !proof.matchesSaved(ReliableLedger.existingDayReviewRow(svc,date,proof.key)))return@readSafely null
+        val call=RejoinCall(cap,proof,id,planned.toString())
+        val row=ReliableLedger.mutate(svc,AREA,date,id){old->
+            if(old!=null||!live()||!proof.matchesSaved(ReliableLedger.existingDayReviewRow(svc,date,proof.key)))null
+            else JSONObject().put("state","JOIN_RESERVED").put("openNonce",nonce).put("controller",opening.scope.token.run)
+                .put("sourceDay",date).put("taskKey",proof.key).put("originalAttempt",proof.attempt).put("mission",proof.mission)
+                .put("planned",call.planned)
+        }?:return@readSafely null
+        call.takeIf{live()&&ReliableLedger.readForDisplay(svc,AREA,date,id)==row.toString()}
+    }
+
+    private fun sameRejoinCall(row:JSONObject?,call:RejoinCall,stage:String):Boolean =
+        row!=null&&row.optString("state")==stage&&row.optString("openNonce")==call.cap.open.ordinaryNonce&&
+            row.optString("controller")==call.cap.open.scope.token.run&&row.optString("sourceDay")==call.proof.day&&
+            row.optString("taskKey")==call.proof.key&&row.optString("originalAttempt")==call.proof.attempt&&
+            row.optLong("mission")==call.proof.mission&&row.optString("planned")==call.planned
+
+    /** Existing native dispatch lock is held by the caller. No callbacks, traversal beyond the current owned frame,
+     * broad migration, or public mutation happens here. Uncertain exits leave the private edge fenced. */
+    fun armOrdinaryRejoin(svc:AutoAccessibilityService,call:RejoinCall,stillExact:()->Boolean):Boolean=readSafely {
+        val date=call.proof.day
+        val changed=ReliableLedger.mutate(svc,AREA,date,call.id){row->
+            row?.takeIf{sameRejoinCall(it,call,"JOIN_RESERVED")&&stillExact()&&
+                call.proof.matchesSaved(ReliableLedger.existingDayReviewRow(svc,date,call.proof.key))}
+                ?.put("state","EDGE_ARMED")?.put("edgeAt",System.currentTimeMillis())
+        }?:return@readSafely false
+        ReliableLedger.readForDisplay(svc,AREA,date,call.id)==changed.toString()&&
+            call.proof.matchesSaved(ReliableLedger.existingDayReviewRow(svc,date,call.proof.key))&&stillExact()
+    }==true
+
+    fun armedOrdinaryRejoin(svc:AutoAccessibilityService,call:RejoinCall,planned:JSONObject):Boolean=readSafely {
+        val read=ReliableLedger.readForDisplay(svc,AREA,call.proof.day,call.id)?.let(::JSONObject)
+        sameRejoinCall(read,call,"EDGE_ARMED")&&planned.toString()==call.planned
+    }==true
+
+    /** Only a returning, locally known zero-input call can settle its own private record. */
+    fun zeroOrdinaryRejoin(svc:AutoAccessibilityService,call:RejoinCall) {
+        readSafely {
+            ReliableLedger.mutate(svc,AREA,call.proof.day,call.id){row->
+                row?.takeIf{owned(svc,call.cap.open.scope)&&(sameRejoinCall(it,call,"JOIN_RESERVED")||
+                    sameRejoinCall(it,call,"EDGE_ARMED"))}?.put("state","JOIN_NO_INPUT")
+            }
+        }
     }
 
     /** Call only after the same native open operation. Unknown fields are not filled from the plan. */

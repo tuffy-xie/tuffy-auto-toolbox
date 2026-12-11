@@ -646,17 +646,22 @@ class Ui(private val svc: AutoAccessibilityService) {
         tapObservedImpl(x,y,null,mayDispatch)
     internal suspend fun tapObservedOwned(x:Int,y:Int,owner:UiOwnership.Token,mayDispatch:()->Boolean):ObservedTapResult =
         tapObservedImpl(x,y,owner,mayDispatch)
-    private suspend fun tapObservedImpl(x:Int,y:Int,owner:UiOwnership.Token?,mayDispatch:(()->Boolean)?):ObservedTapResult {
+    internal suspend fun tapObservedOwnedAtBoundary(x:Int,y:Int,owner:UiOwnership.Token,mayDispatch:()->Boolean,
+        atBoundary:(()->Boolean,()->Boolean)->Boolean):ObservedTapResult=tapObservedImpl(x,y,owner,mayDispatch,atBoundary)
+    private suspend fun tapObservedImpl(x:Int,y:Int,owner:UiOwnership.Token?,mayDispatch:(()->Boolean)?,
+        atBoundary:((()->Boolean,()->Boolean)->Boolean)?=null):ObservedTapResult {
         if(!actionAllowed())return ObservedTapResult(false,false,"account_safety_blocked")
         val gesture=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply{moveTo(x.toFloat(),y.toFloat())},0,60)).build()
         var accepted=false
         return withTimeoutOrNull(3000L){
             suspendCancellableCoroutine<ObservedTapResult>{cont->
-                fun send()=ExistingUiInput.send(::inputFenceClear){
-                    svc.dispatchGesture(gesture,object:AccessibilityService.GestureResultCallback(){
+                fun native()=svc.dispatchGesture(gesture,object:AccessibilityService.GestureResultCallback(){
                         override fun onCompleted(d:GestureDescription?){refreshCache();if(cont.isActive)cont.resume(ObservedTapResult(true,true,"onCompleted"))}
                         override fun onCancelled(d:GestureDescription?){refreshCache();if(cont.isActive)cont.resume(ObservedTapResult(true,false,"onCancelled"))}
                     },null)
+                fun send()=ExistingUiInput.send(::inputFenceClear){
+                    if(atBoundary!=null&&mayDispatch!=null)
+                        atBoundary({actionAllowed()&&inputFenceClear()&&mayDispatch()},::native) else native()
                 }
                 accepted=if(mayDispatch==null)send()
                     else synchronized(ReliableLedger){

@@ -449,8 +449,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         recovering: JSONObject? = null, reservedContinuation:Boolean=false,
         shared:SharedChallengeContinuation.Original?=null, sharedLive:(()->Boolean)?=null,
         ordinaryPanel:TaskRecoveryJournal.OrdinaryOpenPanel?=null,rejoin:OrdinaryCardOpen.Rejoin?=null): Boolean {
-        fun ordinaryBound()=ordinaryPanel?.let{TaskRecoveryJournal.sameOrdinaryPanel(svc,it)}!=false
-        if(!ordinaryBound())return false
+        val ordinaryBasis=ordinaryPanel?.let{TaskRecoveryJournal.readJoinBasis(svc,it)}
+        val basisGate=ordinaryBasis?.let{basis->OrdinaryCardOpen.JoinBasisGate(basis){
+            ordinaryPanel?.let{TaskRecoveryJournal.readJoinBasis(svc,it)}
+        }}
+        fun ordinaryBound()=ordinaryPanel==null||basisGate?.matches()==true&&joinKeyMatches(date)
+        if(!ordinaryBound()||ordinaryBasis?.node?.let{it!=button}==true)return false
+        val deferRejoin=ordinaryPanel!=null&&rejoin!=null
+        var rejoinEntered=false
+        var rejoinPublished=false
         if(ReserveDay.active?.manualUnit!=null&&(recovering!=null||!ReserveDay.beforeNewUnit(date)))return false
         val measuredQueue=currentTravelQueue
         if(measuredQueue!=null&&!measuredQueue.live(svc))return false
@@ -601,7 +608,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val cat=Cat.ofName(row.optString("cat"))?:error("category_missing")
             val accepted=TravelSelection.reserve(svc,cat){if(!ordinaryBound()||ReserveDay.active?.gridQuick?.invoke()==false||
                 rejoin?.let{!it.matchesSaved(ReliableLedger.existingDayReviewRow(svc,date,it.key))}==true)return@reserve false
-                check(ads.length()<startLimit(row)){"per_task_ad_limit"};ads.put(a);row.put("state","AD_OPENING");ChallengeStore.save(svc,date,row);true}
+                check(ads.length()<startLimit(row)){"per_task_ad_limit"};ads.put(a);row.put("state","AD_OPENING")
+                if(deferRejoin)true else if(rejoin==null){ChallengeStore.save(svc,date,row);true}
+                else ReliableLedger.updateChallenge(svc,date,rejoin.key){prior->row.takeIf{rejoin.matchesSaved(prior)}}!=null
+            }
             if(accepted!=true){TravelSelection.audit(svc,date,runId,cat);return false}
         }
         else {
@@ -612,9 +622,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val history = a.optJSONArray("recoveries") ?: JSONArray().also { a.put("recoveries", it) }
             history.put(JSONObject().put("runId", runId).put("resumedAt", System.currentTimeMillis()).put("previousReason", a.optString("reason")))
         }
-        active = a; activeRow = row
+        if(!deferRejoin){active=a;activeRow=row}
         row.put("state", "AD_OPENING")
-        ChallengeStore.save(svc, date, row) // reservation before dispatch
+        if(!deferRejoin)ChallengeStore.save(svc,date,row) // reservation before dispatch
         RunForegroundService.start(svc,(Cat.ofName(row.optString("cat"))?.title?:"出行任务")+" · "+(if(initial)"观看接取广告" else "Boost第"+previous+"次"))
         watchNote( "${row.getString("cat")}_${a.getInt("index")}_${if (recovering == null) "start" else "recover_existing"}", row.toString())
         var closeNode: AccessibilityNodeInfo? = null
@@ -1003,7 +1013,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             AdDispatchProtocol.dispatch({phase->
                 a.put("dispatchPhase",phase).put(if(phase=="ARMED")"dispatchArmedAt" else "dispatchCompletedAt",System.currentTimeMillis())
                 if(primaryCausal!=null)a.put("tmCausalWatch",true)
-                ChallengeStore.save(svc,date,row)
+                if(!deferRejoin||rejoinPublished)ChallengeStore.save(svc,date,row)
             },{!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&sharedFront()&&
                 // R5b review 2/5: a reservation taps the control it re-verified just before writing, after cheap checks only.
                 (if(ReserveDay.reserving(date))freshKey?.let{k->
@@ -1058,16 +1068,43 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 }==true
                  else if(shared!=null)sharedTap()
                   else if(measuredQueue!=null)measuredQueueWatch(button,measuredQueue)
-                  else if(ordinaryPanel!=null){
-                    fun target()=TaskRecoveryJournal.ordinaryJoinControl(svc,ordinaryPanel)
-                    val exact=target()
-                    exact!=null&&exact==button&&Rect().also(exact::getBoundsInScreen).let{bounds->
-                        !bounds.isEmpty&&ui.tapObservedOwned(bounds.centerX(),bounds.centerY(),ordinaryPanel.open.scope.token){
-                            ordinaryBound()&&target()==exact&&Rect().also(exact::getBoundsInScreen)==bounds&&joinKeyMatches(date)
-                        }.completed==true
+
+
+                  else if(ordinaryPanel!=null&&ordinaryBasis!=null&&basisGate!=null){
+                    fun live():Boolean {
+                        val category=Cat.ofName(row.optString("cat"))?:return false
+                        return ordinaryBound()&&button==ordinaryBasis.node&&TravelSelection.enabled(svc,category)
+                    }
+                    val r=ordinaryBasis.bounds
+                    val proof=rejoin
+                    val call=if(!deferRejoin)null else TaskRecoveryJournal.reserveOrdinaryRejoin(svc,ordinaryPanel,
+                        checkNotNull(proof),row,::live)
+                    if(deferRejoin&&call==null)false else {
+                        val result=ui.tapObservedOwnedAtBoundary(r.centerX(),r.centerY(),ordinaryPanel.open.scope.token,::live){allowed,emit->
+                            basisGate.atEdge(allowed,{
+                                call==null||TaskRecoveryJournal.armOrdinaryRejoin(svc,call,allowed)
+                            },{
+                                if(call!=null)TaskRecoveryJournal.zeroOrdinaryRejoin(svc,call)
+                            },{
+                                if(call==null)emit() else {
+                                    val exactProof=checkNotNull(proof)
+                                    rejoinEntered=true // next synchronous call is the original Android dispatchGesture
+                                    OrdinaryCardOpen.emitThenPublish(emit){
+                                        val published=ReliableLedger.updateChallenge(svc,date,exactProof.key){prior->
+                                            if(exactProof.matchesSaved(prior)&&TaskRecoveryJournal.armedOrdinaryRejoin(svc,call,row))
+                                                JSONObject(row.toString()) else null
+                                        }
+                                        if(published!=null){rejoinPublished=true;active=a;activeRow=row}
+                                    }
+                                }
+                            })
+                        }
+                        if(call!=null&&!rejoinEntered)TaskRecoveryJournal.zeroOrdinaryRejoin(svc,call)
+                        result.completed==true&&(!deferRejoin||rejoinPublished)
                     }
                   }else tap(button))})
         }else !dispatchRequired
+        if(deferRejoin&&!rejoinPublished)return false // zero/unknown publication never settles an existing receipt
         val result = try{if(!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&dispatched)
             AdInteraction(port).awaitReceipt(previous) else AdReceipt(AdState.UNCONFIRMED,reason="dispatch_interrupted")
         }catch(t:Throwable){closeDriver.releaseVisualCache();throw t}finally{closeNode=null}
@@ -2711,7 +2748,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             distinctMission=unknown?.missionId
             Logger.i("ACQUIRE","run=$runId independently_verified_same_title_new_official_mission; old_receipt_unchanged=true")
         }
-        val join=byId("button_join_boost")?.takeIf{it.isVisibleToUser&&it.isEnabled}?:error("observed_video_join_button_missing")
+        val join=(if(queue==null)ordinaryPanel?.let{TaskRecoveryJournal.readJoinBasis(svc,it)?.node} else
+            byId("button_join_boost")?.takeIf{it.isVisibleToUser&&it.isEnabled})?:error("observed_video_join_button_missing")
         currentTaskOpen=if(queue==null)ordinaryPanel?.open else card.meters?.let{
             TaskRecoveryJournal.exactOpening(svc,date,card.cat,card.title,it)}
         // No durable one-shot rejoin marker is consumed on an opener failure. Save the copy with its new reserved Join only.
