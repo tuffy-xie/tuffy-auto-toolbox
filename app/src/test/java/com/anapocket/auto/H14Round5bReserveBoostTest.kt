@@ -189,7 +189,38 @@ class H14Round5bReserveBoostTest {
         assertTrue(step.contains("probe() != w1")); assertTrue(step.contains("restartedAttempts.add(attempt)"))
         assertFalse(step.substringBefore("override suspend fun").contains("AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)"))
         val svc = File("src/main/java/com/anapocket/auto/AutoAccessibilityService.kt").readText()
-        assertTrue(svc.contains("foregroundStamp = Triple(component, event.packageName?.toString().orEmpty(), event.windowId)"))
+        val state=svc.substringAfter("if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {").substringBefore("val source=currentRun")
+        assertTrue(state.contains("ForegroundActivityEvent.fromWindowState(component,event.packageName?.toString().orEmpty(),"))
+        assertTrue(state.contains("event.windowId,event.eventTime,activityEventSequence::incrementAndGet"))
+        assertTrue(state.contains("foregroundStamp=observed.stamp()"));assertTrue(state.contains("activityEvent=observed"))
+    }
+    @Test fun androidStateSequenceDoesNotBlessContentOldEventsOtherWindowsOrDifferentOwners() {
+        val ana=StartupPolicy.ANA
+        val home=VisibleDailyCounter.HOME
+        var seq=8L
+        fun state(c:String,p:String,w:Int,at:Long)=ForegroundActivityEvent.fromWindowState(c,p,w,at){++seq}
+        val before=state(home,ana,11,99L)!!
+        assertNull(state("android.widget.FrameLayout",ana,11,105L))
+        assertEquals(before.sequence,seq)
+        val exact=state("androidx.activity.ComponentDialog",ana,12,130L)!!
+        assertEquals(Triple("androidx.activity.ComponentDialog",ana,12),exact.stamp())
+        fun associated(event:ForegroundActivityEvent?,window:Int=12)=
+            NativeOverlayTransition.followsOwnedOpen(before.sequence,110L,event,window,200L,400L)
+        assertTrue(associated(exact))
+        assertFalse(associated(exact,13))
+        assertFalse(associated(exact.copy(atUptime=109L)))
+        assertFalse(associated(exact.copy(sequence=before.sequence)))
+        assertFalse(associated(exact.copy(pkg="foreign.app")))
+        assertFalse(associated(before))
+        val ownership=UiOwnership()
+        val a=ownership.acquire("ANA","original",100L,1000L,false)!!
+        var effects=0
+        assertTrue(ownership.action(a,120L,false){if(associated(exact))effects++})
+        assertEquals(1,effects)
+        assertTrue(ownership.release(a))
+        val next=ownership.acquire("ANA","replacement",121L,1000L,false)!!
+        assertFalse(ownership.action(a,122L,false){effects++})
+        assertTrue(ownership.valid(next,122L));assertEquals(1,effects)
     }
     @Test fun onlyTheOriginalStalledReservationSceneMayBeRemovedOnTheNextPass() {
         val sdk = "com.unity3d.ads.adplayer.FullScreenWebViewDisplay"

@@ -64,14 +64,17 @@ internal object NativeDailySurface {
         return AdSignals.receipt(nodes.map{ui.label(it)})&&!RewardClaimPolicy.knownRewardAck(ids)&&gen==DetailEvents.generation()&&
             AutoAccessibilityService.foregroundStamp==stamp&&FocusedOwnedWindow.window(svc,PKG)==window
     }
+    internal fun sameOfficialHome(window:Int,stamp:Triple<String,String,Int>,activity:String,focused:()->Int?):Boolean =
+        stamp==Triple(VisibleDailyCounter.HOME,PKG,window)&&activity==VisibleDailyCounter.HOME&&focused()==window
     fun read(svc:AutoAccessibilityService,ui:Ui,live:()->Boolean):Sample? {
         if(!live())return null
         ui.refreshCache()
         val generation=DetailEvents.generation();val risk=AccountSafetyStore.changeSerial
         val w=FocusedOwnedWindow.window(svc,PKG)?:return null
         fun current()=live()&&DetailEvents.generation()==generation&&AccountSafetyStore.changeSerial==risk&&
-            AutoAccessibilityService.foregroundStamp==Triple(VisibleDailyCounter.HOME,PKG,w)&&
-            AutoAccessibilityService.foregroundActivity==VisibleDailyCounter.HOME&&FocusedOwnedWindow.window(svc,PKG)==w
+            sameOfficialHome(w,AutoAccessibilityService.foregroundStamp,AutoAccessibilityService.foregroundActivity){
+                FocusedOwnedWindow.window(svc,PKG)
+            }
         if(!current())return null
         val root=svc.rootInActiveWindow?:return null
         if(root.windowId!=w||root.packageName?.toString()!=PKG||!root.refresh())return null

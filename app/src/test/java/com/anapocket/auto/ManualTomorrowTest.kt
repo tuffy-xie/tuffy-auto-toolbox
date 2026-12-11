@@ -91,7 +91,20 @@ class ManualTomorrowTest{
         fun src(n:String)=listOf(File("src/main/java/com/anapocket/auto/"+n+".kt"),File("app/src/main/java/com/anapocket/auto/"+n+".kt")).first{it.exists()}.readText()
         val e=src("AutomationEngine");val list=e.substringAfter("private suspend fun ensureListPage(): Boolean {").substringBefore("repeat(4)")
         assertTrue(list.contains("if(ui.manualNativeInput!=null)return"));assertFalse(list.contains("ui.back()"));assertFalse(list.contains("launchApp("))
-        val ui=src("Ui");assertTrue(ui.contains("fun back(): Boolean = manualNativeInput==null"));assertTrue(ui.substringAfter("fun launchApp(pkg: String)").substringBefore("return try").contains("if(manualNativeInput!=null)return false"))
+        val ui=src("Ui")
+        val back=ui.substringAfter("fun back(): Boolean =").substringBefore("fun home()")
+        assertTrue(back.indexOf("ordinaryNavigation(manualNativeInput!=null") in 0 until back.indexOf("svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)"))
+        val launcher=ui.substringAfter("fun launchApp(pkg: String)").substringBefore("导出当前窗口")
+        assertTrue(launcher.indexOf("if(manualNativeInput!=null||!inputFenceClear())return false") in 0 until launcher.indexOf("return try"))
+        assertEquals(2,launcher.split("ordinaryNavigation(manualNativeInput!=null,::inputFenceClear)").size-1)
+        var effects=0;var checked=0
+        for (effect in listOf("android_back","launch_ana","launch_other_app")) {
+            assertFalse(effect,ExistingUiInput.ordinaryNavigation(true,{checked++;true}){effects++;true})
+            assertEquals(0,effects);assertEquals(0,checked)
+        }
+        assertFalse(ExistingUiInput.ordinaryNavigation(false,{false}){effects++;true})
+        assertTrue(ExistingUiInput.ordinaryNavigation(false,{true}){effects++;true})
+        assertEquals(1,effects)
         val close=e.substringAfter("suspend fun manualCloseExpected(").substringBefore("private val pkg")
         assertFalse(close.contains("ui.back("));assertFalse(close.contains("ui.tap("));assertTrue(close.contains("ui.clickSemantic(close)"))
     }

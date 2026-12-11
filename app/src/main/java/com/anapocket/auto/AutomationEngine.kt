@@ -1232,7 +1232,7 @@ class AutomationEngine(
         if(!maySend())return UnlockTap.REFUSED_BEFORE_TAP
         val open=unlockFrame(false,cat)?:return UnlockTap.OFFER_UNVERIFIED
         // The existing category recognizer can sample pixels and suspend; carry its exact current native frame to the edge.
-        if(tomorrowTiles().second.singleOrNull{it.kind==TomorrowCategoryStart.Kind.SELECTED}?.cat!=cat||
+        if(!TomorrowUnlockClose.originalSelected(cat,tomorrowTiles().second)||
             !maySend()||unlockFrame(false,cat)!=open)return UnlockTap.OFFER_UNVERIFIED
         val openEdge=AdDispatchProtocol.SemanticEdge()
         var openedAt:Long=-1L
@@ -1285,7 +1285,7 @@ class AutomationEngine(
                 fun native()=owns()&&FocusedOwnedWindow.window(svc,pkg)==window&&DetailEvents.generation()==epoch&&
                     MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)&&dateLabel()=="明日"&&
                     tomorrowLocked()==false&&!TomorrowReservePolicy.unlockDialog(anaLabels())
-                return native()&&tomorrowTiles().second.singleOrNull{it.kind==TomorrowCategoryStart.Kind.SELECTED}?.cat==cat&&native()
+                return native()&&TomorrowUnlockClose.originalSelected(cat,tomorrowTiles().second)&&native()
             }
             val returned=!inAd&&watch.adLikeSeen&&exactUnlockedReturn()
             if(watch.nativeDateReturn(inAd){returned})

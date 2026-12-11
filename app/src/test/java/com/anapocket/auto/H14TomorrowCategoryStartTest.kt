@@ -109,15 +109,35 @@ class H14TomorrowCategoryStartTest {
         assertFalse(TomorrowCategoryStart.selectedAfterStripMoved(Cat.BIKE,listOf(icon(Cat.CAR),icon(null))))
         assertFalse(TomorrowCategoryStart.selectedAfterStripMoved(Cat.BIKE,emptyList()))
     }
-    @Test fun unlockReadsTheLockAgainFromTheTopOfTheList() {
-        // 12/06 20:25 real run: the scan left the list at its bottom and the lock bar (top) was never seen by the unlock.
+    @Test fun unlockAttemptsScrollingThenRequiresFreshNativeLockAndSelectedCategoryAtTheOwnedEdge() {
+        // 12/06 20:25 real run: the lock bar was missed at the bottom. A scroll attempt alone is not top or lock proof.
         val src=java.io.File("src/main/java/com/anapocket/auto/AutomationEngine.kt").readText()
         val body=src.substringAfter("suspend fun tomorrowUnlock(").substringBefore("unlock_video_tap_sent")
-        val top=body.indexOf("scrollToTop()");val lock=body.indexOf("unlockFrame(false,cat)");val tap=body.indexOf("clickExactSemanticOwned(open.control")
-        assertTrue(top in 0 until lock); assertTrue(lock<tap)
+        val top=body.indexOf("scrollToTop()")
+        val lock=body.indexOf("unlockFrame(false,cat)")
+        val selected=body.indexOf("TomorrowUnlockClose.originalSelected(cat,tomorrowTiles().second)")
+        val click=body.indexOf("clickExactSemanticOwned(open.control,owner)")
+        assertTrue(top in 0 until lock);assertTrue(lock in 0 until selected);assertTrue(selected in 0 until click)
+        assertTrue(body.indexOf("openEdge.enter(maySend()&&unlockFrame(false,cat)==open)")>click)
+        assertTrue(body.indexOf("NativeOverlayTransition.followsOwnedOpen",click)>click)
+        val liveOffer=body.indexOf("if(!exactOffer()||!beforeTap())")
+        val finalEdge=body.indexOf("dispatch.enter(exactOffer())")
+        assertTrue(liveOffer in 0 until finalEdge)
         val selector=src.substringAfter("private fun unlockFrame(").substringBefore("suspend fun tomorrowUnlock(")
-        assertTrue(selector.contains("TomorrowReservePolicy.locked"))
-        assertTrue(selector.contains("TomorrowCategoryStart.Kind.SELECTED"))
+        for(proof in listOf("TomorrowReservePolicy.locked", "activeFilteredCategory!=expected",
+            "FocusedOwnedWindow.window", "nodes.singleOrNull",
+            "AccessibilityNodeInfo.ACTION_CLICK","DetailEvents.generation()==epoch"))assertTrue(proof,selector.contains(proof))
+        val walk=TomorrowCategoryStart.tile(96,96,image("selected-walk"))
+        val bike=TomorrowCategoryStart.tile(96,96,image("selected-bike"))
+        val car=TomorrowCategoryStart.tile(96,96,image("car"))
+        assertTrue(TomorrowUnlockClose.originalSelected(Cat.WALK,listOf(walk,car)))
+        assertFalse(TomorrowUnlockClose.originalSelected(Cat.BIKE,listOf(walk,car)))
+        assertFalse(TomorrowUnlockClose.originalSelected(Cat.WALK,listOf(walk,bike,car)))
+        assertFalse(TomorrowUnlockClose.originalSelected(Cat.WALK,listOf(car)))
+        val offered=listOf(TomorrowUnlockClose.TITLE,TomorrowUnlockClose.WATCH,TomorrowUnlockClose.CANCEL)
+        assertTrue(TomorrowUnlockClose.exactPrompt(offered))
+        assertFalse(TomorrowUnlockClose.exactPrompt(offered+TomorrowUnlockClose.WATCH))
+        assertFalse(TomorrowUnlockClose.exactPrompt(offered.dropLast(1)))
     }
     @Test fun listMustNotBelongEntirelyToAnotherCategory() {
         assertTrue(TomorrowCategoryStart.listAgrees(Cat.WALK,emptyList()))

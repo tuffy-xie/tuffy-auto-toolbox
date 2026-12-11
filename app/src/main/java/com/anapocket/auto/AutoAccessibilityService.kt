@@ -148,12 +148,11 @@ class AutoAccessibilityService : AccessibilityService() {
             val component = event.className?.toString().orEmpty()
             nativeHomeEvents.observe(event.packageName?.toString().orEmpty(),component,event.windowId)
             // Generic FrameLayout/View announcements must not erase the actual SDK Activity.
-            if (component.contains("Activity") || component.endsWith("Dialog") ||
-                AdSdkWindows.contains(component)) {
-                val pkg=event.packageName?.toString().orEmpty()
-                foregroundActivity=component
-                foregroundStamp=Triple(component,pkg,event.windowId)
-                activityEvent=ForegroundActivityEvent(component,pkg,event.windowId,activityEventSequence.incrementAndGet(),event.eventTime)
+            ForegroundActivityEvent.fromWindowState(component,event.packageName?.toString().orEmpty(),
+                event.windowId,event.eventTime,activityEventSequence::incrementAndGet)?.let{observed->
+                foregroundActivity=observed.component
+                foregroundStamp=observed.stamp()
+                activityEvent=observed
             }
         }
         val source=currentRun

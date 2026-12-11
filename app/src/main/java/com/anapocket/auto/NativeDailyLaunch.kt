@@ -56,6 +56,10 @@ internal object NativeDailyLaunch {
     enum class Result { NONE, HOLD, SENT, VERIFIED, REVIEW_ONLY }
     /** Only an actual ticket transition is progress; passive observations cannot restart a routine. */
     fun repeatAfter(r:Result)=r==Result.VERIFIED
+    /** Ordinary overlay is an input preparation, not part of native passive readiness. */
+    internal fun prepareOrdinary(passive:Boolean,clear:()->Boolean,show:()->Unit){
+        if(!passive&&clear())show()
+    }
     /** A retained native ticket cannot use generic wake/dismiss/unlock, even if the lock is non-secure. */
     suspend fun readiness(passive:Boolean,awakeUnlocked:()->Boolean,ordinary:suspend ()->DeviceReadyResult):DeviceReadyResult =
         if(!passive)ordinary() else if(awakeUnlocked())DeviceReadyResult(true,"native_ticket_already_awake_unlocked")

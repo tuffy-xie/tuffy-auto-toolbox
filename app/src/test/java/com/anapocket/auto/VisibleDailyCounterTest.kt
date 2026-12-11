@@ -48,6 +48,29 @@ class VisibleDailyCounterTest {
         var clock=0L
         VisibleDailyCounter.observe(0,{initial},{clock},{clock+=6000}){fail("late sample")}
     }
+    @Test fun sharedReadOnlyNativeCounterRequiresActualFocusAndRefusesRiskOrSdkCopy(){
+        val pkg=StartupPolicy.ANA
+        val home=VisibleDailyCounter.HOME
+        val exact=Triple(home,pkg,47)
+        assertTrue(NativeDailySurface.sameOfficialHome(47,exact,home){47})
+        assertFalse(NativeDailySurface.sameOfficialHome(47,exact,home){null})
+        assertFalse(NativeDailySurface.sameOfficialHome(47,exact,home){48})
+        assertFalse(NativeDailySurface.sameOfficialHome(47,Triple(home,"foreign.app",47),home){fail("do not accept foreign stamp");47})
+        assertFalse(NativeDailySurface.sameOfficialHome(47,exact,"com.google.android.gms.ads.AdActivity"){fail("not native");47})
+        // B198 structure in real traversal order: tab, pager, scroll pane, its title/count/caption.
+        val basic=layout("9/25")
+        val labels=basic.take(2)+listOf(VisibleDailyCounter.Label("","android.view.View",false,null),
+            basic[2].copy(parent=2),basic[3].copy(parent=3),basic[4].copy(parent=3),
+            VisibleDailyCounter.Label("今日の視聴済み回数：",VisibleDailyCounter.TEXT,false,3))
+        val ids=listOf<String?>(null,null,pkg+":id/collecting_view_pager",null,null,null,null)
+        assertEquals(9,NativeDailySurface.parse(labels,ids,false))
+        assertNull(NativeDailySurface.parse(labels,ids,true))
+        for(risk in listOf("recaptcha-anchor",pkg+":id/mbridge_reward_root_container","android:id/message")){
+            assertNull(risk,NativeDailySurface.parse(labels,ids.mapIndexed{i,id->if(i==0)risk else id},false))
+        }
+        assertNull(NativeDailySurface.parse(labels.mapIndexed{i,n->if(i==6)n.copy(parent=0)else n},ids,false))
+        assertNull(NativeDailySurface.parse(labels.mapIndexed{i,n->if(i==3)n.copy(parent=null)else n},ids,false))
+    }
     @Test fun realControllerUsesOnlySidecarBeforeNavigationAndDoesNotConsumeItsReturn(){
         val folder=listOf("src/main/java/com/anapocket/auto","app/src/main/java/com/anapocket/auto").map{java.io.File(it)}.first{it.isDirectory}
         val routine=java.io.File(folder,"DailyRoutine.kt").readText().substringAfter("val result:RoutineOutcome")
@@ -56,10 +79,18 @@ class VisibleDailyCounterTest {
         assertTrue(routine.indexOf(invocation) in 0 until routine.indexOf("val passive="))
         assertTrue(routine.indexOf(invocation)<routine.indexOf("overlay.show()"))
         val a=java.io.File(folder,"VisibleCounterDiagnostic.kt").readText()
-        for(s in listOf("readOnly=true","AccountRiskPolicy.detect","it.isActive&&it.isFocused","!live()",
-            "CheckinRuntime.ownership.valid","awakeUnlocked(svc)","latest()!=original","Evidence.write","observedAtJst"))assertTrue(s,a.contains(s))
-        for(s in listOf("ui.tap","ui.click","launchApp","refreshOfficialEntry","DeviceReady.ensure","overlay.show",
+        for(s in listOf("readOnly=true","!live()","CheckinRuntime.ownership.valid","awakeUnlocked(svc)",
+            "NativeDailySurface.read(svc,ui,::live)?.takeIf{live()&&latest()==original}","Evidence.write",
+            "observedAtJst","serverRefreshed\",false","receiptAttributed\",false"))assertTrue(s,a.contains(s))
+        val native=java.io.File(folder,"NativeDailySurface.kt").readText()
+        val focused=java.io.File(folder,"FocusedOwnedWindow.kt").readText()
+        val current=native.substringAfter("fun current()=").substringBefore("if(!current())")
+        assertTrue(current.contains("sameOfficialHome(w,AutoAccessibilityService.foregroundStamp,AutoAccessibilityService.foregroundActivity)"))
+        assertTrue(current.contains("FocusedOwnedWindow.window(svc,PKG)"))
+        assertTrue(native.contains("AccountRiskPolicy.detect("))
+        assertTrue(focused.contains("it.id==id&&it.isFocused&&it.isActive&&it.type==AccessibilityWindowInfo.TYPE_APPLICATION"))
+        for(source in listOf(a,native,focused))for(s in listOf("ui.tap","ui.click","launchApp","refreshOfficialEntry","DeviceReady.ensure","overlay.show",
             "OfficialAdStore.observe","OfficialAdStore.reserve","OfficialAdStore.finish","hasRecordedReceipt(","AccountSafety.authorize",
-            "ReliableLedger.","RoutineRetry.","RoutineStore.","FaultStore.","Evidence.capture"))assertFalse(s,a.contains(s))
+            "ReliableLedger.","RoutineRetry.","RoutineStore.","FaultStore.","Evidence.capture"))assertFalse(s,source.contains(s))
     }
 }

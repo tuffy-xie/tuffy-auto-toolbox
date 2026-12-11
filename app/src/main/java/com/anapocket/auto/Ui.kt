@@ -29,6 +29,9 @@ object UiStopGate {
 /** The common no-new-permission send seam used by existing Android actions. */
 internal object ExistingUiInput {
     fun send(clear:()->Boolean,emit:()->Boolean):Boolean=clear()&&emit()
+    /** Generic Back/launch is never part of the manual Tomorrow native-only port, even when it is live. */
+    fun ordinaryNavigation(manualNative:Boolean,clear:()->Boolean,emit:()->Boolean):Boolean=
+        !manualNative&&send(clear,emit)
 }
 
 /**
@@ -806,8 +809,8 @@ class Ui(private val svc: AutoAccessibilityService) {
         return click(n)
     }
 
-    fun back(): Boolean = manualNativeInput==null && actionAllowed() &&
-        ExistingUiInput.send(::inputFenceClear){svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)}
+    fun back(): Boolean = ExistingUiInput.ordinaryNavigation(manualNativeInput!=null,
+        {actionAllowed()&&inputFenceClear()}){svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)}
 
     fun home():Boolean=ExistingUiInput.send(::inputFenceClear){svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)}
 
@@ -816,11 +819,11 @@ class Ui(private val svc: AutoAccessibilityService) {
         return try {
             if(pkg==StartupPolicy.ANA){
                 val i=OrdinaryAndroidEntry.anaIntent(svc,OrdinaryAndroidEntry.Launch.ORIGINAL_DAILY)?:return false
-                ExistingUiInput.send(::inputFenceClear){OrdinaryAndroidEntry.send(svc,i);true}
+                ExistingUiInput.ordinaryNavigation(manualNativeInput!=null,::inputFenceClear){OrdinaryAndroidEntry.send(svc,i);true}
             }else{
                 val i=svc.packageManager.getLaunchIntentForPackage(pkg)?:return false
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-                ExistingUiInput.send(::inputFenceClear){svc.startActivity(i);true}
+                ExistingUiInput.ordinaryNavigation(manualNativeInput!=null,::inputFenceClear){svc.startActivity(i);true}
             }
         } catch (t: Throwable) {
             Logger.e("UI", "launchApp failed: ${t.message}", t)

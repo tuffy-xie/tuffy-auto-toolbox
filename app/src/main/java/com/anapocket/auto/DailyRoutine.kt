@@ -356,7 +356,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             if(!challengesOnly&&settings.adEnabled)VisibleCounterDiagnostic.collect(svc,date,run)
             val passive=!challengesOnly&&NativeDailyLaunchRecovery.passiveReadiness(svc,date)
             if(passive)exitFence.retainedNativePreflight() else exitFence.ordinaryClassified()
-            if(!passive&&copyVeto.clear())overlay.show()
+            NativeDailyLaunch.prepareOrdinary(passive,copyVeto::clear){overlay.show()}
             val safety=AccountSafetyStore.pending(svc)
             val readiness=if(!copyVeto.clear())DeviceReadyResult(false,DailyNativePosition.COPY_HOLD)
                 else if(safety==null)NativeDailyLaunch.readiness(passive,{NativeDailyLaunchRecovery.awakeUnlocked(svc)}){DeviceReady.ensure(svc,run)}

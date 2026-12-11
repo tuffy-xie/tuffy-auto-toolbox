@@ -353,15 +353,48 @@ class CrossDayIsolationTest {
         val step = src("TomorrowReserveStep.kt")
         assertTrue(step.contains("TomorrowReserveLog.write(svc, day, summary, run)")); assertTrue(step.contains(".commit()"))
         assertTrue(src("DailyRoutine.kt").contains("RoutineStore.finish(svc,date,run,saved,summary,evidenceComplete="))
-        // The evening pass never touches today-only stores (check-in, daily ads / 25 counter, rewards, the routine row, limited).
+        // The evening pass still cannot write today-only stores. Its one permitted Reward reference is the
+        // read-only native scene veto, both before provisioning and at the active runner boundary.
         val pass = src("TomorrowReserve.kt") + step
+        val veto = "RewardClaimPolicy.nativeRetained("
+        assertTrue(step.substringAfter("override fun stopped()").substringBefore("private suspend fun").contains(veto))
+        assertTrue(step.indexOf("check(!"+veto) in 0 until step.indexOf("val engine = AutomationEngine(svc, settings)"))
+        val stopReason="RewardClaimPolicy.RETAINED_NATIVE"
+        assertTrue(step.contains("check(!"+veto+"svc,day)){"+stopReason+"}"))
+        val noReadOnlyVeto=pass.replace(veto,"nativeRead(").replace(stopReason,"retained")
         for (w in listOf("LoginBonusStore", "OfficialAdStore", "DailyAdStore", "RewardClaim", "RoutineStore", "LimitedTaskStep", "StartupFlow", "CheckinStore"))
-            assertFalse(w, pass.contains(w))
+            assertFalse(w, noReadOnlyVeto.contains(w))
+        val probe=src("RewardClaim.kt").substringAfter("internal fun nativeRetained(").substringBefore("\n    }")
+        assertTrue(probe.contains("RewardClaimStore.scenePending(")&&probe.contains("RewardClaimStore.read("))
+        for(w in listOf(".edit(", ".commit(", ".apply(", "RewardClaimStore.write(", "RewardClaimStore.clear(", "click(", "launchApp("))
+            assertFalse(w,probe.contains(w))
         // The tomorrow card and the records section are pure functions of the pass log snapshot.
         val snapshot = mapOf(d to JSONObject().put("run", "TM_2230").put("target", d1).put("line", "明日($d1)预约+Boost5：新约 1").put("complete", false).toString())
         val tonight = TomorrowHome.passOf(snapshot, d)
         assertEquals("今天未全部完成", TomorrowHome.value(AnaMode.BOTH, true, d1, tonight))
         assertEquals("今天尚未运行", TomorrowHome.value(AnaMode.BOTH, true, d2, TomorrowHome.passOf(snapshot, d1)))
         assertTrue(TomorrowHome.record(listOf(d to tonight)).startsWith("12/06 晚 → 目标 12/07"))
+    }
+
+    @Test fun aTomorrowOwnerUsesOnlyReadonlyRewardEvidenceAtTheActualNavigationEdge() {
+        val previous=java.time.LocalDate.parse(d)
+        val source=java.time.LocalDate.parse(d1)
+        val original="徒歩で3km移動しよう！|"+previous+"|"+previous // expired, but an unknown accepted output can still arrive
+        val book=linkedMapOf(previous to setOf(original))
+        val before=book.toMap()
+        val choice=mapOf("title" to listOf("受け取りたい報酬を選んでください"),
+            "design_bottom_sheet" to listOf(""),"headerLayout" to listOf(""))
+        var roles=emptyMap<String,List<String>>()
+        var reads=0;var sent=0
+        fun retained()=RewardClaimPolicy.retainsNativeScene(d1,d1,true,roles){
+            reads++;RewardClaimPolicy.possibleSceneOrigins(book.entries.map{it.key to it.value},source).contains(original)
+        }
+        assertFalse(retained());assertEquals(0,reads)
+        roles=choice // arrives after the old benign preflight; only the existing effect edge is fenced.
+        assertFalse(ExistingUiInput.ordinaryNavigation(false,{!retained()}){sent++;true})
+        assertEquals(0,sent);assertEquals(1,reads);assertEquals(before,book)
+        roles=emptyMap()
+        assertTrue(ExistingUiInput.ordinaryNavigation(false,{!retained()}){sent++;true})
+        assertEquals(1,sent);assertEquals(1,reads);assertEquals(before,book)
     }
 }

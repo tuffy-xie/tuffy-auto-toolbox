@@ -82,10 +82,18 @@ class NativeDailyLaunchTest {
         assertTrue(readiness(false,false).ready);assertEquals(1,ordinary)
         val src=listOf("src/main/java/com/anapocket/auto","app/src/main/java/com/anapocket/auto").map{java.io.File(it,"DailyRoutine.kt")}.first{it.isFile}.readText()
         val fence=src.indexOf("val passive=!challengesOnly&&NativeDailyLaunchRecovery.passiveReadiness(")
-        assertTrue(fence>=0&&src.indexOf("if(!passive)overlay.show()",fence)>fence)
+        assertTrue(fence>=0&&src.indexOf("NativeDailyLaunch.prepareOrdinary(passive,copyVeto::clear){overlay.show()}",fence)>fence)
+        var overlays=0;var copyReads=0
+        fun prepare(passive:Boolean,clear:Boolean)=NativeDailyLaunch.prepareOrdinary(passive,{copyReads++;clear}){overlays++}
+        prepare(true,true);prepare(true,false)
+        assertEquals(0,overlays);assertEquals(0,copyReads)
+        prepare(false,false);assertEquals(0,overlays);assertEquals(1,copyReads)
+        prepare(false,true);assertEquals(1,overlays);assertEquals(2,copyReads)
         assertTrue(src.contains("NativeDailyLaunch.readiness(passive,{NativeDailyLaunchRecovery.awakeUnlocked(svc)}){DeviceReady.ensure(svc,run)}"))
         assertTrue(src.contains("if(nativeReviewOnly)return RoutineStepResult(\"DEFERRED\""))
-        assertTrue(src.contains("while(!held&&!nativeReviewOnly&&"));assertTrue(src.contains("continuation==NativeDailyLaunch.Result.REVIEW_ONLY||"))
+        val retry=src.substringAfter("while(legacyApproval==null").substringBefore("){")
+        assertTrue(retry.contains("!held&&!nativeReviewOnly&&"))
+        assertTrue(src.contains("continuation==NativeDailyLaunch.Result.REVIEW_ONLY||"))
     }
     @Test fun passiveHoldAndExceptionNeverCaptureOrLockButOrdinaryFinishedRunsKeepDeviceExit()=kotlinx.coroutines.runBlocking {
         val fence=RoutineExitFence();val actions=mutableListOf<String>()

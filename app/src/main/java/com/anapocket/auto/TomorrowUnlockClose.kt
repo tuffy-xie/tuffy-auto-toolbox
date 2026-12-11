@@ -8,6 +8,9 @@ internal class TomorrowUnlockClose {
         const val WATCH="動画を見てロックを解除"
         const val CANCEL="今はしない"
         fun exactPrompt(labels:List<String>)=listOf(TITLE,WATCH,CANCEL).all{copy->labels.count{it==copy}==1}
+        /** A prior navigation selection never substitutes for the current painted category strip. */
+        internal fun originalSelected(expected:Cat,tiles:List<TomorrowCategoryStart.Tile>)=
+            tiles.singleOrNull{it.kind==TomorrowCategoryStart.Kind.SELECTED}?.cat==expected
         fun primaryPass(original:ReserveDay.Pass,current:ReserveDay.Pass?)=
             current===original&&original.manualUnit==null&&original.gridQuick==null&&original.gridContinue==null
     }
