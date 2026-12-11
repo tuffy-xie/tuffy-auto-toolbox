@@ -651,19 +651,19 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         return false
     }
     private suspend fun stableCounter(date:String,originalOwner:UiOwnership.Token?=CheckinRuntime.ownership.owner(),
-        event:ForegroundActivityEvent?=null):Int? {
+        event:ForegroundActivityEvent?=null,accept:(Int)->Boolean={true},scope:()->Boolean={true}):Int? {
         var stable=DailyAdBaseline()
         val owner=originalOwner?:return null
         var window:Int?=null
         val until=android.os.SystemClock.elapsedRealtime()+15_000L
         while(android.os.SystemClock.elapsedRealtime()<until){
-            if(!copyVeto.clear()||blocked()||AutoAccessibilityService.stopRequested||TokyoDate.of()!=date||
+            if(!scope()||!copyVeto.clear()||blocked()||AutoAccessibilityService.stopRequested||TokyoDate.of()!=date||
                 !CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime()))return null
             if(event!=null&&svc.activityEvent!=event)return null
             val sample=nativeCounter(owner,date)
             if(!copyVeto.clear()||event!=null&&svc.activityEvent!=event)return null
             if(sample?.window!=window){window=sample?.window;stable=DailyAdBaseline()}
-            stable.observe(android.os.SystemClock.elapsedRealtime(),sample?.value,sample!=null)?.let{return it}
+            stable.observe(android.os.SystemClock.elapsedRealtime(),sample?.value,sample!=null)?.takeIf{scope()&&accept(it)}?.let{return it}
             delay(750L)
         }
         return null
@@ -726,7 +726,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         fun sameFull()=scope()&&standaloneNative(only)?.let{
             it.window==initial.window&&it.shape==StandaloneAdsOnly.NATIVE_DAILY_FULL
         }==true&&nativeCounter(only.lease,only.day)?.value==DAILY_AD_LIMIT
-        fun previousProof()=StandaloneAdsOnly.sameDayFreshCap(only.day,OfficialAdStore.observation(svc,only.day))
+        fun previousProof()=StandaloneAdsOnly.sameDayFreshCap(only.day,runCatching{OfficialAdStore.observation(svc,only.day)}.getOrNull())
         fun localProof()=freshStandalonePosition==FreshStandalonePosition(only.day,initial.window,DAILY_AD_LIMIT)
         val verified=StandaloneAdsOnly.observeFullWithoutWatch(initial.shape,::scope,{previousProof()||localProof()},
             {val event=svc.activityEvent;stableCounter(only.day,only.lease,event)},
@@ -1149,7 +1149,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             // An undated retained 今日 pane alone authenticates neither midnight nor an ad result.
             val event=svc.activityEvent
             val positionWindow=FocusedOwnedWindow.window(svc,pkg)
-            val priorTrustedCap=StandaloneAdsOnly.sameDayFreshCap(date,OfficialAdStore.observation(svc,date))
+            val priorTrustedCap=StandaloneAdsOnly.sameDayFreshCap(date,runCatching{OfficialAdStore.observation(svc,date)}.getOrNull())
             fun positionIsCurrent(counter:Int):Boolean=roundLive()&&svc.activityEvent==event&&
                 FocusedOwnedWindow.window(svc,pkg)==positionWindow&&nativeCounter(owner,date)?.let{
                     it.window==positionWindow&&it.value==counter
@@ -1161,7 +1161,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             val result=DailyAggregatePass.observePending(pendingEdge,{
                 val initial=nativeCounter(owner,date)
                 if(initial==null||!positionIsCurrent(initial.value))null
-                else stableCounter(date,owner,event)?.takeIf{positionIsCurrent(it)&&anchored(it)}
+                else stableCounter(date,owner,event,accept={DailyAggregatePass.pendingRise(pendingEdge,it,anchored(it))},
+                    scope={roundLive()&&svc.activityEvent==event&&FocusedOwnedWindow.window(svc,pkg)==positionWindow})
+                    ?.takeIf{positionIsCurrent(it)&&anchored(it)}
                     ?.let{DailyAggregatePass.PureCounter(date,initial.window,it,true)}
             },{seen->positionIsCurrent(seen.count)&&anchored(seen.count)},{seen->
                 // Shared trusted cap publication uses the same scope guard at the final commit. If

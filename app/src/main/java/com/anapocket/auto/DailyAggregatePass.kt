@@ -69,6 +69,7 @@ internal object DailyAggregatePass {
 
     data class Edge(val day:String,val run:String,val before:Int,val nonce:String)
     data class PureCounter(val day:String,val window:Int,val count:Int,val sameDayAnchor:Boolean)
+    fun pendingRise(edge:Edge,count:Int,anchored:Boolean)=anchored&&count in edge.before+1..DAILY_AD_LIMIT
     suspend fun observePending(edge:Edge,sample:suspend ()->PureCounter?,
         exact:(PureCounter)->Boolean,settle:(PureCounter)->Boolean,cap:(PureCounter)->Boolean):Outcome {
         val seen=sample()?.takeIf{it.day==edge.day&&it.window>=0&&it.sameDayAnchor&&it.count in edge.before+1..DAILY_AD_LIMIT}
