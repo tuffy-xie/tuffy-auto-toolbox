@@ -48,7 +48,7 @@ internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token
             DayReceiptFacts.counter(day,row).complete&&row?.optString("source") in setOf(
                 "fresh_native_reopened_entry_stable_4samples_3seconds",
                 "new_reserved_ad_fresh_receipt_and_exact_plus_one",
-                "standalone_fresh_current_day_cap_without_watch")
+                "standalone_fresh_current_day_cap_without_watch","native_official_aggregate_daily_cap")
 
         /** Settings 25/25 display has no day stamp. If not already trusted, anchor it by authentic same-day
          * native tab return. There is deliberately no Watch port at this boundary. */

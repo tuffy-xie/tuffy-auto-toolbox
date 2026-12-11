@@ -30,6 +30,7 @@ internal object DayReceiptFacts {
         "fresh_native_shared_counter_advance_original_receipt_unattributed",
         "stable_native_daily_quota_cap",
         "standalone_fresh_current_day_cap_without_watch",
+        "native_official_aggregate_daily_cap",
         "stable_official_counter_after_unconfirmed_receipt_no_local_credit",
         "new_reserved_ad_own_receipt_plus_prior_reviewed_late_count",
         "own_durable_receipt_fresh_plus_two_prior_reviewed_uncounted_late_count"

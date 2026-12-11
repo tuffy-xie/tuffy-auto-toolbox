@@ -461,6 +461,20 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             headerOk)}
     }
 
+    /** Attested full renderer end card. A generic X, skip or store frame is not completion. */
+    internal fun completedDailyRenderer(window:Int,activity:String):Boolean {
+        ui.refreshCache()
+        if(activity!=MBridgePlaybackPolicy.REWARDED_PLAYER||AutoAccessibilityService.foregroundActivity!=activity||
+            !GridOriginalFront.clear(svc,window))return false
+        val native=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==window&&it.packageName?.toString()==pkg}
+        val labels=native.map(ui::label)
+        if(labels.any{it.contains("Skip Ad",ignoreCase=true)}||mbridgeWait(native,labels)||
+            UnityClosePolicy.privacyOverlay(labels)||observedStoreOverlay)return false
+        val ids=native.mapNotNull{it.viewIdResourceName}.toSet()
+        return (MBridgePlaybackPolicy.nativeEndCard(ids)||readCommonMBridgeEndCard()?.window==window)&&
+            GridOriginalFront.clear(svc,window)&&AutoAccessibilityService.foregroundActivity==activity
+    }
+
     /** Known web-close subtype in the exact reward activity; suspect twins or a malformed header are still owned
      * by this recognizer and cannot fall through to a geometry/Store/canvas/stall-Back retry. */
     internal fun commonMBridgeOwnsWatch():Boolean {

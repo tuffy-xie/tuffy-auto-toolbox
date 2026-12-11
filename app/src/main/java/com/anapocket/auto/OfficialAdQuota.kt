@@ -115,17 +115,20 @@ object OfficialAdStore {
     }
 
     /** The Settings cap path has no attempt receipt and cannot write a stale/foreign counter after waiting for this lock. */
-    @Synchronized internal fun publishStandaloneCap(c:Context,day:String,run:String,live:()->Boolean):Boolean {
+    @Synchronized internal fun publishStandaloneCap(c:Context,day:String,run:String,live:()->Boolean,aggregateRoutine:Boolean=false):Boolean {
         if(!UnifiedSweepFacts.id(run,"AD"))return false
         val store=sp(c)
         val key="counter_"+day // This strictly verified official source never uses the raw-observation slot.
         val raw=JSONObject().put("date",day).put("watched",DAILY_AD_LIMIT).put("runId",run)
-            .put("checkedAt",System.currentTimeMillis()).put("source","standalone_fresh_current_day_cap_without_watch")
+            .put("checkedAt",System.currentTimeMillis()).put("source",if(aggregateRoutine)
+                "native_official_aggregate_daily_cap" else "standalone_fresh_current_day_cap_without_watch")
             .toString()
         return StandaloneAdsOnly.commitProvenCap(
             live={TokyoDate.of()==day&&live()},
             stage={store.edit().putString(key,raw)::commit},
-            exactReadback={store.getString(key,null)==raw&&StandaloneAdsOnly.sameDayFreshCap(day,JSONObject(raw))}
+            exactReadback={store.getString(key,null)==raw&&
+                if(aggregateRoutine)DayReceiptFacts.counter(day,JSONObject(raw)).complete
+                else StandaloneAdsOnly.sameDayFreshCap(day,JSONObject(raw))}
         )
     }
 

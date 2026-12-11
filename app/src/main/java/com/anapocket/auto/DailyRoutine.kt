@@ -63,8 +63,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 AccountSafetyStore.pending(svc)==null&&!LimitedVideoHold.active(svc,date)&&
                 !NativeDailySurface.unverifiedReceiptCopy(svc,dailyUi)
             val proof=NativeDailySurface.read(svc,dailyUi,::live)?:return false
-            return DailyNativePosition.allPastAtTwentyFive(OfficialAdStore.attempts(svc,date,readOnly=true),
-                OfficialAdStore.reviewedKeys(svc,date),date,DayReceiptFacts.counter(svc,date).complete,proof.value,live())
+            return proof.value==DAILY_AD_LIMIT&&DayReceiptFacts.counter(svc,date).complete&&live()
         }
         var limitedTried=false
         var limitedPageUnopened=false
@@ -248,42 +247,20 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 // A later run of the same day: a leftover ad window is never taken as a daily ad.
                 if(LimitedVideoHold.active(svc,date)&&AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
                     return RoutineStepResult("BLOCKED","限定任务留下的广告界面仍在前台，本轮不进每日广告；未重播",false)
-                val beforeCount=DayReceiptFacts.counter(svc,date)
                 if(!copyVeto.clear())return DailyNativePosition.heldStep()
                 if(RewardClaimPolicy.nativeRetained(svc,date))return RewardClaimPolicy.heldStep()
-                if(passedDailyAtCap())return RoutineStepResult("ALREADY_DONE","同日官方25/25已核对，原观看回执仍待核对，未重新观看")
-                if(RoutinePolicy.reuseAds(previous?.optString("date")==date,
-                    previous?.optJSONObject("steps")?.optJSONObject("ADS")?.optString("state"),
-                    beforeCount.official,!OfficialAdStore.allResolved(svc,date)))
-                    return RoutineStepResult("ALREADY_DONE","同日官方25/25已确认，未重新进入每日广告")
-                if(OfficialAdStore.attempts(svc,date).none{!it.terminal||it.state==AdState.UNCONFIRMED}){
-                    val gate=startupWithChallengeResume(allowLogin=true,gateRun=run+"_before_ads",launch=false)
-                    if(!gate.ok){
-                        adsRewardDeferralCause=gate.reason
-                        return RoutineStepResult("BLOCKED",gate.reason,false)
-                    }
-                }
                 val child=sweepLinks.ad("AD"+java.util.UUID.randomUUID().toString())
-                val r=DailyAdTaskController(svc).run(child,if(manual)"routine-manual" else "routine-schedule",manualNew=manual,
-                    onNativeLoadingTimeout={attempt,frame->
-                        nativeLoadingProof=StalledAdRestartPolicy.NativeLoadingProof(run,StalledAdRestart.dailyKey(date,attempt),frame)
-                    })
+                val r=DailyAdTaskController(svc).runDailyAggregate(child,date)
                 DailyAdStore.saveResult(svc,r)
                 dailyMayOwn=currentDailyMayOwn()
                 if(r.blockedReason==DailyNativePosition.COPY_HOLD)copyVeto.hold()
                 if(!copyVeto.clear())return DailyNativePosition.heldStep()
                 if(r.blockedReason==RewardClaimPolicy.RETAINED_NATIVE||RewardClaimPolicy.nativeRetained(svc,date))
                     return RewardClaimPolicy.heldStep()
-                val own=DailyAdStore.allAttempts(svc,date).filter{it.runId==child}
                 val count=DayReceiptFacts.counter(svc,date)
-                val officialLimit=r.limitReached&&count.complete
-                val incompleteAtLimit=r.limitReached&&!officialLimit
-                val ok=officialLimit||!incompleteAtLimit&&OfficialLoadFailurePolicy.routineAllowed(false,r.blockedReason,own,OfficialAdStore.reviewedKeys(svc,date))
-                val status=if(officialLimit)"LIMIT_REACHED" else if(!ok)"BLOCKED" else if(count.complete)"DONE" else "PARTIALLY_COMPLETED"
-                val why=if(incompleteAtLimit)"official_day_quota_unverified" else r.blockedReason
-                val label=count.official?.let{"官方 $it/25"}?:count.observed?.let{"观测 $it/25（官方待核对）"}?:"官方未核对"
-                return RoutineStepResult(status,label+" · 本机确认 "+r.completed+" · 待核对 "+r.unconfirmed+
-                    (if(ok)"" else "；"+TelegramText.reason(why.ifBlank{r.detail})),ok,blockedReason=why.takeUnless{ok}.orEmpty())
+                if(r.limitReached&&count.complete)return RoutineStepResult("LIMIT_REACHED","Official daily ads: 25/25")
+                val why=r.blockedReason.ifBlank{"official_day_quota_unverified"}
+                return RoutineStepResult("BLOCKED",why+"; "+r.detail,false,blockedReason=why)
             }
             override suspend fun afterAds(travel:RoutineStepResult?):Map<String,RoutineStepResult>{
                 if(challengesOnly||!settings.adEnabled||(!startupWaitingForAds&&!limitedPageUnopened)||
