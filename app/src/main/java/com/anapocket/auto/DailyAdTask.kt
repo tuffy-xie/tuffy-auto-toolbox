@@ -1149,28 +1149,27 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             // An undated retained 今日 pane alone authenticates neither midnight nor an ad result.
             val event=svc.activityEvent
             val positionWindow=FocusedOwnedWindow.window(svc,pkg)
+            val priorTrustedCap=StandaloneAdsOnly.sameDayFreshCap(date,OfficialAdStore.observation(svc,date))
             fun positionIsCurrent(counter:Int):Boolean=roundLive()&&svc.activityEvent==event&&
                 FocusedOwnedWindow.window(svc,pkg)==positionWindow&&nativeCounter(owner,date)?.let{
                     it.window==positionWindow&&it.value==counter
                 }==true&&StalledAdRestart.watchSdk(svc)==null
             fun anchored(counter:Int):Boolean=
-                (counter==DAILY_AD_LIMIT&&StandaloneAdsOnly.sameDayFreshCap(date,OfficialAdStore.observation(svc,date)))||
-                DailyAggregatePass.currentCausalReturn(svc,pendingEdge,event)||
+                (counter==DAILY_AD_LIMIT&&priorTrustedCap)||
+                DailyAggregatePass.currentCausalReturn(svc,pendingEdge,event,positionWindow?:-1)||
                 DailyAggregatePass.verifiedReturnPosition(svc,pendingEdge)==counter
             val result=DailyAggregatePass.observePending(pendingEdge,{
                 val initial=nativeCounter(owner,date)
-                if(initial==null||!anchored(initial.value)||!positionIsCurrent(initial.value)||
-                    stableCounter(date,owner,event)!=initial.value||!positionIsCurrent(initial.value)||
-                    !anchored(initial.value))null
-                else DailyAggregatePass.PureCounter(date,initial.window,initial.value,true)
-            },{seen->positionIsCurrent(seen.count)},{seen->
+                if(initial==null||!positionIsCurrent(initial.value))null
+                else stableCounter(date,owner,event)?.takeIf{positionIsCurrent(it)&&anchored(it)}
+                    ?.let{DailyAggregatePass.PureCounter(date,initial.window,it,true)}
+            },{seen->positionIsCurrent(seen.count)&&anchored(seen.count)},{seen->
                 // Shared trusted cap publication uses the same scope guard at the final commit. If
                 // it cannot be published yet, retain the causal EDGE and retry reading without input.
-                val ok=if(seen.count<DAILY_AD_LIMIT)true else if(
-                    StandaloneAdsOnly.sameDayFreshCap(date,OfficialAdStore.observation(svc,date)))positionIsCurrent(seen.count)
+                val ok=if(seen.count<DAILY_AD_LIMIT)true else if(priorTrustedCap)positionIsCurrent(seen.count)
                     else OfficialAdStore.publishStandaloneCap(svc,date,runId,{positionIsCurrent(seen.count)&&anchored(seen.count)},
                         aggregateRoutine=only==null)
-                val settled=ok&&DailyAggregatePass.settle(svc,pendingEdge,seen.count,live={positionIsCurrent(seen.count)})
+                val settled=ok&&DailyAggregatePass.settle(svc,pendingEdge,seen.count,live={positionIsCurrent(seen.count)&&anchored(seen.count)})
                 if(settled&&only==null)DailyAggregatePass.rememberCounter(date,seen.count)
                 settled
             },{_->DayReceiptFacts.counter(svc,date).complete})
@@ -1270,9 +1269,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                             if(departure==null&&causal?.ownsProvider(event,observed)==true&&observed.safety==target.risk&&
                                 observed.current(svc)){
                                 departure=event;sdk=observed
-                                target.activityEvent?.let{beforeEvent->
-                                    DailyAggregatePass.rememberDeparture(edge,svc,foreign,target.risk,beforeEvent,acceptedAt,event)
-                                }
+                                target.activityEvent?.let{beforeEvent->causal?.let{proof->
+                                    DailyAggregatePass.rememberDeparture(edge,svc,foreign,target.risk,proof,beforeEvent,event)
+                                }}
                             }
                             if(!ownedSdk()){failedSdk=true;return AdFrame(false,false,blocked=true)}
                             val window=observed.window

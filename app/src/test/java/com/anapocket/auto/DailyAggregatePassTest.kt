@@ -209,5 +209,14 @@ class DailyAggregatePassTest {
         assertFalse(run(stable.copy(count=25),capProved=false,heldEdge=atCap).done)
         assertEquals(2,caps)
     }
+    @Test fun pendingAnchorRequiresImmediateActualSameOwnedNativeReturn(){
+        val home=ForegroundActivityEvent(VisibleDailyCounter.HOME,StartupPolicy.ANA,11,7,190)
+        val proof=CurrentOfficialResume.WatchEdge.fromFocusedNative(11,11,home.component,home,true,200)!!
+        val provider=ForegroundActivityEvent(MBridgePlaybackPolicy.REWARDED_PLAYER,StartupPolicy.ANA,29,8,205)
+        val returned=home.copy(sequence=9,atUptime=230)
+        assertTrue(DailyAggregatePass.exactCausalReturn(proof,home,provider,returned,11))
+        assertFalse(DailyAggregatePass.exactCausalReturn(proof,home,provider,returned.copy(sequence=10),11))
+        assertFalse(DailyAggregatePass.exactCausalReturn(proof,home,provider,returned,12))
+    }
     private fun heldEdge(e:DailyAggregatePass.Edge,before:Int)=e.copy(before=before)
 }

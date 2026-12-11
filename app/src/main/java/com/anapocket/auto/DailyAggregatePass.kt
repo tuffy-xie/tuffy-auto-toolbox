@@ -81,16 +81,19 @@ internal object DailyAggregatePass {
         return Outcome(seen.count,0,false,"official_daily_advanced_no_input_until_scheduled_retry")
     }
     private data class LiveDeparture(val edge:Edge,val session:String,val foreign:Long,val safety:Long,
-        val before:ForegroundActivityEvent,val enteredAt:Long,val sdk:ForegroundActivityEvent)
+        val proof:CurrentOfficialResume.WatchEdge,val before:ForegroundActivityEvent,val sdk:ForegroundActivityEvent)
     @Volatile private var latestDeparture:LiveDeparture?=null
     fun rememberDeparture(edge:Edge,s:AutoAccessibilityService,foreign:Long,safety:Long,
-        before:ForegroundActivityEvent,enteredAt:Long,sdk:ForegroundActivityEvent){
-        latestDeparture=LiveDeparture(edge,s.resumeObservationSession,foreign,safety,before,enteredAt,sdk)
+        proof:CurrentOfficialResume.WatchEdge,before:ForegroundActivityEvent,sdk:ForegroundActivityEvent){
+        latestDeparture=LiveDeparture(edge,s.resumeObservationSession,foreign,safety,proof,before,sdk)
     }
-    fun currentCausalReturn(s:AutoAccessibilityService,edge:Edge,event:ForegroundActivityEvent?)=
-        latestDeparture?.let{proof->proof.edge==edge&&s.resumeObservationSession==proof.session&&
-            s.anaForeignWindowSequence.get()==proof.foreign&&AccountSafetyStore.changeSerial==proof.safety&&
-            DailyNativePosition.actualNativeReturn(proof.before,proof.enteredAt,proof.sdk,event)}==true
+    internal fun exactCausalReturn(proof:CurrentOfficialResume.WatchEdge,before:ForegroundActivityEvent,
+        sdk:ForegroundActivityEvent,returned:ForegroundActivityEvent?,window:Int)=
+        proof.ownsNativeReturn(returned,sdk,window)&&DailyNativePosition.actualNativeReturn(before,proof.uptime,sdk,returned)
+    fun currentCausalReturn(s:AutoAccessibilityService,edge:Edge,event:ForegroundActivityEvent?,window:Int)=
+        latestDeparture?.let{p->p.edge==edge&&s.resumeObservationSession==p.session&&
+            s.anaForeignWindowSequence.get()==p.foreign&&AccountSafetyStore.changeSerial==p.safety&&
+            exactCausalReturn(p.proof,p.before,p.sdk,event,window)}==true
     private fun sameEdge(old:JSONObject?,edge:Edge)=old!=null&&old.optString("phase")=="EDGE"&&
         old.optString("nonce")==edge.nonce&&old.optString("run")==edge.run&&old.optString("day")==edge.day&&
         old.optInt("before",-1)==edge.before
