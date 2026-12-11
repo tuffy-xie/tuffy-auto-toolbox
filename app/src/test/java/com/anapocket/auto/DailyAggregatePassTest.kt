@@ -56,7 +56,7 @@ class DailyAggregatePassTest {
             .substringBefore("suspend fun run(runId: String")
         assertTrue(File(root,"DailyRoutine.kt").readText().contains(".runDailyAggregate(child,date)"))
         assertTrue(runtime.contains("return runDailyAggregate(runId,only.day,request.maxAttempts)"))
-        assertTrue(wired.contains("refreshOfficialEntry(runId,date,::roundLive)"))
+        assertTrue(wired.contains("refreshOfficialEntry(runId,date){roundLive()&&DailyAggregatePass.pending(svc,date)==null}"))
         assertTrue(wired.contains("clickExactSemanticOwnedAtBoundary"))
         assertTrue(wired.contains("dailyRendererSample(window,observed.activity)"))
         assertTrue(wired.contains("watchSdk(svc)"))

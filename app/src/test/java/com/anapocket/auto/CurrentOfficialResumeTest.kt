@@ -1091,27 +1091,90 @@ class CurrentOfficialResumeTest {
     }
 
     @Test fun anUnknownPriorProviderIsNotAGlobalVetoOrPermissionToReplaySameCurrentWatch(){
-        val resumed=ticket()
-        fun inProgress(priorDay:String,admission:String):JSONObject {
-            val old=JSONObject().put("targetDay",priorDay)
-                .put("firstProvider",JSONObject().put("endedUnknown","provider_timeout"))
-            val raw=CurrentOfficialResume.prepareState(null,resumed,null)!!
-            val armed=CurrentOfficialResume.dispatchState(CurrentOfficialResume.edgeState(raw,resumed)!!,resumed,true)!!
-            armed.put("history",JSONObject().put("older",old))
-            armed.getJSONObject("active").put("replaces","older").put("admission",admission)
-            return armed
+        val next=ticket(2).copy(openedAt=400L)
+        val old=ticket().copy(scope=scope.copy(owner="rt-older"),openedAt=100L)
+        val current=proof.copy(mission=103L,participant=404L)
+        val watch=offer(2,current)
+        val max=offer(5,current)
+        fun dispatched(prior:CurrentOfficialResume.Ticket):JSONObject {
+            val prepared=CurrentOfficialResume.prepareState(null,prior,null)!!
+            return CurrentOfficialResume.dispatchState(CurrentOfficialResume.edgeState(prepared,prior)!!,prior,true)!!
         }
-        val direct="AFTER_CONTROLLED_CURRENT_REOPEN"
-        assertNull(CurrentOfficialResume.baselineState(inProgress(day,direct),resumed,offer(2)))
-        assertNotNull(CurrentOfficialResume.baselineState(inProgress(day,direct),resumed,offer(5)))
-        assertNotNull(CurrentOfficialResume.baselineState(inProgress("2026-12-10",direct),resumed,offer(2)))
-        val independentlyVisible=offer(2,proof.copy(mission=103L,participant=404L))
-        val neutral=inProgress(day,"AFTER_INDEPENDENT_NATIVE_NEUTRAL")
-        assertNull(CurrentOfficialResume.baselineState(neutral,resumed,independentlyVisible))
-        val previous=neutral.getJSONObject("history").getJSONObject("older")
-        previous.put("currentCardBeforeInput",proof.copy(mission=3L,participant=4L).json())
-        assertNotNull(CurrentOfficialResume.baselineState(neutral,resumed,independentlyVisible))
-        assertNull(CurrentOfficialResume.baselineState(neutral,resumed,offer(2,proof.copy(mission=3L,participant=4L))))
+        fun interrupted(prior:CurrentOfficialResume.Ticket):JSONObject {
+            val accepted=dispatched(prior)
+            val player=CurrentOfficialResume.observedFirstProvider(accepted,prior,82,
+                MBridgePlaybackPolicy.REWARDED_PLAYER,200L)!!
+            return CurrentOfficialResume.resumedProviderEnded(player,prior,"provider_timeout")!!
+        }
+        fun acceptRenewed(prior:JSONObject,priorTicket:CurrentOfficialResume.Ticket=old):JSONObject {
+            val neutral=CurrentOfficialResume.Neutral("observed-session",day,10L,260L,92,"NATIVE_LIST")
+            val parked=CurrentOfficialResume.parkNeutral(prior,priorTicket.token,scope.owner,neutral)!!
+            val newPrompt=CurrentOfficialResume.NativeRenewal("observed-session",11L,350L,next.prompt.window,next.prompt.activity)
+            val prepared=CurrentOfficialResume.prepareState(parked,next,null,newPrompt)!!
+            assertEquals("AFTER_INDEPENDENT_NATIVE_NEUTRAL",prepared.getJSONObject("active").getString("admission"))
+            val edge=CurrentOfficialResume.edgeState(prepared,next)!!
+            return CurrentOfficialResume.dispatchState(edge,next,true)!!
+        }
+
+        // Even after a real neutral -> renewed official prompt, the unassigned previous actual SDK
+        // could have been this same ordinal. The prompt itself can be accepted and MAX is not blocked.
+        val anonymous=acceptRenewed(interrupted(old))
+        assertNull(CurrentOfficialResume.baselineState(anonymous,next,watch))
+        assertNull(CurrentOfficialResume.nativeActionState(anonymous,next,watch,"WATCH"))
+        assertNotNull(CurrentOfficialResume.baselineState(anonymous,next,max))
+        val pending=CurrentOfficialResume.edgeState(CurrentOfficialResume.prepareState(null,old,null)!!,old)!!
+        assertNull(CurrentOfficialResume.baselineState(acceptRenewed(pending),next,watch))
+        val acceptedBeforeObservation=dispatched(old)
+        assertFalse(acceptedBeforeObservation.getJSONObject("active").has("firstProvider"))
+        assertNull(CurrentOfficialResume.baselineState(acceptRenewed(acceptedBeforeObservation),next,watch))
+
+        val same=old.copy(actualCardBefore=current)
+        assertNull(CurrentOfficialResume.baselineState(acceptRenewed(interrupted(same),same),next,watch))
+        val other=old.copy(actualCardBefore=proof.copy(mission=3L,participant=4L))
+        val allowed=CurrentOfficialResume.baselineState(acceptRenewed(interrupted(other),other),next,watch)!!
+        assertNotNull(CurrentOfficialResume.nativeActionState(allowed,next,watch,"WATCH"))
+
+        val oldRange=old.scope.copy(limits=mapOf(Cat.CAR to 10_000))
+        val measuredFarther=offer(2,current.copy(title=current.title+" updated",meters=12_000))
+        val sameNarrow=same.copy(scope=oldRange)
+        assertNull(CurrentOfficialResume.baselineState(acceptRenewed(interrupted(sameNarrow),sameNarrow),next,measuredFarther))
+        val anonymousNarrow=old.copy(scope=oldRange)
+        val oldOutside=interrupted(anonymousNarrow)
+        assertNotNull(CurrentOfficialResume.baselineState(acceptRenewed(oldOutside,anonymousNarrow),next,measuredFarther))
+        val corrupted=JSONObject(oldOutside.toString())
+        corrupted.getJSONObject("active").getJSONObject("limits").put("unexpected_category",1)
+        assertNull(CurrentOfficialResume.baselineState(acceptRenewed(corrupted,anonymousNarrow),next,measuredFarther))
+        val forgedRange=JSONObject(oldOutside.toString())
+        forgedRange.getJSONObject("active").getJSONObject("limits").put(Cat.CAR.name,8_000)
+        assertNull(CurrentOfficialResume.baselineState(acceptRenewed(forgedRange,anonymousNarrow),next,measuredFarther))
+
+        val yesterday="2026-12-10"
+        val otherDay=old.copy(scope=old.scope.copy(day=yesterday,target=yesterday))
+        assertNotNull(CurrentOfficialResume.baselineState(acceptRenewed(interrupted(otherDay),otherDay),next,watch))
+
+        val inert=JSONObject().put("active",JSONObject().put("token",old.token).put("owner",old.scope.owner)
+            .put("targetDay",day).put("phase","SENT")
+            .put("firstProvider",JSONObject().put("endedUnknown","imported_status_without_input_or_player")))
+        assertNotNull(CurrentOfficialResume.baselineState(acceptRenewed(inert),next,watch))
+        val inertArchive=JSONObject().put("history",JSONObject().put(old.token,inert.getJSONObject("active")))
+        val fresh=CurrentOfficialResume.prepareState(inertArchive,next,null)!!
+        assertEquals("FRESH_NATIVE",fresh.getJSONObject("active").getString("admission"))
+        val freshEdge=CurrentOfficialResume.edgeState(fresh,next)!!
+        val freshSent=CurrentOfficialResume.dispatchState(freshEdge,next,true)!!
+        assertNotNull(CurrentOfficialResume.baselineState(freshSent,next,watch))
+
+        // A previous real case can be left behind only after official completion and its measured list.
+        val complete=CurrentOfficialResume.baselineState(dispatched(same),same,max)!!
+        val armed=CurrentOfficialResume.nativeActionState(complete,same,max,"MAX")!!
+        val maxEdge=CurrentOfficialResume.nativeOutcomeState(armed,same,max,"MAX","EDGE")!!
+        val confirmed=CurrentOfficialResume.nativeOutcomeState(maxEdge,same,max,"MAX","ACCEPTED")!!
+        val list=CurrentOfficialResume.ListReturn(94,day,current.cat,"measured official Today list")
+        val terminal=CurrentOfficialResume.routeState(confirmed,same,list,300L)!!
+        val prepared=CurrentOfficialResume.prepareState(terminal,next,null)!!
+        assertEquals("AFTER_VERIFIED_ROUTE",prepared.getJSONObject("active").getString("admission"))
+        val edge=CurrentOfficialResume.edgeState(prepared,next)!!
+        val sent=CurrentOfficialResume.dispatchState(edge,next,true)!!
+        assertNotNull(CurrentOfficialResume.baselineState(sent,next,watch))
     }
 
     @Test fun actualFirstTodayOrTomorrowJoinCanEnrichTheSameCurrentOpenButCannotReplaceAParticipant(){

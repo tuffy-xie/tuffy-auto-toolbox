@@ -228,33 +228,62 @@ internal object CurrentOfficialResume {
         if(!firstProviderDoesNotReplay(old,ticket,baseline)||!safeNewOrdinal(old,ticket,baseline))return null
         return change(old,ticket,Phase.SENT){it.put("offer",offerJson(baseline))}
     }
-    /** An anonymous first playback is not evidence of which WATCH was consumed.
-     * It never vetoes a true MAX or navigation. A different JST task-day, verified disjoint prior scope,
-     * or positively distinct official identity is needed before another WATCH can be attributed. */
+    private fun priorPromptScope(past:JSONObject):Scope? {
+        val rail=Rail.values().firstOrNull{it.name==past.optString("rail")}?:return null
+        return Scope(past.optString("sourceDay"),past.optString("targetDay"),past.optString("owner"),rail,true)
+            .takeIf{it.valid()}
+    }
+    private fun exactPriorPrompt(key:String,past:JSONObject):Boolean =
+        key.isNotBlank()&&past.optString("token")==key&&past.optInt("window",-1)>=0&&
+            past.optString("activity").isNotBlank()&&past.optLong("generation",-1)>=0&&past.optLong("openedAt")>0&&
+            priorPromptScope(past)!=null
+
+    private fun priorRangeProvesDisjoint(past:JSONObject,current:Card):Boolean {
+        val prior=priorPromptScope(past)?:return false
+        val raw=past.optJSONObject("limits")?.takeIf{it.length()>0}?:return false
+        val limits=linkedMapOf<Cat,Int>()
+        for(key in raw.keys().asSequence()){
+            val cat=Cat.ofName(key)?.takeIf{it.name==key}?:return false
+            val n=raw.opt(key)
+            val meters=when(n){is Int->n;is Long->n.takeIf{it in 1L..Int.MAX_VALUE.toLong()}?.toInt();else->null}
+                ?.takeIf{it>0}?:return false
+            limits[cat]=meters
+        }
+        val scoped=prior.copy(limits=limits)
+        return scoped.queueKey()==past.optString("queueKey")&&!scoped.allowedCard(current.cat,current.meters)
+    }
+
+    private fun ownsUnsettledFirstProvider(past:JSONObject,first:JSONObject?):Boolean {
+        if(first==null||past.optString("phase")!=Phase.SENT.name||!past.optBoolean("accepted"))return false
+        val acceptedAt=past.optLong("acceptedAt")
+        return acceptedAt>0&&first.optString("phase")=="ACCEPTED"&&first.optLong("at")==acceptedAt&&
+            first.optInt("observedSdkWindow",-1)>=0&&first.optLong("observedSdkUptime")>0&&
+            AdSdkWindows.contains(first.optString("observedSdkActivity"))
+    }
+
+    /** A neutral native scene can authorize a new official Resume, but it cannot assign an anonymous
+     * previous physical playback to a different task. This check gates WATCH only, never MAX/list. */
     internal fun firstProviderDoesNotReplay(state:JSONObject,ticket:Ticket,baseline:Offer):Boolean {
         if(baseline.max)return true
         val history=state.optJSONObject("history")?:return true
         val current=baseline.card
-        val admission=state.optJSONObject("active")?.takeIf{it.optString("token")==ticket.token}?.optString("admission")
-        val replacement=admission in setOf("AFTER_INDEPENDENT_NATIVE_NEUTRAL","AFTER_INDEPENDENT_CURRENT_CARD","AFTER_VERIFIED_ROUTE")
-        return history.keys().asSequence().mapNotNull{history.optJSONObject(it)}.none{past->
-            if(past.optString("targetDay")!=ticket.scope.target||past.optJSONObject("offer")!=null)return@none false
+        return history.keys().asSequence().mapNotNull{key->history.optJSONObject(key)?.let{key to it}}.none{(key,past)->
+            if(past.optString("targetDay")!=ticket.scope.target||past.optJSONObject("offer")!=null||
+                past.optString("phase")==Phase.ROUTED.name)return@none false
             val first=past.optJSONObject("firstProvider")
-            val possibleFirstProvider=past.optString("phase") in setOf(Phase.EDGE.name,Phase.INPUT_UNCERTAIN.name)||
-                past.optString("phase")==Phase.SENT.name&&past.optBoolean("accepted")
-            if(first?.has("endedUnknown")!=true&&first?.optLong("observedSdkUptime",0L)?.let{it>0}!=true&&
-                !possibleFirstProvider)return@none false
-            val limit=past.optJSONObject("limits")
-            if(limit!=null&&limit.length()>0&&limit.optInt(current.cat.name,0)<current.meters)return@none false
-            val original=past.optJSONObject("currentCardBeforeInput")
+            val exactParent=exactPriorPrompt(key,past)
+            val phase=past.optString("phase")
+            val possibleFirstProvider=exactParent&&(phase in setOf(Phase.EDGE.name,Phase.INPUT_UNCERTAIN.name)||
+                phase==Phase.SENT.name&&past.optBoolean("accepted")&&past.optLong("acceptedAt")>0)
+            val causalProvider=exactParent&&ownsUnsettledFirstProvider(past,first)
+            if(!causalProvider&&!possibleFirstProvider)return@none false // status-only archive is not an actual effect
+            val original=past.optJSONObject("currentCardBeforeInput")?.takeIf{it.optString("day")==current.day}
             val m=original?.optLong("mission")?:0L;val p=original?.optLong("participant")?:0L
-            // After a positive native replacement, unknown old attribution is audit only. Exact old actual same
-            // action stays protected by its observed SDK evidence, safeNewOrdinal and the live watch frontier.
-            if(replacement&&current.mission!=null&&current.participant!=null&&(m<=0||p<=0))
-                return@none false
-            // No historical absence infers that a positively matching UI belongs to a different run.
-            !(m>0&&p>0&&current.mission!=null&&current.participant!=null&&
-                (m!=current.mission||p!=current.participant))
+            val cm=current.mission;val cp=current.participant
+            // Actual official identity wins over a category or distance label that changed after the click.
+            if(m>0&&p>0&&cm!=null&&cp!=null)return@none m==cm&&p==cp
+            if((m>0&&m==cm)||(p>0&&p==cp))return@none true
+            !priorRangeProvesDisjoint(past,current)
         }
     }
 

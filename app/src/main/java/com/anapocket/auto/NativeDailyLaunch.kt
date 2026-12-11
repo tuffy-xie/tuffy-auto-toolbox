@@ -56,6 +56,17 @@ internal object NativeDailyLaunch {
     enum class Result { NONE, HOLD, SENT, VERIFIED, REVIEW_ONLY }
     /** Only an actual ticket transition is progress; passive observations cannot restart a routine. */
     fun repeatAfter(r:Result)=r==Result.VERIFIED
+    /** A failed retained-state observation is unknown, not ordinary permission. An independent live
+     * native lane can positively clear it, but the passive fence stays set if re-observation fails. */
+    internal suspend fun resolvePassiveProbe(eligible:Boolean,readOnlyProbe:()->Boolean,
+        verifiedIndependentNative:suspend ()->Boolean,onUnknown:()->Unit):Boolean {
+        if(!eligible)return false
+        return try{readOnlyProbe()}catch(e:Exception){
+            onUnknown()
+            if(e is kotlinx.coroutines.CancellationException||!verifiedIndependentNative())throw e
+            false
+        }
+    }
     /** Ordinary overlay is an input preparation, not part of native passive readiness. */
     internal fun prepareOrdinary(passive:Boolean,clear:()->Boolean,show:()->Unit){
         if(!passive&&clear())show()

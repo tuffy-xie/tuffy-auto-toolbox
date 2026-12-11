@@ -81,8 +81,18 @@ class NativeDailyLaunchTest {
         assertFalse(readiness(true,false).ready);assertTrue(readiness(true,true).ready);assertEquals(0,ordinary)
         assertTrue(readiness(false,false).ready);assertEquals(1,ordinary)
         val src=listOf("src/main/java/com/anapocket/auto","app/src/main/java/com/anapocket/auto").map{java.io.File(it,"DailyRoutine.kt")}.first{it.isFile}.readText()
-        val fence=src.indexOf("val passive=!challengesOnly&&NativeDailyLaunchRecovery.passiveReadiness(")
+        val fence=src.indexOf("val passive=NativeDailyLaunch.resolvePassiveProbe(!challengesOnly&&legacyApproval==null,")
         assertTrue(fence>=0&&src.indexOf("NativeDailyLaunch.prepareOrdinary(passive,copyVeto::clear){overlay.show()}",fence)>fence)
+        assertTrue(src.indexOf("NativeDailyLaunchRecovery.passiveReadiness(svc,date,readOnly=true)",fence)>fence)
+        assertTrue(src.indexOf("exitFence::retainedNativePreflight",fence)>fence)
+        var probes=0;var fences=0
+        suspend fun uncertain(native:Boolean)=NativeDailyLaunch.resolvePassiveProbe(true,
+            {probes++;throw IllegalStateException("retained read unavailable")},{native},{fences++})
+        assertTrue(runCatching{uncertain(false)}.exceptionOrNull() is IllegalStateException)
+        assertFalse(uncertain(true))
+        assertEquals(2,probes);assertEquals(2,fences)
+        assertTrue(NativeDailyLaunch.resolvePassiveProbe(true,{true},{error("proof not needed")},{error("known")}))
+        assertFalse(NativeDailyLaunch.resolvePassiveProbe(false,{error("ineligible read")},{false},{error("ineligible")}))
         var overlays=0;var copyReads=0
         fun prepare(passive:Boolean,clear:Boolean)=NativeDailyLaunch.prepareOrdinary(passive,{copyReads++;clear}){overlays++}
         prepare(true,true);prepare(true,false)

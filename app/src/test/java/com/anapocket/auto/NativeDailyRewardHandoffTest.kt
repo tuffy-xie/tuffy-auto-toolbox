@@ -132,23 +132,49 @@ class NativeDailyRewardHandoffTest {
         assertEquals(listOf("REWARDS:RUNNING","REWARDS:DONE"),p.marks.filter{it.startsWith("REWARDS:")})
         assertEquals("BLOCKED",clear.state);assertEquals(cause,clear.detail)
     }
-    @Test fun productionUsesOneEphemeralTokenBeforeOldCoordinatorNeverRestoresItFromDisk(){
+    @Test fun productionAggregateStopDefersRewardsAndNeverRestoresOldNativeProofFromDisk()=runBlocking{
         val d=listOf("src/main/java/com/anapocket/auto","app/src/main/java/com/anapocket/auto").map{File(it)}.first{it.isDirectory}
         val s=File(d,"DailyRoutine.kt").readText()
-        val body=s.substringAfter("override fun nativeDailyRewardDeferral(").substringBefore("override suspend fun rewards(")
-        assertTrue(body.contains("val proof=nativeLoadingProof?:return null"));assertTrue(body.contains("!Prefs.loadBlocking(svc).rewardEnabled"))
-        assertTrue(body.contains("NativeDailyRewardHandoff.observe(svc,run,date,proof)"))
-        assertTrue(body.contains("cause==NativeDailyRewardHandoff.ADS_RESUME_UNCONFIRMED&&!challengesOnly&&Prefs.loadBlocking(svc).rewardEnabled"))
-        assertTrue(body.contains("NativeDailyRewardHandoff.decideResume(cause){NativeDailyRewardHandoff.readResume(svc,run,date)}"))
-        assertTrue(s.contains("adsRewardDeferralCause=null"))
-        assertTrue(s.contains("adsRewardDeferralCause=gate.reason"))
-        assertTrue(File(d,"NativeDailyRewardHandoff.kt").readText().contains("AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date"))
-        assertTrue(s.contains("nativeLoadingProof=null"));assertTrue(s.contains("StalledAdRestart.recoverBlankDaily(svc,date,run,nativeLoadingProof,copyVeto)"))
-        val seq=File(d,"RoutineSequence.kt").readText()
-        assertTrue(seq.indexOf("val hold=port.nativeDailyRewardDeferral()") in 0 until seq.indexOf("port.rewards(results.values"))
-        val gate=File(d,"NativeDailyRewardHandoff.kt").readText()
-        assertTrue(gate.contains("!nativeViewClass(n.className)"))
+        val ads=s.substringAfter("override suspend fun ads(").substringBefore("override suspend fun afterAds(")
+        assertTrue(ads.contains("runDailyAggregate(child,date)"))
+        assertTrue(ads.contains("aggregateBlockedThisRound=true"))
+        val gate=s.substringAfter("override fun nativeDailyRewardDeferral(").substringBefore("override suspend fun rewards(")
+        val aggregate=gate.indexOf("if(aggregateBlockedThisRound)return RoutineStepResult(")
+        val older=gate.indexOf("NativeDailyRewardHandoff.decideResume")
+        assertTrue(aggregate in 0 until older)
+        assertTrue(gate.contains("val proof=nativeLoadingProof?:return null"))
+        assertTrue(gate.contains("NativeDailyRewardHandoff.observe(svc,run,date,proof)"))
+        val rewards=s.substringAfter("override suspend fun rewards(").substringBefore("val result:RoutineOutcome")
+        assertTrue(rewards.indexOf("if(currentAggregatePending())return") in 0 until rewards.indexOf("RewardClaimTask(svc)"))
+        val loop=s.substringAfter("while(legacyApproval==null").substringBefore("restarts++")
+        assertTrue(loop.indexOf("if(aggregateBlockedThisRound||currentAggregatePending()") in
+            0 until loop.indexOf("StalledAdRestart.recoverBlankDaily"))
+        val oldHelper=File(d,"NativeDailyRewardHandoff.kt").readText()
+        assertTrue(oldHelper.contains("AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date"))
+        assertTrue(oldHelper.contains("!nativeViewClass(n.className)"))
         for(effect in listOf("ui.back(","ui.tap(","ui.click(","launchApp(","requestStop(","scheduleRoutineRetry(",".observe(svc,date,",".commit(","AccountSafety.authorize(","performGlobalAction("))
-            assertFalse(effect,gate.contains(effect))
+            assertFalse(effect,oldHelper.contains(effect))
+
+        val blocked=RoutineStepResult("BLOCKED",DailyAggregatePass.TWO_COMPLETED_NO_RISE,false)
+        val deferred=RoutineStepResult("DEFERRED","daily_aggregate_stopped_until_scheduled_retry")
+        var rewardInputs=0
+        val port=object:RoutinePort{
+            override fun stopped()=false
+            override fun sameDate()=true
+            override suspend fun progress(stage:String,result:RoutineStepResult){}
+            override suspend fun startup()=RoutineStepResult("DONE","")
+            override suspend fun challenges()=RoutineStepResult("DONE","")
+            override suspend fun ads()=blocked
+            override fun nativeDailyRewardDeferral()=deferred
+            override suspend fun rewards(blockedBefore:Boolean):RoutineStepResult{
+                rewardInputs++
+                error("aggregate stop cannot authorize a competing reward input")
+            }
+        }
+        val result=RoutineSequence(port).run()
+        assertEquals("BLOCKED",result.state)
+        assertEquals(blocked,result.steps["ADS"])
+        assertEquals(deferred,result.steps["REWARDS"])
+        assertEquals(0,rewardInputs)
     }
 }
