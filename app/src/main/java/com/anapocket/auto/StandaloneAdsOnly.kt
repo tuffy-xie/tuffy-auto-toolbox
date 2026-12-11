@@ -51,6 +51,14 @@ internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token
             }==true
         }
 
+
+        /** Do not invoke any retained-work/journal read without a truly focused ANA window. */
+        internal fun <T:Any> inspectFocused(focused:()->Int?,inspect:(Int)->Probe<T>):Probe<T> {
+            val window=focused()?:return Probe.WaitForAna
+            val found=inspect(window)
+            return if(focused()==window)found else Probe.Blocked
+        }
+
         /** No UI ownership, no busy flag and no input port while the user brings ANA to the foreground. */
         internal suspend fun <T:Any> awaitNative(
             live:()->Boolean,inspect:()->Probe<T>,pause:suspend ()->Unit

@@ -85,7 +85,7 @@ class AutoAccessibilityService : AccessibilityService() {
     private val activityEventSequence=java.util.concurrent.atomic.AtomicLong()
     // Generic foreign window-state events may not produce an Activity stamp. They must
     // still break a standalone watch's physical continuity; this never changes ordinary event ordering.
-    internal val standaloneForeignWindowSequence=java.util.concurrent.atomic.AtomicLong()
+    internal val anaForeignWindowSequence=java.util.concurrent.atomic.AtomicLong()
     @Volatile internal var activityEvent:ForegroundActivityEvent?=null
         private set
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -151,7 +151,7 @@ class AutoAccessibilityService : AccessibilityService() {
         if(event!=null)FixedPlainScene.event(this,event)
         if(event!=null)FixedSweepWake.changed(this,event.packageName?.toString().orEmpty())
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            if(event.packageName?.toString()!=StartupPolicy.ANA)standaloneForeignWindowSequence.incrementAndGet()
+            if(event.packageName?.toString()!=StartupPolicy.ANA)anaForeignWindowSequence.incrementAndGet()
             FixedSweepWake.event(this,event.packageName?.toString().orEmpty())
             CheckinRuntime.windowEvent(event.packageName?.toString().orEmpty())
             val component = event.className?.toString().orEmpty()

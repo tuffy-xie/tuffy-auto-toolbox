@@ -491,10 +491,16 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         Evidence.write(svc, name + ".txt", note + ui.dump())
         Evidence.capture(svc,ui,name+".png")
     }
-    private fun standaloneScene(day:String)=
-        CurrentResumeUiConflict.nativeForStandaloneAds(svc,day)?.takeIf{copyVeto.clear()}
+    private fun standaloneScene(day:String):CurrentOfficialResume.Neutral? {
+        val found=FocusedOwnedWindow.window(svc,pkg)?:return null
+        return CurrentResumeUiConflict.nativeForStandaloneAds(svc,day)?.takeIf{
+            it.window==found&&copyVeto.clear()&&FocusedOwnedWindow.window(svc,pkg)==found
+        }
+    }
 
-    internal fun standaloneCandidate(day:String)=standaloneScene(day)?.takeIf{standaloneJournalClear(day)}
+    internal fun standaloneCandidate(day:String)=standaloneScene(day)?.takeIf{
+        standaloneJournalClear(day)&&FocusedOwnedWindow.window(svc,pkg)==it.window
+    }
 
     private fun standaloneNative(only:StandaloneAdsOnly)=
         standaloneCandidate(only.day)?.takeIf{standaloneLive(only)}
@@ -503,28 +509,29 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         standaloneScene(only.day)?.takeIf{standaloneMayStartView(only)&&
             standaloneJournalClear(only.day,own,StandaloneAdsOnly.OwnEdge.WATCH)}
 
+
     internal suspend fun awaitStandaloneRequest(day:String,live:()->Boolean):CurrentOfficialResume.Neutral?=
         StandaloneAdsOnly.awaitNative({live()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&!blocked()},{
-            val pkgNow=ui.currentPackage()
-            val measured=standaloneCandidate(day)
-            when{
-                measured!=null->StandaloneAdsOnly.Probe.Clean(measured)
-                !standaloneJournalClear(day)||StalledAdRestart.watchSdk(svc)!=null||!copyVeto.clear()||
-                    RewardClaimPolicy.nativeRetained(svc,day)||
-                    (pkgNow==pkg&&NativeResumeHandler.read(svc,NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY){
-                        live()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)
-                    })!=null)->StandaloneAdsOnly.Probe.Blocked
-                else->StandaloneAdsOnly.Probe.WaitForAna
+            StandaloneAdsOnly.inspectFocused({FocusedOwnedWindow.window(svc,pkg)}){window->
+                val measured=standaloneCandidate(day)?.takeIf{it.window==window}
+                when{
+                    measured!=null->StandaloneAdsOnly.Probe.Clean(measured)
+                    !standaloneJournalClear(day)||StalledAdRestart.watchSdk(svc)!=null||!copyVeto.clear()||
+                        RewardClaimPolicy.nativeRetained(svc,day)||
+                        NativeResumeHandler.read(svc,NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY){
+                            live()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&FocusedOwnedWindow.window(svc,pkg)==window
+                        })!=null->StandaloneAdsOnly.Probe.Blocked
+                    else->StandaloneAdsOnly.Probe.WaitForAna
+                }
             }
         },{delay(500L)})
 
     private suspend fun confirmStandaloneNative(only:StandaloneAdsOnly,expected:CurrentOfficialResume.Neutral):Boolean {
-        // The passive wait never uses persisted work state. Re-read the exact frame under the acquired AD lease.
+        // Re-observe under our own idle lease. No state from a prior challenge is copied, retired or neutralized.
         val frame=StandaloneAdsOnly.awaitNative({standaloneLive(only)},{
             if(standaloneNative(only)==expected)StandaloneAdsOnly.Probe.Clean(expected) else StandaloneAdsOnly.Probe.Blocked
         },{delay(350L)})?:return false
-        // Common neutral observation does not send a continuation or repair/credit any old receipt.
-        return CurrentResumeUiConflict.permitIndependent(svc,only.day)&&standaloneNative(only)==frame
+        return frame==expected&&standaloneNative(only)==expected
     }
 
     private suspend fun navigateStandalone(only:StandaloneAdsOnly):Boolean {
@@ -998,6 +1005,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         admittedSourceDay=date
         if(RewardClaimPolicy.nativeRetained(svc,date))return blockedResult(runId,date,RewardClaimPolicy.RETAINED_NATIVE)
         val only=standalone
+        fun reviews()=OfficialAdStore.reviewedKeys(svc,date,readOnly=only!=null)
+        fun rowsForAdmission()=if(only==null)OfficialAdStore.attempts(svc,date) else
+            OfficialAdStore.attemptsInLedger(svc,date,readOnly=true)
         if(only==null&&(NativeResumeHandler.read(svc,NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY){
                 existingDailyInput()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)
             })!=null||!CurrentResumeUiConflict.permitIndependent(svc,date)))return DailyAdResult(runId,date,0,0,0,0,0,false,
@@ -1021,7 +1031,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 DailyAdStore.reconcileInterrupted(svc, date)
                 OfficialAdStore.reconcile(svc,date)
             }
-            val old = if(only==null)OfficialAdStore.attempts(svc,date) else OfficialAdStore.attemptsInLedger(svc,date,readOnly=true)
+            val old=rowsForAdmission()
             val runLimit = maxAttempts.coerceIn(1, DAILY_AD_LIMIT)
             overlay.show()
             val readiness=if(only==null)DeviceReady.ensure(svc,runId) else null
@@ -1041,7 +1051,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             else {
                 overlay.show()
                 if(only==null)reviewBlankStall(runId,date)
-                val reviewed=OfficialAdStore.reviewedKeys(svc,date)
+                val reviewed=reviews()
                 val unresolved=old.filterNot{OfficialLoadFailurePolicy.resolved(it,reviewed)}
                 // Use the same verified fresh official daily counter. The tab round-trip never opens a challenge/card.
                 val standaloneCounter=if(only!=null)refreshOfficialEntry(runId,date){standaloneLive(only)}
@@ -1098,14 +1108,14 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     OfficialAdStore.observe(svc,date,initialCounter,runId,if(advancedCounter==null)
                         "fresh_native_reopened_entry_stable_4samples_3seconds"
                         else "fresh_native_counter_past_original_position_no_receipt_attributed")
-                    if(initialCounter<25 && advancedCounter==null && !OfficialAdStore.allResolved(svc,date))
+                    if(initialCounter<25 && advancedCounter==null && !OfficialAdStore.allResolved(svc,date,readOnly=only!=null))
                         return blockedResult(runId,date,"new_official_attempt_requires_review")
                     if(OfficialAdQuota.isComplete(initialCounter)){
                         limit=true;detail="official_limit"
                     }
                     var expectedCounter:Int = initialCounter
                     var runStarts = 0
-                    val reviewsAtStart=OfficialAdStore.reviewedKeys(svc,date).size
+                    val reviewsAtStart=reviews().size
                     while (!limit && !AutoAccessibilityService.stopRequested) {
                         if(only!=null&&!standaloneMayStartView(only)){blockedReason="standalone_ads_scope_or_priority_hold";break}
                         if(!copyVeto.clear()){blockedReason=DailyNativePosition.COPY_HOLD;break}
@@ -1122,11 +1132,12 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                         }
                         if (AdSignals.error(l)) { blockedReason = "official_error_dialog"; DailyAdStore.halt(svc, date, blockedReason); break }
                         if (blocked()) { blockedReason = "accessibility_or_keyguard"; break }
-                        val rows = OfficialAdStore.attempts(svc, date)
-                        if (rows.size >= OfficialAdStore.startCap(svc,date)) { blockedReason="official_attempt_safety_limit"; break }
-                        if (runStarts >= OfficialLoadFailurePolicy.runCap(runLimit,reviewsAtStart,OfficialAdStore.reviewedKeys(svc,date).size)) { detail = "controlled_run_finished"; break }
+                        val rows=rowsForAdmission()
+                        val cap=if(only==null)OfficialAdStore.startCap(svc,date) else OfficialLoadFailurePolicy.startCap(reviews().size)
+                        if (rows.size >= cap) { blockedReason="official_attempt_safety_limit"; break }
+                        if (runStarts >= OfficialLoadFailurePolicy.runCap(runLimit,reviewsAtStart,reviews().size)) { detail = "controlled_run_finished"; break }
                         val before = stableCounter(date)
-                        if (before != null && before != expectedCounter && OfficialLoadFailurePolicy.lateCountBeforeNext(rows, OfficialAdStore.reviewedKeys(svc, date), expectedCounter, before)) {
+                        if (before != null && before != expectedCounter && OfficialLoadFailurePolicy.lateCountBeforeNext(rows,reviews(),expectedCounter,before)) {
                             OfficialAdStore.observe(svc, date, before, runId, "reviewed_uncounted_receipt_counted_late_before_next_start")
                             Logger.i("ADLATECOUNT", "run=$runId baseline=$expectedCounter->$before prior uncounted receipt counted late; original unconfirmed kept")
                             expectedCounter = before
@@ -1174,7 +1185,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                         var standaloneWatch:CurrentOfficialResume.WatchEdge?=null
                         var foreignAtWatch=-1L
                         var enteredAt=-1L
-                        fun noForeignWindow()=foreignAtWatch>=0&&svc.standaloneForeignWindowSequence.get()==foreignAtWatch
+                        fun noForeignWindow()=foreignAtWatch>=0&&svc.anaForeignWindowSequence.get()==foreignAtWatch
                         val controller=owner.run
                         fun owned()=AutoAccessibilityService.currentRunId==controller&&AutoAccessibilityService.instance===svc&&
                             CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&
@@ -1204,12 +1215,12 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                                     if(only==null)edge.enter(same).also{if(it)enteredAt=android.os.SystemClock.uptimeMillis()}
                                     else {
                                         val floor=svc.activityEvent
-                                        val foreign=svc.standaloneForeignWindowSequence.get()
+                                        val foreign=svc.anaForeignWindowSequence.get()
                                         val at=android.os.SystemClock.uptimeMillis()
                                         val proof=CurrentOfficialResume.WatchEdge.fromFocusedNative(watch.window,
                                             FocusedOwnedWindow.window(svc,pkg),VisibleDailyCounter.HOME,floor,
                                             same&&floor==watch.activityEvent,at)
-                                        val permitted=proof!=null&&svc.standaloneForeignWindowSequence.get()==foreign&&
+                                        val permitted=proof!=null&&svc.anaForeignWindowSequence.get()==foreign&&
                                             svc.activityEvent==floor&&standaloneMayStartView(only)
                                         edge.enter(permitted).also{sentEdge->
                                             if(sentEdge){standaloneWatch=proof;foreignAtWatch=foreign;enteredAt=at}
@@ -1244,8 +1255,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                                         nativeCounter(owner,date)==past&&svc.activityEvent==homeReturn
                                 }){
                                 active=null // The exact tail was terminally persisted; do not let generic finally downgrade it.
-                                val rowsNow=OfficialAdStore.attempts(svc,date)
-                                val reviewsNow=OfficialAdStore.reviewedKeys(svc,date)
+                                val rowsNow=rowsForAdmission()
+                                val reviewsNow=reviews()
                                 if(!owned()||svc.activityEvent!=homeReturn||nativeCounter(owner,date)?.value!=past.value||
                                     !OfficialAdQuota.isPastUnresolvedPositions(rowsNow,reviewsNow,date,past.value)){
                                     blockedReason="fresh_official_position_changed_after_unknown_preserved";break
@@ -1258,14 +1269,14 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                                 continue
                             }
                         }
-                        if(receipt.reward&&!receipt.completed&&receipt.reason=="completion_not_confirmed"&&
+                        if(only==null&&receipt.reward&&!receipt.completed&&receipt.reason=="completion_not_confirmed"&&
                             !blocked()&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date&&entry()&&!closeDriver.isRecoverableSurface()){
                             val fresh=refreshOfficialEntry(runId,date)
                             if(fresh!=null&&OfficialAdStore.reconcileRecordedReceipt(svc,date,attempt,fresh))
                                 receipt=AdReceipt(AdState.REWARD_CONFIRMED,completed=true,reward=true,after=fresh)
                         }
                         // 11/25 08:58: own receipt and the counter +2 right after a reviewed uncounted receipt: its late count.
-                        if(receipt.reward&&receipt.reason=="counter_jump_ambiguous"&&receipt.after==before+2&&
+                        if(only==null&&receipt.reward&&receipt.reason=="counter_jump_ambiguous"&&receipt.after==before+2&&
                             !blocked()&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date&&entry()&&!closeDriver.isRecoverableSurface()){
                             val fresh=refreshOfficialEntry(runId,date)
                             if(fresh!=null&&OfficialAdStore.reconcileLateCount(svc,date,attempt,fresh)){
@@ -1294,7 +1305,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                             if(receipt.reason=="counter_jump_ambiguous" && !AutoAccessibilityService.stopRequested){
                                 val window=advancedCounterWindow(date)
                                 val fresh=window?.let{refreshOfficialEntry(runId,date){advancedCounterWindow(date)==it}}
-                                val currentRows=OfficialAdStore.attempts(svc,date)
+                                val currentRows=rowsForAdmission()
                                 if(fresh!=null && OfficialAdQuota.isPastUnresolvedPositions(currentRows,reviewed,date,fresh)){
                                     OfficialAdStore.observe(svc,date,fresh,runId,"fresh_native_shared_counter_advance_original_receipt_unattributed")
                                     Logger.i("ADBASELINE","run=$runId shared_counter_advance_after_viewing=$before->$fresh original_attempt_preserved=true")

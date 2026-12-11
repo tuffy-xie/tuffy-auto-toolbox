@@ -38,6 +38,34 @@ class StandaloneAdsOnlyTest {
         assertEquals(1,input)
     }
 
+
+    @Test fun actualFocusedProbeNeverReadsOldWorkInSettingsOrAfterFocusRace()=runBlocking {
+        var focus:Int?=null
+        var reads=0
+        var waits=0
+        var retainsCurrent=false
+        var swap=false
+        val arbiter=UiOwnership()
+        fun inspect()=StandaloneAdsOnly.inspectFocused({focus}){w->
+            reads++
+            if(swap)focus=99
+            if(retainsCurrent)StandaloneAdsOnly.Probe.Blocked else StandaloneAdsOnly.Probe.Clean(w)
+        }
+        val frame=StandaloneAdsOnly.awaitNative({arbiter.owner()==null},::inspect,{
+            assertNull(arbiter.owner())
+            if(++waits==3){assertEquals(0,reads);focus=17}
+        })
+        assertEquals(17,frame)
+        assertEquals(2,reads)
+        assertNull(arbiter.owner())
+
+        retainsCurrent=true
+        assertNull(StandaloneAdsOnly.awaitNative({true},::inspect,{}))
+        retainsCurrent=false
+        swap=true
+        assertNull(StandaloneAdsOnly.awaitNative({true},::inspect,{}))
+    }
+
     @Test fun modalOnArrivalAndDayOrLeaseChangesNeverQualifyEvenWithOldCleanSample()=runBlocking {
         val leases=UiOwnership()
         val l=leases.reserveIdleDailyAds(run)!!
@@ -228,7 +256,10 @@ class StandaloneAdsOnlyTest {
         val passive=entry.substringBefore("private suspend fun confirmStandaloneNative")
         for(sink in listOf("permitIndependent","clickExactSemanticOwned","launchApp(","AdTaskReturn","StartupFlow(","ui.back("))
             assertFalse(sink,passive.contains(sink))
-        assertTrue(entry.indexOf("standaloneLive(only)") in 0 until entry.indexOf("CurrentResumeUiConflict.permitIndependent"))
+        assertTrue(passive.contains("inspectFocused"))
+        assertFalse(entry.contains("CurrentResumeUiConflict.permitIndependent"))
+        assertTrue(entry.contains("standaloneNative(only)==expected"))
+        assertTrue(ad.contains("reviewedKeys(svc,date,readOnly=only!=null)"))
         assertTrue(entry.indexOf("standalone?.let{return navigateStandalone(it)}") in 0 until entry.indexOf("StartupFlow("))
         val only=entry.substringAfter("private suspend fun navigateStandalone").substringBefore("private suspend fun navigate(")
         assertTrue(only.contains("NativeEarnNavigation.read"))
@@ -244,7 +275,7 @@ class StandaloneAdsOnlyTest {
         assertTrue(ad.contains("OfficialAdStore.attemptsInLedger(svc,day,readOnly=true)"))
         assertTrue(ad.contains("standaloneWatch?.ownsProvider(e,sdk)==true"))
         assertTrue(ad.contains("standaloneWatch?.ownsNativeReturn(homeReturn,departure,"))
-        assertTrue(service.contains("standaloneForeignWindowSequence.incrementAndGet()"))
+        assertTrue(service.contains("anaForeignWindowSequence.incrementAndGet()"))
         assertTrue(ad.contains("only?.let{standaloneArmedPage(it,attempt)?.window==watch.window}!=false"))
         val ordinaryGuard=File(src,"CheckinRuntime.kt").readText()
         assertTrue(ordinaryGuard.contains("AutoAccessibilityService.isRunning||anaPriorityWindow()"))
