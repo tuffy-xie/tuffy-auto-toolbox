@@ -792,7 +792,9 @@ internal object TaskRecoveryJournal {
         return OrdinaryCardOpen.episodeKey(scope.token.run,OrdinaryCardOpen.Card(target,cat,title,meters))
     }
 
-    fun mayRetryOrdinary(svc:AutoAccessibilityService,target:String,card:ChallengeCard):Boolean=readSafely {
+    /** A new card in the measured queue is denied only by an exact fence from this controller, if present.
+     * Existing resume/Boost uses its own proof, never this new-open gate. */
+    fun mayOpenNewCard(svc:AutoAccessibilityService,target:String,card:ChallengeCard):Boolean=readSafely {
         val scope=owner(svc)?:return@readSafely false
         val key=ordinaryKey(scope,Subject(card.title,card.meters,category=card.cat),target)?:return@readSafely false
         val old=ReliableLedger.readForDisplay(svc,AREA,scope.day,key)
@@ -825,39 +827,42 @@ internal object TaskRecoveryJournal {
         val ui=Ui(svc)
         val visible=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==pin.window&&it.packageName?.toString()==pkg}
         val sheet=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/design_bottom_sheet"}?:return@readSafely null
-        fun field(id:String)=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/$id"&&
-            CardOwnershipPolicy.belongsTo(it,sheet,{n->n.parent},{n->n.windowId==pin.window&&n.packageName?.toString()==pkg})}
+        fun native(n:android.view.accessibility.AccessibilityNodeInfo)=n.windowId==pin.window&&n.isVisibleToUser&&
+            n.packageName?.toString()==pkg&&NativeDailyRewardHandoff.nativeViewClass(n.className)&&
+            !ChallengeScanPolicy.adContainer(n.viewIdResourceName)
+        if(!native(sheet))return@readSafely null
+        val children=visible.filter{CardOwnershipPolicy.belongsTo(it,sheet,{n->n.parent},::native)}
+        fun field(id:String)=children.singleOrNull{it.viewIdResourceName=="$pkg:id/$id"&&native(it)}
         val title=field("text_name")?.let(ui::label)?:return@readSafely null
         val date=field("text_date")?.let(ui::label)?:return@readSafely null
         if(field("close")==null)return@readSafely null
-        val labels=visible.map(ui::label)
-        val ids=visible.mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet()
-        val parsed=Cards.fromTodayTitle(title)?:return@readSafely null
-        if(!HomeNavigationPolicy.nativeDetail(pkg,labels,ids)||"message" in ids||ChallengeSignals.dialog(labels)||
-            !ReserveDay.detailDate(date,labels,scope.target,null))return@readSafely null
+        val labels=children.map(ui::label)
+        val ids=children.mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet()
+        val parsed=OrdinaryCardOpen.detailCard(scope.target,title,date,labels)?:return@readSafely null
+        if(visible.any{it.viewIdResourceName=="android:id/message"}||"image_close" in ids||
+            ChallengeSignals.dialog(labels)||AdSignals.receipt(labels)||AdSignals.error(labels))return@readSafely null
         val expected=OrdinaryCardOpen.Card(scope.target,ticket.planned.category?:return@readSafely null,
             ticket.planned.title?:return@readSafely null,ticket.planned.meters?:return@readSafely null)
-        if(!OrdinaryCardOpen.matches(expected,OrdinaryCardOpen.Card(scope.target,parsed.cat,title,
-                parsed.meters?:return@readSafely null)))return@readSafely null
+        if(!OrdinaryCardOpen.matches(expected,parsed))return@readSafely null
         val counted=field("title_count")?.let(ui::label)
         val points=field("current_point")?.let(ui::label)?.replace(",","")?.removeSuffix("pt")?.trim()?.toIntOrNull()
         val ordinal=counted?.let{if(MaxBoostDialogPolicy.hasCopy(listOf(it)))5 else ChallengeSignals.nextBoost(listOf(it))?.minus(1)}
-        val official=ui.officialChallengeIdentity()
-        val actual=Subject(title,parsed.meters,category=parsed.cat,count=ordinal,points=points,
-            mission=official?.missionId,participant=official?.participationId)
+        val actual=Subject(title,parsed.meters,category=parsed.cat,count=ordinal,points=points)
         if(!sameSurface(svc,scope,pin)||!live())return@readSafely null
         OrdinaryDetail(pin,actual,date)
     }
 
     /** One exact OPEN_INTENT -> IN_FLIGHT -> OPENED chain; failed readback cannot produce a Join capability. */
-    fun opened(svc:AutoAccessibilityService,ticket:Opening,detail:OrdinaryDetail,live:()->Boolean):OpenPanel?=readSafely {
+    suspend fun opened(svc:AutoAccessibilityService,ticket:Opening,detail:OrdinaryDetail,live:()->Boolean):OpenPanel?=readSafely {
         val scope=ticket.scope
         val pin=detail.surface
-        val s=detail.subject
+        if(ordinaryDetail(svc,ticket,live)!=detail)return@readSafely null
+        val official=Ui(svc).officialChallengeIdentity()
+        if(ordinaryDetail(svc,ticket,live)!=detail)return@readSafely null
+        val s=detail.subject.copy(mission=official?.missionId,participant=official?.participationId)
         val title=s.title?:return@readSafely null
         val meters=s.meters?:return@readSafely null
         val cat=s.category?:return@readSafely null
-        if(ordinaryDetail(svc,ticket,live)!=detail)return@readSafely null
         val changed=ReliableLedger.mutate(svc,AREA,scope.day,ticket.id){row->
             row?.takeIf{sameOrdinaryIntent(it,ticket,OrdinaryCardOpen.IN_FLIGHT)&&sameSurface(svc,scope,pin)&&live()}
                 ?.put("state",OrdinaryCardOpen.OPENED)?.put("openedAt",System.currentTimeMillis())?.put("actual",s.json())

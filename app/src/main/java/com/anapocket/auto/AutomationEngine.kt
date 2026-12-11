@@ -150,27 +150,35 @@ class AutomationEngine(
     /** This is the ordinary Today intake only, not the current-resume queue or Tomorrow. */
     internal suspend fun openOrdinaryChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose):TaskRecoveryJournal.OpenPanel? {
         val meters=card.meters?:return null
-        if(!TaskRecoveryJournal.mayRetryOrdinary(svc,scanDate,card))return null
+        if(!TaskRecoveryJournal.mayOpenNewCard(svc,scanDate,card))return null
         var admitted:TaskRecoveryJournal.OpenPanel?=null
         seekChallenge(card){fresh->
             val window=fresh.windowId
             val gen=DetailEvents.generation()
+            val expected=OrdinaryCardOpen.Card(scanDate,card.cat,card.title,meters)
             fun control():MeasuredOpenControl? {
-                if(!purpose.live()||DetailEvents.generation()!=gen||activeFilteredCategory!=card.cat||
-                    !physicalCurrentQueue(window,card.cat,purpose.live))return null
+                if(!purpose.live()||DetailEvents.generation()!=gen||ReserveDay.active!=null||
+                    AutoAccessibilityService.foregroundActivity!=MaxBoostDialogPolicy.ACTIVITY||
+                    FocusedOwnedWindow.window(svc,pkg)!=window||todayList(card.cat)==null)return null
                 val visible=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser&&
                     it.packageName?.toString()==pkg}
                 val list=CardOwnershipPolicy.unique(visible.filter{it.isEnabled&&it.viewIdResourceName=="$pkg:id/list"})
                     ?:return null
-                val label=CardOwnershipPolicy.unique(visible.filter{it.isEnabled&&it.viewIdResourceName=="$pkg:id/text_name"&&
-                    sameCardTitle(it,ui.label(it),card.title,meters,card.cat,false)})?:return null
+                if(visible.any{it.viewIdResourceName=="android:id/message"||it.viewIdResourceName=="$pkg:id/design_bottom_sheet"}||
+                    ChallengeSignals.dialog(visible.map(ui::label)))return null
+                val labels=visible.filter{it.isEnabled&&it.viewIdResourceName=="$pkg:id/text_name"}
+                val label=OrdinaryCardOpen.uniqueTodayTarget(expected,labels,ui::label){node->
+                    nativeCardFields(node).singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"&&
+                        it.isVisibleToUser&&it.windowId==window}?.let(ui::label)
+                }?:return null
                 val fields=nativeCardFields(label)
                 val item=fields.firstOrNull()?:return null
                 fun inScope(n:AccessibilityNodeInfo)=n.windowId==window&&n.isVisibleToUser&&
-                    n.packageName?.toString()==pkg&&n.className?.toString()?.let{!it.endsWith("WebView")}==true
+                    n.packageName?.toString()==pkg&&NativeDailyRewardHandoff.nativeViewClass(n.className)&&
+                    !ChallengeScanPolicy.adContainer(n.viewIdResourceName)
                 val period=CardOwnershipPolicy.unique(fields.filter{it.viewIdResourceName=="$pkg:id/text_period"&&inScope(it)})
                     ?:return null
-                if(!inScope(item)||!DailyCardDeadline.matches(ui.label(period),scanDate)||
+                if(fields.any{it.isVisibleToUser&&!inScope(it)}||!inScope(item)||!DailyCardDeadline.matches(ui.label(period),scanDate)||
                     !CardOwnershipPolicy.belongsTo(item,list,{it.parent},::inScope))return null
                 fun canClick(n:AccessibilityNodeInfo)=inScope(n)&&n.isEnabled&&n.isClickable&&
                     n.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}
@@ -183,7 +191,8 @@ class AutomationEngine(
                 val listBounds=Rect().also(list::getBoundsInScreen)
                 if(titleBounds.isEmpty||itemBounds.isEmpty||actionBounds.isEmpty||
                     !actionBounds.contains(titleBounds)||!itemBounds.contains(actionBounds)||
-                    !listBounds.contains(itemBounds)||DetailEvents.generation()!=gen)return null
+                    !listBounds.contains(actionBounds)||!listBounds.contains(titleBounds)||
+                    DetailEvents.generation()!=gen||FocusedOwnedWindow.window(svc,pkg)!=window)return null
                 return MeasuredOpenControl(label,action,titleBounds,actionBounds)
             }
             val exact=control()

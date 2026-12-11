@@ -6,8 +6,8 @@ import org.junit.Test
 
 class OrdinaryCardOpenAcceptanceTest {
     private val day="2026-12-11"
-    private val card=OrdinaryCardOpen.Card(day,Cat.CAR,"CAR 10km",10000)
-    private val sameCard=card.copy(title=" CAR \uFF11\uFF10\uFF4B\uFF4D ")
+    private val card=OrdinaryCardOpen.Card(day,Cat.CAR,"\u8ECA\u3067 10km",10000)
+    private val sameCard=card.copy(title=" \u8ECA\u3067 \uFF11\uFF10\uFF4B\uFF4D ")
     private data class Bound(val card:OrdinaryCardOpen.Card)
     private data class Node(val name:String,val window:Int=4)
 
@@ -22,6 +22,8 @@ class OrdinaryCardOpenAcceptanceTest {
         var permitIntent=true
         var permitReserve=true
         var stableWindow=true
+        var changesAfterReserve=false
+        var observes=0
         var response=true
         var uncertainException=false
         var exactDetail:OrdinaryCardOpen.Card?=null
@@ -37,6 +39,7 @@ class OrdinaryCardOpenAcceptanceTest {
                 mayRetry={OrdinaryCardOpen.mayStart(records[key(it)])},exempt={false},live={true},
                 process={ c->
                     starts++
+                    var exactReads=0
                     val outcome=OrdinaryCardOpen.execute(
                         intend={
                             val id=key(c)
@@ -52,12 +55,13 @@ class OrdinaryCardOpenAcceptanceTest {
                                 true
                             }
                         },
-                        send={_,physicalBoundary->physicalBoundary({stableWindow}){
+                        send={_,physicalBoundary->physicalBoundary({stableWindow&&(!changesAfterReserve||exactReads++==0)}){
                             clicks++
                             if(uncertainException)error("binder response gone")
                             response
                         }},
                         observeAndBind={id->
+                            observes++
                             exactDetail?.takeIf{OrdinaryCardOpen.matches(c,it)&&records[id]==OrdinaryCardOpen.IN_FLIGHT}
                                 ?.let{detail->
                                     records[id]=OrdinaryCardOpen.OPENED
@@ -103,6 +107,47 @@ class OrdinaryCardOpenAcceptanceTest {
             assertEquals(0,f.joins)
             assertEquals(OrdinaryCardOpen.Result.REFUSED_BEFORE_INPUT,f.result)
         }
+    }
+
+
+    @Test fun retainedFenceWithoutAndroidEntryCannotBorrowLaterOrdinaryDetail()=runBlocking {
+        val f=Fixture(card).apply{changesAfterReserve=true;exactDetail=card}
+        f.sweep(card,sameCard)
+        assertEquals(OrdinaryCardOpen.IN_FLIGHT,f.records[f.key(card)])
+        assertEquals(1,f.intents)
+        assertEquals(0,f.clicks)
+        assertEquals(0,f.observes)
+        assertEquals(0,f.joins)
+        assertEquals(OrdinaryCardOpen.Result.FENCED_NO_INPUT,f.result)
+    }
+
+    @Test fun ordinaryFenceOnlyBlocksSameNewCardInMeasuredQueue(){
+        assertTrue(OrdinaryCardOpen.mayStart(null))
+        assertTrue(OrdinaryCardOpen.mayStart(OrdinaryCardOpen.INTENT))
+        assertFalse(OrdinaryCardOpen.mayStart("unclear_not_an_exact_ordinary_fence"))
+        assertFalse(OrdinaryCardOpen.mayStart(OrdinaryCardOpen.IN_FLIGHT))
+        assertFalse(OrdinaryCardOpen.mayStart(OrdinaryCardOpen.OPENED))
+        assertFalse(OrdinaryCardOpen.mayStart("unreadable_state"))
+        // A different controller or business day cannot pick up the prior incident key.
+        assertNotEquals(OrdinaryCardOpen.episodeKey("new",card),OrdinaryCardOpen.episodeKey("old",card))
+        assertNotEquals(OrdinaryCardOpen.episodeKey("new",card),OrdinaryCardOpen.episodeKey("new",card.copy(day="2026-12-12")))
+    }
+
+    @Test fun dailyTargetWithNonDailyNeighborAndTaggedDetailUsesActualNativeParsers(){
+        data class Tile(val id:Int,val text:String,val period:String?)
+        val tagged=card.copy(title="[\u671F\u9593\u9650\u5B9A] "+card.title)
+        val today="2026/12/11\u307E\u3067"
+        val valid=Tile(1,tagged.title,today)
+        val adjacent=Tile(2,"[\u6BCE\u9031] "+card.title,null)
+        val inactive=Tile(3,tagged.title,"2026/12/12\u307E\u3067")
+        fun target(vararg nodes:Tile)=OrdinaryCardOpen.uniqueTodayTarget(tagged,nodes.toList(),Tile::text,Tile::period)
+        assertNotNull(Cards.fromTodayTitle(tagged.title))
+        assertNull(Cards.fromTitle(tagged.title))
+        assertEquals(valid,target(valid,adjacent,inactive,valid.copy()))
+        assertNull(target(valid,valid.copy(id=4),adjacent))
+        assertNull(target(valid,valid.copy(id=4,period=null)))
+        assertEquals(tagged,OrdinaryCardOpen.detailCard(day,tagged.title,"2026/12/11",listOf(tagged.title)))
+        assertNull(OrdinaryCardOpen.detailCard(day,tagged.title,"2026/12/12",listOf(tagged.title)))
     }
 
     @Test fun onlyExactDurablyBoundDetailMayJoin()=runBlocking {

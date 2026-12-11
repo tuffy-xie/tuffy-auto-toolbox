@@ -16,7 +16,23 @@ internal object OrdinaryCardOpen {
     fun matches(expected:Card,observed:Card):Boolean = expected.day==observed.day&&
         expected.category==observed.category&&expected.meters==observed.meters&&Cards.sameListTitle(expected.title,observed.title)
 
-    enum class Result { REFUSED_BEFORE_INPUT, DISPATCHED_UNVERIFIED, DISPATCH_RESULT_UNKNOWN, BOUND }
+    /** Assess only expected daily title instances. Unknown adjacent cards do not invalidate this exact card. */
+    fun <N:Any> uniqueTodayTarget(expected:Card,nodes:List<N>,label:(N)->String,period:(N)->String?):N? {
+        val matching=nodes.distinct().filter{node->
+            val seen=Cards.fromTodayTitle(label(node))?:return@filter false
+            matches(expected,Card(expected.day,seen.cat,seen.title,seen.meters?:return@filter false))
+        }.map{it to period(it)}
+        if(matching.any{!DailyCardDeadline.readable(it.second)})return null
+        return matching.singleOrNull{DailyCardDeadline.matches(it.second,expected.day)}?.first
+    }
+
+    fun detailCard(day:String,title:String,date:String,labels:List<String>):Card? {
+        val parsed=Cards.fromTodayTitle(title)?:return null
+        if(!ReserveDay.detailDate(date,labels,day,null))return null
+        return Card(day,parsed.cat,parsed.title,parsed.meters?:return null)
+    }
+
+    enum class Result { REFUSED_BEFORE_INPUT, FENCED_NO_INPUT, DISPATCHED_UNVERIFIED, DISPATCH_RESULT_UNKNOWN, BOUND }
     data class Outcome<B>(val result:Result,val binding:B?=null)
 
     suspend fun <T:Any,B:Any> execute(intend:()->T?, reserve:(T)->Boolean,
@@ -24,16 +40,21 @@ internal object OrdinaryCardOpen {
         observeAndBind:suspend (T)->B?):Outcome<B> {
         val ticket=intend()?:return Outcome(Result.REFUSED_BEFORE_INPUT)
         var held=false
+        var entered=false
         val sent=try {
             send(ticket){stillExact,emit->
                 if(held||!stillExact()||!reserve(ticket))false else {
                     held=true
-                    stillExact()&&emit()
+                    if(!stillExact())false else {
+                        entered=true
+                        emit()
+                    }
                 }
             }
         } catch(e:kotlinx.coroutines.CancellationException){throw e}
           catch(e:RuntimeException){if(!held)throw e;false}
         if(!held)return Outcome(Result.REFUSED_BEFORE_INPUT)
+        if(!entered)return Outcome(Result.FENCED_NO_INPUT)
         // Even false/uncertain can have reached Android. A genuine detail can be consumed; never emit again.
         val bound=observeAndBind(ticket)
         return if(bound!=null) Outcome(Result.BOUND,bound)

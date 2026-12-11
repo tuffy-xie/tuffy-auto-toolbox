@@ -2663,7 +2663,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val purpose=TaskRecoveryJournal.OpenPurpose(runId,TaskRecoveryJournal.Subject(card.title,card.meters,category=card.cat),::currentOpen)
         val queue=currentTravelQueue
         currentTaskOpen=null
-        check(TaskRecoveryJournal.mayRetryOrdinary(svc,date,card)){"ordinary_open_already_held_or_unverified_"+card.cat}
+        check(TaskRecoveryJournal.mayOpenNewCard(svc,date,card)){"ordinary_open_already_held_or_unverified_"+card.cat}
         val ordinaryPanel=if(queue==null)
             withTimeoutOrNull(20_000L){engine.openOrdinaryChallenge(card,purpose)}
         else null
@@ -3698,7 +3698,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             scanned=true;lastPlan=s.cards;seenInPlans.addAll(s.cards.map{it.key})
                             s
                         },
-                        mayRetry={c->c.key !in viewKeys&&TaskRecoveryJournal.mayRetryOrdinary(svc,date,c)&&
+                        mayRetry={c->c.key !in viewKeys&&TaskRecoveryJournal.mayOpenNewCard(svc,date,c)&&
                              ChallengeStore.find(svc,date,c.key).let{r->
                             r==null||(r.optJSONArray("ads")?.length()?:0)==0||InitialRejoinPolicy.mayRejoin(r,date,true)
                         }},
