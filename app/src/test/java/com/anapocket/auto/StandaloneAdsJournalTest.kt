@@ -95,6 +95,11 @@ class StandaloneAdsJournalTest {
         official=25
         assertTrue(read())
         assertEquals(1,writes)
+        assertFalse(StandaloneAdsOnly.observeFullWithoutWatch(full,{owner},{25},{owner=false;25},cap))
+        assertEquals(1,writes) // same window lost after the last apparent 25: publication is never entered
+        owner=true
+        assertFalse(StandaloneAdsOnly.observeFullWithoutWatch(full,{owner},{25},{25},{false}))
+        assertEquals(1,writes) // publication boundary can refuse independently after earlier witness checks
     }
 
     @Test fun exactOwnPlusOneNeverClaimsARewardAndLateFocusInvalidatesFinalCas(){
