@@ -907,7 +907,9 @@ class AutomationEngine(
         }finally{columnMaxMeters=null}
     }
     private class MeasuredColumn(val owner:UiOwnership.Token,val window:Int,val current:()->Boolean,
-        val observe:suspend ()->SharedChallengeContinuation.ListStamp?)
+        val observe:suspend ()->SharedChallengeContinuation.ListStamp?,val revision:Long,
+        var terminal:NativeColumnTail?=null)
+    internal data class HandedBackScan(val result:ColumnScan<ChallengeCard>,val terminal:NativeColumnTail?)
     private fun physicalCurrentQueue(window:Int,category:Cat,live:()->Boolean):Boolean {
         if(!live()||ReserveDay.active!=null||TokyoDate.of()!=scanDate||FocusedOwnedWindow.window(svc,pkg)!=window||
             !CurrentResumeUiConflict.unobstructedList(svc,scanDate,window)||dateControls().singleOrNull()?.let{
@@ -941,13 +943,14 @@ class AutomationEngine(
         return cards.takeIf{live()&&CurrentResumeUiConflict.unobstructedList(svc,scanDate,proof.window)&&
             DetailEvents.generation()==generation}.orEmpty()
     }
-    internal suspend fun scanHandedBackColumn(cat:Cat,maxMeters:Int,live:()->Boolean):ColumnScan<ChallengeCard> {
-        check(activeFilteredCategory==cat&&live()&&ReserveDay.active==null){"current_queue_scope_lost"}
+    internal suspend fun scanHandedBackColumn(cat:Cat,maxMeters:Int,live:()->Boolean):HandedBackScan {
+        val revision=Prefs.fixedRevision.get()
+        check(activeFilteredCategory==cat&&live()&&ReserveDay.active==null&&Prefs.fixedLive(revision)){"current_queue_scope_lost"}
         val owner=CheckinRuntime.ownership.owner()?.takeIf{it.app=="ANA"&&it.run==AutoAccessibilityService.currentRunId}
             ?:error("current_queue_lease_lost")
         val initial=observeSharedCategoryStamp(cat,scanDate,live)?:error("current_queue_native_list_unverified")
-        fun current()=activeFilteredCategory==cat&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&
-            physicalCurrentQueue(initial.window,cat,live)
+        fun current()=activeFilteredCategory==cat&&Prefs.fixedLive(revision)&&
+            CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&physicalCurrentQueue(initial.window,cat,live)
         suspend fun observed()=observeSharedCategoryStamp(cat,scanDate,::current)?.takeIf{it.window==initial.window}
         var completeTop=false
         repeat(25){
@@ -989,7 +992,51 @@ class AutomationEngine(
             }
         }
         check(completeTop){"current_queue_top_budget_or_proof_missing"}
-        return scanFilteredColumn(cat,maxMeters,MeasuredColumn(owner,initial.window,::current,::observed))
+        val scope=MeasuredColumn(owner,initial.window,::current,::observed,revision)
+        val result=scanFilteredColumn(cat,maxMeters,scope)
+        return HandedBackScan(result,scope.terminal)
+    }
+    private fun scanTailFields(stamp:SharedChallengeContinuation.ListStamp):String? {
+        if(FocusedOwnedWindow.window(svc,pkg)!=stamp.window)return null
+        val nodes=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==stamp.window}
+        val titles=nodes.filter{it.viewIdResourceName=="$pkg:id/text_name"}
+        if(stamp.position.startsWith("VERIFIED_NATIVE_EMPTY:")){
+            if(titles.isNotEmpty())return null
+            val list=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/list"}?:return null
+            val empty=nodes.singleOrNull{ui.label(it)=="\u53c2\u52a0\u53ef\u80fd\u306a\u30c1\u30e3\u30ec\u30f3\u30b8\u306f\u3042\u308a\u307e\u305b\u3093"}?:return null
+            var parent=empty.parent
+            repeat(12){
+                val current=parent?:return null
+                if(current.windowId!=stamp.window)return null
+                if(current==list)return stamp.position
+                parent=current.parent
+            }
+            return null
+        }
+        if(titles.isEmpty())return null
+        val raw=titles.map{title->
+            val day=nativeCardFields(title).singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"&&it.isVisibleToUser}
+                ?:return null
+            val label=ui.label(day).takeIf{it.isNotBlank()}?:return null
+            listOf(ui.label(title),label,Rect().also(title::getBoundsInScreen).toShortString(),
+                Rect().also(day::getBoundsInScreen).toShortString()).joinToString("\u0000")
+        }.joinToString("\u0001")
+        return java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString(""){"%02x".format(it.toInt()and 255)}
+    }
+    internal fun emptyTailStillCurrent(tail:NativeColumnTail)=
+        tail.matches(tail.stamp,DetailEvents.generation(),Prefs.fixedRevision.get(),scanTailFields(tail.stamp))&&
+            DetailEvents.generation()==tail.generation&&Prefs.fixedLive(tail.revision)
+
+    internal suspend fun confirmScannedEmpty(tail:NativeColumnTail,cat:Cat,maxMeters:Int,live:()->Boolean):Boolean {
+        if(!live()||tail.stamp.category!=cat||tail.stamp.day!=scanDate||
+            !tail.matches(tail.stamp,DetailEvents.generation(),Prefs.fixedRevision.get(),scanTailFields(tail.stamp)))return false
+        val current=observeSharedCategoryStamp(cat,scanDate,live)?:return false
+        if(!tail.matches(current,DetailEvents.generation(),Prefs.fixedRevision.get(),scanTailFields(current))||
+            !CurrentResumeUiConflict.unobstructedList(svc,scanDate,current.window))return false
+        val visible=CategoryRunSelection.plan(visibleDailyCards(cat,tail=true),maxMeters)
+        return visible.isEmpty()&&live()&&tail.matches(current,DetailEvents.generation(),Prefs.fixedRevision.get(),scanTailFields(current))&&
+            CurrentResumeUiConflict.unobstructedList(svc,scanDate,current.window)
     }
     private suspend fun scanFilteredCards(cat:Cat,maxMeters:Int,scope:MeasuredColumn?):List<ChallengeCard> {
         check(activeFilteredCategory==cat&&(scope?.current?.invoke()?:ensureListPage())) { "filtered_category_context_lost" }
@@ -1034,8 +1081,15 @@ class AutomationEngine(
                 check(observedInScan.isNotEmpty()||officialEmpty||onlyNonDaily){"empty_scan_without_native_official_proof"}
                 Logger.i("CHPLAN","category=$cat pages=${page+1} complete=true eligible=${found.size} source=JOINABLE")
                 if(scope!=null){
-                    check(scope.current()&&DetailEvents.generation()==generationAtPage&&
-                        scope.observe()==verified&&scope.current()){"current_queue_native_day_category_changed_at_end"}
+                    val atEnd=verified?:error("current_queue_native_terminal_frame_missing")
+                    val fields=scanTailFields(atEnd)
+                    val checked=scope.observe()
+                    check(scope.current()&&checked==atEnd&&DetailEvents.generation()==generationAtPage){
+                        "current_queue_native_day_category_changed_at_end"
+                    }
+                    // A missing exact native tail can never prove NO NEXT; already discovered positive items remain eligible.
+                    scope.terminal=fields?.let{NativeColumnTail(atEnd,generationAtPage,scope.revision,it)}
+                        ?.takeIf{it.matches(checked,DetailEvents.generation(),Prefs.fixedRevision.get(),checked?.let(::scanTailFields))}
                 }
                 return found.values.toList()
             }

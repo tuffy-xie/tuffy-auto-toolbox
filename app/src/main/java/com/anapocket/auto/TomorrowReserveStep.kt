@@ -182,16 +182,24 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     override suspend fun verifiesEmptyForIncident(cat:Cat):Boolean {
         val (epoch,started)=scannedForIncident[cat]?:return false
         if(narrow||stopped()||TaskRecoveryJournal.queueEpoch(ctx)!=epoch||e.tomorrowLockedAfterScan(cat)!=false)return false
+        // Until the same complete native nonempty sequence is positively witnessed, only the official literal empty
+        // template supports an incident-empty observation. It does not turn a normal reservation result into completion.
+        val generation=DetailEvents.generation()
+        val revision=Prefs.fixedRevision.get()
         val native=e.observeSharedCategoryStamp(cat,pass.target,{!stopped()},pass)
             ?.takeIf{it.position.startsWith("VERIFIED_NATIVE_EMPTY:")}?:return false
-        if(stopped()||TaskRecoveryJournal.queueEpoch(ctx)!=epoch)return false
+        if(stopped()||TaskRecoveryJournal.queueEpoch(ctx)!=epoch||DetailEvents.generation()!=generation||!Prefs.fixedLive(revision))return false
         val active=CurrentOfficialResumeStore.read(ctx)?.optJSONObject("active")?:return false
         val cap=active.optJSONObject("limits")?.optInt(cat.name)?.takeIf{it>0}?:return false
-        emptyForIncident[cat]=TaskRecoveryJournal.EmptyColumn(epoch,cat,cap,started,System.currentTimeMillis(),native.window)
+        emptyForIncident[cat]=TaskRecoveryJournal.EmptyColumn(epoch,cat,cap,started,System.currentTimeMillis(),
+            NativeColumnTail(native,generation,revision,native.position))
         return true
     }
     override fun verifiedWholeEmptyForIncident(scanned:Map<Cat,Int>){
-        if(!narrow&&!stopped())TaskRecoveryJournal.verifiedEmpty(ctx,run,scanned,emptyForIncident.values){!stopped()}
+        val latest=emptyForIncident.values.maxByOrNull{it.observed}?.terminal?:return
+        if(!narrow&&!stopped())TaskRecoveryJournal.verifiedEmpty(ctx,run,scanned,emptyForIncident.values){
+            !stopped()&&e.emptyTailStillCurrent(latest)
+        }
     }
     override suspend fun open(card: TomorrowCard) = guarded("open", false) {
         ownOpened=null

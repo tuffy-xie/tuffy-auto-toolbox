@@ -431,7 +431,8 @@ internal object TaskRecoveryJournal {
             .put("category",category.name).put("mission",mission).put("title",title.take(180)).put("meters",meter)
     }
     data class QueueEpoch(val token:String,val controller:String,val source:String,val target:String,val after:Long)
-    data class EmptyColumn(val epoch:QueueEpoch,val category:Cat,val cap:Int,val started:Long,val observed:Long,val window:Int)
+    data class EmptyColumn(val epoch:QueueEpoch,val category:Cat,val cap:Int,val started:Long,val observed:Long,
+        val terminal:NativeColumnTail)
     fun queueEpoch(svc:AutoAccessibilityService):QueueEpoch? {
         val scope=owner(svc)?:return null
         val active=CurrentOfficialResumeStore.read(svc)?.optJSONObject("active")?:return null
@@ -448,24 +449,33 @@ internal object TaskRecoveryJournal {
     }
     internal fun wholeScopeEmpty(epoch:QueueEpoch,measured:Map<Cat,Int>,columns:Collection<EmptyColumn>,now:Long):Boolean =
         measured.isNotEmpty()&&columns.size==measured.size&&columns.map{it.category}.toSet()==measured.keys&&
+            columns.map{it.terminal.revision}.distinct().size==1&&
             columns.all{w->w.epoch==epoch&&w.cap>0&&measured[w.category]==w.cap&&
-                w.started>=epoch.after&&w.observed in w.started..now&&w.window>=0}
+                w.started>=epoch.after&&w.observed in w.started..now&&now-w.observed in 0..60_000L&&
+                w.terminal.stamp.window>=0&&w.terminal.stamp.day==epoch.target&&w.terminal.stamp.category==w.category&&
+                w.terminal.stamp.position.isNotBlank()&&w.terminal.nativeFields.isNotBlank()}
     fun verifiedEmpty(svc:AutoAccessibilityService,controller:String,measured:Map<Cat,Int>,
         columns:Collection<EmptyColumn>,live:()->Boolean):Boolean{
         val scope=owner(svc)?:return false
         val epoch=queueEpoch(svc)?:return false
         val now=System.currentTimeMillis()
         if(!live()||scope.token.run!=controller||!wholeScopeEmpty(epoch,measured,columns,now))return false
+        val latest=columns.maxByOrNull{it.observed}?.terminal?:return false
+        fun stillCurrent()=live()&&queueEpoch(svc)==epoch&&
+            wholeScopeEmpty(epoch,measured,columns,System.currentTimeMillis())&&
+            Prefs.fixedLive(latest.revision)&&DetailEvents.generation()==latest.generation&&
+            FocusedOwnedWindow.window(svc,StartupPolicy.ANA)==latest.stamp.window
+        if(!stillCurrent())return false
         val proof=JSONObject()
         measured.forEach{(cat,meters)->proof.put(cat.name,meters)}
         val observed=JSONArray().also{rows->columns.sortedBy{it.category.name}.forEach{w->
-            rows.put(JSONObject().put("category",w.category.name).put("window",w.window)
-                .put("started",w.started).put("observed",w.observed))
+            rows.put(JSONObject().put("category",w.category.name).put("window",w.terminal.stamp.window)
+                .put("generation",w.terminal.generation).put("started",w.started).put("observed",w.observed))
         }}
         return conclude(svc,scope,Return.Next.VERIFIED_COMPLETE_SCAN_EMPTY,JSONObject()
             .put("kind","VERIFIED_FULL_SELECTED_SCOPE_EMPTY").put("run",controller).put("scannedScope",proof)
             .put("queueToken",epoch.token).put("categoryObservations",observed).put("observedAt",now)){
-                live()&&queueEpoch(svc)==epoch
+                stillCurrent()
             }
     }
     internal fun nextWitnessValid(outcome:Return.Next,next:JSONObject,listAt:Long,current:JSONObject,now:Long):Boolean {

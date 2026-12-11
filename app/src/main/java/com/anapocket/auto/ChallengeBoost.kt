@@ -3555,18 +3555,19 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     scanned=false
                     lastPlan=emptyList()
                     provisional.clear()
-                    var currentViewportPending=returning!=null
                     completeCurrentQueueScan=returning==null
                     scopedEmpty=null
                     categoryEpoch=navigationEpoch
                     ColumnSweepRunner<ChallengeCard>(::planKey).run(allCards,attemptedKeys,
                         scan={
                             val cap=if(queueHandoff==null)settings.kmOf(cat)*1000 else actualIngress[cat]?:0
-                            val visible=if(currentViewportPending){
-                                currentViewportPending=false
+                            // After the read-only detail returns, a compact list can contain a newly visible
+                            // eligible item; do not require a whole top scan before that genuine positive.
+                            val viewportSession=route?.token?:measuredQueueStoreToken?.takeIf{currentTravelQueue?.live(svc)==true}
+                            suspend fun currentViewport()=if(viewportSession!=null){
                                 engine.visibleHandedBackCards(cat,cap,::live).filter{c->
                                     val existing=ReliableLedger.existingDayReviewRow(svc,date,c.key)?.toString()
-                                    val probe="CURRENT_NATIVE_INSPECT:"+route?.token+":"+c.key
+                                    val probe="CURRENT_NATIVE_INSPECT:"+viewportSession+":"+c.key
                                     when(CurrentOfficialResume.visibleNext(c.key in attemptedKeys,existing,
                                         auditBlockers?.get(c.key),probe in attemptedKeys)){
                                         CurrentOfficialResume.VisibleNext.UNTOUCHED->true
@@ -3575,19 +3576,31 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     }
                                 }
                             }else emptyList()
-                            val s=if(visible.isNotEmpty())ColumnScan(visible) else{
+                            val visible=currentViewport()
+                            val s=if(visible.isNotEmpty()){
+                                completeCurrentQueueScan=false
+                                scopedEmpty=null
+                                ColumnScan(visible)
+                            }else{
                                 val epoch=TaskRecoveryJournal.queueEpoch(svc)
                                 val started=System.currentTimeMillis()
-                                val whole=if(returning!=null||epoch!=null)engine.scanHandedBackColumn(cat,cap,::live)
-                                    else engine.scanFilteredColumn(cat,cap)
+                                val scannedScope=if(returning!=null||epoch!=null)engine.scanHandedBackColumn(cat,cap,::live) else null
+                                val whole=scannedScope?.result?:engine.scanFilteredColumn(cat,cap)
                                 completeCurrentQueueScan=true
                                 scopedEmpty=null
-                                if(epoch!=null&&whole.cards.isEmpty()&&whole.unclear.isEmpty()){
-                                    val final=engine.observeSharedCategoryStamp(cat,date,::live)
-                                    if(final!=null&&TaskRecoveryJournal.queueEpoch(svc)==epoch)
-                                        scopedEmpty=TaskRecoveryJournal.EmptyColumn(epoch,cat,cap,started,System.currentTimeMillis(),final.window)
-                                }
-                                whole
+                                if(epoch!=null&&scannedScope!=null&&whole.cards.isEmpty()&&whole.unclear.isEmpty()){
+                                    val terminal=scannedScope.terminal
+                                    if(terminal!=null&&engine.confirmScannedEmpty(terminal,cat,cap,::live)&&TaskRecoveryJournal.queueEpoch(svc)==epoch){
+                                        scopedEmpty=TaskRecoveryJournal.EmptyColumn(epoch,cat,cap,started,
+                                            System.currentTimeMillis(),terminal)
+                                        whole
+                                    }else{
+                                        completeCurrentQueueScan=false
+                                        val fresh=currentViewport()
+                                        if(fresh.isEmpty())throw NativeResumeEpisode.PendingOutcome()
+                                        ColumnScan(fresh)
+                                    }
+                                }else whole
                             }
                             scanned=true;lastPlan=s.cards;seenInPlans.addAll(s.cards.map{it.key})
                             s
@@ -3617,7 +3630,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             }
                             if(existing?.optJSONArray("ads")?.length()?.let{it>0}==true){
                                 // The card is in this fresh 参加可能 list; the user allows one re-join when 参加中 also proved it absent.
-                                if(returning!=null&&auditBlockers?.get(card.key)==existing.toString()){
+                                if(currentTravelQueue?.live(svc)==true&&auditBlockers?.get(card.key)==existing.toString()){
                                     examineSameTitle=existing
                                 }else if(card.key !in viewKeys&&InitialRejoinPolicy.mayRejoin(existing,date,true)){
                                     rejoinRow=InitialRejoinPolicy.prepare(existing,runId,System.currentTimeMillis())
@@ -3794,8 +3807,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             check(live()){"stopped_or_date_changed"}
             if(queueHandoff!=null&&!cleanIsolationPage())return NativeResumeEpisode.hold()
             check(independentPage()){"challenge_exit_not_safe"}
-            if(actualIngress.isNotEmpty()&&independentlyEmpty.keys.containsAll(actualIngress.keys))
-                TaskRecoveryJournal.verifiedEmpty(svc,AutoAccessibilityService.currentRunId,actualIngress,independentlyEmpty.values,::live)
+            if(actualIngress.isNotEmpty()&&independentlyEmpty.keys.containsAll(actualIngress.keys)){
+                val newest=independentlyEmpty.values.maxByOrNull{it.observed}
+                if(newest!=null&&engine.confirmScannedEmpty(newest.terminal,newest.category,newest.cap,::live))
+                    TaskRecoveryJournal.verifiedEmpty(svc,AutoAccessibilityService.currentRunId,actualIngress,independentlyEmpty.values){
+                        live()&&engine.emptyTailStillCurrent(newest.terminal)
+                    }
+            }
             if(queueHandoff!=null&&!CurrentOfficialResumeStore.queueDone(svc,AutoAccessibilityService.currentRunId,date,date))
                 return NativeResumeEpisode.hold().copy(detail="Current selected list verified; next authorized work not yet verified")
             val scopeComplete=categories.filter{TravelSelection.enabled(svc,it)}.all{ChallengeScanStore.sourceComplete(ChallengeScanStore.read(svc,date,it))}

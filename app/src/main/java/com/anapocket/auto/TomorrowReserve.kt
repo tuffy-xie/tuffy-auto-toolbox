@@ -344,7 +344,8 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 if (!onlyOpenCategories && store.tabState(target, cat) == null) store.tab(target, cat, run, "OBSERVED_UNLOCKED")
             }
             if(!onlyOpenCategories&&carriedUnread.isEmpty()&&
-                TomorrowReservePolicy.noEligibleInTypedNonemptyList(cards,cat,target,settings)&&port.lockedAfterScan(cat)==false)
+                TomorrowReservePolicy.noEligibleInTypedNonemptyList(cards,cat,target,settings)&&port.lockedAfterScan(cat)==false&&
+                port.verifiesEmptyForIncident(cat))
                 incidentEmpty.add(cat)
             var pageResult = "DONE"
             // Codex review B8 (4): a locked-read candidate with an unread period that the new list does not show again with a

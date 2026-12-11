@@ -100,6 +100,13 @@ object ColumnSweepPolicy {
 
 /** A complete snapshot of one column: the eligible cards (distance only) and the same-day candidates it could not place. */
 data class ColumnScan<C>(val cards:List<C>,val unclear:List<String> = emptyList())
+/** Last measured frame that actually belonged to the complete scan, not a later same-category list guess. */
+internal data class NativeColumnTail(val stamp:SharedChallengeContinuation.ListStamp,val generation:Long,val revision:Long,
+    val nativeFields:String) {
+    fun matches(current:SharedChallengeContinuation.ListStamp?,currentGeneration:Long,currentRevision:Long,
+        fields:String?)=current==stamp&&generation==currentGeneration&&revision==currentRevision&&
+            nativeFields.isNotBlank()&&nativeFields==fields
+}
 /** [verdict] null = no final complete re-scan (stopped, column left early): never a PASS. */
 data class ColumnSweepResult(val verdict:ColumnSweepPolicy.Verdict?,val pendingReview:List<String>,val passes:Int,val firstAttempts:Int)
 enum class CardStep { NEXT, STOP_COLUMN }

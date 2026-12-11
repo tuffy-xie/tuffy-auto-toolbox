@@ -375,14 +375,67 @@ class CurrentOfficialResumeTest {
         val before=TaskRecoveryJournal.QueueEpoch("old-handback",scope.owner,day,day,100L)
         val active=before.copy(token="new-same-owner-handback",after=200L)
         val chosen=mapOf(Cat.WALK to 2_000,Cat.CAR to 10_000)
-        val walk=TaskRecoveryJournal.EmptyColumn(active,Cat.WALK,2_000,220L,255L,12)
-        val car=TaskRecoveryJournal.EmptyColumn(active,Cat.CAR,10_000,275L,299L,14)
+        val walkTail=NativeColumnTail(SharedChallengeContinuation.ListStamp(12,day,Cat.WALK,"empty walk"),8L,2L,"walk-fields")
+        val carTail=NativeColumnTail(SharedChallengeContinuation.ListStamp(14,day,Cat.CAR,"empty car"),12L,2L,"car-fields")
+        val walk=TaskRecoveryJournal.EmptyColumn(active,Cat.WALK,2_000,220L,255L,walkTail)
+        val car=TaskRecoveryJournal.EmptyColumn(active,Cat.CAR,10_000,275L,299L,carTail)
         assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk.copy(epoch=before),car),350L))
         assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk.copy(started=199L),car),350L))
         assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(car),350L))
         assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk.copy(cap=4_000),car),350L))
-        assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk,car.copy(window=-1)),350L))
+        assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk,car.copy(terminal=carTail.copy(
+            stamp=SharedChallengeContinuation.ListStamp(-1,day,Cat.CAR,"empty car")))),350L))
+        assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk,car.copy(terminal=carTail.copy(revision=3))),350L))
+        assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk,car),70_000L))
         assertTrue(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk,car),350L))
+    }
+
+    @Test fun sameOldCompactCardReturnsWithoutBusinessInputThenFreshViewportCanOpenNext()=runBlocking{
+        val attempted=mutableSetOf<String>()
+        val emitted=mutableListOf<String>()
+        val oldAudit="""{"legacyOfficialMission":30}"""
+        var returned=false
+        var wholeScans=0
+        val result=ColumnSweepRunner<String>{it}.run(true,attempted,scan={
+            val compact=(if(returned)listOf("independent-C") else listOf("old-inspect")).filter{key->
+                val read=if(key=="old-inspect")oldAudit else null
+                CurrentOfficialResume.visibleNext(key in attempted,read,read,key in attempted)!=null
+            }
+            if(compact.isNotEmpty())ColumnScan(compact) else {
+                wholeScans++
+                assertFalse(ChallengeScanPolicy.verifiedCurrentListTop(false,false,false,false))
+                error("compact viewport is not whole scan evidence")
+            }
+        },mayRetry={false},exempt={false},live={true},process={card->
+            if(card=="old-inspect"){
+                assertNull(CurrentOfficialResume.officialAliasKey("CAR|old",30L,OfficialChallengeIdentity(30L,null,null)))
+                returned=true
+                CardStep.NEXT
+            }else{
+                assertTrue(CurrentOfficialResume.dispatchMeasuredOpen({returned}){fresh->
+                    fresh().also{if(it)emitted+=card}
+                })
+                CardStep.STOP_COLUMN
+            }
+        },recheck={assertTrue(returned)})
+        assertEquals(listOf("independent-C"),emitted)
+        assertEquals(0,wholeScans)
+        assertNull(result.verdict)
+    }
+
+    @Test fun completeEmptyTailCannotCarryAcrossNewVisibleCardOrScopeChange(){
+        val empty=SharedChallengeContinuation.ListStamp(44,day,Cat.CAR,"official empty")
+        val tail=NativeColumnTail(empty,31,5,"empty fields")
+        val liveCandidate=SharedChallengeContinuation.ListStamp(44,day,Cat.CAR,"independent new card")
+        assertTrue(tail.matches(empty,31,5,"empty fields"))
+        assertFalse(tail.matches(liveCandidate,31,5,"empty fields"))
+        assertFalse(tail.matches(empty,31,5,"same title but new native period"))
+        assertFalse(tail.matches(empty,32,5,"empty fields"))
+        assertFalse(tail.matches(empty,31,6,"empty fields"))
+        val sent=mutableListOf<String>()
+        if(!tail.matches(liveCandidate,32,5,"new actual fields"))
+            CurrentOfficialResume.dispatchMeasuredOpen({true}){edge->edge().also{if(it)sent+="new visible item"}}
+        assertEquals(listOf("new visible item"),sent)
     }
 
     @Test fun tomorrowSdkEvidenceRequiresAnActualUnobstructedStableNativeInputWindow(){
