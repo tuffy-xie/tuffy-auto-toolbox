@@ -324,14 +324,18 @@ internal object TaskRecoveryJournal {
         val list=verifiedNavigationList(typed,start.window,::nativeClear){
             engine.measureCurrentOfficialList(allowed,scope.target,scope.pass,::nativeClear)
         }?:return null
-        val ticket=recovery?.takeIf{r->liveRecovery===r&&hasLiveNormalReopen(svc,r.ack)&&
+        val verifiedReturn=recovery?.takeIf{r->liveRecovery===r&&hasLiveNormalReopen(svc,r.ack)&&
             svc.activityEvent?.let{a->a.pkg==StartupPolicy.ANA&&a.window==list.id&&
                 (a==r.nativeEvent||a.sequence==r.nativeEvent.sequence+1&&a.atUptime>r.nativeEvent.atUptime)}==true}
-        if(onlyRecovery&&ticket==null)return null
+        if(onlyRecovery&&verifiedReturn==null)return null
+        val previouslyBoundCat=prior?.optJSONObject("offer")?.optJSONObject("card")?.optString("cat")
+            ?.takeIf{it.isNotBlank()}?.let{Cat.ofName(it)}
+        val insteadBoundAtSource=if(verifiedReturn?.ack===callerRecovery&&scope.pass!=null)expected else null
+        val ticket=verifiedReturn?.takeIf{incidentCategoryMatches(previouslyBoundCat?:insteadBoundAtSource,list.cat)}
         val neutral=CurrentResumeUiConflict.witnessedNeutralList(svc,scope.day,list.id)?:return null
         val token=java.util.UUID.randomUUID().toString()
         val saved=CurrentOfficialResumeStore.navigationReturn(svc,typed,list,token,System.currentTimeMillis(),
-            prior?.toString(),ticket?.ack?.key,ticket?.reopenedAt,neutral,legacy){
+            prior?.toString(),ticket?.ack?.key,ticket?.reopenedAt,neutral,legacy,verifiedReturn!=null){
             nativeClear()&&NativeResumeEpisode.pendingEdgeFingerprint(svc)==legacy&&
                 svc.activityEvent?.sequence==neutral.sequence&&
                 OfficialAdStore.attemptsInLedger(svc,scope.day,readOnly=true).none{!it.terminal}
@@ -340,6 +344,8 @@ internal object TaskRecoveryJournal {
         Logger.i("RECOVERY","run="+scope.token.run+" verified_actual_selected_list_without_resume_or_receipt old_business_result_unverified")
         return list
     }
+
+    internal fun incidentCategoryMatches(knownOriginal:Cat?,measured:Cat)=knownOriginal!=null&&knownOriginal==measured
 
     internal suspend fun verifiedNavigationList(scope:CurrentOfficialResume.Scope,originalWindow:Int,clear:()->Boolean,
         measured:suspend ()->CurrentOfficialResume.ListReturn?):CurrentOfficialResume.ListReturn? {

@@ -358,6 +358,9 @@ internal object CurrentOfficialResume {
             (tail.optString("dispatchPhase") in setOf("DISPATCHED","NOT_DISPATCHED")||
                 tail.optBoolean("confirmed")||tail.optBoolean("officialNoGain"))
     }
+    /** The durable OPEN intent has already committed. A moved frame emits no click and never falls through. */
+    internal fun dispatchMeasuredOpen(current:()->Boolean,emit:((()->Boolean)->Boolean):Boolean =
+        current()&&emit(current)
     internal fun officialAliasKey(canonical:String,oldMission:Long?,newMission:OfficialChallengeIdentity?):String? =
         newMission?.let{fresh->
             fresh.missionId.takeIf{canonical.isNotBlank()&&oldMission!=null&&oldMission>0&&it>0&&
@@ -377,7 +380,8 @@ internal object CurrentOfficialResume {
     }
     /** This is physical navigation proof, not official completion. Preserve the entire old episode independently. */
     internal fun navigationReturned(old:JSONObject?,scope:Scope,list:ListReturn,
-        token:String,at:Long,expectedActive:String?,incident:String?=null,reopenAt:Long?=null,neutral:Neutral?=null):JSONObject? {
+        token:String,at:Long,expectedActive:String?,incident:String?=null,reopenAt:Long?=null,neutral:Neutral?=null,
+        previousPhysicalRecovered:Boolean=false):JSONObject? {
         val limits=scope.limits?:return null
         if(!scope.valid()||list.day!=scope.target||list.cat !in limits||list.id<0||list.position.isBlank()||
             token.isBlank()||at<=0||expectedActive!=old?.optJSONObject("active")?.toString()||
@@ -386,7 +390,7 @@ internal object CurrentOfficialResume {
                 it.atUptime<=0||it.sequence<=0||it.observationSession.isBlank()}==true)return null
         val state=old?.let{JSONObject(it.toString())}?:JSONObject()
         val predecessor=state.optJSONObject("active")
-        if(!canAdoptSafeList(predecessor,scope.owner,incident!=null))return null
+        if(!canAdoptSafeList(predecessor,scope.owner,previousPhysicalRecovered))return null
         if(predecessor!=null){
             val priorToken=predecessor.optString("token")
             val archive=state.optJSONObject("history")?:JSONObject().also{state.put("history",it)}
@@ -517,8 +521,8 @@ internal object CurrentOfficialResumeStore {
     }==true
     fun navigationReturn(c:android.content.Context,scope:CurrentOfficialResume.Scope,list:CurrentOfficialResume.ListReturn,
         token:String,at:Long,old:String?,incident:String?,reopenAt:Long?,
-        neutral:CurrentOfficialResume.Neutral,legacy:String?,live:()->Boolean)=update(c,live){
-        val routed=CurrentOfficialResume.navigationReturned(it,scope,list,token,at,old,incident,reopenAt,neutral)
+        neutral:CurrentOfficialResume.Neutral,legacy:String?,previousPhysicalRecovered:Boolean,live:()->Boolean)=update(c,live){
+        val routed=CurrentOfficialResume.navigationReturned(it,scope,list,token,at,old,incident,reopenAt,neutral,previousPhysicalRecovered)
             ?:return@update null
         if(legacy==null)routed else CurrentOfficialResume.parkLegacyNeutral(routed,legacy,neutral)
     }

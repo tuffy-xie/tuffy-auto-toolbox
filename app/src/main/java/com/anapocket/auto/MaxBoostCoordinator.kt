@@ -7,17 +7,57 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.security.MessageDigest
 
+/** Read-only old MAX evidence captured on the exact genuinely clear original queue. */
+internal data class RetiredMaxWitness(val binding:MaxBoostBinding,val row:String,val journal:String)
+internal data class CurrentTravelQueueProof(val scope:CurrentOfficialResume.Scope,val session:String,val owner:UiOwnership.Token,
+    val retiredRows:Map<String,String>,val retiredMax:RetiredMaxWitness?) {
+    fun live(svc:AutoAccessibilityService)=ReserveDay.active==null&&TokyoDate.of()==scope.day&&scope.owner==owner.run&&
+        AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==owner.run&&
+        CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!AutoAccessibilityService.stopRequested&&
+        NativeDailyLaunchRecovery.awakeUnlocked(svc)&&AccountSafetyStore.pending(svc)==null&&
+        CurrentOfficialResumeStore.measuredQueueToken(svc,scope)==session
+    fun retireUnchanged(row:JSONObject)=retiredRows[row.optString("key")]==row.toString()
+}
+
 /** Navigation-only journal. Existing challenge rows and every advertisement remain read-only. */
 object MaxBoostCompletionStore {
     private const val AREA="max_boost_completion_v1"
+    internal const val RETIRED_AREA="max_boost_inactive_navigation_v1"
+    private fun digest(value:String)=MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        .joinToString(""){"%02x".format(it.toInt()and 255)}
     fun fromRow(row:JSONObject,today:String):MaxBoostBinding? {
         val ads=row.optJSONArray("ads")?:return null;val ad=ads.optJSONObject(ads.length()-1)?:return null
-        if(ad.optInt("index")!=ads.length()||!MaxBoostDialogPolicy.savedTask(row.optString("date"),today,row.optString("key"),row.optString("cat"),
+        val canonical=row.optString("cat")+"|"+row.optString("title")
+        val originalKey=row.optString("key")
+        if(originalKey!=canonical&&verifiedAliasMaxIdentity(row)==null)return null
+        if(ad.optInt("index")!=ads.length()||!MaxBoostDialogPolicy.savedTask(row.optString("date"),today,canonical,row.optString("cat"),
             row.optString("title"),row.optInt("meters"),row.optBoolean("joined"),row.optInt("boost"),row.optString("state"),
             ad.optString("runId"),ad.optInt("index"),ad.optLong("startedAt"),ad.optBoolean("confirmed"),row.optInt("offeredReward")))return null
         val digest=MessageDigest.getInstance("SHA-256").digest(ads.toString().toByteArray()).joinToString(""){"%02x".format(it.toInt()and 255)}
         return MaxBoostBinding(today,row.getString("key"),row.getString("cat"),row.getString("title"),row.getInt("meters"),
             ad.getString("runId"),ad.getInt("index"),ad.getLong("startedAt"),row.getInt("offeredReward"),digest)
+    }
+    internal fun verifiedAliasMaxIdentity(row:JSONObject):OfficialChallengeIdentity? {
+        val mission=row.optLong("independentOfficialAliasMission")
+        val typed=row.optString("cat")+"|"+row.optString("title")+"|CURRENT_OFFICIAL_MISSION:"+mission
+        if(mission<=0||row.optString("key")!=typed||row.optInt("boost")!=5)return null
+        val ads=row.optJSONArray("ads")?:return null
+        val first=ads.optJSONObject(0)?:return null
+        val last=ads.optJSONObject(ads.length()-1)?:return null
+        if(!first.optBoolean("initialJoin")||last.optBoolean("initialJoin")||!first.optBoolean("confirmed")||
+            !last.optBoolean("confirmed")||!OfficialChallengeBinding.valid(row,first)||!OfficialChallengeBinding.valid(row,last))
+            return null
+        val started=first.optJSONObject("officialBinding")?:return null
+        val final=last.optJSONObject("officialBinding")?:return null
+        val joined=first.optJSONObject("officialReceiptIdentity")?:return null
+        val receipt=last.optJSONObject("officialReceiptIdentity")?:return null
+        val participant=joined.optLong("participationId")
+        if(participant<=0L||started.optLong("missionId")!=mission||final.optLong("missionId")!=mission||
+            joined.optLong("missionId")!=mission||receipt.optLong("missionId")!=mission||
+            final.optLong("participationId")!=participant||receipt.optLong("participationId")!=participant||
+            final.optInt("boostBefore")!=4||joined.optString("source")!=OfficialChallengeBinding.SOURCE||
+            receipt.optString("source")!=OfficialChallengeBinding.SOURCE)return null
+        return OfficialChallengeIdentity(mission,participant,5)
     }
     internal fun json(v:MaxBoostBinding)=JSONObject().put("date",v.date).put("key",v.key).put("cat",v.cat).put("title",v.title).put("meters",v.meters)
         .put("adRun",v.adRun).put("adIndex",v.adIndex).put("adStarted",v.adStarted).put("reward",v.reward).put("adsDigest",v.adsDigest)
@@ -45,10 +85,55 @@ object MaxBoostCompletionStore {
             // R5b: a finished evening pass's journal is history; the target day's own run is not held by it.
             if(ReserveDay.handedOver(row))continue
             val raw=payload(c,date,row.getString("key"),readOnly)?:continue
-            val j=JSONObject(raw);if(j.optString("phase")!="ROUTED")found.add(decode(j.getJSONObject("binding")))
+            val j=JSONObject(raw)
+            if(j.optString("phase")!="ROUTED"&&!historicalOnly(c,date,row,raw))
+                found.add(decode(j.getJSONObject("binding")))
         }
         check(found.size<=1){"MAX_BOOST_DIALOG_DISMISS_FAILED:multiple_pending_completions"}
         return found.singleOrNull()
+    }
+    private fun historicalOnly(c:android.content.Context,date:String,row:JSONObject,raw:String):Boolean {
+        val marker=ReliableLedger.readForDisplay(c,RETIRED_AREA,date,row.optString("key"))?.let(::JSONObject)?:return false
+        val successor=marker.optString("newKey").takeIf{it.isNotBlank()&&it!=row.optString("key")}?:return false
+        val current=payload(c,date,successor,true)?.let(::JSONObject)?.optJSONObject("binding")?:return false
+        return retiredMarkerMatches(marker,row,raw,current)
+    }
+    internal fun retiredMarkerMatches(marker:JSONObject,row:JSONObject,raw:String,current:JSONObject)=
+        marker.optString("state")=="INACTIVE_NAVIGATION_ONLY"&&marker.optString("oldRowDigest")==digest(row.toString())&&
+            marker.optString("oldMaxDigest")==digest(raw)&&marker.optString("newMaxBinding")==digest(current.toString())
+    internal fun retiredWitness(c:android.content.Context,v:MaxBoostBinding):RetiredMaxWitness? {
+        val row=ReliableLedger.existingDayReviewRow(c,v.date,v.key)?:return null
+        val raw=payload(c,v.date,v.key,true)?:return null
+        val stored=JSONObject(raw)
+        if(stored.optString("phase")=="ROUTED"||stored.optJSONObject("binding")?.let(::decode)!=v)return null
+        return RetiredMaxWitness(v,row.toString(),raw)
+    }
+    internal fun retiredMarker(old:RetiredMaxWitness,fresh:MaxBoostBinding,session:String):JSONObject? {
+        val past=old.binding
+        if(session.isBlank()||past.key==fresh.key||past.date!=fresh.date)return null
+        return JSONObject().put("state","INACTIVE_NAVIGATION_ONLY").put("queueSession",session)
+            .put("oldRowDigest",digest(old.row)).put("oldMaxDigest",digest(old.journal))
+            .put("newKey",fresh.key).put("newMaxBinding",digest(json(fresh).toString()))
+    }
+    internal fun beginOwnedQueue(svc:AutoAccessibilityService,v:MaxBoostBinding,
+        queue:CurrentTravelQueueProof,exactOfficial:()->Boolean){
+        synchronized(this){
+            synchronized(ReliableLedger){
+                check(queue.live(svc)&&exactOfficial()&&valid(svc,v)){"MAX_BOOST_DIALOG_DISMISS_FAILED:current_queue_max_not_verified"}
+                val previous=pending(svc,v.date,readOnly=true)
+                if(previous!=null&&previous!=v){
+                    val witness=queue.retiredMax?.takeIf{it.binding==previous}?:error("MAX_BOOST_DIALOG_DISMISS_FAILED:other_active_completion")
+                    check(retiredWitness(svc,previous)==witness&&queue.live(svc)&&exactOfficial()){
+                        "MAX_BOOST_DIALOG_DISMISS_FAILED:prior_max_not_inactive_or_changed"}
+                    val marker=retiredMarker(witness,v,queue.session)?:error("MAX_BOOST_DIALOG_DISMISS_FAILED:max_archive_binding_invalid")
+                    ReliableLedger.put(svc,RETIRED_AREA,v.date,previous.key,marker.toString())
+                    check(ReliableLedger.readForDisplay(svc,RETIRED_AREA,v.date,previous.key)==marker.toString()){
+                        "MAX_BOOST_DIALOG_DISMISS_FAILED:max_archive_not_verified"}
+                }
+                check(queue.live(svc)&&exactOfficial()&&valid(svc,v)){"MAX_BOOST_DIALOG_DISMISS_FAILED:current_queue_max_binding_changed"}
+                writeBegin(svc,v)
+            }
+        }
     }
     fun diagnostics(c:android.content.Context,date:String):org.json.JSONArray=org.json.JSONArray().also{out->
         val rows=ChallengeStore.rows(c,date)
@@ -58,6 +143,9 @@ object MaxBoostCompletionStore {
     @Synchronized fun begin(c:android.content.Context,v:MaxBoostBinding){
         check(valid(c,v)){"MAX_BOOST_DIALOG_DISMISS_FAILED:saved_task_binding_changed"}
         val previous=pending(c,v.date);check(previous==null||previous==v){"MAX_BOOST_DIALOG_DISMISS_FAILED:another_completion_pending"}
+        writeBegin(c,v)
+    }
+    private fun writeBegin(c:android.content.Context,v:MaxBoostBinding){
         ReliableLedger.mutate(c,AREA,v.date,v.key){old->
             if(old!=null){check(decode(old.getJSONObject("binding"))==v){"MAX_BOOST_DIALOG_DISMISS_FAILED:journal_binding_changed"};old}
             else JSONObject().put("binding",json(v)).put("attempts",0).put("phase","PENDING").put("createdAt",System.currentTimeMillis())
@@ -358,15 +446,35 @@ object MaxBoostCoordinator {
         return MaxBoostCompletionStore.fromRow(saved,date)
     }
     internal suspend fun finish(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,row:JSONObject,manualPass:ReserveDay.Pass?=null,
-        shared:SharedChallengeContinuation.Original?=null,sharedLive:(()->Boolean)?=null){
+        shared:SharedChallengeContinuation.Original?=null,sharedLive:(()->Boolean)?=null,
+        currentQueue:CurrentTravelQueueProof?=null){
         val binding=(if(shared==null)MaxBoostCompletionStore.fromRow(row,ReserveDay.ledgerDay()) else shared.completedBinding(row))
             ?:throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","saved_boost5_receipt_not_bound")
-        finish(svc,engine,run,binding,manualPass,shared,sharedLive)
+        finish(svc,engine,run,binding,manualPass,shared,sharedLive,currentQueue)
     }
     private suspend fun finish(svc:AutoAccessibilityService,engine:AutomationEngine,run:String,binding:MaxBoostBinding,manualPass:ReserveDay.Pass?=null,
-        shared:SharedChallengeContinuation.Original?=null,sharedLive:(()->Boolean)?=null){
+        shared:SharedChallengeContinuation.Original?=null,sharedLive:(()->Boolean)?=null,
+        currentQueue:CurrentTravelQueueProof?=null){
         val screen=MaxBoostUi(svc)
         val protectedFrame=if(shared==null)null else screen.capture(binding).frame
+        val queueIdentity=if(currentQueue==null)null else{
+            val row=ChallengeStore.find(svc,binding.date,binding.key)
+                ?:throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","current_q_saved_row_missing")
+            val last=row.optJSONArray("ads")?.optJSONObject(binding.adIndex-1)
+                ?:throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","current_q_saved_receipt_missing")
+            OfficialChallengeBinding.participation(row,last)?.copy(boostCount=5)
+                ?:throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","current_q_saved_participation_unverified")
+        }
+        suspend fun currentQueueMax(frame:MaxBoostFrame):Boolean {
+            val q=currentQueue?:return false
+            val identity=queueIdentity?:return false
+            val generation=DetailEvents.generation()
+            if(!q.live(svc)||frame.page!=MaxBoostPage.MAX_DIALOG||!frame.trusted||!frame.ready||
+                frame.reward!=binding.reward||!GridOriginalFront.clear(svc,frame.windowId))return false
+            val actual=Ui(svc).officialChallengeIdentity()?:return false
+            return actual.boostCount==5&&identity.sameParticipation(actual)&&q.live(svc)&&
+                screen.capture(binding).frame==frame&&DetailEvents.generation()==generation
+        }
         suspend fun exactSharedMax(frame:MaxBoostFrame):Boolean {
             val original=shared?:return true
             if(protectedFrame?.windowId!=frame.windowId||!frame.trusted||frame.page!=MaxBoostPage.MAX_DIALOG||
@@ -382,13 +490,25 @@ object MaxBoostCoordinator {
         val port=object:MaxBoostCompletionPort {
             override fun now()=SystemClock.elapsedRealtime()
             override fun allowed()=(shared==null||sharedLive?.invoke()==true)&&
+                (currentQueue==null||currentQueue.live(svc))&&
                 !AutoAccessibilityService.stopRequested&&ReserveDay.live(binding.date)&&AutoAccessibilityService.isConnected()&&
                 !(svc.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"max_boost_completion")
-            override suspend fun ensureDurableBinding(){MaxBoostCompletionStore.begin(svc,binding)}
+            override suspend fun ensureDurableBinding(){
+                if(currentQueue==null){MaxBoostCompletionStore.begin(svc,binding);return}
+                val start=screen.capture(binding).frame
+                val generation=DetailEvents.generation()
+                if(!currentQueueMax(start)||!allowed())
+                    throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","current_queue_true_max_identity_unverified")
+                MaxBoostCompletionStore.beginOwnedQueue(svc,binding,currentQueue){
+                    allowed()&&DetailEvents.generation()==generation&&GridOriginalFront.clear(svc,start.windowId)&&screen.capture(binding).frame==start
+                }
+            }
             override fun persistedAttempts()=MaxBoostCompletionStore.read(svc,binding)!!.optInt("attempts")
             override fun persistedResumeRequested()=MaxBoostCompletionStore.read(svc,binding)!!.optBoolean("finalResumeRequested")
             override suspend fun frame()=screen.capture(binding).frame
             override suspend fun reserveAttempt(number:Int){
+                if(currentQueue!=null&&number!=1)
+                    throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","current_queue_single_max_input_only")
                 if(manualPass!=null&&!currentManual())throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","manual_authority_expired")
                 check(MaxBoostCompletionStore.valid(svc,binding)){"MAX_BOOST_DIALOG_DISMISS_FAILED:binding_changed_before_action"}
                 // R5b review 8: on a day after a reservation pass, a same-amount max dialog may be the reservation's. Today's
@@ -404,6 +524,17 @@ object MaxBoostCoordinator {
             }
             override suspend fun click(frame:MaxBoostFrame,number:Int):MaxBoostClick {
                 if(manualPass!=null&&!currentManual())throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED","manual_authority_expired")
+                if(currentQueue!=null){
+                    val generation=DetailEvents.generation()
+                    if(number!=1||!currentQueueMax(frame)||DetailEvents.generation()!=generation)
+                        return MaxBoostClick("NONE",false,null,"current_queue_max_changed")
+                    val node=screen.exactCurrentOk(frame)?:return MaxBoostClick("NONE",false,null,"current_native_OK_missing")
+                    val sent=Ui(svc).clickExactSemanticOwned(node,currentQueue.owner){
+                        allowed()&&DetailEvents.generation()==generation&&GridOriginalFront.clear(svc,frame.windowId)&&
+                            screen.exactCurrentOk(frame)==node
+                    }
+                    return MaxBoostClick("NATIVE_ACTION_CLICK",sent,null,"fresh_official_postcondition_still_required")
+                }
                 if(shared==null)return screen.click(binding,frame,number)
                 val generation=DetailEvents.generation()
                 if(!exactSharedMax(frame)||DetailEvents.generation()!=generation)
@@ -427,7 +558,7 @@ object MaxBoostCoordinator {
                 val audit=CurrentOfficialResume.Audit(binding.date,binding.title,binding.meters,null,null,
                     binding.adRun+"|"+binding.adIndex+"|"+binding.adStarted,"historical_MAX_binding")
                 return when(ChallengeTaskController(svc).resumeCurrentOfficial(day,engine,NativeResumeHandler.Entry.MAX_FINAL,
-                    active,listOf(audit),::allowed)){
+                    active,listOf(audit),ingressCaps=currentQueue?.scope?.limits,mayProceed=::allowed)){
                     CurrentOfficialResume.Outcome.ROUTED->throw CurrentOfficialRouted()
                     CurrentOfficialResume.Outcome.HELD->throw NativeResumeEpisode.PendingOutcome()
                     CurrentOfficialResume.Outcome.NOT_SENT->false
@@ -443,7 +574,8 @@ object MaxBoostCoordinator {
             override suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean {
                 val c=Cat.ofName(cat)?:return false
                 if(manualPass!=null)return ManualTomorrowPolicy.observedMaxReturn(page,::currentManual){engine.manualReturnedCategory(c)}
-                if(shared!=null){
+                if(shared!=null||currentQueue!=null){
+                    val strictIdentity=shared?.identity?:queueIdentity?:return false
                     return SharedChallengeContinuation.returnToMeasuredList(page,{
                         val actual=screen.capture(binding).frame
                         val generation=DetailEvents.generation()
@@ -453,14 +585,22 @@ object MaxBoostCoordinator {
                         val official=ui.officialChallengeIdentity()?:return@returnToMeasuredList false
                         fun exactDetail()=allowed()&&DetailEvents.generation()==generation&&
                             GridOriginalFront.clear(svc,actual.windowId)&&screen.capture(binding).frame==actual
-                        if(!shared.identity.sameParticipation(official)||!exactDetail())return@returnToMeasuredList false
+                        if(!strictIdentity.sameParticipation(official)||!exactDetail())return@returnToMeasuredList false
                         val close=ui.foregroundNodes().singleOrNull{it.windowId==actual.windowId&&
                             it.viewIdResourceName==MaxBoostDialogPolicy.PACKAGE+":id/close"&&
                             it.isVisibleToUser&&it.isEnabled&&it.isClickable}?:return@returnToMeasuredList false
-                        if(!ui.clickSemanticSent(close,::exactDetail))return@returnToMeasuredList false
+                        val sent=if(currentQueue==null)ui.clickSemanticSent(close,::exactDetail)
+                            else ui.clickExactSemanticOwned(close,currentQueue.owner,::exactDetail)
+                        if(!sent)return@returnToMeasuredList false
                         delay(1300)
                         true
-                    },{engine.observeSharedCategory(c,binding.date,::allowed,ReserveDay.active?.takeIf{it.target==binding.date})})
+                    },{
+                        if(currentQueue==null)engine.observeSharedCategory(c,binding.date,::allowed,ReserveDay.active?.takeIf{it.target==binding.date})
+                        else{
+                            val list=engine.measureCurrentOfficialList(setOf(c),binding.date,live=::allowed)
+                            list!=null&&engine.acceptCurrentOfficialList(list,live=::allowed)
+                        }
+                    })
                 }
                 var attempt=0
                 while(true){

@@ -146,6 +146,83 @@ class AutomationEngine(
         return openCardFromTop(card.cat, m, card.title, applyFilter = false, resetToTop = !fromCurrentScreen,purpose=purpose)
     }
 
+    private data class MeasuredOpenControl(val title:AccessibilityNodeInfo,val parent:AccessibilityNodeInfo,
+        val titleBounds:Rect,val parentBounds:Rect)
+    /** Once-only native card open on an already admitted measured original queue. No generic return,
+     * emergency launch, Back, fallback gesture or seeking on a different claimed day/category. */
+    internal suspend fun openCurrentQueueCard(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose,
+        queue:CurrentTravelQueueProof):Boolean {
+        val meters=card.meters?:return false
+        val settingsRevision=Prefs.fixedRevision.get()
+        if(!queue.scope.allowsCurrentCard(CurrentOfficialResume.Card(scanDate,card.cat,card.title,meters),
+                Prefs.loadBlocking(svc)))return false
+        fun live()=purpose.live()&&queue.live(svc)&&Prefs.fixedLive(settingsRevision)&&activeFilteredCategory==card.cat
+        if(!live())return false
+        val original=observeSharedCategoryStamp(card.cat,scanDate,::live)?:return false
+        val w=original.window
+        fun stable()=physicalCurrentQueue(w,card.cat,::live)
+        fun listNode()=ui.foregroundNodes().singleOrNull{it.windowId==w&&it.isVisibleToUser&&it.isEnabled&&
+            it.viewIdResourceName=="$pkg:id/list"}
+        fun control():MeasuredOpenControl? {
+            val list=listNode()?:return null
+            val outer=Rect().also(list::getBoundsInScreen)
+            if(outer.isEmpty)return null
+            val title=ui.foregroundNodes().filter{it.windowId==w&&it.isVisibleToUser&&it.isEnabled&&
+                it.viewIdResourceName=="$pkg:id/text_name"&&sameCardTitle(it,ui.label(it),card.title,meters,card.cat,false)}
+                .singleOrNull()?:return null
+            val fields=nativeCardFields(title)
+            if(fields.isEmpty()||fields.count{it.viewIdResourceName=="$pkg:id/text_name"}!=1||
+                !DailyCardDeadline.matches(fields.singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}
+                    ?.takeIf{it.windowId==w&&it.isVisibleToUser}?.let(ui::label),scanDate))return null
+            val own=fields.first()
+            var ancestor=own.parent
+            var belongs=false
+            repeat(12){
+                if(ancestor==list)belongs=true
+                ancestor=ancestor?.parent
+            }
+            if(!belongs)return null
+            // Exactly this native list item's own control, never a generic ancestor or a screen coordinate.
+            val one=listOf(title,own).distinct().filter{it.windowId==w&&it.isVisibleToUser&&it.isEnabled&&it.isClickable&&
+                it.packageName?.toString()==pkg&&it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}}
+            val action=one.singleOrNull()?:return null
+            val titleBounds=Rect().also(title::getBoundsInScreen)
+            val actionBounds=Rect().also(action::getBoundsInScreen)
+            if(titleBounds.isEmpty||actionBounds.isEmpty||!outer.contains(titleBounds)||!outer.contains(actionBounds))
+                return null
+            return MeasuredOpenControl(title,action,titleBounds,actionBounds)
+        }
+        var backwards=true
+        repeat(24){
+            val gen=DetailEvents.generation()
+            val actual=observeSharedCategoryStamp(card.cat,scanDate,::stable)?.takeIf{it.window==w&&
+                DetailEvents.generation()==gen}?:return false
+            val key=control()
+            if(key!=null){
+                val begun=CardOpenObserver.intend(svc,purpose)?:return false
+                if(begun.scope.token!=queue.owner)return false
+                if(!CurrentOfficialResume.dispatchMeasuredOpen(
+                        {DetailEvents.generation()==gen&&stable()&&control()==key},
+                        {guard->ui.clickExactSemanticOwned(key.parent,queue.owner,guard)}))return false
+                val result=awaitDetailReady(card,DetailVisual())
+                return result.state==DetailState.DETAIL_READY&&live()&&CardOpenObserver.observed(svc,purpose,begun)
+            }
+            val list=listNode()?:return false
+            val acts=list.actionList.map{it.id}.toSet()
+            val up=AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
+            val generic=AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            val forward=AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            if(up !in acts&&generic !in acts)backwards=false
+            val action=if(backwards){if(up in acts)up else generic} else forward
+            if(action !in acts||!ui.ownedNativeListScroll(list,queue.owner,action){
+                    DetailEvents.generation()==gen&&stable()&&listNode()==list
+                })return false
+            delay(650);ui.refreshCache()
+            if(!stable()||dailyPositionSignature()==actual.position)return false
+        }
+        return false
+    }
+
     private var activeFilteredCategory: Cat? = null
     private var continueInCategory:Cat?=null
     private data class PreparedTop(val category:Cat,val window:Int,val position:String)
@@ -807,7 +884,32 @@ class AutomationEngine(
             return ColumnScan(cards,unclear)
         }finally{columnMaxMeters=null}
     }
-    private class MeasuredColumn(val owner:UiOwnership.Token,val window:Int,val current:()->Boolean)
+    private class MeasuredColumn(val owner:UiOwnership.Token,val window:Int,val current:()->Boolean,
+        val observe:suspend ()->SharedChallengeContinuation.ListStamp?)
+    private fun physicalCurrentQueue(window:Int,category:Cat,live:()->Boolean):Boolean {
+        if(!live()||ReserveDay.active!=null||TokyoDate.of()!=scanDate||FocusedOwnedWindow.window(svc,pkg)!=window||
+            !CurrentResumeUiConflict.unobstructedList(svc,scanDate,window)||dateControls().singleOrNull()?.let{
+                it.windowId==window&&ui.label(it)=="今日"
+            }!=true)return false
+        val nodes=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==window}
+        val list=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/list"}?:return false
+        if(nodes.count{it.viewIdResourceName=="$pkg:id/category_filter_compose_view"}!=1)return false
+        fun inList(node:AccessibilityNodeInfo):Boolean {
+            var parent=node.parent
+            repeat(12){
+                val item=parent?:return false
+                if(item.windowId!=window)return false
+                if(item==list)return true
+                parent=item.parent
+            }
+            return false
+        }
+        val titles=nodes.filter{it.viewIdResourceName=="$pkg:id/text_name"}
+        val empty=nodes.singleOrNull{ui.label(it)=="参加可能なチャレンジはありません"&&inList(it)}
+        return live()&&(if(titles.isEmpty())empty!=null else empty==null&&titles.all{
+            inList(it)&&Cards.fromTodayTitle(ui.label(it))?.cat==category
+        })
+    }
     internal suspend fun visibleHandedBackCards(cat:Cat,maxMeters:Int,live:()->Boolean):List<ChallengeCard> {
         if(activeFilteredCategory!=cat||!live()||ReserveDay.active!=null)return emptyList()
         val proof=observeSharedCategoryStamp(cat,scanDate,live)?:return emptyList()
@@ -822,13 +924,15 @@ class AutomationEngine(
         val owner=CheckinRuntime.ownership.owner()?.takeIf{it.app=="ANA"&&it.run==AutoAccessibilityService.currentRunId}
             ?:error("current_queue_lease_lost")
         val initial=observeSharedCategoryStamp(cat,scanDate,live)?:error("current_queue_native_list_unverified")
-        fun current()=live()&&activeFilteredCategory==cat&&ReserveDay.active==null&&
-            CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&
-            FocusedOwnedWindow.window(svc,pkg)==initial.window&&CurrentResumeUiConflict.unobstructedList(svc,scanDate,initial.window)
+        fun current()=activeFilteredCategory==cat&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&
+            physicalCurrentQueue(initial.window,cat,live)
+        suspend fun observed()=observeSharedCategoryStamp(cat,scanDate,::current)?.takeIf{it.window==initial.window}
         var completeTop=false
         repeat(25){
             if(completeTop)return@repeat
-            check(current()){"current_queue_native_list_changed"}
+            val measuredEpoch=DetailEvents.generation()
+            val measured=observed()?:error("current_queue_native_list_category_or_day_changed")
+            check(current()&&DetailEvents.generation()==measuredEpoch){"current_queue_native_list_changed"}
             val nodes=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==initial.window}
             val list=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/list"}?:error("current_queue_list_unreadable")
             val action=list.actionList.map{it.id}.toSet()
@@ -840,14 +944,14 @@ class AutomationEngine(
             }
             val sig=dailyPositionSignature()
             if(back!=null){
-                val generation=DetailEvents.generation()
+                val generation=measuredEpoch
                 check(ui.ownedNativeListScroll(list,owner,back){current()&&DetailEvents.generation()==generation}){
                     "current_queue_native_previous_page_not_dispatched"}
                 delay(650);ui.refreshCache()
                 check(current()&&dailyPositionSignature()!=sig){"current_queue_native_previous_page_unverified"}
             }else{
                 val hasForward=AccessibilityNodeInfo.ACTION_SCROLL_FORWARD in action
-                val trulyEmpty=initial.position.startsWith("VERIFIED_NATIVE_EMPTY:")
+                val trulyEmpty=measured.position.startsWith("VERIFIED_NATIVE_EMPTY:")
                 check(ChallengeScanPolicy.verifiedCurrentListTop(trulyEmpty,list.isScrollable,hasForward,false)){
                     "current_queue_top_not_proven"}
                 val generation=DetailEvents.generation()
@@ -858,11 +962,12 @@ class AutomationEngine(
                     (trulyEmpty||checked?.let{it.isScrollable&&it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}}==true)&&
                     checked?.actionList.orEmpty().none{it.id==AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD||
                         it.id==AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id}){"current_queue_top_unstable"}
+                check(observed()?.position==measured.position){"current_queue_day_category_or_top_changed"}
                 completeTop=true
             }
         }
         check(completeTop){"current_queue_top_budget_or_proof_missing"}
-        return scanFilteredColumn(cat,maxMeters,MeasuredColumn(owner,initial.window,::current))
+        return scanFilteredColumn(cat,maxMeters,MeasuredColumn(owner,initial.window,::current,::observed))
     }
     private suspend fun scanFilteredCards(cat:Cat,maxMeters:Int,scope:MeasuredColumn?):List<ChallengeCard> {
         check(activeFilteredCategory==cat&&(scope?.current?.invoke()?:ensureListPage())) { "filtered_category_context_lost" }
@@ -872,7 +977,9 @@ class AutomationEngine(
         repeat(60){page->
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"filtered_scan_cancelled_or_date_changed"}
             check(SystemClock.elapsedRealtime()<until){"filtered_scan_time_budget_exhausted_"+cat}
-            check(scope?.current?.invoke()!=false){"current_queue_native_list_changed"}
+            val generationAtPage=DetailEvents.generation()
+            val verified=scope?.let{it.observe()?:error("current_queue_measured_page_scope_changed")}
+            check(scope==null||(scope.current()&&DetailEvents.generation()==generationAtPage)){"current_queue_native_list_changed"}
             val cards=visibleDailyCards(cat)
             seenDailyTitles.addAll(cards.map{it.key});observedDailyTitles=seenDailyTitles.size;observedInScan.addAll(cards.map{it.key})
             CategoryRunSelection.plan(cards,maxMeters).forEach{found[it.key]=it}
@@ -904,14 +1011,16 @@ class AutomationEngine(
                 // Codex review B5–B6: the tail below the band was read above, before the end was judged.
                 check(observedInScan.isNotEmpty()||officialEmpty||onlyNonDaily){"empty_scan_without_native_official_proof"}
                 Logger.i("CHPLAN","category=$cat pages=${page+1} complete=true eligible=${found.size} source=JOINABLE")
-                check(scope?.current?.invoke()!=false){"current_queue_native_list_changed_at_end"}
+                if(scope!=null){
+                    check(scope.current()&&DetailEvents.generation()==generationAtPage&&
+                        scope.observe()==verified&&scope.current()){"current_queue_native_day_category_changed_at_end"}
+                }
                 return found.values.toList()
             }
             if(scope!=null){
                 if(canForward){
-                    val generation=DetailEvents.generation()
                     check(list.windowId==scope.window&&ui.ownedNativeListScroll(list,scope.owner,AccessibilityNodeInfo.ACTION_SCROLL_FORWARD){
-                        scope.current()&&DetailEvents.generation()==generation
+                        scope.current()&&DetailEvents.generation()==generationAtPage
                     }){"current_queue_native_forward_not_dispatched"}
                 }
                 delay(650)

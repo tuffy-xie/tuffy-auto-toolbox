@@ -160,6 +160,116 @@ class CurrentOfficialResumeTest {
         assertEquals(originalBytes,legacy.toString())
     }
 
+    @Test fun measuredHandbackDoesNotEmitAnOpenWhenTheSameWindowChangesAfterIntent(){
+        var emitted=0
+        var selectedDay=day
+        var selectedCategory=Cat.CAR
+        var clear=true
+        val current={selectedDay==day&&selectedCategory==Cat.CAR&&clear}
+        assertFalse(CurrentOfficialResume.dispatchMeasuredOpen(current){fresh->
+            selectedCategory=Cat.WALK
+            if(fresh())emitted++
+            false
+        })
+        selectedCategory=Cat.CAR
+        assertFalse(CurrentOfficialResume.dispatchMeasuredOpen(current){fresh->
+            selectedDay="2026-12-12"
+            if(fresh())emitted++
+            false
+        })
+        selectedDay=day
+        assertFalse(CurrentOfficialResume.dispatchMeasuredOpen(current){fresh->
+            clear=false // Late opaque sheet, busy SDK, or a foreign window.
+            if(fresh())emitted++
+            false
+        })
+        assertEquals(0,emitted)
+        clear=true
+        assertTrue(CurrentOfficialResume.dispatchMeasuredOpen(current){fresh->fresh().also{if(it)emitted++}})
+        assertEquals(1,emitted)
+        assertFalse(TaskRecoveryJournal.incidentCategoryMatches(Cat.WALK,Cat.CAR))
+        assertFalse(TaskRecoveryJournal.incidentCategoryMatches(null,Cat.CAR))
+        assertTrue(TaskRecoveryJournal.incidentCategoryMatches(Cat.CAR,Cat.CAR))
+    }
+
+    @Test fun sameTitleNewMissionCompletesOnlyItsOwnMaxAndRetainsTheOldNavigationLedger()=runBlocking{
+        val title="Official-CAR10"
+        val canonical="CAR|"+title
+        val oldRaw="""{"key":"CAR|Official-CAR10","state":"BOOST_MAX_CONFIRMED","unknownLegacyInput":"retained"}"""
+        val old=MaxBoostBinding(day,canonical,"CAR",title,10_000,"CH-old",6,6,350,"old-digest")
+        val oldMaxRaw=JSONObject().put("binding",MaxBoostCompletionStore.json(old)).put("phase","DISMISSED").toString()
+        val witness=RetiredMaxWitness(old,oldRaw,oldMaxRaw)
+        val key=CurrentOfficialResume.officialAliasKey(canonical,10L,OfficialChallengeIdentity(20L,null,null))!!
+        val row=JSONObject().put("date",day).put("key",key).put("cat","CAR").put("title",title)
+            .put("meters",10000).put("joined",true).put("boost",5).put("state","BOOST_MAX_CONFIRMED")
+            .put("offeredReward",350).put("independentOfficialAliasMission",20L)
+        val attempts=org.json.JSONArray()
+        for(index in 1..6){
+            val initial=index==1
+            val started=1000L+100L*index
+            val count=(index-2).coerceAtLeast(0)
+            val reward=if(initial)null else 50+count*50
+            val id=if(initial)OfficialChallengeIdentity(20L,null,null) else OfficialChallengeIdentity(20L,200L,count)
+            attempts.put(JSONObject().put("runId","CH-fresh").put("index",index).put("startedAt",started)
+                .put("initialJoin",initial).put("confirmed",true).put("offeredBefore",reward?:JSONObject.NULL)
+                .put("officialBinding",OfficialChallengeBinding.reserve(id,day,key,"CH-fresh",index,started,
+                    scope.owner,count,reward,initial,started-1))
+                .put("officialReceiptIdentity",JSONObject().put("source",OfficialChallengeBinding.SOURCE)
+                    .put("missionId",20L).put("participationId",200L)))
+        }
+        row.put("ads",attempts)
+        val fresh=MaxBoostCompletionStore.fromRow(row,day)!!
+        assertEquals(key,fresh.key)
+        assertEquals(OfficialChallengeIdentity(20L,200L,5),MaxBoostCompletionStore.verifiedAliasMaxIdentity(row))
+        val finalReceipt=attempts.getJSONObject(5).getJSONObject("officialReceiptIdentity")
+        finalReceipt.put("participationId",201L)
+        assertNull(MaxBoostCompletionStore.fromRow(row,day))
+        finalReceipt.put("participationId",200L)
+        val marker=MaxBoostCompletionStore.retiredMarker(witness,fresh,"owned-correct-list")!!
+        assertTrue(MaxBoostCompletionStore.retiredMarkerMatches(marker,JSONObject(oldRaw),oldMaxRaw,
+            MaxBoostCompletionStore.json(fresh)))
+        assertFalse(MaxBoostCompletionStore.retiredMarkerMatches(marker,JSONObject(oldRaw).put("lateProgress",true),
+            oldMaxRaw,MaxBoostCompletionStore.json(fresh)))
+        assertFalse(MaxBoostCompletionStore.retiredMarkerMatches(marker,JSONObject(oldRaw),oldMaxRaw,
+            MaxBoostCompletionStore.json(fresh.copy(adStarted=fresh.adStarted+1))))
+        assertFalse(MaxBoostCompletionStore.retiredMarkerMatches(marker,JSONObject(oldRaw),oldMaxRaw+" ",
+            MaxBoostCompletionStore.json(fresh)))
+        assertNull(MaxBoostCompletionStore.retiredMarker(witness,old,"owned-correct-list"))
+        var clock=0L
+        var actions=0
+        var claimed=0
+        var stillHere=true
+        var routed=false
+        val route=MaxBoostCompletionFlow(fresh,object:MaxBoostCompletionPort{
+            override fun now()=clock
+            override fun allowed()=true
+            override suspend fun ensureDurableBinding(){
+                assertEquals(fresh,MaxBoostCompletionStore.fromRow(row,day))
+            }
+            override fun persistedAttempts()=claimed
+            override suspend fun frame()=if(stillHere)MaxBoostFrame(MaxBoostPage.MAX_DIALOG,77,"new-mission",reward=350)
+                else MaxBoostFrame(MaxBoostPage.DETAIL,77,"next-owned-detail")
+            override suspend fun reserveAttempt(number:Int){assertEquals(1,number);claimed=number}
+            override suspend fun click(frame:MaxBoostFrame,number:Int):MaxBoostClick{
+                actions++
+                stillHere=false
+                return MaxBoostClick("NATIVE_ACTION_CLICK",true,null)
+            }
+            override suspend fun actionResult(number:Int,result:MaxBoostClick)=Unit
+            override suspend fun dismissed(page:MaxBoostPage){assertEquals(MaxBoostPage.DETAIL,page)}
+            override suspend fun restoreCategory(cat:String,page:MaxBoostPage)=
+                SharedChallengeContinuation.returnToMeasuredList(page,{true},{cat=="CAR"})
+            override suspend fun routed(){routed=true}
+            override suspend fun failure(code:String,detail:String){error(code+":"+detail)}
+            override suspend fun pause(ms:Long){clock+=ms}
+        }).run()
+        assertEquals(MaxBoostPage.DETAIL,route.page)
+        assertTrue(routed)
+        assertEquals(1,actions)
+        assertEquals(oldRaw,witness.row)
+        assertEquals(oldMaxRaw,witness.journal)
+    }
+
     @Test fun realReissuedPromptDoesNotGivePermissionToReplayAnAlreadyAcceptedUnknownOrdinal() {
         val t=ticket()
         val first=offer(2)
