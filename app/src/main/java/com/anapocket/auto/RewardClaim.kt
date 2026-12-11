@@ -583,12 +583,10 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
                     delay(1000);continue
                 }
                 val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
-                val resume=ui.foregroundNodes().firstOrNull{it.isVisibleToUser&&MedalVideoPolicy.resumeLabel(ui.label(it))}
-                if(resume!=null){ui.click(resume);delay(1500);continue}
                 if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
                 if(SystemClock.elapsedRealtime()-lastClose<2000L){delay(800);continue}
-                var x=close.identifyClose()
-                if(x==null&&close.revealIfNeeded())x=close.identifyClose()
+                var x=close.identifyClose(allowOwnedWarningPlayback={left&&!stopped(date)})
+                if(x==null&&close.revealIfNeeded())x=close.identifyClose(allowOwnedWarningPlayback={left&&!stopped(date)})
                 if(x!=null){
                     if(close.dispatchCommonMBridgeClose(x){left&&!stopped(date)}!=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE){
                         lastClose=SystemClock.elapsedRealtime();delay(2000);continue

@@ -19,6 +19,19 @@ object MBridgePlaybackPolicy {
     fun continueControl(id:String?,nodeClass:String,label:String,clickable:Boolean)=clickable&&label.trim()=="Continue"&&
         nodeClass in setOf("android.widget.Button","android.widget.TextView")&&
         (id==null||id.substringAfterLast('/')=="mbridge_video_common_alertview_cancel_button")
+    internal val warningRoles=linkedMapOf("titleview" to "Confirm to close?",
+        "contentview" to "You will not be rewarded after closing the window",
+        "confirm_button" to "Close it","cancel_button" to "Continue")
+    internal fun potentialNativeWarning(pkg:String?,activity:String,ids:Set<String>,labels:List<String>):Boolean =
+        pkg==StartupPolicy.ANA&&(warningRoles.keys.any{"$pkg:id/mbridge_video_common_alertview_"+it in ids}||
+            activity==REWARDED_PLAYER&&warningRoles.values.take(2).any{it in labels})
+    internal fun exactWarningControl(pkg:String?,activity:String,labels:List<String>,id:String?,nodeClass:String,
+        label:String,enabled:Boolean,clickable:Boolean,actionClick:Boolean):Boolean =
+        pkg==StartupPolicy.ANA&&activity==REWARDED_PLAYER&&warning(labels)&&
+            listOf("Confirm to close?","You will not be rewarded after closing the window","Close it","Continue")
+                .all{token->labels.count{it==token}==1}&&
+            id=="$pkg:id/mbridge_video_common_alertview_cancel_button"&&nodeClass=="android.widget.Button"&&
+            continueControl(id,nodeClass,label,clickable)&&enabled&&actionClick
     fun playableControl(id:String?,nodeClass:String,clickable:Boolean,left:Int,top:Int,width:Int,height:Int,
         screenWidth:Int,screenHeight:Int,density:Float,labels:List<String>):Boolean =
         id in setOf("m-playable-skip","m-playable-close")&&nodeClass=="android.widget.TextView"&&clickable&&

@@ -118,7 +118,8 @@ class MBridgePlaybackPolicyTest {
         val driver=source("AdUiClose")
         val common=driver.substringAfter("fun dispatchCommonMBridgeClose(").substringBefore("fun observeProtectedClose(")
         assertTrue(common.contains("ownedFlow()"))
-        assertTrue(common.contains("clickExactSemanticSent(n,edge)"))
+        assertTrue(common.contains("clickExactSemanticOwned(n,it,edge)"))
+        assertTrue(common.contains("if(mbridgeWait(warningNodes,warningNodes.map{ui.label(it)}))"))
         assertFalse(common.contains("ui.tap("))
         assertFalse(common.contains("clickSemanticSent("))
         assertTrue(driver.indexOf("if(commonMBridge){")<driver.indexOf("MBridgePlaybackPolicy.playableControl("))
@@ -150,6 +151,18 @@ class MBridgePlaybackPolicyTest {
     }
 
     private val actual=listOf("Confirm to close?","You will not be rewarded after closing the window","Close it","Continue","28s left to be rewarded")
+    @Test fun archivedMBridgeWarningOnlyAllowsTheExactNativeContinueAction(){
+        val p=StartupPolicy.ANA;val a=MBridgePlaybackPolicy.REWARDED_PLAYER
+        val id="$p:id/mbridge_video_common_alertview_cancel_button"
+        fun exact(pkg:String=p,cls:String=a,view:String?=id,title:String="Continue",copy:List<String> = actual,
+            canClick:Boolean=true)=MBridgePlaybackPolicy.exactWarningControl(pkg,cls,copy,view,"android.widget.Button",
+                title,true,true,canClick)
+        assertTrue(exact())
+        assertFalse(exact(pkg="foreign.app"));assertFalse(exact(cls="com.google.android.gms.ads.AdActivity"))
+        assertFalse(exact(view="$p:id/mbridge_video_common_alertview_confirm_button",title="Close it"))
+        assertFalse(exact(view=null));assertFalse(exact(copy=listOf("Continue")))
+        assertFalse(exact(copy=actual+"Continue"));assertFalse(exact(canClick=false))
+    }
     @Test fun actualTwentyEightSecondCountdownBlocksEarlyX(){assertEquals(28,MBridgePlaybackPolicy.remaining(actual));assertTrue(MBridgePlaybackPolicy.mustWait(actual))}
     @Test fun onlyExactObservedWarningCanContinueSameAdTwice(){assertTrue(MBridgePlaybackPolicy.mayContinue(actual,0));assertTrue(MBridgePlaybackPolicy.mayContinue(actual,1));assertFalse(MBridgePlaybackPolicy.mayContinue(actual,2));assertFalse(MBridgePlaybackPolicy.mayContinue(listOf("Continue"),0))}
     @Test fun zeroTimerIsNotARewardButDoesNotBlockRealClose(){assertFalse(MBridgePlaybackPolicy.mustWait(listOf("0s left to be rewarded")));assertNull(MBridgePlaybackPolicy.remaining(listOf("Earn rewards today")))}

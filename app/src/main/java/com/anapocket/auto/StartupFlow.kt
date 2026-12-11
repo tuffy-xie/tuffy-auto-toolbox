@@ -403,8 +403,8 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                 val login=StartupPolicy.loginOffer(ui.currentPackage(),ls,ii)
                 val receipt=StartupPolicy.rewardReceipt(ui.currentPackage(),ls,ii,ad)
                 val popup=StartupPolicy.nativePopup(ui.currentPackage(),ii,StartupPolicy.loginContext(ui.currentPackage(),ls),receipt,AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
-                closeNode=if(login||receipt||popup)null else close.identifyClose()
-                if(closeNode==null&&!login&&!receipt&&!popup&&close.revealIfNeeded())closeNode=close.identifyClose()
+                closeNode=if(login||receipt||popup)null else close.identifyClose(allowOwnedWarningPlayback={ad&&!blocked()&&TokyoDate.of()==date})
+                if(closeNode==null&&!login&&!receipt&&!popup&&close.revealIfNeeded())closeNode=close.identifyClose(allowOwnedWarningPlayback={ad&&!blocked()&&TokyoDate.of()==date})
                 return StartupAdFrame(ad&&!popup,receipt,normal(),login,closeNode!=null,close.observedStoreOverlay,AdSignals.part(ls),ui.currentPackage()==pkg && AdSignals.error(ls),popup,advanceControl=close.observedAdvanceControl)
             }
             override suspend fun dismissPopup():Boolean{

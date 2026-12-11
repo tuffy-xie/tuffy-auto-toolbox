@@ -33,9 +33,12 @@ object OfficialLoadFailurePolicy {
      * sent (the tap only follows a durable ARMED). On restart it is marked process_interrupted and nothing could free it.
      * Same review as the others: closed window, no receipt, and the fresh counter unchanged from its baseline.
      */
+    const val FRESH_GUARD_NO_INPUT="watch_dispatch_fresh_guard_no_input"
     fun undispatched(a:AdAttempt)=a.terminal&&a.state==AdState.UNCONFIRMED&&!a.completed&&!a.rewardConfirmed&&
-        a.failureReason=="process_interrupted"&&a.dispatchPhase=="RESERVED"&&a.dispatchArmedAt==0L&&a.dispatchCompletedAt==0L&&
-        !a.adDepartureObserved&&a.officialBefore in 0..24
+        a.dispatchCompletedAt==0L&&!a.adDepartureObserved&&a.officialBefore in 0..24&&
+        (a.failureReason=="process_interrupted"&&a.dispatchPhase=="RESERVED"&&a.dispatchArmedAt==0L||
+            a.failureReason==FRESH_GUARD_NO_INPUT&&a.dispatchPhase=="NOT_DISPATCHED"&&
+                a.startedAt>0L&&a.dispatchArmedAt in a.startedAt..a.finishedAt&&OfficialAdQuota.exactNativeBinding(a,requireController=true))
     /**
      * 11/20 03:39 and 04:39: the timed-out #16 ad's task was already removed and the launcher was in front, but launcher and
      * Recents events carry no Activity name, so the SDK Activity stayed recorded and the blank review never started.

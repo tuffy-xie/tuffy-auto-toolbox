@@ -904,8 +904,17 @@ class AutomationEngine(
      * the tomorrow unlock video). Nothing is retried and nothing is replayed.
      */
     private var limitedVideoMission:Long?=null
+    private var limitedVideoReceiptPending=false
+    private var limitedReceiptOwner:UiOwnership.Token?=null
+    private fun limitedJoinOwned(owner:UiOwnership.Token)=AutoAccessibilityService.instance===svc&&
+        owner.app=="ANA"&&owner.run==AutoAccessibilityService.currentRunId&&TokyoDate.of()==scanDate&&
+        CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!stop&&!limitedAbort&&AccountSafetyStore.pending(svc)==null
     suspend fun tapLimitedVideoJoin():VideoJoinTap {
+        val owner=CheckinRuntime.ownership.owner()
+        limitedReceiptOwner=owner
+        if(owner==null||!limitedJoinOwned(owner))return VideoJoinTap.NOT_SENT
         limitedVideoMission=null
+        limitedVideoReceiptPending=true
         val before=limitedSheetNodes()
         val title=before.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"}?.let{ui.label(it)}?:return VideoJoinTap.NOT_SENT
         val window=ui.root()?.windowId?:return VideoJoinTap.NOT_SENT
@@ -919,14 +928,18 @@ class AutomationEngine(
         dumpUi("limited_video_join_before")
         // Codex B18b gate (2): a false return may still have reached ANA (completion callback timed out): once the tap is
         // attempted it counts as sent; only the join check below decides, and an unproven one is never replayed.
-        val sent=ui.tap(r.centerX(),r.centerY())
+        if(!limitedJoinOwned(owner)||ui.root()?.windowId!=window||limitedVideoJoinKey(limitedSheetNodes())!=key)
+            return VideoJoinTap.NOT_SENT
+        val sent=ui.tapObserved(r.centerX(),r.centerY()){
+            limitedJoinOwned(owner)&&FocusedOwnedWindow.window(svc,pkg)==window
+        }.completed==true
         Logger.i("LIMITED","video_join_tap attempted sent=$sent bounds=$r")
         delay(3000)
         val close=AdUiClose(svc);close.beginFlow()
         val until=SystemClock.elapsedRealtime()+180_000L;var left=false
         while(SystemClock.elapsedRealtime()<until){
             // Codex B18 gate (2): once the tap went out, nothing here is "not sent" any more (never replayed).
-            if(stop||!AutoAccessibilityService.isConnected()){limitedAbort=true;return VideoJoinTap.STUCK}
+            if(!limitedJoinOwned(owner)||!AutoAccessibilityService.isConnected()){limitedAbort=true;return VideoJoinTap.STUCK}
             close.restoreAdAfterStore();ui.refreshCache()
             val inAd=ui.currentPackage()!=pkg||close.isRecoverableSurface()||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
             if(inAd)left=true
@@ -937,12 +950,11 @@ class AutomationEngine(
                 delay(1000);continue
             }
             val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
-            val resume=if(ui.currentPackage()==pkg)ui.foregroundNodes().filter{it.isVisibleToUser&&MedalVideoPolicy.resumeLabel(ui.label(it))}.singleOrNull() else null
-            if(resume!=null){ui.click(resume);delay(1500);continue}
             if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
-            val x=close.identifyClose()
+            val x=close.identifyClose(allowOwnedWarningPlayback={left&&limitedJoinOwned(owner)})
             if(x!=null){
-                if(close.dispatchCommonMBridgeClose(x){!stop&&AutoAccessibilityService.isConnected()&&left}!=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE){
+                if(!limitedJoinOwned(owner))return VideoJoinTap.STUCK
+                if(close.dispatchCommonMBridgeClose(x){limitedJoinOwned(owner)&&left}!=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE){
                     delay(2000);continue
                 }
                 val cr=close.controlBounds(x)
@@ -956,24 +968,58 @@ class AutomationEngine(
     }
     /** ANA's ordinary join only; the video-boost join is never touched here. */
     suspend fun tapLimitedPlainJoin():Boolean {
+        val owner=CheckinRuntime.ownership.owner()
+        limitedReceiptOwner=owner
+        if(owner==null||!limitedJoinOwned(owner))return false
+        limitedVideoReceiptPending=false
+        limitedVideoMission=null
         val join=limitedSheetNodes().filter{it.viewIdResourceName=="$pkg:id/button_join"}.singleOrNull()?.takeIf{it.isClickable&&it.isEnabled}?:return false
         val r=Rect();join.getBoundsInScreen(r);if(r.width()<=0||r.height()<=0)return false
-        val sent=ui.tap(r.centerX(),r.centerY());Logger.i("LIMITED","plain_join_tap sent=$sent bounds=$r");return sent
+        val sent=ui.tapObserved(r.centerX(),r.centerY()){
+            limitedJoinOwned(owner)&&FocusedOwnedWindow.window(svc,pkg)==join.windowId
+        }.completed==true
+        Logger.i("LIMITED","plain_join_tap sent=$sent bounds=$r");return sent
     }
     suspend fun limitedJoinObserved(card:LimitedListCard):Boolean {
+        val owner=limitedReceiptOwner?:return false
+        fun owned()=limitedReceiptOwner==owner&&limitedJoinOwned(owner)
         repeat(20){
-            delay(500);ui.refreshCache()
+            delay(500)
+            if(!owned())return false
+            ui.refreshCache()
             if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
                 limitedAbort=true;Logger.w("LIMITED","unexpected_surface_after_plain_join activity=${AutoAccessibilityService.foregroundActivity.take(80)} stop_limited_step");return false}
-            if(ui.activeLabels(pkg=pkg).any{it.contains("チャレンジをはじめました")})return true
-            if(limitedSheetNodes().any{it.viewIdResourceName=="$pkg:id/text_attended"})return true
+            val window=FocusedOwnedWindow.window(svc,pkg)?:return@repeat
+            val gen=DetailEvents.generation()
+            val risk=AccountSafetyStore.changeSerial
+            fun current()=owned()&&!stop&&!limitedAbort&&TokyoDate.of()==scanDate&&AccountSafetyStore.pending(svc)==null&&
+                AccountSafetyStore.changeSerial==risk&&DetailEvents.generation()==gen&&
+                FocusedOwnedWindow.window(svc,pkg)==window&&MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)
+            fun onExactSheet():Boolean {
+                val s=limitedSheetNodes().filter{it.windowId==window&&it.isVisibleToUser}
+                val title=s.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"}?.let{ui.label(it)}?:return false
+                val period=s.filter{it.viewIdResourceName in setOf("$pkg:id/text_date","$pkg:id/text_period")}
+                    .map{LimitedTaskPolicy.day(ui.label(it))?:return false}.distinct().singleOrNull()?:return false
+                return s.count{it.viewIdResourceName=="$pkg:id/text_attended"}==1&&
+                    LimitedTaskPolicy.receiptMatches(card,limitedDetail().copy(title=title,period=period.replace('-','/'),attended=true))
+            }
+            if(!current()||!onExactSheet())return@repeat
+            if(limitedVideoReceiptPending){
+                val original=limitedVideoMission?:return false
+                val shown=ui.officialChallengeIdentity()
+                if(shown?.missionId!=original||shown.participationId==null)return@repeat
+            }
+            if(current()&&onExactSheet()&&current())return true
         }
         return false
     }
     /** A confirmed limited join can leave its optional first-Boost panel open. Only close the bound native panel. */
     suspend fun closeLimitedVideoBoostOffer(){
+        val owner=limitedReceiptOwner?:return
+        if(!limitedJoinOwned(owner))return
         val mission=limitedVideoMission?:return
         limitedVideoMission=null
+        limitedVideoReceiptPending=false
         if(stop||limitedAbort||TokyoDate.of()!=scanDate)return
         val identity=ui.officialChallengeIdentity()?:return
         if(identity.missionId!=mission||identity.participationId==null||identity.boostCount!=0)return
@@ -1055,6 +1101,7 @@ class AutomationEngine(
         val close=AdUiClose(svc);close.beginFlow()
         val until=SystemClock.elapsedRealtime()+180_000L
         val watch=TomorrowUnlockClose()
+        val originalPass=ReserveDay.active
         fun finish(result:UnlockTap,reason:String):UnlockTap{
             Logger.i("TOMORROW","unlock_close_result category="+(activeFilteredCategory?.name?:"unknown")+" "+watch.summary(result,reason))
             return result
@@ -1071,13 +1118,11 @@ class AutomationEngine(
                 delay(1000);continue
             }
             val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
-            // R5b review: Google's keep-watching prompt lives in ANA's own process; never match 「続ける」 in another app,
-            // and never keep watching past the pass's own window.
-            val resume=if(ui.currentPackage()==pkg)ui.foregroundNodes().filter{it.isVisibleToUser&&MedalVideoPolicy.resumeLabel(ui.label(it))}.singleOrNull() else null
-            if(resume!=null&&ui.currentPackage()==pkg&&ReserveDay.active?.let{ReserveDay.live(it.target)}!=false){ui.click(resume);delay(1500);continue}
             if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
             // R5b review 2: no canvas probe touch on the unlock video either; only a visible close control is used.
-            val x=close.identifyClose()
+            val x=close.identifyClose(allowOwnedWarningPlayback={
+                watch.adLikeSeen&&!stop&&originalPass!=null&&ReserveDay.active===originalPass&&ReserveDay.live(originalPass.target)
+            })
             if(x!=null){
                 val common=close.dispatchCommonMBridgeClose(x){!stop&&AutoAccessibilityService.isConnected()&&
                     watch.adLikeSeen&&ReserveDay.active?.let{ReserveDay.live(it.target)}==true}

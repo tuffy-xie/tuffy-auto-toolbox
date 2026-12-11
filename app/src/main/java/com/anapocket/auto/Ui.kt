@@ -665,6 +665,16 @@ class Ui(private val svc: AutoAccessibilityService) {
             mayDispatch()&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
+    /** One exact local node while the same admitted UI token and the STOP/safety fences still own input. */
+    internal fun clickExactSemanticOwned(n:AccessibilityNodeInfo,owner:UiOwnership.Token,mayDispatch:()->Boolean):Boolean=
+        synchronized(ReliableLedger){synchronized(AccountSafetyStore){
+            var sent=false
+            val owned=CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){
+                if(actionAllowed()&&n.refresh()&&n.isVisibleToUser&&n.isEnabled&&n.isClickable&&mayDispatch())
+                    sent=n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            owned&&sent
+        }}
     fun clickSemanticSent(n:AccessibilityNodeInfo,mayDispatch:()->Boolean):Boolean {
         if(!actionAllowed())return false
         var cur:AccessibilityNodeInfo?=n;var guard=0
@@ -703,7 +713,7 @@ class Ui(private val svc: AutoAccessibilityService) {
         } ?: false
     }
 
-    suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 320): Boolean {
+    suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 320,dispatchOwned:((()->Boolean)->Boolean)?=null): Boolean {
         if(!actionAllowed())return false
         val path = Path().apply {
             moveTo(x1.toFloat(), y1.toFloat())
@@ -714,7 +724,7 @@ class Ui(private val svc: AutoAccessibilityService) {
             .build()
         return withTimeoutOrNull(4000L) {
             suspendCancellableCoroutine<Boolean> { cont ->
-                val ok = svc.dispatchGesture(
+                fun send() = svc.dispatchGesture(
                     gd,
                     object : AccessibilityService.GestureResultCallback() {
                         override fun onCompleted(d: GestureDescription?) {
@@ -728,6 +738,7 @@ class Ui(private val svc: AutoAccessibilityService) {
                     },
                     null
                 )
+                val ok=dispatchOwned?.invoke(::send)?:send()
                 if (!ok && cont.isActive) cont.resume(false)
             }
         } ?: false

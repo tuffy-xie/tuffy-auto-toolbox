@@ -57,6 +57,12 @@ object LimitedTaskPolicy {
         return LimitedVerdict(LimitedKind.CANDIDATE, if (meters == null) "distance_unread_join" else "within_page_km", m, meters)
     }
 
+    /** A generic success string, an attended sheet without a date, or a different card is not this receipt. */
+    fun receiptMatches(c:LimitedListCard,d:LimitedDetail):Boolean {
+        val expected=day(c.deadline)?:return false
+        return runCatching{java.time.LocalDate.parse(expected)}.isSuccess&&day(d.period)==expected&&
+            d.title?.let{Dist.normalize(it).trim()}==Dist.normalize(c.title).trim()&&d.attended
+    }
     fun detail(c: LimitedListCard, d: LimitedDetail, limitKm: (Cat) -> Int): LimitedVerdict {
         // Same-card checks only (the sheet must be this card), not conditions.
         if (d.title?.let { Dist.normalize(it).trim() } != Dist.normalize(c.title).trim()) return LimitedVerdict(LimitedKind.MANUAL, "detail_title_mismatch")
@@ -268,12 +274,8 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                     else {
                         joins++; videoJoins++
                         val tap = port.tapVideoJoin()
-                        var joined = tap == VideoJoinTap.RETURNED && port.joinedObserved(card)
-                        // The sheet may be gone after the video: the card itself is opened again and read.
-                        if (tap == VideoJoinTap.RETURNED && !joined && !port.stopped()) {
-                            port.close()
-                            joined = port.prepare(card.page) && port.open(card) && port.detail().attended
-                        }
+                        // A returned but unresolved watch may only read its current exact original, not generic prepare/Back.
+                        val joined=tap==VideoJoinTap.RETURNED&&port.joinedObserved(card)
                         val why = when { tap == VideoJoinTap.NOT_SENT -> "video_join_not_sent"; tap == VideoJoinTap.STUCK -> "video_not_returned"
                             joined -> "video_join_observed"; else -> "video_join_not_observed" }
                         // Nothing sent: free to try again next run. Anything sent and unproven is never tapped again.

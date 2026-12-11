@@ -8,16 +8,7 @@ import kotlinx.coroutines.delay
 internal object GridOriginalFront {
     data class Scene(val run:String,val window:Int,val seq:Long,val safety:Long)
     data class Ticket(val scene:Scene,val entry:()->Boolean,val ongoing:()->Boolean,val onBegin:()->Unit)
-    fun clear(s:AutoAccessibilityService,w:Int):Boolean {
-        val root=s.rootInActiveWindow?:return false
-        if(root.windowId!=w||root.packageName?.toString()!=StartupPolicy.ANA||!root.isVisibleToUser)return false
-        val r=android.graphics.Rect();root.getBoundsInScreen(r);if(r.isEmpty)return false
-        val wins=s.windows
-        val focus=wins.singleOrNull{it.id==w&&it.isFocused&&it.isActive&&it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION}?:return false
-        return wins.none{it.id!=w&&(it.isFocused||it.isActive||it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD||
-            it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY||
-            it.layer>=focus.layer&&FixedHomeProbe.area(it,r)!=null)}
-    }
+    fun clear(s:AutoAccessibilityService,w:Int):Boolean=FocusedOwnedWindow.window(s,StartupPolicy.ANA)==w
     fun shape(s:AutoAccessibilityService):Int?=ManualTomorrow.navigationFrame(s)?.takeIf{clear(s,it)}
     fun page(s:AutoAccessibilityService):Boolean=(ManualTomorrow.nativeShape(s,true)?:ManualTomorrow.navigationFrame(s))?.let{clear(s,it)}==true
     fun edge(s:AutoAccessibilityService,v:Scene?,owner:()->Boolean):Boolean{

@@ -239,7 +239,8 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
     /** One tap reveals hidden player controls. It never creates a completion/reward receipt. */
     suspend fun revealIfNeeded(): Boolean {
-        if (AutoAccessibilityService.stopRequested || commonMBridgeOwnsWatch() || !isOpaquePlayable()) return false
+        if (AutoAccessibilityService.stopRequested || commonMBridgeOwnsWatch() || !isOpaquePlayable()||
+            ui.foregroundNodes().filter{it.isVisibleToUser}.let{mbridgeWait(it,it.map{n->ui.label(n).trim()})}) return false
         val now = android.os.SystemClock.elapsedRealtime()
         if (opaqueSince == 0L) { opaqueSince = now; return false }
         if (!ControlRevealPolicy.canReveal(now - opaqueSince, revealCount, now - lastReveal, false)) return false
@@ -438,7 +439,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         if(activity!=MBridgePlaybackPolicy.REWARDED_PLAYER||!GridOriginalFront.clear(svc,root.windowId))return null
         val active=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==root.windowId}
         val labels=active.map{ui.label(it)}
-        if(GoogleNativeClosePolicy.scrollToClose(activity,labels)||UnityClosePolicy.privacyOverlay(labels))return null
+        if(mbridgeWait(active,labels)||GoogleNativeClosePolicy.scrollToClose(activity,labels)||UnityClosePolicy.privacyOverlay(labels))return null
         val n=active.singleOrNull{it.viewIdResourceName==MBridgePlaybackPolicy.WEB_CLOSE_ID}?:return null
         val document=exactMBridgeWebCloseDocument(n,activity,root,active,labels)?:return null
         val documentBounds=android.graphics.Rect().also{document.getBoundsInScreen(it)}
@@ -467,13 +468,17 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
 
     /** Exactly one semantic action on the certified node; the consumer still owns its receipt/return. */
     internal fun dispatchCommonMBridgeClose(n:android.view.accessibility.AccessibilityNodeInfo,callerLive:()->Boolean):MBridgePlaybackPolicy.CommonClose {
+        // Same SDK warning can appear after the caller's earlier close scan; it owns this late frame, too.
+        val warningNodes=ui.foregroundNodes().filter{it.isVisibleToUser}
+        if(mbridgeWait(warningNodes,warningNodes.map{ui.label(it)}))return MBridgePlaybackPolicy.CommonClose.REFUSED
         val observed=observedMBridgeSemanticClose
         if(observed?.node!=n)return if(commonMBridgeSeen)MBridgePlaybackPolicy.CommonClose.REFUSED else MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE
         fun live()=callerLive()&&ownedFlow()&&
             AccountSafetyStore.changeSerial==observed.risk&&DetailEvents.generation()==observed.generation&&
             AutoAccessibilityService.foregroundActivity==MBridgePlaybackPolicy.REWARDED_PLAYER&&GridOriginalFront.clear(svc,observed.window)
         val verdict=commonMBridgeEdge.dispatch(true,{live()&&AccountSafety.authorize(svc,"mbridge_end_card_close")},
-            {live()&&readCommonMBridgeEndCard()==observed&&live()}){edge->ui.clickExactSemanticSent(n,edge)}
+            {live()&&readCommonMBridgeEndCard()==observed&&live()}){edge->
+            flowOwner?.let{ui.clickExactSemanticOwned(n,it,edge)}==true}
         if(verdict in setOf(MBridgePlaybackPolicy.CommonClose.SENT,MBridgePlaybackPolicy.CommonClose.UNCERTAIN))
             Logger.i("ADCLOSE","run=$flowRun sdk=mbridge_common_end_card close=$verdict receipt_unverified")
         return verdict
@@ -490,7 +495,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         if(!GridOriginalFront.clear(svc,root.windowId)||isNativeChallengeReceipt())return null
         val active=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==root.windowId}
         val labels=active.map{ui.label(it)}
-        val warning=(mbridgeSurface()&&MBridgePlaybackPolicy.mustWait(labels))||
+        val warning=mbridgeWait(active,labels)||
             GoogleNativeClosePolicy.scrollToClose(activity,labels)||
             UnityClosePolicy.privacyOverlay(labels)
         return SharedChallengeContinuation.oneNativeClose(ui.currentPackage(),activity,warning,active){n->
@@ -518,7 +523,65 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         }
     }
 
-    suspend fun identifyClose(allowUnityRightPlayableAdvance:Boolean=false): android.view.accessibility.AccessibilityNodeInfo? {
+    private data class SameAdWarning(val node:android.view.accessibility.AccessibilityNodeInfo,
+        val window:Int,val generation:Long,val risk:Long)
+    private fun exactOwnedMBridgeWarning(callerLive:()->Boolean):SameAdWarning? {
+        ui.refreshCache()
+        val activity=AutoAccessibilityService.foregroundActivity
+        val generation=DetailEvents.generation()
+        val risk=AccountSafetyStore.changeSerial
+        val root=svc.rootInActiveWindow?:return null
+        val window=root.windowId
+        fun same()=callerLive()&&ownedFlow()&&GridOriginalFront.clear(svc,window)&&generation==DetailEvents.generation()&&
+            risk==AccountSafetyStore.changeSerial&&AutoAccessibilityService.foregroundActivity==activity&&
+            AutoAccessibilityService.foregroundStamp==Triple(activity,pkg,window)
+        if(activity!=MBridgePlaybackPolicy.REWARDED_PLAYER||!same())return null
+        val nodes=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.windowId==window&&it.isVisibleToUser&&it.packageName?.toString()==pkg}
+        val labels=nodes.map{ui.label(it).trim()}
+        val exact=MBridgePlaybackPolicy.warningRoles.mapValues{(id,label)->
+            nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/mbridge_video_common_alertview_"+id&&ui.label(it).trim()==label}
+                ?:return null
+        }
+        val action=nodes.singleOrNull{
+            MBridgePlaybackPolicy.exactWarningControl(pkg,activity,labels,it.viewIdResourceName,it.className?.toString().orEmpty(),
+                ui.label(it),it.isEnabled,it.isClickable,it.actionList.any{a->a.id==android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK})
+        }?:return null
+        val parent=action.parent?:return null
+        val bounds=android.graphics.Rect().also{parent.getBoundsInScreen(it)}
+        val area=android.graphics.Rect().also{root.getBoundsInScreen(it)}
+        if(action!=exact["cancel_button"]||parent.className?.toString()!="android.widget.RelativeLayout"||!parent.isVisibleToUser||
+            parent.windowId!=window||parent.packageName?.toString()!=pkg||bounds==area||!area.contains(bounds)||bounds.isEmpty||
+            exact["confirm_button"]?.let{it.isEnabled&&it.isClickable}!=true||exact.values.any{n->
+                n.parent!=parent||!bounds.contains(android.graphics.Rect().also{n.getBoundsInScreen(it)})
+            })return null
+        return SameAdWarning(action,window,generation,risk).takeIf{same()}
+    }
+
+    /** Continue only the already-owned ad after the exact provider warning; never a generic word or a new view. */
+    private fun continueOwnedMBridgeWarning(callerLive:()->Boolean) {
+        val owner=flowOwner?:return
+        if(playbackContinueRequests!=0||commonMBridgeEdge.entered||!callerLive()||!ownedFlow()||
+            !AccountSafety.authorize(svc,"mbridge_same_ad_continue"))return
+        val found=exactOwnedMBridgeWarning(callerLive)?:return
+        if(exactOwnedMBridgeWarning(callerLive)!=found)return
+        val sent=ui.clickExactSemanticOwned(found.node,owner){
+            if(playbackContinueRequests!=0||flowOwner!=owner||!callerLive()||!ownedFlow()||commonMBridgeEdge.entered||
+                DetailEvents.generation()!=found.generation||AccountSafetyStore.changeSerial!=found.risk||
+                AutoAccessibilityService.foregroundStamp!=Triple(MBridgePlaybackPolicy.REWARDED_PLAYER,pkg,found.window)||
+                !GridOriginalFront.clear(svc,found.window))false else{
+                playbackContinueRequests++
+                true
+            }
+        }
+        if(playbackContinueRequests>0)Logger.i("ADPLAYBACK","sdk=mbridge exact_same_ad_continue sent=$sent receipt_unverified")
+    }
+
+    private fun mbridgeWait(visible:List<android.view.accessibility.AccessibilityNodeInfo>,labels:List<String>) =
+        MBridgePlaybackPolicy.potentialNativeWarning(ui.currentPackage(),AutoAccessibilityService.foregroundActivity,
+            visible.mapNotNull{it.viewIdResourceName}.toSet(),labels)||
+            mbridgeSurface()&&MBridgePlaybackPolicy.mustWait(labels)
+
+    suspend fun identifyClose(allowUnityRightPlayableAdvance:Boolean=false,allowOwnedWarningPlayback:(()->Boolean)?=null): android.view.accessibility.AccessibilityNodeInfo? {
         verifiedFyberCorner=null
         rightStoreAdvance=null;rightStoreEndCross=null
         observedAdvanceControl=false
@@ -528,22 +591,9 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         val commonMBridge=commonMBridgeOwnsWatch()
         val activeNodes = ui.foregroundNodes()
         val activeLabels = activeNodes.filter { it.isVisibleToUser }.map { ui.label(it) }
-        if(mbridgeSurface()&&MBridgePlaybackPolicy.mustWait(activeLabels)){
-            // Genuine native warning is a different control. Keep the already-allowed ordinary Continue only
-            // on the current owned watch and before any shared X edge; protected callers never reach this branch.
-            if((!commonMBridge||!commonMBridgeEdge.entered&&ownedFlow())&&!AutoAccessibilityService.stopRequested&&
-                MBridgePlaybackPolicy.mayContinue(activeLabels,playbackContinueRequests)){
-                val resume=activeNodes.filter{it.isVisibleToUser&&it.isEnabled&&
-                    MBridgePlaybackPolicy.continueControl(it.viewIdResourceName,it.className?.toString().orEmpty(),ui.label(it),it.isClickable)}.singleOrNull()
-                if(resume!=null&&AccountSafety.authorize(svc,"mbridge_same_ad_continue")){
-                    playbackContinueRequests++
-                    Evidence.write(svc,"ad_"+AutoAccessibilityService.currentRunId+"_mbridge_continue_"+System.currentTimeMillis()+".txt",
-                        "Same ad warning: Confirm to close? / You will not be rewarded after closing the window. Continue only; no new ad or reward inferred. requests="+playbackContinueRequests)
-                    Logger.i("ADPLAYBACK","sdk=mbridge resume_same_ad_Continue request="+playbackContinueRequests)
-                    ui.click(resume);kotlinx.coroutines.delay(800);ui.refreshCache()
-                }
-            }
-            return null // A visible X is not permission to forfeit a still-counting reward.
+        if(mbridgeWait(activeNodes.filter{it.isVisibleToUser},activeLabels)){
+            allowOwnedWarningPlayback?.let(::continueOwnedMBridgeWarning)
+            return null // Countdown/warning owns the frame; never fall through to X or a creative control.
         }
         if(commonMBridge){
             observedStoreOverlay=false;observedTapOnly=false

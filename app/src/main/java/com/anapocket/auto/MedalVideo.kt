@@ -29,11 +29,14 @@ object MedalVideoPolicy {
     fun claimed(labels:List<String>)=labels.any{val t=normalize(it);t.contains("動画視聴で")&&t.contains("獲得しました")}
     /** A visible reward countdown: an X shown now would give up the reward. */
     fun rewardPending(labels:List<String>)=labels.any{Regex("Reward\\s+in\\s+\\d+|報酬(獲得)?まで|秒後に(報酬|特典)",RegexOption.IGNORE_CASE).containsMatchIn(it)}
-    /** Google's "close and lose the reward?" prompt: keep watching instead. */
-    fun resumeLabel(label:String)=normalize(label).lowercase() in setOf("resumevideo","resume","動画を再開","再開","続ける","視聴を続ける")
     /** Once a day, and never again after the button was pressed: an unconfirmed ad is not replayed. */
-    fun mayStart(state:String?)=state==null||state=="NOT_OFFERED"||state=="FAILED_BEFORE_TAP"
+    fun mayStart(state:String?,beforeReason:String?=null)=state==null||state=="NOT_OFFERED"||
+        state=="FAILED_BEFORE_TAP"&&beforeReason in setOf("home_badge_chip_not_found","gesture_definitely_not_accepted")
+    internal fun inputUnresolved(state:String?)=state in setOf("ARMED","DISPATCHED","UNCONFIRMED")
     fun confirmed(before:Int?,after:Int?,claimedText:Boolean)=claimedText||(before!=null&&after==before+1)
+    internal fun freshReturn(owned:Boolean,departed:Boolean,native:Boolean,chipCount:Int,claimOnBadge:Boolean,
+        before:Int?,after:Int?)=owned&&departed&&native&&
+        (claimOnBadge||chipCount==1&&before!=null&&after==before+1)
 }
 
 object MedalVideoStore {
@@ -47,7 +50,7 @@ object MedalVideoStore {
     }
     /** For the daily report: null when the step never ran. */
     fun label(c:Context,date:String)=when(read(c,date)?.optString("state")){
-        "CONFIRMED","ALREADY_CLAIMED"->"奖牌已领";"UNCONFIRMED"->"奖牌结果未确认";"DISPATCHED"->"奖牌结果未确认"
+        "CONFIRMED","ALREADY_CLAIMED"->"奖牌已领";"ARMED","UNCONFIRMED","DISPATCHED"->"奖牌结果未确认"
         "NOT_OFFERED"->null;null->null;else->"奖牌未领"}
 }
 
@@ -62,37 +65,61 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
         // ANA's WebView buttons report ACTION_CLICK success without acting; tap the observed bounds.
         return r.width()>0&&r.height()>0&&ui.tap(r.centerX(),r.centerY())
     }
+    private fun nativeMedalWindow():Int? {
+        val w=FocusedOwnedWindow.window(svc,pkg)?:return null
+        return w.takeIf{AutoAccessibilityService.foregroundStamp==Triple(MaxBoostDialogPolicy.ACTIVITY,pkg,w)&&!close.isRecoverableSurface()}
+    }
+    private fun owns(date:String,run:String,owner:UiOwnership.Token):Boolean =
+        AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==run&&owner.app=="ANA"&&owner.run==run&&
+            TokyoDate.of()==date&&!AutoAccessibilityService.stopRequested&&
+            CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&
+            AccountSafetyStore.pending(svc)==null&&NativeDailyLaunchRecovery.awakeUnlocked(svc)
+    private data class Offer(val node:android.view.accessibility.AccessibilityNodeInfo,val bounds:android.graphics.Rect,val generation:Long)
+    private fun freshOffer(window:Int):Offer? {
+        val gen=DetailEvents.generation()
+        if(nativeMedalWindow()!=window||!MedalVideoPolicy.badgePage(labels()))return null
+        val shown=ui.foregroundNodes().filter{it.isVisibleToUser&&it.isEnabled&&it.windowId==window&&it.packageName?.toString()==pkg&&ui.label(it).isNotBlank()}
+        val hit=(shown.filter{MedalVideoPolicy.offerButton(ui.label(it))}+
+            shown.zipWithNext().filter{(first,second)->first.parent!=null&&first.parent==second.parent&&
+                MedalVideoPolicy.offerParts(ui.label(first),ui.label(second))}.map{it.first})
+            .distinct().singleOrNull()?:return null
+        val r=android.graphics.Rect().also{hit.getBoundsInScreen(it)}
+        return Offer(hit,r,gen).takeIf{!r.isEmpty&&nativeMedalWindow()==window&&DetailEvents.generation()==gen}
+    }
     private suspend fun evidence(run:String,tag:String){runCatching{Evidence.write(svc,"medal_"+run+"_"+tag+".txt","dateJst="+TokyoDate.of()+"\n"+ui.dump())}}
 
     /** Never throws and never blocks the routine: four minutes at most, then ANA is left on its home. */
     suspend fun runOnce(run:String) {
         val date=AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
-        if(TokyoDate.of()!=date)return
-        if(!MedalVideoPolicy.mayStart(MedalVideoStore.read(svc,date)?.optString("state")?.takeIf{it.isNotBlank()}))return
+        val owner=CheckinRuntime.ownership.owner()?:return
+        if(!owns(date,run,owner)||nativeMedalWindow()==null)return
+        val existing=MedalVideoStore.read(svc,date)
+        if(!MedalVideoPolicy.mayStart(existing?.optString("state")?.takeIf{it.isNotBlank()},existing?.optString("detail")))return
         try{
-            val done=withTimeoutOrNull(4*60_000L){attempt(run,date)}
+            val done=withTimeoutOrNull(4*60_000L){attempt(run,date,owner)}
             if(done==null){
                 val state=MedalVideoStore.read(svc,date)?.optString("state")
-                MedalVideoStore.write(svc,date,if(state=="DISPATCHED")"UNCONFIRMED" else "FAILED","step_timeout_4min")
+                MedalVideoStore.write(svc,date,if(MedalVideoPolicy.inputUnresolved(state))"UNCONFIRMED" else "FAILED","step_timeout_4min")
             }
         }catch(e:kotlinx.coroutines.CancellationException){
             // The run itself was cancelled (stop or watchdog): record, then let the cancellation through.
             val state=MedalVideoStore.read(svc,date)?.optString("state")
-            runCatching{MedalVideoStore.write(svc,date,if(state=="DISPATCHED")"UNCONFIRMED" else "FAILED","cancelled")}
+            runCatching{MedalVideoStore.write(svc,date,if(MedalVideoPolicy.inputUnresolved(state))"UNCONFIRMED" else "FAILED","cancelled")}
             throw e
         }catch(e:Exception){
             val state=MedalVideoStore.read(svc,date)?.optString("state")
-            runCatching{MedalVideoStore.write(svc,date,if(state=="DISPATCHED")"UNCONFIRMED" else "FAILED","error:"+(e.message?:e.javaClass.simpleName).take(120))}
+            runCatching{MedalVideoStore.write(svc,date,if(MedalVideoPolicy.inputUnresolved(state))"UNCONFIRMED" else "FAILED","error:"+(e.message?:e.javaClass.simpleName).take(120))}
         }finally{
-            runCatching{withTimeoutOrNull(20_000L){backToHome()}}
+            if(!MedalVideoPolicy.inputUnresolved(MedalVideoStore.read(svc,date)?.optString("state"))&&owns(date,run,owner))
+                runCatching{withTimeoutOrNull(20_000L){backToHome{owns(date,run,owner)}}}
         }
     }
 
-    private suspend fun backToHome(){
+    private suspend fun backToHome(live:()->Boolean){
         repeat(4){
             ui.refreshCache()
-            if(ui.currentPackage()==pkg&&MedalVideoPolicy.counter(labels())!=null)return
-            if(ui.currentPackage()!=pkg)ui.launchApp(pkg) else if(MedalVideoPolicy.badgePage(labels()))ui.back() else return
+            if(!live()||nativeMedalWindow()==null||MedalVideoPolicy.counter(labels())!=null)return
+            if(MedalVideoPolicy.badgePage(labels())&&live())ui.back() else return
             delay(1500)
         }
     }
@@ -100,9 +127,9 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
     /** ためる is also the earn page's title, so only the bottom navigation row counts. */
     private fun bottomTab(label:String)=ui.foregroundNodes().lastOrNull{n->val r=android.graphics.Rect();n.getBoundsInScreen(r)
         n.isVisibleToUser&&ui.label(n).trim()==label&&r.top>ui.screenSize().second*.8}
-    private suspend fun attempt(run:String,date:String){
+    private suspend fun attempt(run:String,date:String,owner:UiOwnership.Token){
         ui.refreshCache()
-        if(ui.currentPackage()!=pkg){ui.launchApp(pkg);delay(2500)}
+        if(!owns(date,run,owner)||nativeMedalWindow()==null)return
         var before:Int?=null
         // The chip is only on home. On the earn page ANA still marks ホーム as selected and ignores a tap on it; ためる, then ホーム, works.
         repeat(12){i->if(before==null){ui.refreshCache();before=MedalVideoPolicy.counter(labels())
@@ -125,26 +152,54 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
         }
         val b=button
         if(b==null){MedalVideoStore.write(svc,date,"NOT_OFFERED","video_button_not_found",before,run=run);evidence(run,"no_button");return}
-        // Recorded before the tap: from here an unconfirmed result is kept, never replayed.
-        MedalVideoStore.write(svc,date,"DISPATCHED","video_button_tapped",before,run=run)
-        if(!tapNode(b)){MedalVideoStore.write(svc,date,"FAILED_BEFORE_TAP","tap_not_dispatched",before,run=run);return}
+        val window=b.windowId
+        val risk=AccountSafetyStore.changeSerial
+        fun live()=owns(date,run,owner)&&AccountSafetyStore.changeSerial==risk
+        val original=freshOffer(window)?.takeIf{it.node==b}?:return
+        if(!live()||!AccountSafety.authorize(svc,"medal_video_dispatch"))return
+        // This proven WebView offer uses its observed bounds. An Android callback timeout or cancellation never permits replay.
+        val edge=AdDispatchProtocol.dispatchObserved(
+            {phase->MedalVideoStore.write(svc,date,phase,"medal_video_input_fence",before,run=run)},
+            {
+                ui.refreshCache()
+                val fresh=freshOffer(window)
+                if(fresh!=original||!live())Ui.ObservedTapResult(false,false,"dispatch_rejected")
+                else ui.tapObserved(original.bounds.centerX(),original.bounds.centerY()){
+                    live()&&freshOffer(window)==original&&original.node.refresh()&&original.node.isVisibleToUser&&original.node.isEnabled
+                }
+            }
+        )
+        when(edge){
+            AdDispatchProtocol.ObservedEdge.NOT_SENT->{MedalVideoStore.write(svc,date,"FAILED_BEFORE_TAP","gesture_definitely_not_accepted",before,run=run);return}
+            AdDispatchProtocol.ObservedEdge.UNCERTAIN->{MedalVideoStore.write(svc,date,"UNCONFIRMED","medal_watch_input_outcome_unknown",before,run=run);return}
+            AdDispatchProtocol.ObservedEdge.SENT->Unit
+        }
         delay(3000);close.beginFlow()
         val until=android.os.SystemClock.elapsedRealtime()+180_000L
         var left=false
-        while(android.os.SystemClock.elapsedRealtime()<until){
+        var sdkDeparture=false
+        var nativeReturned=false
+        fun nativeBadgeWindow():Int? {
+            val window=FocusedOwnedWindow.window(svc,pkg)?:return null
+            return window.takeIf{live()&&AutoAccessibilityService.foregroundStamp==
+                Triple(MaxBoostDialogPolicy.ACTIVITY,pkg,it)&&!close.isRecoverableSurface()}
+        }
+        while(android.os.SystemClock.elapsedRealtime()<until&&live()){
             close.restoreAdAfterStore();ui.refreshCache()
+            val sdk=FocusedOwnedWindow.window(svc,pkg)!=null&&AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&close.isAdSurface()
             val inAd=ui.currentPackage()!=pkg||close.isRecoverableSurface()
             if(inAd)left=true
+            if(sdk)sdkDeparture=true
             val l=labels()
-            if(!inAd&&left&&(MedalVideoPolicy.counter(l)!=null||MedalVideoPolicy.badgePage(l)))break
+            if(!inAd&&sdkDeparture&&nativeBadgeWindow()!=null&&(MedalVideoPolicy.counter(l)!=null||MedalVideoPolicy.badgePage(l))){
+                nativeReturned=true;break
+            }
             // Close controls are looked for only on an ad or store surface, never on ANA's own pages.
             if(!inAd){delay(1000);continue}
             val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
-            val resume=node{MedalVideoPolicy.resumeLabel(it)}
-            if(resume!=null){ui.click(resume);delay(1500);continue}
             if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
-            var x=close.identifyClose()
-            if(x==null&&close.revealIfNeeded())x=close.identifyClose()
+            var x=close.identifyClose(allowOwnedWarningPlayback={sdkDeparture&&live()})
+            if(x==null&&close.revealIfNeeded())x=close.identifyClose(allowOwnedWarningPlayback={sdkDeparture&&live()})
             if(x!=null){
                 if(close.dispatchCommonMBridgeClose(x){left&&TokyoDate.of()==date&&!AutoAccessibilityService.stopRequested}
                         !=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE){delay(2000);continue}
@@ -154,14 +209,19 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
             }else delay(1500)
         }
         // Read the result: the claimed text on the badge page, or the home chip one higher.
-        var after:Int?=null;var claimedText=false
-        repeat(8){
-            if(after!=null||claimedText)return@repeat
-            ui.refreshCache();val l=labels()
-            after=MedalVideoPolicy.counter(l);claimedText=MedalVideoPolicy.claimed(l)
-            if(after==null&&!claimedText)delay(1000)
+        var after:Int?=null;var receipt=false
+        if(nativeReturned)repeat(8){
+            if(receipt)return@repeat
+            ui.refreshCache()
+            val w=nativeBadgeWindow()?:return@repeat
+            val l=labels()
+            val chip=l.count{MedalVideoPolicy.chipLabel(it)}
+            after=MedalVideoPolicy.counter(l)
+            val claim=MedalVideoPolicy.badgePage(l)&&MedalVideoPolicy.claimed(l)
+            receipt=MedalVideoPolicy.freshReturn(live(),sdkDeparture,nativeBadgeWindow()==w,chip,claim,before,after)
+            if(!receipt)delay(1000)
         }
-        if(MedalVideoPolicy.confirmed(before,after,claimedText))MedalVideoStore.write(svc,date,"CONFIRMED","reward_observed",before,after,run)
-        else {MedalVideoStore.write(svc,date,"UNCONFIRMED","returned_without_receipt",before,after,run);evidence(run,"unconfirmed")}
+        if(receipt&&live())MedalVideoStore.write(svc,date,"CONFIRMED","reward_observed",before,after,run)
+        else {MedalVideoStore.write(svc,date,"UNCONFIRMED","returned_without_exact_native_medal_receipt",before,after,run);evidence(run,"unconfirmed")}
     }
 }

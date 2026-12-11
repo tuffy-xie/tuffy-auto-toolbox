@@ -101,7 +101,8 @@ data class AdFrame(
     val verifiedFyberCorner:Boolean=false,
     val nativeLoadingWindow:Int?=null,
     val unityRightPlayable:Boolean=false,
-    val nativeChallengeDisplayError:NativeChallengeDisplayError?=null
+    val nativeChallengeDisplayError:NativeChallengeDisplayError?=null,
+    val unverifiedNativeDailyCopy:Boolean=false
 )
 
 /** This observation lives only in the active routine's call chain. Never restore it from evidence or the ledger. */
@@ -191,6 +192,7 @@ class AdInteraction(private val port: AdInteractionPort) {
                 loadingSince=frameAt
             }
             if(f.manualRequired)return AdReceipt(AdState.BLOCKED,reward=reward,reason="account_safety_human_required")
+            if(f.unverifiedNativeDailyCopy)return AdReceipt(AdState.UNCONFIRMED,reward=reward,reason="native_daily_receipt_shape_unverified")
             // A new foreground receipt must follow a departure from the entry page.
             if (!f.blocked && !f.error && leftEntry && f.anaForeground && f.receipt && !reward) {
                 port.receiptObserved(f,before)

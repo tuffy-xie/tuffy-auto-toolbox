@@ -613,7 +613,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 if(confirmedSerial==previous+1)return AdFrame(true,true,confirmedSerial,true)
                 val candidateGeneration=DetailEvents.generation()
                 val candidateActivity=AutoAccessibilityService.foregroundActivity
-                closeNode = if(shared==null)closeDriver.identifyClose(allowUnityRightPlayableAdvance=true)
+                closeNode = if(shared==null)closeDriver.identifyClose(allowUnityRightPlayableAdvance=true,allowOwnedWarningPlayback={ownedGrid==null&&!stopped()&&!blocked()&&stillOriginal()})
                     else closeDriver.observeProtectedClose(allowMBridgeWebEndCard=ownedGrid==null).takeIf{
                         DetailEvents.generation()==candidateGeneration&&AutoAccessibilityService.foregroundActivity==candidateActivity
                     }
@@ -622,7 +622,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 }
                 // R5b review: no canvas probe touch during a reservation; an ad that needs it ends UNCONFIRMED (pass stops).
                 if (closeNode == null && shared==null && !ReserveDay.reserving(date) && closeDriver.revealIfNeeded())
-                    closeNode = closeDriver.identifyClose(allowUnityRightPlayableAdvance=true)
+                    closeNode = closeDriver.identifyClose(allowUnityRightPlayableAdvance=true,allowOwnedWarningPlayback={ownedGrid==null&&!stopped()&&!blocked()&&stillOriginal()})
                 if (closeDriver.observedStoreOverlay && !a.optBoolean("storeSheetObserved")) {
                     a.put("storeSheetObserved", true); ChallengeStore.save(svc, date, row)
                 }

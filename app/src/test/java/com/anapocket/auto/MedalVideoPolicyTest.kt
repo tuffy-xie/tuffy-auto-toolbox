@@ -32,17 +32,39 @@ class MedalVideoPolicyTest {
         assertFalse(MedalVideoPolicy.offerParts("動画を見て、昨日の1点を獲得しましょう。","動画を見て"))
         assertFalse(MedalVideoPolicy.offerParts("動画を見て","2点"))
     }
-    @Test fun waitsOutTheRewardCountdownAndKeepsWatching(){
+    @Test fun waitsOutTheRewardCountdown(){
         assertTrue(MedalVideoPolicy.rewardPending(listOf("Ad 2 of 3 • Reward in 5")))
         assertFalse(MedalVideoPolicy.rewardPending(listOf("Ad 1 of 3","Pre-register")))
-        assertTrue(MedalVideoPolicy.resumeLabel("Resume video"))
-        assertFalse(MedalVideoPolicy.resumeLabel("Close video"))
     }
     @Test fun onceADayAndNeverReplayedAfterTheTap(){
         assertTrue(MedalVideoPolicy.mayStart(null))
-        assertTrue(MedalVideoPolicy.mayStart("FAILED_BEFORE_TAP"))
+        assertFalse(MedalVideoPolicy.mayStart("FAILED_BEFORE_TAP"))
+        assertFalse(MedalVideoPolicy.mayStart("FAILED_BEFORE_TAP","tap_not_dispatched")) // old Android false was not definitive
+        assertTrue(MedalVideoPolicy.mayStart("FAILED_BEFORE_TAP","gesture_definitely_not_accepted"))
+        assertTrue(MedalVideoPolicy.mayStart("FAILED_BEFORE_TAP","home_badge_chip_not_found"))
+        assertFalse(MedalVideoPolicy.mayStart("ARMED"))
         assertTrue(MedalVideoPolicy.mayStart("NOT_OFFERED"))
         for(s in listOf("DISPATCHED","UNCONFIRMED","CONFIRMED","ALREADY_CLAIMED","FAILED"))assertFalse(s,MedalVideoPolicy.mayStart(s))
+    }
+    @Test fun platformTimeoutOrCancellationCannotTurnIntoFormerFalseBeforeTap() = kotlinx.coroutines.runBlocking{
+        val P=AdDispatchProtocol
+        val states=mutableListOf<String>()
+        fun tap(dispatched:Boolean,completed:Boolean?,reason:String)=Ui.ObservedTapResult(dispatched,completed,reason)
+        for(input in listOf(tap(true,null,"callback_timeout"),tap(true,false,"onCancelled"),tap(false,null,"callback_timeout"))){
+            states.clear()
+            assertEquals(AdDispatchProtocol.ObservedEdge.UNCERTAIN,P.dispatchObserved({state->states.add(state);Unit}){input})
+            assertEquals(listOf("ARMED"),states)
+            assertFalse(MedalVideoPolicy.mayStart(states.single()))
+        }
+        assertEquals(AdDispatchProtocol.ObservedEdge.NOT_SENT,P.classifyGesture(false,false,"dispatch_rejected"))
+        assertEquals(AdDispatchProtocol.ObservedEdge.SENT,P.classifyGesture(true,true,"onCompleted"))
+    }
+    @Test fun identicalRewardCopyOnTheSdkOrWithoutPhysicalDepartureIsNeverNativeReceipt(){
+        fun check(native:Boolean,departed:Boolean=true,unique:Int=1,claim:Boolean=false)=
+            MedalVideoPolicy.freshReturn(true,departed,native,unique,claim,13,14)
+        assertTrue(check(true))
+        assertFalse(check(false));assertFalse(check(false,claim=true));assertFalse(check(true,departed=false))
+        assertFalse(check(true,unique=2));assertTrue(check(true,unique=0,claim=true))
     }
     @Test fun rewardNeedsTheChipToMoveByOneOrTheClaimedText(){
         assertTrue(MedalVideoPolicy.confirmed(13,14,false))

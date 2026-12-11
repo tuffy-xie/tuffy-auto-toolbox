@@ -21,14 +21,16 @@ object OfficialAdQuota {
             attempt.startedAt<=0 || attempt.dispatchArmedAt<attempt.startedAt ||
             attempt.dispatchCompletedAt<attempt.dispatchArmedAt || attempt.finishedAt<attempt.dispatchCompletedAt)
             return false
-        return runCatching {
+        return exactNativeBinding(attempt)
+    }
+    internal fun exactNativeBinding(attempt:AdAttempt,requireController:Boolean=false):Boolean=runCatching {
             val binding=JSONObject(attempt.officialBinding)
             binding.getString("source")=="ANA_native_daily_counter_v1" &&
                 binding.getString("date")==attempt.date && binding.getString("runId")==attempt.runId &&
                 binding.getInt("index")==attempt.index && binding.getLong("startedAt")==attempt.startedAt &&
-                binding.getInt("officialBefore")==attempt.officialBefore
+                binding.getInt("officialBefore")==attempt.officialBefore&&
+                (!requireController||binding.getString("controllerRun").isNotBlank()&&binding.getLong("observedAt")==attempt.startedAt)
         }.getOrDefault(false)
-    }
 
     /** ANA has already passed these unresolved positions. No per-attempt receipt is inferred. */
     fun isPastUnresolvedPositions(rows:List<AdAttempt>,reviewed:Set<String>,date:String,observed:Int):Boolean {
@@ -262,6 +264,19 @@ object OfficialAdStore {
             else->error("daily_dispatch_phase_unknown")
         }
         save(c,date,rows.dropLast(1)+next)
+    }
+    /** This requires the same in-memory semantic callback's proof, never restored from a mere ARMED row. */
+    @Synchronized internal fun recordNotDispatched(c:Context,date:String,a:AdAttempt,edge:AdDispatchProtocol.SemanticEdge):Boolean {
+        if(edge.entered||TokyoDate.of()!=date)return false
+        val rows=attempts(c,date);val last=rows.lastOrNull()?:return false
+        if(last.date!=date||last.runId!=a.runId||last.index!=a.index||last.startedAt!=a.startedAt||
+            last.officialBinding!=a.officialBinding||last.terminal||last.dispatchPhase!="ARMED"||
+            last.dispatchArmedAt<last.startedAt||last.dispatchCompletedAt!=0L||last.adDepartureObserved||
+            !OfficialAdQuota.exactNativeBinding(last,requireController=true))return false
+        val finished=last.copy(dispatchPhase="NOT_DISPATCHED",state=AdState.UNCONFIRMED,finishedAt=System.currentTimeMillis(),
+            failureReason=OfficialLoadFailurePolicy.FRESH_GUARD_NO_INPUT)
+        save(c,date,rows.dropLast(1)+finished)
+        return true
     }
     @Synchronized fun reconcileInterruptedDays(c:Context){(sp(c).all.keys.filter{it.startsWith("day_")}.map{it.removePrefix("day_")}+ReliableLedger.scopes(c,"officialAds")).distinct().forEach{reconcile(c,it)}}
     @Synchronized fun reconcile(c:Context,date:String){val old=attempts(c,date);val fresh=AdDayLogic.reconcileInterrupted(old,System.currentTimeMillis());if(old!=fresh)save(c,date,fresh)}
