@@ -416,7 +416,7 @@ internal object CurrentOfficialResume {
                 event.sequence==provider.sequence+1L&&event.atUptime>provider.atUptime
     }
     /** The durable OPEN intent has already committed. A moved frame emits no click and never falls through. */
-    internal fun dispatchMeasuredOpen(current:()->Boolean,emit:((()->Boolean)->Boolean):Boolean =
+    internal fun dispatchMeasuredOpen(current:()->Boolean,emit:((()->Boolean)->Boolean)):Boolean =
         current()&&emit(current)
     internal enum class VisibleNext { UNTOUCHED, INSPECT_ONLY }
     /** A visible card is not a whole-column proof. Frozen old business bytes can permit a detail read only. */
