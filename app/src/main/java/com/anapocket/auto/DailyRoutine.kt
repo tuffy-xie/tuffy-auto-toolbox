@@ -73,6 +73,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         var startupWaitingForAds=false
         var nativeLoadingProof:StalledAdRestartPolicy.NativeLoadingProof?=null
         var adsRewardDeferralCause:String?=null
+        var aggregateBlockedThisRound=false
         var nativeReviewOnly=false
         var realTravelHandback:CurrentOfficialResume.ListReturn?=null
         // Snapshot before this run's STARTUP progress replaces the previous run's steps.
@@ -268,6 +269,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     return RewardClaimPolicy.heldStep()
                 val count=DayReceiptFacts.counter(svc,date)
                 if(r.limitReached&&count.complete)return RoutineStepResult("LIMIT_REACHED","Official daily ads: 25/25")
+                aggregateBlockedThisRound=true
                 val why=r.blockedReason.ifBlank{"official_day_quota_unverified"}
                 return RoutineStepResult("BLOCKED",why+"; "+r.detail,false,blockedReason=why)
             }
@@ -298,6 +300,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 return settled
             }
             override fun nativeDailyRewardDeferral():RoutineStepResult?{
+                if(aggregateBlockedThisRound)return RoutineStepResult("DEFERRED","daily_aggregate_stopped_until_scheduled_retry")
                 val cause=adsRewardDeferralCause
                 if(cause==NativeDailyRewardHandoff.ADS_RESUME_UNCONFIRMED&&!challengesOnly&&Prefs.loadBlocking(svc).rewardEnabled)
                     NativeDailyRewardHandoff.decideResume(cause){NativeDailyRewardHandoff.readResume(svc,run,date)}?.let{return it}
@@ -331,14 +334,18 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             val copyAlreadyHeld=!copyVeto.clear()
             val rewardHeld=RewardClaimPolicy.nativeRetained(svc,date)
             val actualDailyOverlap=currentAggregatePending()
-            val handoff=legacyApproval?.takeUnless{copyAlreadyHeld||rewardHeld||actualDailyOverlap}?.let{ChallengeTaskController(svc).resumeHistoricalNative(date,it)}
-            val preflight=if(copyAlreadyHeld||rewardHeld||actualDailyOverlap||legacyApproval!=null)CurrentOfficialResume.Outcome.NOT_SENT else
+            val aggregateEntry=DailyAggregatePass.entry(!challengesOnly&&settings.adEnabled&&legacyApproval==null,
+                actualDailyOverlap,!copyAlreadyHeld&&!rewardHeld&&legacyApproval==null&&!challengesOnly&&settings.adEnabled&&
+                    DailyAdTaskController(svc).onCurrentAggregatePane(date))
+            val takesAggregateFirst=aggregateEntry!=DailyAggregatePass.Entry.ORDINARY
+            val handoff=legacyApproval?.takeUnless{copyAlreadyHeld||rewardHeld||takesAggregateFirst}?.let{ChallengeTaskController(svc).resumeHistoricalNative(date,it)}
+            val preflight=if(copyAlreadyHeld||rewardHeld||takesAggregateFirst||legacyApproval!=null)CurrentOfficialResume.Outcome.NOT_SENT else
                 ChallengeTaskController(svc).resumeCurrentOfficial(date,AutomationEngine(svc,settings),
                     NativeResumeHandler.Entry.ORDINARY_ROUTINE,mayProceed=copyVeto::clear)
             var lateProgress=NativeResumeEpisode.LateProgress.NONE
             if(preflight==CurrentOfficialResume.Outcome.ROUTED||handoff==NativeResumeEpisode.LegacyHandoff.RESOLVED)
                 realTravelHandback=CurrentOfficialResumeStore.lastMeasuredList(svc,run,date,date)
-            if(realTravelHandback==null&&legacyApproval==null&&!copyAlreadyHeld&&!rewardHeld&&!actualDailyOverlap){
+            if(realTravelHandback==null&&legacyApproval==null&&!copyAlreadyHeld&&!rewardHeld&&!takesAggregateFirst){
                 val allowed=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,settings)
                     .associateWith{settings.kmOf(it)*1000}
                 val engine=AutomationEngine(svc,settings)
@@ -349,7 +356,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(realTravelHandback==null)
                     realTravelHandback=TaskRecoveryJournal.navigationOnlyReturn(svc,engine,allowed,live=::clear)
             }
-            val independent=actualDailyOverlap||realTravelHandback!=null||preflight==CurrentOfficialResume.Outcome.ROUTED||
+            val independent=takesAggregateFirst||realTravelHandback!=null||preflight==CurrentOfficialResume.Outcome.ROUTED||
                 (!copyAlreadyHeld&&!rewardHeld&&legacyApproval==null&&CurrentResumeUiConflict.permitIndependent(svc,date))
             if(copyAlreadyHeld){exitFence.retainedNativePreflight();result=DailyNativePosition.heldOutcome()}
             else if(rewardHeld){exitFence.retainedNativePreflight();result=RewardClaimPolicy.heldOutcome()}
@@ -391,11 +398,23 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 }
                 val hold=base.copy(detail=base.detail+"；"+detail)
                 result=RoutineOutcome("BLOCKED",hold.detail,mapOf("STARTUP" to hold))
-            }else if(actualDailyOverlap){
-                // The existing Ads phase can only observe its own current native scope. Do not go through
-                // startup/wake/old blank recovery or dispatch another lane over an unresolved physical view.
+            }else if(takesAggregateFirst){
+                // A genuine currently visible daily pane must be read before old launch recovery. On a
+                // prior current physical edge this lane is observation-only, and grants no rival stage.
                 exitFence.retainedNativePreflight()
-                result=RoutineSequence(port).run()
+                val observed=if(aggregateEntry==DailyAggregatePass.Entry.OBSERVE_NATIVE_FIRST){
+                    port.progress("ADS",RoutineStepResult("RUNNING",RoutinePolicy.stageLabel("ADS")))
+                    port.ads()
+                }else RoutineStepResult("BLOCKED","current_daily_watch_pending_without_ads_authority",false)
+                if(observed.state=="LIMIT_REACHED"&&!currentAggregatePending()){
+                    exitFence.deviceActionOrSequenceStarted()
+                    result=RoutineSequence(port).run(observed)
+                }else{
+                    val deferred=observed.takeIf{it.state=="BLOCKED"}?:
+                        RoutineStepResult("BLOCKED","current_daily_watch_must_settle_before_other_tasks",false)
+                    port.progress("ADS",deferred)
+                    result=RoutineOutcome(if(port.stopped())"STOPPED" else "BLOCKED",deferred.detail,mapOf("ADS" to deferred))
+                }
             }else if(realTravelHandback!=null){
                 // The original same-day travel queue owns the verified current list. No prepare/relaunch,
                 // old MAX inspection or sign-in/ad is allowed to sneak in ahead of its actual successor.
@@ -403,7 +422,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 result=RoutineSequence(port).run()
             }else{
             if(!challengesOnly&&settings.adEnabled)VisibleCounterDiagnostic.collect(svc,date,run)
-            val passive=!challengesOnly&&NativeDailyLaunchRecovery.passiveReadiness(svc,date)
+            val passive=!challengesOnly&&legacyApproval==null&&runCatching{NativeDailyLaunchRecovery.passiveReadiness(svc,date,readOnly=true)}
+                .getOrDefault(false)
             if(passive)exitFence.retainedNativePreflight() else exitFence.ordinaryClassified()
             NativeDailyLaunch.prepareOrdinary(passive,copyVeto::clear){overlay.show()}
             val safety=AccountSafetyStore.pending(svc)
@@ -415,12 +435,12 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             else {
                 /* No multi-hour wake hold: native readiness and active UI ownership remain bounded. */
                 val nativeEntry=if(!copyVeto.clear())NativeDailyLaunch.Result.HOLD
-                    else if(challengesOnly)NativeDailyLaunch.Result.NONE
+                    else if(challengesOnly||!passive)NativeDailyLaunch.Result.NONE
                     else NativeDailyLaunchRecovery.resume(svc,date,run,copyVeto=copyVeto){exitFence.nativeLaunchSent()}
                 val held=nativeEntry==NativeDailyLaunch.Result.HOLD
                 nativeReviewOnly=nativeEntry==NativeDailyLaunch.Result.REVIEW_ONLY
                 if(passive&&!held){exitFence.deviceActionOrSequenceStarted();overlay.show()}
-                if(!held&&!currentAggregatePending()&&nativeEntry==NativeDailyLaunch.Result.NONE&&copyVeto.clear())
+                if(passive&&!held&&!currentAggregatePending()&&nativeEntry==NativeDailyLaunch.Result.NONE&&copyVeto.clear())
                     StalledAdRestart.recoverBlankDaily(svc,date,run,copyVeto=copyVeto)
                 var outcome=if(!copyVeto.clear())DailyNativePosition.heldOutcome()
                     else if(RewardClaimPolicy.nativeRetained(svc,date))RewardClaimPolicy.heldOutcome()
@@ -432,7 +452,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 while(legacyApproval==null&&!held&&!nativeReviewOnly&&outcome.state=="BLOCKED"&&!AutoAccessibilityService.stopRequested&&restarts<StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
                     // The stage that stopped, not the last one run: travel can stop while ads still ran after it.
                     // Codex B18 gate (1): no restart loop over a limited video this run left unproven.
-                    if(currentAggregatePending()||SharedChallengeContinuation.held(outcome)||NativeResumeEpisode.held(outcome)||DailyNativePosition.waiting(outcome)||
+                    if(aggregateBlockedThisRound||currentAggregatePending()||SharedChallengeContinuation.held(outcome)||NativeResumeEpisode.held(outcome)||DailyNativePosition.waiting(outcome)||
                         RewardClaimPolicy.waiting(outcome)||RewardClaimPolicy.nativeRetained(svc,date)||
                         LimitedVideoHold.byRun(svc,date,run))break
                     val stage=if(outcome.detail.contains("MAX_BOOST_"))"MAX_BOOST" else outcome.steps.entries.firstOrNull{it.value.state=="BLOCKED"}?.key?:outcome.steps.keys.lastOrNull()?:break

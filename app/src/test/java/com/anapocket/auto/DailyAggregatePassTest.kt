@@ -32,7 +32,7 @@ class DailyAggregatePassTest {
                 override suspend fun frame():AdFrame {
                     read++
                     if(!returning&&now>4000L)return AdFrame(false,false,blocked=true)
-                    if(read<=4)return AdFrame(true,false,closeAvailable=read==4,adSurface=true)
+                    if(read<=4)return AdFrame(true,false,closeAvailable=DailyAggregatePass.mayClose(accepted,true,read==4),adSurface=true)
                     return AdFrame(true,true,if(now<6000L)before else (results[started-1].second?:before))
                 }
             }).awaitReceipt(before)
@@ -145,11 +145,50 @@ class DailyAggregatePassTest {
         val returned=NativeLoop(12,listOf(true to 12),accepted=false)
         assertEquals("daily_renderer_completion_unverified",DailyAggregatePass.run(returned,25).reason)
         assertEquals(1,returned.started)
+        assertEquals(0,returned.closed)
         assertEquals(1,returned.safeReturns)
         assertTrue(returned.commits.isEmpty())
         val unknown=NativeLoop(12,listOf(true to 12),accepted=false,returning=false)
         assertEquals("daily_watch_outcome_unverified",DailyAggregatePass.run(unknown,25).reason)
         assertEquals(1,unknown.started)
+        assertEquals(0,unknown.closed)
         assertEquals(0,unknown.safeReturns)
+    }
+    @Test fun pendingNativePositionNeverCallsRealRefreshEvenIfPriorProofIsMissing()=runBlocking {
+        var inputs=0
+        assertNull(DailyAggregatePass.starting(true,{false},{inputs++;13}))
+        assertEquals(25,DailyAggregatePass.starting(true,{true},{inputs++;13}))
+        assertEquals(0,inputs)
+        assertEquals(13,DailyAggregatePass.starting(false,{false},{inputs++;13}))
+        assertEquals(1,inputs)
+        assertEquals(DailyAggregatePass.Entry.ACTIVE_WATCH_NO_AD_AUTHORITY,DailyAggregatePass.entry(false,true,true))
+        assertEquals(DailyAggregatePass.Entry.OBSERVE_NATIVE_FIRST,DailyAggregatePass.entry(true,false,true))
+    }
+
+    @Test fun alreadyObservedAdsEntersContinuationOnceAndDoesNotReenterAdLane()=runBlocking {
+        val seen=mutableListOf<String>()
+        val p=object:RoutinePort {
+            override fun stopped()=false
+            override fun sameDate()=true
+            override suspend fun progress(stage:String,result:RoutineStepResult){}
+            override suspend fun startup()=RoutineStepResult("PROVED","").also{seen.add("startup")}
+            override suspend fun challenges()=RoutineStepResult("PROVED","").also{seen.add("challenges")}
+            override suspend fun limited(travel:RoutineStepResult?)=RoutineStepResult("PROVED","").also{seen.add("limited")}
+            override suspend fun ads():RoutineStepResult=error("aggregate already observed; competing legacy read or Watch")
+            override suspend fun rewards(blockedBefore:Boolean)=RoutineStepResult("PROVED","").also{seen.add("rewards")}
+        }
+        val result=RoutineSequence(p).run(RoutineStepResult("LIMIT_REACHED","Official daily ads: 25/25"))
+        assertEquals("DONE",result.state)
+        assertEquals("LIMIT_REACHED",result.steps["ADS"]?.state)
+        assertEquals(listOf("startup","challenges","limited","rewards"),seen)
+    }
+
+    @Test fun onlyTrustedSameDayOfficialMonotonicGainsResetRetryStall(){
+        assertTrue(DailyAggregatePass.retryObservedGain(5,9))
+        assertTrue(DailyAggregatePass.retryObservedGain(9,13))
+        assertFalse(DailyAggregatePass.retryObservedGain(13,null))
+        assertFalse(DailyAggregatePass.retryObservedGain(13,13))
+        assertFalse(DailyAggregatePass.retryObservedGain(13,5))
+        assertFalse(DailyAggregatePass.retryObservedGain(null,13))
     }
 }

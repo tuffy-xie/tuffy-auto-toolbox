@@ -10,6 +10,25 @@ internal object DailyAggregatePass {
     const val GRACE_MS=15_000L
     data class Return(val accepted:Boolean,val causalNative:Boolean,val rendererComplete:Boolean)
     data class Outcome(val count:Int?,val watch:Int,val done:Boolean,val reason:String)
+    enum class Entry { ORDINARY, OBSERVE_NATIVE_FIRST, ACTIVE_WATCH_NO_AD_AUTHORITY }
+    fun entry(adsAllowed:Boolean,pending:Boolean,realNative:Boolean):Entry=when{
+        !adsAllowed&&pending->Entry.ACTIVE_WATCH_NO_AD_AUTHORITY
+        adsAllowed&&(pending||realNative)->Entry.OBSERVE_NATIVE_FIRST
+        else->Entry.ORDINARY
+    }
+    /** A previously sent unknown current edge may be inspected only. It cannot authorize any navigation. */
+    suspend fun starting(pending:Boolean,alreadyFreshCap:suspend ()->Boolean,refresh:suspend ()->Int?):Int? =
+        if(alreadyFreshCap())DAILY_AD_LIMIT else if(pending)null else refresh()
+    fun mayClose(sent:Boolean,owned:Boolean,hasControl:Boolean)=sent&&owned&&hasControl
+    private var lastNative:Pair<String,Int>?=null
+    @Synchronized fun rememberCounter(day:String,count:Int){
+        if(day!=TokyoDate.of()||count !in 0..DAILY_AD_LIMIT)return
+        val previous=lastNative?.takeIf{it.first==day}?.second
+        if(previous==null||count>previous)lastNative=day to count
+    }
+    @Synchronized fun retryCounter(day:String):Int?=lastNative?.takeIf{it.first==day&&TokyoDate.of()==day}?.second
+    fun retryObservedGain(before:Int?,after:Int?)=before!=null&&before in 0 until DAILY_AD_LIMIT&&
+        after!=null&&after in 1..DAILY_AD_LIMIT&&after>before
     interface Port {
         fun live():Boolean
         suspend fun starting():Int?

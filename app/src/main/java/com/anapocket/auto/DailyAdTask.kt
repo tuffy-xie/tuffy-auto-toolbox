@@ -395,6 +395,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         }
     }
     private fun entry():Boolean=nativeCounter()!=null
+    internal fun onCurrentAggregatePane(date:String)=nativeCounter(date=date)!=null
     private val closeDriver = AdUiClose(svc)
     private var admittedSourceDay: String?=null
     private var standalone:StandaloneAdsOnly?=null
@@ -718,7 +719,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
     }
 
     /** Single Settings result gate. A potential cap may stop the loop, but cannot report completion here on text alone. */
-    private suspend fun confirmStandaloneCap(only:StandaloneAdsOnly):Boolean {
+    private suspend fun confirmStandaloneCap(only:StandaloneAdsOnly,allowRefresh:Boolean=true):Boolean {
         if(!standaloneLive(only))return false
         val initial=standaloneNative(only)?:return false
         fun scope()=standaloneLive(only)&&FocusedOwnedWindow.window(svc,pkg)==initial.window
@@ -729,7 +730,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         fun localProof()=freshStandalonePosition==FreshStandalonePosition(only.day,initial.window,DAILY_AD_LIMIT)
         val verified=StandaloneAdsOnly.observeFullWithoutWatch(initial.shape,::scope,{previousProof()||localProof()},
             {val event=svc.activityEvent;stableCounter(only.day,only.lease,event)},
-            {refreshOfficialEntry(only.lease.run,only.day,::scope)},
+            {if(allowRefresh&&DailyAggregatePass.pending(svc,only.day)==null)refreshOfficialEntry(only.lease.run,only.day,::scope) else null},
             {nativeCounter(only.lease,only.day)?.value}){
             if(!sameFull())false
             else if(previousProof())sameFull()
@@ -1079,8 +1080,10 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         standaloneAdmission=expected
         admittedSourceDay=only.day
         val runId=only.lease.run
-        if(!confirmStandaloneNative(only,expected)||!AccountSafety.authorize(svc,"standalone_daily_ads")||!navigateStandalone(only))
+        if(!confirmStandaloneNative(only,expected)||!AccountSafety.authorize(svc,"standalone_daily_ads"))
             return blockedResult(runId,only.day,"standalone_ads_requires_clean_ana_foreground")
+        if(DailyAggregatePass.pending(svc,only.day)!=null)return runDailyAggregate(runId,only.day,request.maxAttempts)
+        if(!navigateStandalone(only))return blockedResult(runId,only.day,"standalone_ads_requires_clean_ana_foreground")
         val native=standaloneNative(only)?:return blockedResult(runId,only.day,"standalone_ads_scope_lost")
         if(native.shape==StandaloneAdsOnly.NATIVE_DAILY_FULL){
             return if(confirmStandaloneCap(only))standaloneResult(runId,only.day,"",true,"official_limit",inspectOwned=false)
@@ -1140,6 +1143,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             AccountSafety.authorize(svc,"daily_official_current_watch")
         fun failed(reason:String)=DailyAdResult(runId,date,0,0,0,0,0,false,AutoAccessibilityService.stopRequested,reason,"")
         if(owner==null||!roundLive())return failed("daily_current_scope_lost")
+        val observingPending=DailyAggregatePass.pending(svc,date)!=null
         if(only==null){
             if(!Prefs.loadBlocking(svc).adEnabled)return failed("disabled")
             // Never take over an ad, retention or resume modal that belongs to another real active step.
@@ -1147,7 +1151,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             if(NativeResumeHandler.read(svc,scope)!=null||StalledAdRestart.watchSdk(svc)!=null)
                 return failed("daily_other_current_effect_in_front")
             if(nativeCounter(owner,date)==null&&
-                (DailyAggregatePass.pending(svc,date)!=null||!navigateAggregateAds(owner,date,::roundLive)))
+                (observingPending||!navigateAggregateAds(owner,date,::roundLive)))
                 return failed("ads_page_unreachable")
         }
         var ownEdge:DailyAggregatePass.Edge?=null
@@ -1157,24 +1161,23 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             override fun live()=roundLive()
             override suspend fun starting():Int? {
                 val event=svc.activityEvent
-                val prior=runCatching{OfficialAdStore.observation(svc,date)}.getOrNull()
-                if(StandaloneAdsOnly.sameDayFreshCap(date,prior)&&nativeCounter(owner,date)?.value==DAILY_AD_LIMIT&&
-                    stableCounter(date,owner,event)==DAILY_AD_LIMIT&&roundLive()&&svc.activityEvent==event&&
-                    nativeCounter(owner,date)?.value==DAILY_AD_LIMIT)return DAILY_AD_LIMIT
-                return refreshOfficialEntry(runId,date,::roundLive)
+                val start=DailyAggregatePass.starting(observingPending||DailyAggregatePass.pending(svc,date)!=null,{
+                    val prior=runCatching{OfficialAdStore.observation(svc,date)}.getOrNull()
+                    StandaloneAdsOnly.sameDayFreshCap(date,prior)&&nativeCounter(owner,date)?.value==DAILY_AD_LIMIT&&
+                        stableCounter(date,owner,event)==DAILY_AD_LIMIT&&roundLive()&&svc.activityEvent==event&&
+                        nativeCounter(owner,date)?.value==DAILY_AD_LIMIT
+                },{
+                    refreshOfficialEntry(runId,date){roundLive()&&DailyAggregatePass.pending(svc,date)==null}
+                })
+                if(only==null&&start!=null&&start<DAILY_AD_LIMIT&&roundLive()&&nativeCounter(owner,date)?.value==start)
+                    DailyAggregatePass.rememberCounter(date,start)
+                return start
             }
             override suspend fun watch(before:Int):DailyAggregatePass.Return {
                 val no=DailyAggregatePass.Return(false,false,false)
                 if(!permitWatch())return no
                 val target=dailyWatchControl(date,before,owner)?:return no
-                val older=DailyAggregatePass.pending(svc,date)
-                if(older!=null){
-                    // Only the currently proved native counter progressing beyond the live unknown effect
-                    // retires the round barrier. No attempt or reward is attributed by this observation.
-                    if(before<=older.before||!DailyAggregatePass.settle(svc,older,before,live={
-                            roundLive()&&dailyWatchControl(date,before,owner)==target
-                        }))return no
-                }
+                if(observingPending||DailyAggregatePass.pending(svc,date)!=null)return no
                 val edge=DailyAggregatePass.Edge(date,runId,before,java.util.UUID.randomUUID().toString())
                 fun exact()=permitWatch()&&dailyWatchControl(date,before,owner)==target
                 var physical=false
@@ -1242,7 +1245,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                             val rendered=closeDriver.dailyRendererSample(window,observed.activity)
                             completeRenderer=if(ownedSdk()&&rendered!=null)playback.observe(rendered,android.os.SystemClock.elapsedRealtime())
                                 else {playback.invalidate();false}
-                            return AdFrame(true,false,closeAvailable=sent&&closeNode!=null&&ownedSdk(),adSurface=true)
+                            return AdFrame(true,false,closeAvailable=DailyAggregatePass.mayClose(sent,ownedSdk(),closeNode!=null),adSurface=true)
                         }
                         val current=nativeCounter(owner,date)
                         val realReturn=current!=null&&causal?.ownsNativeReturn(event,departure,current.window)==true&&
@@ -1296,7 +1299,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 fun same()=sameReturned()&&nativeCounter(owner,date)?.value==value
                 if(!DailyAggregatePass.settle(svc,edge,value,live=::same))return false
                 ownEdge=null
-                return same()
+                val current=same()
+                if(current&&only==null&&value<DAILY_AD_LIMIT)DailyAggregatePass.rememberCounter(date,value)
+                return current
             }
             override fun safelyReturned():Boolean {
                 val edge=ownEdge?:return false
@@ -1308,7 +1313,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 if(only!=null){
                     if(returnEvent!=null&&roundLive()&&nativeCounter(owner,date)?.value==DAILY_AD_LIMIT)
                         returnWindow?.let{freshStandalonePosition=FreshStandalonePosition(date,it,DAILY_AD_LIMIT)}
-                    return confirmStandaloneCap(only)
+                    return confirmStandaloneCap(only,allowRefresh=!observingPending)
                 }
                 val scene=svc.activityEvent?:return false
                 val window=FocusedOwnedWindow.window(svc,pkg)?:return false
@@ -1319,13 +1324,14 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 runCatching { DailyAggregatePass.pending(svc,date)?.takeIf{it.before<DAILY_AD_LIMIT}?.let{
                     DailyAggregatePass.settle(svc,it,DAILY_AD_LIMIT,live=::exact)
                 } }
+                if(exact())DailyAggregatePass.rememberCounter(date,DAILY_AD_LIMIT)
                 return true
             }
         }
         val result=DailyAggregatePass.run(port,maxAttempts)
         return DailyAdResult(runId,date,result.watch,0,0,0,0,result.done,
             AutoAccessibilityService.stopRequested,result.reason.takeUnless{result.done}.orEmpty(),
-            "official_count="+(result.count?.toString()?:"unknown"))
+            "official_count="+(result.count?.takeUnless{it==DAILY_AD_LIMIT&&!result.done}?.toString()?:"unknown"))
     }
 
     suspend fun run(runId: String, reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false,

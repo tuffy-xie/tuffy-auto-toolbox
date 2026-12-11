@@ -172,14 +172,15 @@ object RoutineRetry {
 
     /** What a retry could change: travel rows, set-aside attempts, scans complete, official ads, login. */
     fun progress(c:Context,date:String):String {
-        val s=Prefs.loadBlocking(c);val a=ChallengeStore.rows(c,date)
+        val s=Prefs.loadBlocking(c);val a=runCatching{ReliableLedger.challengesForDisplay(c,date)}.getOrElse{org.json.JSONArray()}
         val maxed=(0 until a.length()).count{a.getJSONObject(it).optString("state") in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")}
         val scans=Cat.values().filter{s.catOn(it)}.count{ChallengeScanStore.complete(c,date,it,s.kmOf(it))}
         // A new task row or a set-aside attempt is progress even when nothing reached max yet.
         val isolated=(0 until a.length()).count{PendingInitialJoinStore.isolated(a.getJSONObject(it),date)}
         // 11/19 (Gemini review D): a retry that moved a task from Boost 1/5 to 4/5 is progress too.
         val boosts=(0 until a.length()).sumOf{a.getJSONObject(it).optInt("boost",0).coerceIn(0,5)}
-        return listOf(maxed,a.length(),isolated,scans,OfficialAdStore.counter(c,date)?:-1,LoginBonusStore.read(c,date)?.optString("state").orEmpty(),boosts).joinToString("|")
+        return listOf(maxed,a.length(),isolated,scans,maxOf(DailyAggregatePass.retryCounter(date)?:-1,DayReceiptFacts.counter(c,date).official?:-1),
+            LoginBonusStore.readForDisplay(c,date)?.optString("state").orEmpty(),boosts).joinToString("|")
     }
 
     /** Called when a routine run ends; schedules the next retry or records why there is none. */
@@ -188,12 +189,20 @@ object RoutineRetry {
             // H14 X3 (Codex X1 review a4): the run's own day; a run that ended after midnight closes its own day's keys and
             // never queues a retry, which would fire as the next day's run (RoutineRetryPolicy.crossedMidnight).
             val date=runDay;val p=sp(c);val crossed=RoutineRetryPolicy.crossedMidnight(runDay,TokyoDate.of())
-            val fp=progress(c,date);val last=p.getString("fp_$date",null)
+            val last=p.getString("fp_$date",null)
+            val current=progress(c,date).split("|").toMutableList()
+            val old=last?.split("|")?.takeIf{it.size==current.size}
+            val previousAd=old?.getOrNull(4)?.toIntOrNull()?.takeIf{it in 0..DAILY_AD_LIMIT}
+            val observedAd=current[4].toIntOrNull()?.takeIf{it in 0..DAILY_AD_LIMIT}
+            val officialGain=DailyAggregatePass.retryObservedGain(previousAd,observedAd)
+            // An unknown reading after Android restarted must not erase the last proven same-day baseline.
+            current[4]=maxOf(previousAd?:-1,observedAd?:-1).toString()
+            val fp=current.joinToString("|")
             val maintenance=RoutineRetryPolicy.maintenance(detail)
             val attempts=p.getInt("count_$date",0)
             // The first stop of the day has nothing to compare with; later ones count only when nothing moved.
             // Maintenance never counts as a stall, and resets the run of stalls before it.
-            val stalls=if(maintenance)0 else if(last!=null&&last==fp)p.getInt("stall_$date",0)+1 else 0
+            val stalls=if(maintenance)0 else if(last!=null&&!officialGain&&last==fp)p.getInt("stall_$date",0)+1 else 0
             val selection=Prefs.retrySettingsBlocking(c);val safety=AccountSafetyStore.pending(c)!=null;val on=selection.selected;val userStopped=AnaProcessRecovery.userStoppedRun(c)==run
             val normal=RoutineRetryPolicy.nextDelay(state,detail,watchdogRun==run,attempts,stalls,nowMinute(),safety,on,userStopped)
             val reward=RewardClaimStore.read(c,date)

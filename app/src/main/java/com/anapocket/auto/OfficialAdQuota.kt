@@ -223,13 +223,15 @@ object OfficialAdStore {
         save(c,date,AdDayLogic.finish(attempts(c,date),run,index,state,completed,reward,reason,before,after,evidence))
     }
     /** Read-only check of the original durable receipt. Legacy counter-only UNKNOWN remains unresolved. */
-    @Synchronized fun hasRecordedReceipt(c:Context,date:String,a:AdAttempt):Boolean {
-        val saved=attempts(c,date).lastOrNull()?:return false
+    @Synchronized fun hasRecordedReceipt(c:Context,date:String,a:AdAttempt,readOnly:Boolean=false):Boolean {
+        val saved=attempts(c,date,readOnly=readOnly).lastOrNull()?:return false
         if(saved.runId!=a.runId||saved.index!=a.index||saved.startedAt!=a.startedAt||saved.date!=date||
             saved.dispatchPhase!="DISPATCHED"||!saved.adDepartureObserved||saved.officialBinding.isBlank())return false
         return runCatching{
             val b=JSONObject(saved.officialBinding)
-            val raw=ReliableLedger.read(c,"dailyReceipt",date,a.runId+":"+a.index+":"+a.startedAt){null}?:return false
+            val id=a.runId+":"+a.index+":"+a.startedAt
+            val raw=(if(readOnly)ReliableLedger.readForDisplay(c,"dailyReceipt",date,id)
+                else ReliableLedger.read(c,"dailyReceipt",date,id){null})?:return false
             val receipt=JSONObject(raw)
             b.getString("source")=="ANA_native_daily_counter_v1"&&b.getString("date")==date&&b.getString("runId")==a.runId&&
                 b.getInt("index")==a.index&&b.getLong("startedAt")==a.startedAt&&b.getInt("officialBefore")==saved.officialBefore&&
