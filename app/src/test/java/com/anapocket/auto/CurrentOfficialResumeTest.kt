@@ -525,7 +525,7 @@ class CurrentOfficialResumeTest {
             measure={changed},hasCandidate={changed=carD;true}))
     }
 
-    @Test fun twoPhysicalRecoveryHandbacksKeepOnlyExactInactiveWatchRowsAndOpenTheNextTask()=runBlocking{
+    @Test fun noPopupAndOfficialMaxHandbacksKeepOnlyExactInactiveWatchRowsAndOpenTheNextTask()=runBlocking{
         suspend fun scenario(change:String):List<String> {
             val own=scope.copy(limits=mapOf(Cat.CAR to 10_000))
             val worker="CH6ef5ed54-50e6-4340-b71d-64a40c639bf4"
@@ -561,6 +561,7 @@ class CurrentOfficialResumeTest {
             val first=actualList("C")
             val second=actualList("D")
             val started=mutableListOf<String>()
+            val officialNative=change.startsWith("official-")
             val attempted=mutableSetOf<String>()
             var shown=first
             var token="B-owned-physical-recovery"
@@ -570,6 +571,63 @@ class CurrentOfficialResumeTest {
             fun blockers()=official.values.map(::JSONObject).filter(ChallengeStore::navigationBlockingAd)
             fun canNavigate(witnesses:Map<String,TaskRecoveryJournal.RecoveredWatch>)=
                 CurrentOfficialResume.unchangedAudit(blockers(),witnesses.mapValues{it.value.raw})
+            suspend fun finishNativeReturnThroughProductionLoop(){
+                val t=CurrentOfficialResume.Ticket(token,own,
+                    CurrentOfficialResume.Prompt(63,"android.app.AlertDialog",44L,true),356L)
+                val nativeCard=CurrentOfficialResume.Card(day,Cat.CAR,"native current C",1_000,52L,74L)
+                fun officialFrame(count:Int)=CurrentOfficialResume.Offer(51,60L+count,nativeCard,count,50+count*50,
+                    List(5){50},count<5,count==5,true)
+                fun issue(confirmed:CurrentOfficialResume.Offer,kind:String){
+                    measured=CurrentOfficialResume.nativeActionState(measured,t,confirmed,kind)!!
+                    measured=CurrentOfficialResume.nativeOutcomeState(measured,t,confirmed,kind,"EDGE")!!
+                    measured=CurrentOfficialResume.nativeOutcomeState(measured,t,confirmed,kind,"ACCEPTED")!!
+                }
+                var panel=officialFrame(2)
+                var listShown=false
+                val result=CurrentOfficialResume.run(own,object:CurrentOfficialResume.Port{
+                    override fun live()=true
+                    override suspend fun action():NativeResumeHandler.Dispatch {
+                        val newerPrompt=CurrentOfficialResume.NativeRenewal("one-observer",8L,192L,63,"android.app.AlertDialog")
+                        measured=CurrentOfficialResume.prepareState(measured,t,null,newerPrompt)!!
+                        measured=CurrentOfficialResume.edgeState(measured,t)!!
+                        measured=CurrentOfficialResume.dispatchState(measured,t,true)!!
+                        faults[incidentC]=readFault(incidentC)!!.put("currentSession",t.token).toString()
+                        started+="native-RESUME"
+                        return NativeResumeHandler.Dispatch.SENT
+                    }
+                    override suspend fun initialOffer()=panel
+                    override suspend fun nativeOffer()=panel
+                    override suspend fun watch(offer:CurrentOfficialResume.Offer):CurrentOfficialResume.Offer {
+                        issue(offer,"WATCH")
+                        panel=officialFrame(offer.count+1)
+                        started+="native-Boost-"+panel.count
+                        return panel
+                    }
+                    override suspend fun finishMax(offer:CurrentOfficialResume.Offer):Boolean {
+                        issue(offer,"MAX")
+                        started+="native-MAX"
+                        listShown=true
+                        return true
+                    }
+                    override suspend fun nativeList()=shown.takeIf{listShown}
+                    override suspend fun pause(ms:Long){}
+                    override fun rememberBaseline(offer:CurrentOfficialResume.Offer):Boolean {
+                        measured=CurrentOfficialResume.baselineState(measured,t,offer)!!
+                        return true
+                    }
+                    override fun rememberReceipt(before:CurrentOfficialResume.Offer,after:CurrentOfficialResume.Offer):Boolean {
+                        measured=CurrentOfficialResume.receiptState(measured,t,before,after)!!
+                        return true
+                    }
+                    override fun rememberRouted(at:CurrentOfficialResume.ListReturn):Boolean {
+                        val pair=TaskRecoveryJournal.measuredRouteRecords(measured,readFault(incidentC)!!,incidentC,t,panel.card,at,500L)!!
+                        measured=pair.first
+                        faults[incidentC]=pair.second.toString()
+                        return true
+                    }
+                })
+                assertEquals(CurrentOfficialResume.Outcome.ROUTED,result)
+            }
             val firstToken=token
             val firstWitness=TaskRecoveryJournal.RecoveredWatch(firstToken,incidentB,b,bRaw)
             var accepted=TaskRecoveryJournal.rebaseRecoveredWatches(own,measured,firstToken,null,emptyMap(),firstWitness,
@@ -577,7 +635,7 @@ class CurrentOfficialResumeTest {
             assertEquals(setOf(b.key),accepted.keys)
             assertTrue(canNavigate(accepted))
             RebasedColumnSweep.run(true,RebasedColumnSweep.Route(token,first),fresh={
-                val latest=TaskRecoveryJournal.RecoveredWatch(token,incidentC,c,cRaw)
+                val latest=TaskRecoveryJournal.RecoveredWatch(token,incidentC,c,cRaw).takeUnless{change=="official-no-old-row"}
                 accepted=TaskRecoveryJournal.rebaseRecoveredWatches(own,measured,token,firstToken,accepted,latest,
                     ::readRow,::readFault)
                 RebasedColumnSweep.Route(token,shown)
@@ -601,24 +659,32 @@ class CurrentOfficialResumeTest {
                             faults[incidentC]=newFault(incidentC,c,350L)
                             token="C-owned-physical-recovery"
                             shown=second
-                            val prior=measured.getJSONObject("active").toString()
-                            measured=CurrentOfficialResume.navigationReturned(measured,own,second,token,360L,prior,
-                                incidentC,350L,neutral(3L),true)!!
+                            if(officialNative)finishNativeReturnThroughProductionLoop() else {
+                                val prior=measured.getJSONObject("active").toString()
+                                measured=CurrentOfficialResume.navigationReturned(measured,own,second,token,360L,prior,
+                                    incidentC,350L,neutral(3L),true)!!
+                            }
                             when(change){
                                 "modified-B"->official[b.key]=readRow(b.key)!!.put("lateProgress",true).toString()
                                 "new-active-A"->official["CAR|A"]=JSONObject(cRaw).put("key","CAR|A")
                                     .put("state","AD_OPENING").toString()
                                 "wrong-prior-route"->measured.getJSONObject("active").put("replaces","unrelated")
                                 "wrong-old-incident"->faults[incidentB]=readFault(incidentB)!!.put("targetDay","2026-12-12").toString()
-                                "changed-live-C"->official[c.key]=readRow(c.key)!!.put("state","AD_PLAYING").toString()
+                                "changed-live-C","official-changed-C"->official[c.key]=readRow(c.key)!!.put("state","AD_PLAYING").toString()
+                                "official-changed-B"->official[b.key]=readRow(b.key)!!.put("lateProgress",true).toString()
+                                "official-wrong-native-list"->faults[incidentC]=readFault(incidentC)!!.put("verifiedListCategory","BIKE").toString()
+                                "official-wrong-owner"->faults[incidentC]=readFault(incidentC)!!.put("controller","other owner").toString()
+                                "official-unverified-max"->measured.getJSONObject("active").getJSONObject("nativeActions")
+                                    .getJSONObject("MAX_5").put("phase","UNCERTAIN")
+                                "official-no-old-row"->official.remove(c.key)
                             }
                             throw CurrentOfficialResume.RoutedCurrentWork()
                         }
                         CardStep.STOP_COLUMN
                     },recheck={error("discarded route cannot recheck")})
             }
-            assertEquals(change=="modified-B",official[b.key]!=bRaw)
-            if(change!="changed-live-C")assertEquals(cRaw,official[c.key])
+            assertEquals(change in setOf("modified-B","official-changed-B"),official[b.key]!=bRaw)
+            if(change !in setOf("changed-live-C","official-changed-C","official-no-old-row"))assertEquals(cRaw,official[c.key])
             assertFalse(readRow(b.key)!!.getJSONArray("ads").getJSONObject(1).has("officialReceiptIdentity"))
             if(change=="unsettled-incident")assertEquals("PROTECTED_PENDING",readFault(incidentB)!!.optString("state"))
             return started
@@ -627,6 +693,12 @@ class CurrentOfficialResumeTest {
         assertEquals(listOf("C","D"),scenario("unsettled-incident"))
         for(conflict in listOf("modified-B","new-active-A","wrong-prior-route","wrong-old-incident","changed-live-C"))
             assertEquals(conflict,listOf("C"),scenario(conflict))
+        val nativeCompleted=listOf("C","native-RESUME","native-Boost-3","native-Boost-4","native-Boost-5","native-MAX")
+        assertEquals(nativeCompleted+"D",scenario("official-ok"))
+        assertEquals(nativeCompleted+"D",scenario("official-no-old-row"))
+        for(conflict in listOf("official-changed-C","official-changed-B","official-wrong-native-list",
+            "official-wrong-owner","official-unverified-max"))
+            assertEquals(conflict,nativeCompleted,scenario(conflict))
     }
 
     @Test fun nativeEmptyWitnessNeedsTheActualCategoryNameNotTheSameScreenSlot(){

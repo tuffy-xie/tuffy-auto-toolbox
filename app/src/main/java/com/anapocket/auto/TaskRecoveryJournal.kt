@@ -289,17 +289,30 @@ internal object TaskRecoveryJournal {
                 fault.optString("state")!="PROTECTED_PENDING"||fault.optString("currentSession")!=ticket.token||
                 fault.optString("incidentKey")!=link.key||fault.optLong("normalReopenAt")!=current.reopenedAt)
                 return@finishPrivateRecoveryPair null
-            val routed=CurrentOfficialResume.routeState(currentState,ticket,list,now)?:return@finishPrivateRecoveryPair null
-            routed.getJSONObject("active").put("linkedIncident",link.key)
-            val measured=JSONObject(fault.toString()).put("currentOfficialCard",card.json()).put("verifiedMaxAndListAt",now)
-                .put("verifiedListDay",list.day).put("verifiedListCategory",list.cat.name)
-                .put("verifiedListWindow",list.id).put("verifiedListPosition",list.position)
-            routed to measured
+            measuredRouteRecords(currentState,fault,link.key,ticket,card,list,now)
         }
         if(!committed)return@readSafely false
         liveRecovery=current.copy(returned=card)
         true
     }==true
+
+    internal fun measuredRouteRecords(currentState:JSONObject,fault:JSONObject,incident:String,
+        ticket:CurrentOfficialResume.Ticket,card:CurrentOfficialResume.Card,list:CurrentOfficialResume.ListReturn,
+        now:Long):Pair<JSONObject,JSONObject>? {
+        if(fault.optString("incidentKey")!=incident||fault.optString("currentSession")!=ticket.token||
+            fault.optString("state")!="PROTECTED_PENDING"||!list.matches(ticket.scope,card))return null
+        val routed=CurrentOfficialResume.routeState(currentState,ticket,list,now)?:return null
+        val active=routed.getJSONObject("active")
+        if(active.optJSONObject("offer")?.optJSONObject("card")?.toString()!=card.json().toString())return null
+        active.put("linkedIncident",incident)
+        val measured=JSONObject(fault.toString()).put("currentOfficialCard",card.json()).put("verifiedMaxAndListAt",now)
+            .put("verifiedListDay",list.day).put("verifiedListCategory",list.cat.name)
+            .put("verifiedListWindow",list.id).put("verifiedListPosition",list.position)
+        return routed to measured
+    }
+
+    fun hasLiveMeasuredReturn(svc:AutoAccessibilityService,ack:Ack,token:String):Boolean =
+        liveRecovery?.let{it.ack===ack&&it.attached==token&&it.returned!=null&&owned(svc,ack.scope)}==true
 
     suspend fun adoptAfterMeasuredReturn(svc:AutoAccessibilityService,engine:AutomationEngine,
         limits:Map<Cat,Int>,live:()->Boolean):Boolean {
@@ -389,22 +402,48 @@ internal object TaskRecoveryJournal {
             route.optString("owner")==scope.owner&&route.optString("sourceDay")==scope.day&&
             route.optString("targetDay")==scope.target&&route.optString("listDay")==scope.target&&
             route.optString("queueKey")==scope.queueKey()&&route.optString("phase")==CurrentOfficialResume.Phase.ROUTED.name
+        fun officialRoute(route:JSONObject,saved:JSONObject,incident:String):Boolean {
+            val offer=route.optJSONObject("offer")?:return false
+            val card=offer.optJSONObject("card")?:return false
+            val category=Cat.ofName(card.optString("cat"))?:return false
+            val answer=route.optLong("routedAt")
+            val opened=route.optLong("openedAt")
+            return !route.optBoolean("navigationOnly")&&route.optString("rail")==scope.rail.name&&
+                route.optBoolean("accepted")&&opened>0L&&answer>=opened&&offer.optInt("count")==5&&offer.optBoolean("max")&&
+                route.optJSONObject("nativeActions")?.optJSONObject("MAX_5")?.optString("phase")=="ACCEPTED"&&
+                route.optString("listCategory")==category.name&&card.optString("day")==scope.target&&
+                card.optString("title").isNotBlank()&&scope.allowedCard(category,card.optInt("meters"))&&
+                route.optString("listPosition").isNotBlank()&&route.optInt("listWindow",-1)>=0&&
+                saved.optString("incidentKey")==incident&&saved.optString("controller")==scope.owner&&
+                saved.optString("sourceDay")==scope.day&&saved.optString("targetDay")==scope.target&&
+                saved.optString("currentSession")==route.optString("token")&&saved.optLong("normalReopenAt") in 1..opened&&
+                saved.optLong("verifiedMaxAndListAt")==answer&&saved.optString("verifiedListDay")==scope.target&&
+                saved.optString("verifiedListCategory")==category.name&&saved.optInt("verifiedListWindow",-1)==route.optInt("listWindow")&&
+                saved.optString("verifiedListPosition")==route.optString("listPosition")&&
+                saved.optJSONObject("currentOfficialCard")?.toString()==card.toString()&&
+                (saved.optString("state")=="PROTECTED_PENDING"||saved.optString("state")=="WORK_RETURNED"&&
+                    saved.optString("closureController")==scope.owner)
+        }
         fun proof(w:RecoveredWatch,route:JSONObject?):Boolean {
-            if(!routeOf(route,w.routeToken)||route==null||!route.optBoolean("navigationOnly")||
-                CurrentOfficialResume.realIncidentId(route)!=w.incident||route.optString("listCategory")!=w.edge.category.name||
+            if(!routeOf(route,w.routeToken)||route==null||CurrentOfficialResume.realIncidentId(route)!=w.incident||
+                route.optString("listCategory")!=w.edge.category.name||
                 route.optString("listPosition").isBlank()||route.optInt("listWindow",-1)<0)return false
-            val native=route.optJSONObject("navigationListEvidence")?:return false
-            if(native.optString("sourceDay")!=scope.day||native.optInt("window",-1)!=route.optInt("listWindow")||
-                native.optString("shape")!="NATIVE_LIST"||native.optLong("sequence")<=0L||native.optLong("elapsed")<=0L||
-                native.optString("observationSession").isBlank())return false
+            val noModal=route.optBoolean("navigationOnly")
+            if(noModal){
+                val native=route.optJSONObject("navigationListEvidence")?:return false
+                if(native.optString("sourceDay")!=scope.day||native.optInt("window",-1)!=route.optInt("listWindow")||
+                    native.optString("shape")!="NATIVE_LIST"||native.optLong("sequence")<=0L||native.optLong("elapsed")<=0L||
+                    native.optString("observationSession").isBlank())return false
+            }
             val current=row(w.edge.key)?:return false
             if(current.toString()!=w.raw||current.optString("date")!=scope.target||
                 !scope.allowedCard(w.edge.category,current.optInt("meters"))||!w.edge.matchesTerminal(current)||
                 (ResumeQuota.stored(current)&&ResumeQuota.sent(current)>0&&!ResumeQuota.ended(current)))return false
             val saved=fault(w.incident)?:return false
             val task=saved.optJSONObject("task")?:return false
-            val reopened=route.optLong("navigationReopenAt")
-            if(reopened !in w.edge.started..route.optLong("routedAt")||saved.optLong("normalReopenAt")!=reopened||
+            val reopened=saved.optLong("normalReopenAt")
+            if(reopened !in w.edge.started..route.optLong("routedAt")||
+                (if(noModal)route.optLong("navigationReopenAt")!=reopened else !officialRoute(route,saved,w.incident))||
                 saved.optString("incidentKey")!=w.incident||saved.optString("controller")!=scope.owner||
                 saved.optString("sourceDay")!=scope.day||saved.optString("targetDay")!=scope.target||
                 saved.optString("reason")!=Reason.AD_CANNOT_CLOSE.name||saved.optString("requestedAction")!=Action.RECENTS.name||
@@ -413,18 +452,27 @@ internal object TaskRecoveryJournal {
                 task.optLong("started")!=w.edge.started||task.optJSONObject("subject")?.optString("category")!=w.edge.category.name)return false
             return when(saved.optString("state")){
                 "PROTECTED_PENDING"->true
-                "WORK_RETURNED"->saved.optString("closure")=="NAVIGATION_CLEAR_NOT_OFFICIAL_RECEIPT"&&
-                    saved.optString("priorTaskResult")=="UNVERIFIED"&&saved.optString("closureController")==scope.owner&&
-                    saved.optString("verifiedListCategory")==w.edge.category.name&&saved.optString("verifiedListDay")==scope.target
+                "WORK_RETURNED"->saved.optString("closureController")==scope.owner&&
+                    saved.optString("verifiedListCategory")==w.edge.category.name&&saved.optString("verifiedListDay")==scope.target&&
+                    (if(noModal)saved.optString("closure")=="NAVIGATION_CLEAR_NOT_OFFICIAL_RECEIPT"&&
+                        saved.optString("priorTaskResult")=="UNVERIFIED"
+                    else saved.optString("priorTaskResult") in setOf("UNVERIFIED","SAME_VISIBLE_CARD_NOT_A_RECEIPT"))
                 else->false
             }
         }
-        val fresh=newWatch?.takeIf{it.routeToken==token&&proof(it,active)}?:return emptyMap()
+        val fresh=newWatch?.takeIf{it.routeToken==token&&proof(it,active)}
+        val linked=CurrentOfficialResume.realIncidentId(active)
+        val nativeContinuation=fresh!=null||routeOf(active,token)&&linked!=null&&
+            active.optString("admission")=="AFTER_VERIFIED_ROUTE"&&
+            fault(linked)?.let{officialRoute(active,it,linked)}==true
+        if(!nativeContinuation)return emptyMap()
         val inherited=if(previousToken!=null&&previousToken!=token&&active.optString("replaces")==previousToken&&
             routeOf(history?.optJSONObject(previousToken),previousToken))
-            previous.filter{(key,w)->key==w.edge.key&&w.incident!=fresh.incident&&proof(w,history?.optJSONObject(w.routeToken))}
+            previous.filter{(key,w)->key==w.edge.key&&w.incident!=linked&&proof(w,history?.optJSONObject(w.routeToken))}
         else emptyMap()
-        return inherited+(fresh.edge.key to fresh)
+        // A valid official MAX transfer does not need a new unknown watch record. Only a real captured,
+        // byte-identical original provider can additionally be excluded from navigation, never receipted.
+        return if(fresh==null)inherited else inherited+(fresh.edge.key to fresh)
     }
 
     internal suspend fun verifiedNavigationList(scope:CurrentOfficialResume.Scope,originalWindow:Int,clear:()->Boolean,

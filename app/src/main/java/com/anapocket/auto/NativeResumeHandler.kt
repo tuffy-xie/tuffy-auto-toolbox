@@ -152,8 +152,11 @@ internal object NativeResumeHandler {
                 }
                 return true
             }
-            override fun rememberReceipt(before:CurrentOfficialResume.Offer,after:CurrentOfficialResume.Offer)=
-                CurrentOfficialResumeStore.receipt(svc,ticket,before,after,exact.live)
+            override fun rememberReceipt(before:CurrentOfficialResume.Offer,after:CurrentOfficialResume.Offer):Boolean {
+                if(!CurrentOfficialResumeStore.receipt(svc,ticket,before,after,exact.live))return false
+                currentCard=after.card
+                return true
+            }
             override fun rememberRouted(at:CurrentOfficialResume.ListReturn):Boolean {
                 val ack=linked
                 if(ack==null)return CurrentOfficialResumeStore.routed(svc,ticket,at,exact.live)

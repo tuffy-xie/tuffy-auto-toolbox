@@ -1156,16 +1156,23 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             if(!a.optBoolean("confirmed"))throw StalledAdRestartPolicy.OwnedWatchUnverified()
                             return true
                         }
-                        if(officialResumePrompt()!=null){
-                            // The old owned watcher is actually over, its exact terminal UNKNOWN has already
-                            // been committed, and strict Recents/launcher just succeeded. No old viewer is re-fired.
-                            active=null;activeRow=null
-                            val refreshedEngine=AutomationEngine(svc,Prefs.loadBlocking(svc))
-                            resumeFromKnownError(date,row,a,refreshedEngine)
-                        }
                         val ingress=activeTravelIngress
                         val ack=ownRecovery
                         val exact=ack?.challenge
+                        if(officialResumePrompt()!=null){
+                            // Bind the old immutable physical input while its own fresh launcher ACK still lives.
+                            // The native task can legitimately take much longer to reach verified MAX/list.
+                            val physical=if(watchReserve==null&&ingress!=null&&ack!=null&&exact!=null&&
+                                exact.category in ingress&&exact.matches(row,a)&&TaskRecoveryJournal.hasLiveNormalReopen(svc,ack))
+                                ReliableLedger.existingDayReviewRow(svc,date,exact.key)?.takeIf(exact::matchesTerminal)
+                                    ?.let{ClosedForHandback(ack,it.toString())}
+                            else null
+                            active=null;activeRow=null
+                            val refreshedEngine=AutomationEngine(svc,Prefs.loadBlocking(svc))
+                            resumeFromKnownError(date,row,a,refreshedEngine){
+                                if(physical!=null)closedForHandback=physical
+                            }
+                        }
                         if(watchReserve==null&&ingress!=null&&ack!=null&&exact!=null&&exact.category in ingress&&
                             exact.matches(row,a)&&TaskRecoveryJournal.hasLiveNormalReopen(svc,ack)){
                             val original=ReliableLedger.existingDayReviewRow(svc,date,exact.key)
@@ -1423,14 +1430,18 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         resumeFromKnownError(date,row,ad,AutomationEngine(svc,Prefs.loadBlocking(svc)))
     }
 
-    private suspend fun resumeFromKnownError(date:String,old:JSONObject,ad:JSONObject,engine:AutomationEngine):Nothing{
+    private suspend fun resumeFromKnownError(date:String,old:JSONObject,ad:JSONObject,engine:AutomationEngine,
+        onRouted:()->Unit={}):Nothing{
         val pass=ReserveDay.active?.takeIf{it.target==date}
         val oldId=OfficialChallengeBinding.participation(old,ad)
         val audit=CurrentOfficialResume.Audit(date,old.optString("title"),old.optInt("meters").takeIf{it>0},
             oldId?.missionId,oldId?.participationId,ResumeQuota.attemptOf(ad),ad.optString("reason"))
         val current=resumeCurrentOfficial(pass?.runDay?:date,engine,NativeResumeHandler.Entry.KNOWN_CHALLENGE,
-            pass,listOf(audit))
-        if(current==CurrentOfficialResume.Outcome.ROUTED)throw CurrentOfficialResume.RoutedCurrentWork()
+            pass,listOf(audit),ingressCaps=if(pass==null)activeTravelIngress else null)
+        if(current==CurrentOfficialResume.Outcome.ROUTED){
+            onRouted()
+            throw CurrentOfficialResume.RoutedCurrentWork()
+        }
         throw NativeResumeEpisode.PendingOutcome()
     }
 
@@ -3180,7 +3191,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     val edge=ack.challenge
                     if(edge!=null&&CurrentOfficialResume.realIncidentId(active)==ack.key&&
                         ack.scope.token==owner&&ack.scope.day==date&&ack.scope.target==date&&edge.category==returned.cat&&
-                        TaskRecoveryJournal.hasLiveNormalReopen(svc,ack))
+                        (if(active.optBoolean("navigationOnly"))TaskRecoveryJournal.hasLiveNormalReopen(svc,ack)
+                            else TaskRecoveryJournal.hasLiveMeasuredReturn(svc,ack,token)))
                         TaskRecoveryJournal.RecoveredWatch(token,ack.key,edge,r.raw)
                     else null
                 }
