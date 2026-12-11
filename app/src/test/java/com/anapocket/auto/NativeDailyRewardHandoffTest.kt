@@ -100,12 +100,49 @@ class NativeDailyRewardHandoffTest {
         val old=P(blocked()){null};assertEquals("BLOCKED",RoutineSequence(old).run().state)
         assertEquals(listOf("ADS","GATE","REWARD_UI"),old.calls)
     }
+    @Test fun freshNativeResumeAfterAdsBlockDefersWithoutEnteringRewardUiOrRecordingRunning()=runBlocking{
+        val host=VisibleDailyCounter.HOME
+        fun scene(window:Int=12,pkg:String=StartupPolicy.ANA,focused:Boolean=true,activity:String=host,
+                  labels:List<String> = listOf(ReserveHandover.RESUME_MESSAGE))=
+            NativeDailyRewardHandoff.resumeScene(window,pkg,activity,focused,labels)
+        val cause=NativeDailyRewardHandoff.ADS_RESUME_UNCONFIRMED
+        val historical=scene()
+        val replacement=scene(window=13,activity="android.app.AlertDialog")
+        assertNotEquals(historical,replacement)
+        for(fresh in listOf(historical,replacement)){
+            val p=P(RoutineStepResult("BLOCKED",cause,false)){
+                NativeDailyRewardHandoff.decideResume(cause){fresh}
+            }
+            val held=RoutineSequence(p).run()
+            assertEquals("BLOCKED",held.state);assertEquals(cause,held.detail)
+            assertEquals(listOf("ADS","GATE"),p.calls)
+            assertEquals(listOf("REWARDS:DEFERRED"),p.marks.filter{it.startsWith("REWARDS:")})
+            assertEquals(NativeDailyRewardHandoff.NATIVE_RESUME_STILL_PRESENT,held.steps["REWARDS"]?.detail)
+        }
+        // A neutral later scene goes through the original independent reward decision, not a permanent sticky hold.
+        assertNull(scene(labels=emptyList()));assertNull(scene(pkg="foreign"));assertNull(scene(focused=false))
+        assertNull(scene(activity="org.example.Ad"));assertNull(scene(labels=listOf(ReserveHandover.RESUME_MESSAGE,ReserveHandover.RESUME_MESSAGE)))
+        assertNull(NativeDailyRewardHandoff.decideResume(cause){null})
+        assertNull(NativeDailyRewardHandoff.decideResume("ordinary_settled_stop"){error("do not read a foreign ADS cause")})
+        val p=P(RoutineStepResult("BLOCKED",cause,false)){
+            NativeDailyRewardHandoff.decideResume(cause){scene(labels=emptyList())}
+        }
+        val clear=RoutineSequence(p).run()
+        assertEquals(listOf("ADS","GATE","REWARD_UI"),p.calls)
+        assertEquals(listOf("REWARDS:RUNNING","REWARDS:DONE"),p.marks.filter{it.startsWith("REWARDS:")})
+        assertEquals("BLOCKED",clear.state);assertEquals(cause,clear.detail)
+    }
     @Test fun productionUsesOneEphemeralTokenBeforeOldCoordinatorNeverRestoresItFromDisk(){
         val d=listOf("src/main/java/com/anapocket/auto","app/src/main/java/com/anapocket/auto").map{File(it)}.first{it.isDirectory}
         val s=File(d,"DailyRoutine.kt").readText()
         val body=s.substringAfter("override fun nativeDailyRewardDeferral(").substringBefore("override suspend fun rewards(")
         assertTrue(body.contains("val proof=nativeLoadingProof?:return null"));assertTrue(body.contains("!Prefs.loadBlocking(svc).rewardEnabled"))
         assertTrue(body.contains("NativeDailyRewardHandoff.observe(svc,run,date,proof)"))
+        assertTrue(body.contains("cause==NativeDailyRewardHandoff.ADS_RESUME_UNCONFIRMED&&!challengesOnly&&Prefs.loadBlocking(svc).rewardEnabled"))
+        assertTrue(body.contains("NativeDailyRewardHandoff.decideResume(cause){NativeDailyRewardHandoff.readResume(svc,run,date)}"))
+        assertTrue(s.contains("adsRewardDeferralCause=null"))
+        assertTrue(s.contains("adsRewardDeferralCause=gate.reason"))
+        assertTrue(File(d,"NativeDailyRewardHandoff.kt").readText().contains("AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date"))
         assertTrue(s.contains("nativeLoadingProof=null"));assertTrue(s.contains("StalledAdRestart.recoverBlankDaily(svc,date,run,nativeLoadingProof)"))
         val seq=File(d,"RoutineSequence.kt").readText()
         assertTrue(seq.indexOf("val hold=port.nativeDailyRewardDeferral()") in 0 until seq.indexOf("port.rewards(results.values"))

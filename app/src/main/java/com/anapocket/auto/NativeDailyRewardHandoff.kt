@@ -32,6 +32,47 @@ internal object NativeDailyRewardHandoff {
         catch(e:RuntimeException){if(e.cause is android.os.RemoteException||e is android.os.BadParcelableException)held(UNSAFE) else throw e}
     private fun held(reason:String)=RoutineStepResult("DEFERRED",reason)
 
+    const val ADS_RESUME_UNCONFIRMED="startup_challenge_resume_unconfirmed"
+    const val NATIVE_RESUME_STILL_PRESENT="native_challenge_resume_still_present_defer_rewards"
+    data class ResumeScene(val window:Int,val activity:String)
+    /** This observation is a veto, never proof of receipt ownership or authority to act on absence. */
+    fun resumeScene(window:Int,pkg:String?,activity:String,focused:Boolean,messages:List<String>):ResumeScene?=
+        if(window>=0&&pkg==StartupPolicy.ANA&&focused&&MaxBoostDialogPolicy.nativeHost(activity)&&
+            messages.singleOrNull()==ReserveHandover.RESUME_MESSAGE)ResumeScene(window,activity) else null
+    fun decideResume(cause:String?,observe:()->ResumeScene?):RoutineStepResult? =
+        if(cause==ADS_RESUME_UNCONFIRMED&&observe()!=null)held(NATIVE_RESUME_STILL_PRESENT) else null
+    fun readResume(svc:AutoAccessibilityService,run:String,date:String):ResumeScene? {
+        val owner=CheckinRuntime.ownership.owner()?:return null
+        fun live()=AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==run&&
+            AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date&&!AutoAccessibilityService.stopRequested&&
+            owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&
+            NativeDailyLaunchRecovery.awakeUnlocked(svc)&&AccountSafetyStore.pending(svc)==null
+        val ui=Ui(svc)
+        fun observe():ResumeScene? {
+            val root=svc.rootInActiveWindow?:return null
+            val win=root.windowId
+            val pkg=root.packageName?.toString()
+            val activity=AutoAccessibilityService.foregroundActivity
+            fun focused()=svc.windows.filter{it.isActive||it.isFocused}.let{
+                it.size==1&&it[0].id==win&&it[0].type==AccessibilityWindowInfo.TYPE_APPLICATION&&it[0].isActive&&it[0].isFocused
+            }
+            if(pkg!=StartupPolicy.ANA||!MaxBoostDialogPolicy.nativeHost(activity)||!focused()||!root.refresh())return null
+            val labels=root.findAccessibilityNodeInfosByViewId("android:id/message")
+                .filter{it.isVisibleToUser&&it.windowId==win&&it.packageName?.toString()==pkg&&nativeViewClass(it.className)}
+                .map{ui.label(it)}
+            val after=svc.rootInActiveWindow
+            return if(after?.windowId==win&&after.packageName?.toString()==pkg&&AutoAccessibilityService.foregroundActivity==activity)
+                resumeScene(win,pkg,activity,focused(),labels) else null
+        }
+        // For this new veto only, a lost read does not convert a historic reason into live modal proof.
+        return try{if(!live())null else observe()?.takeIf{live()}}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:android.os.RemoteException){null}
+            catch(_:SecurityException){null}
+            catch(_:IllegalStateException){null}
+            catch(_:android.os.BadParcelableException){null}
+    }
+
     fun decide(proof:StalledAdRestartPolicy.NativeLoadingProof,run:String,date:String,a:AdAttempt?,
                resolved:()->Boolean,live:()->Boolean,scene:()->Scene,wall:()->Long,elapsed:()->Long):RoutineStepResult? {
         if(a==null||a.date!=date)return null

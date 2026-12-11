@@ -53,6 +53,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         var limitedPageUnopened=false
         var startupWaitingForAds=false
         var nativeLoadingProof:StalledAdRestartPolicy.NativeLoadingProof?=null
+        var adsRewardDeferralCause:String?=null
         var nativeReviewOnly=false
         // Snapshot before this run's STARTUP progress replaces the previous run's steps.
         var previous=RoutineStore.read(svc,date)
@@ -78,7 +79,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 catch(t:IllegalStateException){
                     Logger.w("ROUTINE","run=$run startup_challenge_resume_guard_stopped");false
                 }
-                if(!resumed)return result.copy(reason="startup_challenge_resume_unconfirmed")
+                if(!resumed)return result.copy(reason=NativeDailyRewardHandoff.ADS_RESUME_UNCONFIRMED)
                 // Once per routine. The login row (if an ad was already sent) is retained and never replayed.
                 return flow.prepare(gateRun+"_after_challenge_resume",launch=false,allowLoginSubmission=allowLogin)
             }
@@ -189,6 +190,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             }
             override suspend fun ads():RoutineStepResult{
                 nativeLoadingProof=null
+                adsRewardDeferralCause=null
                 if(nativeReviewOnly)return RoutineStepResult("DEFERRED","native_daily_observed_only_original_unconfirmed_no_new_ad")
                 if(challengesOnly)return RoutineStepResult("UNCHANGED","本次仅处理出行；每日广告记录保持，官方 "+(OfficialAdStore.counter(svc,date)?.toString()?:"未核对")+"/25")
                 if(!settings.adEnabled)return RoutineStepResult("DISABLED","每日广告已在设置中关闭")
@@ -204,7 +206,10 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     return RoutineStepResult("ALREADY_DONE","同日官方25/25已确认，未重新进入每日广告")
                 if(OfficialAdStore.attempts(svc,date).none{!it.terminal||it.state==AdState.UNCONFIRMED}){
                     val gate=startupWithChallengeResume(allowLogin=true,gateRun=run+"_before_ads",launch=false)
-                    if(!gate.ok)return RoutineStepResult("BLOCKED",gate.reason,false)
+                    if(!gate.ok){
+                        adsRewardDeferralCause=gate.reason
+                        return RoutineStepResult("BLOCKED",gate.reason,false)
+                    }
                 }
                 val child=sweepLinks.ad("AD"+java.util.UUID.randomUUID().toString())
                 val r=DailyAdTaskController(svc).run(child,if(manual)"routine-manual" else "routine-schedule",manualNew=manual,
@@ -244,6 +249,9 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 return settled
             }
             override fun nativeDailyRewardDeferral():RoutineStepResult?{
+                val cause=adsRewardDeferralCause
+                if(cause==NativeDailyRewardHandoff.ADS_RESUME_UNCONFIRMED&&!challengesOnly&&Prefs.loadBlocking(svc).rewardEnabled)
+                    NativeDailyRewardHandoff.decideResume(cause){NativeDailyRewardHandoff.readResume(svc,run,date)}?.let{return it}
                 val proof=nativeLoadingProof?:return null // ordinary, historical and SDK stops retain existing reward admission
                 if(challengesOnly)return null
                 return NativeDailyRewardHandoff.probe {
