@@ -228,6 +228,14 @@ class OrdinaryCardOpenAcceptanceTest {
         assertTrue(edges.seen("service",day,8L))
         assertFalse(edges.enter("service",day,8L))
         assertTrue(edges.enter("service",day,9L))
+        edges.settle("other service",day,8L)
+        assertFalse(edges.enter("service",day,8L))
+        edges.settle("service",day,8L)
+        assertTrue(edges.enter("service",day,8L))
+        val canonical="CAR|"+card.title
+        assertEquals(canonical,OrdinaryCardOpen.initialJoinSlot(canonical,8L){false})
+        assertEquals(canonical+"|CURRENT_OFFICIAL_MISSION:8",OrdinaryCardOpen.initialJoinSlot(canonical,8L){it==canonical})
+        assertNull(OrdinaryCardOpen.initialJoinSlot(canonical,8L){true})
         assertFalse(edges.seen("service","2026-12-12",8L))
     }
 

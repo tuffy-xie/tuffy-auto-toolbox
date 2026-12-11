@@ -344,14 +344,18 @@ internal object NativeResumeEpisode {
         }
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
      catch(_:RuntimeException){emptyList()}
-    /** A legacy v1 edge with confirmed previous business day can never own today's genuine prompt.
-     * Missing day/other causal details are not negative evidence of an active same-day edge. */
-    internal fun activeLegacyInputOnDay(c:Context,day:String):Boolean=try{
-        val source=pending(c)?.optString("day")?.let{runCatching{java.time.LocalDate.parse(it)}.getOrNull()}
-        val today=java.time.LocalDate.parse(day)
-        (source==null||source>=today)&&activeLegacyInput(c)
+    /** A positively identified current native effect can be independent of a different proved legacy target,
+     * but lack of an identity or a clock change alone never clears an actual unknown edge. */
+    internal fun disjointKnownLegacyInput(c:Context,current:CurrentOfficialResume.Card):Boolean=try{
+        if(current.mission==null||current.participant==null)false else {
+            val p=pending(c)
+            val t=p?.let(::ticket)
+            val snap=if(p!=null&&t!=null)matched(p,t) else null
+            snap!=null&&snap.mission!=null&&snap.participant!=null&&
+                (t?.day!=current.day||snap.mission!=current.mission||snap.participant!=current.participant)
+        }
     }catch(e:kotlinx.coroutines.CancellationException){throw e}
-    catch(_:RuntimeException){true}
+    catch(_:RuntimeException){false}
 
     /** Only an opaque fingerprint crosses into the new event witness. The v1 row itself is unchanged. */
     internal fun pendingEdgeFingerprint(c:Context):String? = pending(c)?.takeIf{

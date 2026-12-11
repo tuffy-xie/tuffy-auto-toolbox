@@ -97,6 +97,20 @@ object ReliableLedger {
             if(it.moveToFirst())JSONObject(it.getString(0)) else null
         }
     }
+    /** Exact business slot, including the existing unimported shape, without migrating a display/inspection. */
+    @Synchronized internal fun challengeSlotForDisplay(c:Context,date:String,key:String):JSONObject? {
+        val stored=readExisting(c){d->if(challengesImported(d,date))
+            true to queryPayload(d,"challenge",date,key)?.let(::JSONObject) else false to null}
+        if(stored?.first==true)return stored.second
+        val legacy=legacyChallenges(c,date)
+        return (0 until legacy.length()).mapNotNull{legacy.optJSONObject(it)}.singleOrNull{it.optString("key")==key}
+    }
+    @Synchronized internal fun saveNewChallengeSlot(c:Context,date:String,row:JSONObject,live:()->Boolean):Boolean {
+        val key=row.optString("key")
+        if(key.isBlank()||row.optString("date")!=date||!live()||challengeSlotForDisplay(c,date,key)!=null||!live())return false
+        saveChallenge(c,date,row)
+        return existingDayReviewRow(c,date,key)?.toString()==row.toString()
+    }
     @Synchronized fun challenge(c:Context,date:String,key:String):JSONObject? {
         importChallenges(c,date)
         return db(c).rawQuery("SELECT payload FROM records WHERE area='challenge' AND scope=? AND identity=?",arrayOf(date,key)).use{if(it.moveToFirst())JSONObject(it.getString(0)) else null}

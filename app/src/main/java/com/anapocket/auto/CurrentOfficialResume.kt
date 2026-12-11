@@ -153,20 +153,15 @@ internal object CurrentOfficialResume {
         if(predecessor!=null)keep.put("active",predecessor)
         return keep
     }
-    private fun previousBusinessDay(prior:JSONObject,current:Scope):Boolean {
-        val earlierSource=runCatching{LocalDate.parse(prior.optString("sourceDay"))}.getOrNull()?:return false
-        val earlierTarget=runCatching{LocalDate.parse(prior.optString("targetDay"))}.getOrNull()?:return false
-        val now=runCatching{LocalDate.parse(current.day)}.getOrNull()?:return false
-        return earlierSource<now&&earlierTarget<now
-    }
     private fun disjointLiveCard(prior:JSONObject,ticket:Ticket):Boolean {
         val card=ticket.actualCardBefore?.takeIf{it.validFor(ticket.scope)}?:return false
         val mission=card.mission?.takeIf{it>0}?:return false
         val participant=card.participant?.takeIf{it>0}?:return false
         val old=prior.optJSONObject("offer")?.optJSONObject("card")
             ?:prior.optJSONObject("currentCardBeforeInput")?:return false
-        return old.optString("day")==card.day&&old.optLong("mission")>0&&old.optLong("participant")>0&&
-            (old.optLong("mission")!=mission||old.optLong("participant")!=participant)
+        val oldDay=runCatching{LocalDate.parse(old.optString("day"))}.getOrNull()?:return false
+        return old.optLong("mission")>0&&old.optLong("participant")>0&&
+            (oldDay.toString()!=card.day||old.optLong("mission")!=mission||old.optLong("participant")!=participant)
     }
     internal fun prepareState(old:JSONObject?,ticket:Ticket,departure:Departure?,renewed:NativeRenewal?=null):JSONObject? {
         if(!ticket.valid())return null
@@ -176,7 +171,6 @@ internal object CurrentOfficialResume {
                 (!prior.optBoolean("navigationOnly")||navRenewed(prior,ticket,renewed))
             when{
                 routeClosed->"AFTER_VERIFIED_ROUTE"
-                previousBusinessDay(prior,ticket.scope)->"AFTER_OLDER_BUSINESS_DAY"
                 disjointLiveCard(prior,ticket)->"AFTER_INDEPENDENT_CURRENT_CARD"
                 sameNeutralPrompt(old,prior,ticket,renewed)->"AFTER_INDEPENDENT_NATIVE_NEUTRAL"
                 departure?.provesNewPrompt(prior,ticket)==true->"AFTER_CONTROLLED_CURRENT_REOPEN"
@@ -241,6 +235,8 @@ internal object CurrentOfficialResume {
         if(baseline.max)return true
         val history=state.optJSONObject("history")?:return true
         val current=baseline.card
+        val admission=state.optJSONObject("active")?.takeIf{it.optString("token")==ticket.token}?.optString("admission")
+        val replacement=admission in setOf("AFTER_INDEPENDENT_NATIVE_NEUTRAL","AFTER_INDEPENDENT_CURRENT_CARD","AFTER_VERIFIED_ROUTE")
         return history.keys().asSequence().mapNotNull{history.optJSONObject(it)}.none{past->
             if(past.optString("targetDay")!=ticket.scope.target||past.optJSONObject("offer")!=null)return@none false
             val first=past.optJSONObject("firstProvider")
@@ -252,6 +248,11 @@ internal object CurrentOfficialResume {
             if(limit!=null&&limit.length()>0&&limit.optInt(current.cat.name,0)<current.meters)return@none false
             val original=past.optJSONObject("currentCardBeforeInput")
             val m=original?.optLong("mission")?:0L;val p=original?.optLong("participant")?:0L
+            // After a positive native replacement, unknown old attribution is audit only. Exact old actual same
+            // action stays protected by its observed SDK evidence, safeNewOrdinal and the live watch frontier.
+            val sdkEntered=first?.optLong("observedSdkUptime",0L)?.let{it>0}==true
+            if(replacement&&current.mission!=null&&current.participant!=null&&(!sdkEntered||m<=0||p<=0))
+                return@none false
             // No historical absence infers that a positively matching UI belongs to a different run.
             !(m>0&&p>0&&current.mission!=null&&current.participant!=null&&
                 (m!=current.mission||p!=current.participant))

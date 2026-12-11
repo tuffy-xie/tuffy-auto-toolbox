@@ -609,7 +609,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val accepted=TravelSelection.reserve(svc,cat){if(!ordinaryBound()||ReserveDay.active?.gridQuick?.invoke()==false||
                 rejoin?.let{!it.matchesSaved(ReliableLedger.existingDayReviewRow(svc,date,it.key))}==true)return@reserve false
                 check(ads.length()<startLimit(row)){"per_task_ad_limit"};ads.put(a);row.put("state","AD_OPENING")
-                if(deferRejoin)true else if(rejoin==null){ChallengeStore.save(svc,date,row);true}
+                if(deferRejoin)true
+                else if(ordinaryPanel!=null&&initial&&rejoin==null)
+                    ReliableLedger.saveNewChallengeSlot(svc,date,row,::ordinaryBound)
+                else if(rejoin==null){ChallengeStore.save(svc,date,row);true}
                 else ReliableLedger.updateChallenge(svc,date,rejoin.key){prior->row.takeIf{rejoin.matchesSaved(prior)}}!=null
             }
             if(accepted!=true){TravelSelection.audit(svc,date,runId,cat);return false}
@@ -1088,8 +1091,21 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             },{
                                 if(call==null){
                                      val mission=a.optJSONObject("officialBinding")?.optLong("missionId")?:0L
-                                     if(!OrdinaryCardOpen.currentJoinEdges.enter(svc.resumeObservationSession,date,mission))false
-                                     else emit()
+                                     val nonce=ordinaryPanel.open.ordinaryNonce
+                                     if(nonce==null||OrdinaryCardOpen.currentJoinEdges.seen(svc.resumeObservationSession,date,mission))false
+                                     else {
+                                         val prior=row.toString()
+                                         val armed=ReliableLedger.updateChallenge(svc,date,row.getString("key")){saved->
+                                             if(saved==null||saved.toString()!=prior||!allowed()||!basisGate.matches())null
+                                             else saved.also{it.getJSONArray("ads").getJSONObject(0).put("ordinaryPhysicalJoinEdge",nonce)}
+                                         }
+                                         if(armed==null||!allowed()||!basisGate.matches()){
+                                             if(armed!=null)ReliableLedger.updateChallenge(svc,date,row.getString("key")){saved->
+                                                 if(saved?.toString()!=armed.toString())null else JSONObject(prior)}
+                                             false
+                                         } else if(!OrdinaryCardOpen.currentJoinEdges.enter(svc.resumeObservationSession,date,mission))false
+                                         else {a.put("ordinaryPhysicalJoinEdge",nonce);emit()}
+                                     }
                                  }else {
                                     val exactProof=checkNotNull(proof)
                                     rejoinEntered=true // next synchronous call is the original Android dispatchGesture
@@ -2724,7 +2740,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // Actual Join, not opening the detail, needs current official identity. No lookup of an old title row.
             val observed=ui.officialChallengeIdentity()
             if(!currentOpen()||!TaskRecoveryJournal.sameOrdinaryPanel(svc,ordinaryPanel))return false
-            if(observed==null||observed.participationId!=null||
+            val mission=observed?.missionId
+            val canonical=card.key
+            val alias=mission?.let{canonical+"|CURRENT_OFFICIAL_MISSION:"+it}
+            val slots=if(alias==null)emptyMap() else (listOf(canonical,alias).associateWith{ReliableLedger.challengeSlotForDisplay(svc,date,it)})
+            val slot=mission?.let{m->OrdinaryCardOpen.initialJoinSlot(canonical,m){slots[it]!=null}}
+            val currentPending=mission!=null&&slots.values.any{OrdinaryCardOpen.unresolvedPhysicalJoin(it,date,mission)}
+            if(observed==null||observed.participationId!=null||slot==null||currentPending||
                 OrdinaryCardOpen.currentJoinEdges.seen(svc.resumeObservationSession,date,observed.missionId)){
                 val close=TaskRecoveryJournal.ordinaryClose(svc,ordinaryPanel)?:return false
                 if(!ui.clickExactSemanticOwned(close,ordinaryPanel.open.scope.token){
@@ -2733,9 +2755,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 delay(650);ui.refreshCache()
                 return false // Postcondition/current menu is re-read by the existing sweep.
             }
-            distinctMission=observed.missionId
-            // An independent new attempt must not replace a historical row whose title may happen to agree.
-            identityKey=card.cat.name+"|ANA-TODAY|"+observed.missionId+"|"+ordinaryPanel.open.ordinaryNonce
+            // Preserve any occupied business slot; use the existing typed alias understood by native MAX.
+            identityKey=slot
+            distinctMission=observed.missionId.takeIf{slot!=canonical}
         }
         if(oldTitleAlias!=null){
             val generation=DetailEvents.generation()
@@ -2782,6 +2804,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val row=rejoinRow?:JSONObject().put("key",identityKey).put("date",date).put("cat",card.cat.name).put("title",card.title)
             .put("meters",card.meters).put("runId",runId).put("joined",false).put("boost",0).put("state","READY").put("ads",JSONArray())
         if(distinctMission!=null)row.put("independentOfficialAliasMission",distinctMission)
+        if(ordinaryPanel!=null)row.put("ordinaryLiveJoinNonce",ordinaryPanel.open.ordinaryNonce)
         actualRowKey?.invoke(identityKey)
         val joined=if(queue!=null)watch(runId,date,row,join,true,rejoin=rejoin) else OrdinaryCardOpen.join(ordinaryPanel,
             {currentOpen()&&currentTravelQueue==null&&TaskRecoveryJournal.sameOrdinaryPanel(svc,it)}){
@@ -2789,6 +2812,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         if(!joined&&!TravelSelection.enabled(svc,card.cat)){TravelSelection.audit(svc,date,runId,card.cat);return false}
         check(joined) { "join_not_confirmed_" + card.cat }
+        if(ordinaryPanel!=null){
+            val first=row.optJSONArray("ads")?.optJSONObject(0)
+            if(first?.optBoolean("confirmed")==true&&first.optJSONObject("officialReceiptIdentity")!=null)
+                first.optJSONObject("officialBinding")?.optLong("missionId")?.let{
+                    OrdinaryCardOpen.currentJoinEdges.settle(svc.resumeObservationSession,date,it)
+                }
+        }
         if (pilot) { row.put("state", "PILOT_JOIN_CONFIRMED"); ChallengeStore.save(svc, date, row); return true }
         boost(runId, date, row, adBudget,engine)
         return false
@@ -3063,7 +3093,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(allowed.isEmpty()||!Prefs.fixedLive(admissionRevision))return CurrentOfficialResume.Outcome.NOT_SENT
         val scope=CurrentOfficialResume.Scope(date,target,owner.run,
             if(reserve)CurrentOfficialResume.Rail.TOMORROW else CurrentOfficialResume.Rail.TODAY,true,allowed)
-        val legacyActive=if(reserve)NativeResumeEpisode.activeLegacyInput(svc) else NativeResumeEpisode.activeLegacyInputOnDay(svc,date)
+        val legacyActive=NativeResumeEpisode.activeLegacyInput(svc)
         val legacyFingerprint=NativeResumeEpisode.pendingEdgeFingerprint(svc)
         val configured=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,chosen).associateWith{chosen.kmOf(it)*1000}
         val broad=(!reserve&&limits==null&&(ingressCaps==null||allowed==configured)&&
@@ -3084,9 +3114,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 ReserveDay.active==null&&AutoAccessibilityService.nativeTodayScopeDay()==date)
         val native=NativeResumeHandler.Scope(entry,::live)
         fun originalLegacyClearedCurrentInput():Boolean {
-            if(!legacyActive&&!reserve)return !NativeResumeEpisode.activeLegacyInputOnDay(svc,date)
+            val activeNow=NativeResumeEpisode.activeLegacyInput(svc)
+            if(!legacyActive&&!activeNow)return true
+            // Only a proved distinct scoped native incident excludes a prior recorded edge without a neutral witness.
+            val checked=TaskRecoveryJournal.nativeScopeBeforeResume(svc,scope)
+            if(!reserve&&checked!=null&&NativeResumeEpisode.disjointKnownLegacyInput(svc,checked))return true
             if(NativeResumeEpisode.pendingEdgeFingerprint(svc)!=legacyFingerprint)return false
-            if(!legacyActive)return true
             val scene=NativeResumeHandler.read(svc,native)?:return false
             return CurrentOfficialResume.legacyRenewed(CurrentOfficialResumeStore.read(svc),legacyFingerprint,date,
                 CurrentResumeUiConflict.qualifiedNewPrompt(svc,scene))

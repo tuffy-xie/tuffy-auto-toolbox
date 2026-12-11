@@ -16,7 +16,7 @@ class CurrentOfficialResumeTest {
         CurrentOfficialResume.Prompt(3+n,"android.app.AlertDialog",8+n.toLong(),true),110L+n)
 
 
-    @Test fun olderBusinessDateOrProvenDifferentCurrentParticipationDoesNotVetoOfficialResume(){
+    @Test fun oldDateAloneIsNotNewPromptButProvenDifferentNativeParticipationIs(){
         val here=ticket(2).copy(actualCardBefore=proof.copy(mission=55L,participant=91L))
         fun old(source:String,target:String,mission:Long,participant:Long)=JSONObject().put("active",
             JSONObject().put("token","prior").put("sourceDay",source).put("targetDay",target).put("phase","INPUT_UNCERTAIN")
@@ -24,7 +24,8 @@ class CurrentOfficialResumeTest {
         val yesterday=old("2026-12-10","2026-12-10",55L,91L)
         val prior=yesterday.toString()
         val fresh=CurrentOfficialResume.prepareState(yesterday,here,null)!!
-        assertEquals("AFTER_OLDER_BUSINESS_DAY",fresh.getJSONObject("active").getString("admission"))
+        assertEquals("AFTER_INDEPENDENT_CURRENT_CARD",fresh.getJSONObject("active").getString("admission"))
+        assertNull(CurrentOfficialResume.prepareState(yesterday,here.copy(actualCardBefore=null),null))
         assertEquals(prior,yesterday.toString())
         assertNull(CurrentOfficialResume.prepareState(old("2026-12-10",day,55L,91L),here,null))
         assertNull(CurrentOfficialResume.prepareState(old(day,day,55L,91L),here,null))

@@ -157,6 +157,22 @@ internal object OrdinaryCardOpen {
             if(liveSession!=session||liveDay!=day){liveSession=session;liveDay=day;entered.clear()}
             return entered.add(mission)
         }
+        @Synchronized fun settle(session:String,day:String,mission:Long) {
+            if(liveSession==session&&liveDay==day)entered.remove(mission)
+        }
+    }
+    fun initialJoinSlot(canonical:String,mission:Long,exists:(String)->Boolean):String? {
+        if(mission<=0)return null
+        if(!exists(canonical))return canonical
+        return (canonical+"|CURRENT_OFFICIAL_MISSION:"+mission).takeUnless(exists)
+    }
+    /** A persisted actual Android edge is unlike an older title row or a mere reservation. */
+    fun unresolvedPhysicalJoin(row:JSONObject?,date:String,mission:Long):Boolean {
+        if(row==null||row.optString("date")!=date||mission<=0L)return false
+        val initial=row.optJSONArray("ads")?.optJSONObject(0)?:return false
+        return initial.optBoolean("initialJoin")&&!initial.optBoolean("confirmed")&&
+            initial.optString("ordinaryPhysicalJoinEdge").isNotBlank()&&
+            initial.optJSONObject("officialBinding")?.optLong("missionId")==mission&&OfficialChallengeBinding.valid(row,initial)
     }
     val currentJoinEdges=JoinEdges()
 
