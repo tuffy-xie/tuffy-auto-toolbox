@@ -1405,9 +1405,15 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                             val afterUnknown=stableCounter(date)
                             if(afterUnknown!=null){
                                 officialCounter(afterUnknown,"stable_official_counter_after_unconfirmed_receipt_no_local_credit")
-                                if(afterUnknown==25){limit=true;detail="official_limit_with_unconfirmed_attempt"}
+                                if(afterUnknown==DAILY_AD_LIMIT&&(only==null||
+                                    standaloneNative(only)?.shape==StandaloneAdsOnly.NATIVE_DAILY_FULL&&
+                                    nativeCounter(only.lease,date)?.value==DAILY_AD_LIMIT)){
+                                    limit=true;detail="official_limit_with_unconfirmed_attempt"
+                                    if(only!=null)OfficialAdStore.observe(svc,date,afterUnknown,runId,"stable_native_daily_quota_cap")
+                                }
                             }
-                            if (receipt.state == AdState.LIMIT_REACHED || receipt.after >= DAILY_AD_LIMIT) limit = true
+                            // Unknown provider/receipt text is never a verified Settings 25/25 cap.
+                            if (only==null&&(receipt.state==AdState.LIMIT_REACHED||receipt.after>=DAILY_AD_LIMIT)) limit=true
                             break
                         }
                         officialCounter(receipt.after,if(receipt.after==before+1)"new_reserved_ad_fresh_receipt_and_exact_plus_one"
