@@ -1,0 +1,310 @@
+package com.anapocket.auto
+
+import java.time.LocalDate
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Authority for one live ANA continuation. No older challenge/watch row is an authorization or a result. */
+internal object CurrentOfficialResume {
+    const val HOLD="current_official_resume_result_unverified"
+    enum class Rail { TODAY, TOMORROW }
+    enum class Phase { PREPARED, EDGE, SENT, INPUT_UNCERTAIN, ROUTED }
+    enum class Outcome { NOT_SENT, HELD, ROUTED }
+    /** Escape an older receipt-specific continuation without reporting that older attempt as completed. */
+    class RoutedCurrentWork:IllegalStateException("official_current_routed_legacy_result_unchanged")
+    data class Scope(val day:String,val target:String,val owner:String,val rail:Rail,val permitted:Boolean,
+        val limits:Map<Cat,Int>?=null) {
+        fun allowedCard(cat:Cat,meters:Int)=meters>0&&(limits==null||limits[cat]?.let{meters<=it}==true)
+        fun valid():Boolean{
+            if(!permitted||owner.isBlank())return false
+            val source=runCatching{LocalDate.parse(day)}.getOrNull()?:return false
+            return target==(if(rail==Rail.TODAY)source else source.plusDays(1)).toString()
+        }
+    }
+    /** This stamp is for the actual current input edge, not a way to declare a later modal unrelated. */
+    data class Prompt(val window:Int,val activity:String,val generation:Long,val oneEnabledNativeControl:Boolean){
+        fun valid()=window>=0&&activity.isNotBlank()&&generation>=0&&oneEnabledNativeControl
+    }
+    data class Ticket(val token:String,val scope:Scope,val prompt:Prompt,val openedAt:Long){
+        fun valid()=token.isNotBlank()&&scope.valid()&&prompt.valid()&&openedAt>0
+    }
+    /** Only a verified, causal transition out of an earlier accepted prompt can prove its UI is no longer in flight.
+     * A newer window id, clock, task restart or inaccessible SDK is not that proof. */
+    data class Departure(val earlierToken:String,val earlierWindow:Int,val nextWindow:Int,
+        val nativeObserved:Boolean,val previousWatcherEnded:Boolean,val verifiedReopen:String?=null) {
+        fun provesNewPrompt(old:JSONObject,next:Ticket)=earlierToken==old.optString("token")&&
+            old.optString("phase")==Phase.SENT.name&&old.optBoolean("accepted")&&
+            earlierWindow==old.optInt("window",-1)&&nextWindow==next.prompt.window&&earlierWindow>=0&&
+            nextWindow>=0&&nativeObserved&&previousWatcherEnded&&next.scope.owner==old.optString("owner")&&
+            next.scope.target==old.optString("targetDay")&&next.openedAt>old.optLong("openedAt")&&
+            verifiedReopen?.let{it.isNotBlank()&&it==old.optJSONObject("reopened")?.optString("incident")}==true
+    }
+    /** Optional official IDs strengthen attribution when present. They are not required to use a real current card
+     * when its native title/day/distance/class and a causally linked session are independently verified. */
+    data class Card(val day:String,val cat:Cat,val title:String,val meters:Int,val mission:Long?=null,val participant:Long?=null) {
+        fun validFor(scope:Scope)=day==scope.target&&title.isNotBlank()&&scope.allowedCard(cat,meters)&&
+            (mission==null||mission>0)&&(participant==null||participant>0)
+        fun isSame(other:Card)=day==other.day&&cat==other.cat&&meters==other.meters&&Cards.sameListTitle(title,other.title)&&
+            (mission==null||other.mission==null||mission==other.mission)&&
+            (participant==null||other.participant==null||participant==other.participant)
+        fun json()=JSONObject().put("day",day).put("cat",cat.name).put("title",title).put("meters",meters)
+            .put("mission",mission?:JSONObject.NULL).put("participant",participant?:JSONObject.NULL)
+    }
+    data class Offer(val window:Int,val generation:Long,val card:Card,val count:Int,val points:Int,val steps:List<Int>,
+        val allowsNext:Boolean,val max:Boolean,val sameLiveNativeEpisode:Boolean) {
+        fun valid(scope:Scope)=window>=0&&generation>=0&&card.validFor(scope)&&sameLiveNativeEpisode&&
+            count in 0..5&&points>0&&steps.size==5&&steps.all{it>0}&&(!max||count==5)
+        /** Same official value and native window; content events alone may repaint it. The actual click must
+         * still bind the latest generation and control immediately at its own edge. */
+        fun sameScene(other:Offer)=copy(generation=other.generation)==other
+        fun nextAllowed()=count in 0..4&&allowsNext&&!max
+        fun follows(prior:Offer):Boolean=prior.nextAllowed()&&prior.card.isSame(card)&&steps==prior.steps&&
+            count==prior.count+1&&points==prior.points+steps[prior.count]&&(!max||count==5)
+    }
+    data class ListReturn(val id:Int,val day:String,val cat:Cat,val position:String) {
+        fun matches(scope:Scope,card:Card)=id>=0&&day==scope.target&&day==card.day&&cat==card.cat&&position.isNotBlank()
+    }
+    data class Audit(val day:String?,val title:String?,val meters:Int?,val mission:Long?,val participant:Long?,
+        val oldAttempt:String?,val reason:String?) {
+        fun differences(current:Card):List<String> = listOfNotNull(
+            "day".takeIf{day!=null&&day!=current.day},
+            "title".takeIf{title!=null&&!Cards.sameListTitle(title,current.title)},
+            "meters".takeIf{meters!=null&&meters!=current.meters},
+            "mission".takeIf{mission!=null&&current.mission!=null&&mission!=current.mission},
+            "participation".takeIf{participant!=null&&current.participant!=null&&participant!=current.participant}
+        )
+        fun json(current:Card)=JSONObject().put("day",day?:JSONObject.NULL).put("title",title?:JSONObject.NULL)
+            .put("meters",meters?:JSONObject.NULL).put("mission",mission?:JSONObject.NULL)
+            .put("participant",participant?:JSONObject.NULL).put("attempt",oldAttempt?:JSONObject.NULL)
+            .put("reason",reason?:JSONObject.NULL).put("mismatch",JSONArray(differences(current)))
+    }
+
+    internal fun prepareState(old:JSONObject?,ticket:Ticket,departure:Departure?):JSONObject? {
+        if(!ticket.valid())return null
+        val prior=old?.optJSONObject("active")
+        if(prior!=null){
+            val routeClosed=prior.optString("phase")==Phase.ROUTED.name&&prior.optLong("routedAt") in 1 until ticket.openedAt
+            if(!routeClosed&&departure?.provesNewPrompt(prior,ticket)!=true)return null
+        }
+        val state=old?.let{JSONObject(it.toString())}?:JSONObject()
+        if(prior!=null){
+            val history=state.optJSONObject("history")?:JSONObject().also{state.put("history",it)}
+            val key=prior.optString("token")
+            if(key.isBlank()||history.has(key))return null
+            history.put(key,JSONObject(prior.toString()))
+        }
+        if(prior?.optString("token")==ticket.token||state.optJSONObject("history")?.has(ticket.token)==true)return null
+        return state.put("active",JSONObject().put("token",ticket.token).put("sourceDay",ticket.scope.day)
+            .put("targetDay",ticket.scope.target).put("owner",ticket.scope.owner).put("rail",ticket.scope.rail.name)
+            .put("window",ticket.prompt.window).put("activity",ticket.prompt.activity)
+            .put("generation",ticket.prompt.generation).put("openedAt",ticket.openedAt).put("phase",Phase.PREPARED.name)
+            .put("accepted",false).put("futureOrdinals",JSONArray())
+            .put("replaces",prior?.optString("token")?:JSONObject.NULL))
+    }
+    internal fun edgeState(old:JSONObject,ticket:Ticket):JSONObject? =
+        change(old,ticket,Phase.PREPARED){it.put("phase",Phase.EDGE.name)}
+    internal fun dispatchState(old:JSONObject,ticket:Ticket,accepted:Boolean):JSONObject? =
+        change(old,ticket,Phase.EDGE){it.put("accepted",accepted)
+            .put("phase",if(accepted)Phase.SENT.name else Phase.INPUT_UNCERTAIN.name)}
+    private fun change(old:JSONObject,ticket:Ticket,required:Phase,edit:(JSONObject)->Unit):JSONObject? {
+        val state=JSONObject(old.toString())
+        val p=state.optJSONObject("active")?:return null
+        if(p.optString("token")!=ticket.token||p.optString("owner")!=ticket.scope.owner||
+            p.optString("targetDay")!=ticket.scope.target||p.optString("phase")!=required.name)return null
+        edit(p);return state
+    }
+    /** Only the owning callback can release a definitely unentered edge; uncertainty is preserved. */
+    internal fun noInput(old:JSONObject,ticket:Ticket,edgeNotPhysicallyInvoked:Boolean=false):JSONObject? =
+        change(old,ticket,if(edgeNotPhysicallyInvoked)Phase.EDGE else Phase.PREPARED){}.also{state->
+            val previous=state?.optJSONObject("active")?.optString("replaces")?.takeIf{it.isNotBlank()}
+            state?.remove("active")
+            if(state!=null&&previous!=null){
+                val history=state.optJSONObject("history")
+                val prior=history?.remove(previous) as? JSONObject
+                if(prior!=null)state.put("active",prior)
+            }
+        }
+
+    private fun offerJson(offer:Offer)=JSONObject().put("card",offer.card.json()).put("count",offer.count)
+        .put("points",offer.points).put("steps",JSONArray(offer.steps)).put("max",offer.max)
+    internal fun baselineState(old:JSONObject,ticket:Ticket,baseline:Offer):JSONObject? {
+        val active=old.optJSONObject("active")?:return null
+        if(!baseline.valid(ticket.scope)||active.has("offer"))return null
+        val previous=old.optJSONObject("history")?.optJSONObject(active.optString("replaces"))
+        val unsettled=previous?.optJSONObject("reopened")
+        if(unsettled!=null){
+            val oldCard=previous?.optJSONObject("offer")?.optJSONObject("card")?:return null
+            val measured=baseline.card
+            val mayBeSame=oldCard.optString("day")==measured.day&&oldCard.optString("cat")==measured.cat.name&&
+                oldCard.optInt("meters")==measured.meters&&Cards.sameListTitle(oldCard.optString("title"),measured.title)&&
+                (measured.mission==null||oldCard.optLong("mission")<=0||measured.mission==oldCard.optLong("mission"))&&
+                (measured.participant==null||oldCard.optLong("participant")<=0||measured.participant==oldCard.optLong("participant"))
+            // A distinct native resume action isn't permission to replay the original watch. If this appears
+            // to be the same resumed card, accept only a genuinely later official progress/offer position.
+            if(mayBeSame&&baseline.count<unsettled.optInt("attemptedOrdinal",Int.MAX_VALUE))return null
+        }
+        return change(old,ticket,Phase.SENT){it.put("offer",offerJson(baseline))}
+    }
+    internal fun receiptState(old:JSONObject,ticket:Ticket,prior:Offer,after:Offer):JSONObject? {
+        val active=old.optJSONObject("active")?:return null
+        val accepted=active.optJSONObject("nativeActions")?.optJSONObject("WATCH_"+prior.count)?:return null
+        if(!prior.valid(ticket.scope)||!after.valid(ticket.scope)||!after.follows(prior)||
+            accepted.optString("phase")!="ACCEPTED"||accepted.has("endedUnknown")||
+            active.optJSONObject("offer")?.toString()!=offerJson(prior).toString())return null
+        return change(old,ticket,Phase.SENT){active->
+            active.getJSONArray("futureOrdinals").put(JSONObject().put("ordinal",after.count).put("currentOfficial",offerJson(after)))
+            active.put("offer",offerJson(after))
+        }
+    }
+    internal fun nativeActionState(old:JSONObject,ticket:Ticket,offer:Offer,kind:String):JSONObject? {
+        if(!offer.valid(ticket.scope)||kind !in setOf("WATCH","MAX","DETAIL")||
+            old.optJSONObject("active")?.optJSONObject("offer")?.toString()!=offerJson(offer).toString()||
+            (if(kind=="WATCH")!offer.nextAllowed() else !offer.max))return null
+        val actionId=kind+"_"+offer.count
+        if(old.optJSONObject("active")?.optJSONObject("nativeActions")?.has(actionId)==true)return null
+        return change(old,ticket,Phase.SENT){active->
+            val actions=active.optJSONObject("nativeActions")?:JSONObject().also{active.put("nativeActions",it)}
+            actions.put(actionId,JSONObject().put("phase","ARMED").put("window",offer.window)
+                .put("generation",offer.generation).put("at",System.currentTimeMillis()))
+        }
+    }
+    internal fun nativeOutcomeState(old:JSONObject,ticket:Ticket,offer:Offer,kind:String,outcome:String):JSONObject? {
+        val id=kind+"_"+offer.count
+        if(outcome !in setOf("EDGE","NOT_ENTERED","ACCEPTED","UNCERTAIN"))return null
+        val oldAction=old.optJSONObject("active")?.optJSONObject("nativeActions")?.optJSONObject(id)?:return null
+        val expected=if(outcome in setOf("EDGE","NOT_ENTERED"))"ARMED" else "EDGE"
+        if(oldAction.optString("phase")!=expected)return null
+        return change(old,ticket,Phase.SENT){active->
+            active.getJSONObject("nativeActions").getJSONObject(id).put("phase",outcome)
+        }
+    }
+    internal fun watchEndedState(old:JSONObject,ticket:Ticket,offer:Offer,reason:String):JSONObject? {
+        val key="WATCH_"+offer.count
+        val oldAction=old.optJSONObject("active")?.optJSONObject("nativeActions")?.optJSONObject(key)?:return null
+        if(oldAction.optString("phase")!="ACCEPTED"||oldAction.has("endedUnknown"))return null
+        return change(old,ticket,Phase.SENT){active->
+            active.getJSONObject("nativeActions").getJSONObject(key).put("endedUnknown",reason)
+                .put("finishedAt",System.currentTimeMillis())
+        }
+    }
+    internal fun recoveredWatchState(old:JSONObject,ticket:Ticket,offer:Offer,incident:String,at:Long):JSONObject? {
+        val active=old.optJSONObject("active")?:return null
+        val watch=active.optJSONObject("nativeActions")?.optJSONObject("WATCH_"+offer.count)?:return null
+        if(active.has("reopened")||incident.isBlank()||watch.optString("phase")!="ACCEPTED"||
+            !watch.has("endedUnknown")||watch.optLong("finishedAt") !in 1..at)return null
+        return change(old,ticket,Phase.SENT){it.put("reopened",JSONObject().put("incident",incident)
+            .put("attemptedOrdinal",offer.count+1).put("normalReopenAt",at))}
+    }
+    internal fun routeState(old:JSONObject,ticket:Ticket,list:ListReturn,at:Long):JSONObject? {
+        val active=old.optJSONObject("active")?:return null
+        val final=active.optJSONObject("offer")?:return null
+        val card=final.optJSONObject("card")?:return null
+        val max=active.optJSONObject("nativeActions")?.optJSONObject("MAX_5")?:return null
+        if(max.optString("phase")!="ACCEPTED"||final.optInt("count")!=5||!final.optBoolean("max")||list.day!=ticket.scope.target||
+            card.optString("day")!=list.day||card.optString("cat")!=list.cat.name||
+            list.id<0||list.position.isBlank()||at<ticket.openedAt)return null
+        return change(old,ticket,Phase.SENT){it.put("phase",Phase.ROUTED.name).put("routedAt",at)
+            .put("listDay",list.day).put("listCategory",list.cat.name).put("listPosition",list.position).put("listWindow",list.id)}
+    }
+
+    /** One business continuation adapter. Implementations must use the existing protected watch and native MAX/list
+     * coordinator. A provider return or old row never substitutes for newly observed receipt/card/list evidence. */
+    interface Port {
+        fun live():Boolean
+        suspend fun action():NativeResumeHandler.Dispatch
+        suspend fun initialOffer():Offer? = nativeOffer()
+        suspend fun nativeOffer():Offer?
+        suspend fun watch(offer:Offer):Offer?
+        suspend fun finishMax(offer:Offer):Boolean
+        suspend fun nativeList():ListReturn?
+        suspend fun pause(ms:Long)
+        fun rememberBaseline(offer:Offer):Boolean
+        fun rememberReceipt(before:Offer,after:Offer):Boolean
+        fun rememberRouted(at:ListReturn):Boolean
+    }
+    suspend fun run(scope:Scope,port:Port):Outcome {
+        if(!scope.valid()||!port.live())return Outcome.NOT_SENT
+        when(port.action()){
+            NativeResumeHandler.Dispatch.NOT_SENT->return Outcome.NOT_SENT
+            NativeResumeHandler.Dispatch.INPUT_UNCERTAIN->return Outcome.HELD
+            NativeResumeHandler.Dispatch.SENT->Unit
+        }
+        suspend fun measured():Offer?{
+            // A genuine resumed video/loader may precede the offer. This loop performs no input.
+            repeat(36){
+                if(!port.live())return null
+                val a=port.nativeOffer()?.takeIf{it.valid(scope)}
+                if(a!=null){
+                    port.pause(350)
+                    val b=if(port.live())port.nativeOffer() else null
+                    if(b!=null&&b.valid(scope)&&a.sameScene(b))return b
+                } else port.pause(500)
+            }
+            return null
+        }
+        val signalled=port.initialOffer()?.takeIf{it.valid(scope)}?:return Outcome.HELD
+        var current=measured()?.takeIf{it.sameScene(signalled)}?:return Outcome.HELD
+        if(!port.live()||!port.rememberBaseline(current))return Outcome.HELD
+        while(current.count<5){
+            if(!port.live()||!current.nextAllowed())return Outcome.HELD
+            val next=measured()?.takeIf{it.sameScene(current)}?:return Outcome.HELD
+            val signal=port.watch(next)?:return Outcome.HELD
+            if(!port.live()||!signal.valid(scope)||!signal.follows(next))return Outcome.HELD
+            val receipt=measured()?.takeIf{it.sameScene(signal)}?:return Outcome.HELD
+            if(!port.rememberReceipt(current,receipt))return Outcome.HELD
+            current=receipt
+        }
+        if(!port.live()||!current.max||!port.finishMax(current))return Outcome.HELD
+        val first=port.nativeList()?.takeIf{it.matches(scope,current.card)}?:return Outcome.HELD
+        port.pause(350)
+        return if(port.live()&&port.nativeList()==first&&port.live()&&port.rememberRouted(first))
+            Outcome.ROUTED else Outcome.HELD
+    }
+}
+
+/** A different durable area from every legacy challenge row or resume counter. */
+internal object CurrentOfficialResumeStore {
+    internal const val AREA="ana_current_official_resume_v2"
+    private const val SLOT="ANA"
+    private const val KEY="current"
+    internal fun read(c:android.content.Context)=ReliableLedger.readForDisplay(c,AREA,SLOT,KEY)?.let(::JSONObject)
+    internal fun hasCurrentInput(c:android.content.Context):Boolean =
+        read(c)?.optJSONObject("active")?.let{it.optString("phase")!=CurrentOfficialResume.Phase.ROUTED.name}==true
+    private fun update(c:android.content.Context,live:()->Boolean,fn:(JSONObject?)->JSONObject?):Boolean =
+        ReliableLedger.mutate(c,AREA,SLOT,KEY){old->if(live())fn(old) else null}!=null
+    fun prepare(c:android.content.Context,t:CurrentOfficialResume.Ticket,departure:CurrentOfficialResume.Departure?,live:()->Boolean)=
+        update(c,live){CurrentOfficialResume.prepareState(it,t,departure)}
+    fun edge(c:android.content.Context,t:CurrentOfficialResume.Ticket,live:()->Boolean)=
+        update(c,live){it?.let{old->CurrentOfficialResume.edgeState(old,t)}}
+    fun dispatch(c:android.content.Context,t:CurrentOfficialResume.Ticket,accepted:Boolean)=
+        update(c,{true}){it?.let{old->CurrentOfficialResume.dispatchState(old,t,accepted)}}
+    fun releaseLocalRefusal(c:android.content.Context,t:CurrentOfficialResume.Ticket,edgeNotPhysicallyInvoked:Boolean)=
+        update(c,{true}){it?.let{old->CurrentOfficialResume.noInput(old,t,edgeNotPhysicallyInvoked)}}
+    fun baseline(c:android.content.Context,t:CurrentOfficialResume.Ticket,offer:CurrentOfficialResume.Offer,
+        audit:List<CurrentOfficialResume.Audit>,live:()->Boolean)=update(c,live){old->
+        old?.let{CurrentOfficialResume.baselineState(it,t,offer)}?.also{state->
+            state.getJSONObject("active").put("historicalAudit",JSONArray(audit.take(8).map{it.json(offer.card)}))
+        }
+    }
+    fun receipt(c:android.content.Context,t:CurrentOfficialResume.Ticket,before:CurrentOfficialResume.Offer,
+        after:CurrentOfficialResume.Offer,live:()->Boolean)=
+        update(c,live){it?.let{old->CurrentOfficialResume.receiptState(old,t,before,after)}}
+    fun armNative(c:android.content.Context,t:CurrentOfficialResume.Ticket,offer:CurrentOfficialResume.Offer,kind:String,live:()->Boolean)=
+        update(c,live){it?.let{old->CurrentOfficialResume.nativeActionState(old,t,offer,kind)}}
+    fun nativeOutcome(c:android.content.Context,t:CurrentOfficialResume.Ticket,offer:CurrentOfficialResume.Offer,
+        kind:String,state:String,live:()->Boolean={true})=
+        update(c,live){it?.let{old->CurrentOfficialResume.nativeOutcomeState(old,t,offer,kind,state)}}
+    fun endedWatch(c:android.content.Context,t:CurrentOfficialResume.Ticket,offer:CurrentOfficialResume.Offer,
+        reason:String,live:()->Boolean)=update(c,live){it?.let{old->CurrentOfficialResume.watchEndedState(old,t,offer,reason)}}
+    fun recoveredWatch(c:android.content.Context,t:CurrentOfficialResume.Ticket,offer:CurrentOfficialResume.Offer,
+        incident:String,live:()->Boolean)=update(c,live){it?.let{old->
+            CurrentOfficialResume.recoveredWatchState(old,t,offer,incident,System.currentTimeMillis())}}
+    fun acceptedUnknown(c:android.content.Context,t:CurrentOfficialResume.Ticket,offer:CurrentOfficialResume.Offer,why:String):JSONObject? =
+        read(c)?.optJSONObject("active")?.takeIf{it.optString("token")==t.token&&
+            it.optString("owner")==t.scope.owner&&it.optString("phase")==CurrentOfficialResume.Phase.SENT.name}
+            ?.optJSONObject("nativeActions")?.optJSONObject("WATCH_"+offer.count)?.takeIf{
+                it.optString("phase")=="ACCEPTED"&&it.optString("endedUnknown")==why&&it.optLong("finishedAt")>=it.optLong("at")&&it.optLong("at")>0
+            }
+    fun routed(c:android.content.Context,t:CurrentOfficialResume.Ticket,list:CurrentOfficialResume.ListReturn,live:()->Boolean)=
+        update(c,live){it?.let{old->CurrentOfficialResume.routeState(old,t,list,System.currentTimeMillis())}}
+}

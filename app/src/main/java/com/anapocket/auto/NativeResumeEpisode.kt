@@ -297,6 +297,53 @@ internal object NativeResumeEpisode {
     }
     fun claimLegacyHandoff(c:Context,expected:Ticket,new:Ticket,live:()->Boolean):Boolean =
         ReliableLedger.mutate(c,AREA,SCOPE,ID){old->if(live())legacyHandoffState(old,expected,new) else null}!=null
+    /** No historical quota or missing PID is considered an in-flight input. Actual unacknowledged EDGE remains
+     * safety state. A legacy accepted continuation is historical only with a real terminal worker/old outcome,
+     * never from mere time, restart or popup window change. This classifier does not mutate either journal. */
+    internal fun activeLegacyInput(c:Context):Boolean { return try {
+        val p=pending(c)?:return false
+        if(!p.optBoolean("edge"))return false
+        if(!p.optBoolean("sent"))return true
+        val t=ticket(p)
+        if(p.has("terminalWitness"))return witness(p,t)==null
+        if(historicalLegacy(read(c),t.day)!=null&&priorRunReallyFinished(RoutineStore.history(c),t))return false
+        val m=matched(p,t)
+        if(m!=null&&canReconcileProtectedTail(c,t,m)){
+            val row=legacyRowForAudit(c,t.day,m.key)
+            val tail=row?.let{protectedLateTail(t,m,it)}
+            if(tail!=null&&protectedTailControllerFinished(RoutineStore.history(c),t,tail))return false
+        }
+        true
+    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+     catch(_:RuntimeException){true} }
+    private fun legacyRowForAudit(c:Context,day:String,key:String)=ReliableLedger.challengesForDisplay(c,day).let{rows->
+        (0 until rows.length()).mapNotNull{rows.optJSONObject(it)}.singleOrNull{it.optString("key")==key}
+    }
+    /** Positive immutable stopped controller evidence, not an official credit or a global wait entitlement. */
+    internal fun historicalTail(c:Context,day:String,row:JSONObject):Boolean=try{
+        val p=pending(c)
+        if(p==null||!p.optBoolean("sent")||p.optString("day")!=day)false else{
+            val t=ticket(p)
+            val match=matched(p,t)
+            match!=null&&row.optString("key")==match.key&&canReconcileProtectedTail(c,t,match)&&
+                protectedLateTail(t,match,row)?.let{protectedTailControllerFinished(RoutineStore.history(c),t,it)}==true
+        }
+    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+     catch(_:RuntimeException){false}
+    internal fun historicalAudit(c:Context):List<CurrentOfficialResume.Audit> = try{
+        val state=read(c)
+        val rows=listOfNotNull(state?.optJSONObject("pending"),state?.optJSONObject(HISTORICAL))
+        rows.map{p->
+            val t=ticket(p)
+            val m=matched(p,t)
+            val row=m?.let{legacyRowForAudit(c,t.day,it.key)}
+            val id=if(m==null)null else row?.let{protectedLateTail(t,m,it)}?.panel?:m
+            CurrentOfficialResume.Audit(t.day,row?.optString("title")?.takeIf{it.isNotBlank()},
+                row?.optInt("meters")?.takeIf{it>0},id?.mission,id?.participant,
+                id?.let{"${it.run}|${it.index}|${it.started}"},p.optString("matchedOutcome").ifBlank{"unattributed_legacy"})
+        }
+    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+     catch(_:RuntimeException){emptyList()}
     private fun pending(c:Context):JSONObject?=read(c)?.let{if(it.has("pending"))it.getJSONObject("pending") else null}
     private fun ticket(p:JSONObject)=Ticket(p.getString("token"),p.getString("day"),p.getLong("started"),
         if(p.isNull("origin"))null else p.getString("origin"))

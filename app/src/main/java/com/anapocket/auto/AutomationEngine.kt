@@ -367,7 +367,10 @@ class AutomationEngine(
     }
 
     /** Observation only; a fresh engine has no selected-category cache and may not navigate to establish it. */
-    internal suspend fun observeSharedCategory(cat:Cat,day:String,owner:()->Boolean,pass:ReserveDay.Pass?=null):Boolean {
+    internal suspend fun observeSharedCategory(cat:Cat,day:String,owner:()->Boolean,pass:ReserveDay.Pass?=null):Boolean =
+        observeSharedCategoryStamp(cat,day,owner,pass)!=null
+
+    internal suspend fun observeSharedCategoryStamp(cat:Cat,day:String,owner:()->Boolean,pass:ReserveDay.Pass?=null):SharedChallengeContinuation.ListStamp? {
         val deadline=android.os.SystemClock.elapsedRealtime()+6500L
         val expectedClock=pass?.runDay?:day
         val expectedPage=if(pass==null)"今日" else "明日"
@@ -402,9 +405,11 @@ class AutomationEngine(
                 catch(_:Exception){return null}
             return before.takeIf{decision==TomorrowCategoryStart.Action.ACCEPT&&stamp()==before&&DetailEvents.generation()==epoch}
         }
-        return kotlinx.coroutines.withTimeoutOrNull(6500L){
-            SharedChallengeContinuation.stableList(day,cat,::live,::sample){delay(it)}
+        var measured:SharedChallengeContinuation.ListStamp?=null
+        val verified=kotlinx.coroutines.withTimeoutOrNull(6500L){
+            SharedChallengeContinuation.stableList(day,cat,::live,{sample().also{measured=it}}){delay(it)}
         }==true
+        return measured?.takeIf{verified&&live()}
     }
 
     /** Keep a proven native joinable list in place after closing the task's final Boost dialog. */

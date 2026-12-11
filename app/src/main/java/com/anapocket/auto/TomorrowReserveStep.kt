@@ -31,17 +31,17 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         val m=manualFault
         if(m!=null){
             val v=m.step(fallback,{failed=true;Logger.w("TM_MANUAL","step=$tag safely_stopped type="+it.javaClass.simpleName)},block)
-            if(NativeResumeEpisode.hasPending(ctx)){failed=true;throw NativeResumeEpisode.PendingOutcome()}
+            if((NativeResumeEpisode.activeLegacyInput(ctx)||CurrentOfficialResumeStore.hasCurrentInput(ctx))){failed=true;throw NativeResumeEpisode.PendingOutcome()}
             return v
         }
         val v=runCatching { block() }.getOrElse {
             if(it is kotlinx.coroutines.CancellationException)throw it
             failed=true
             if(it is StalledAdRestartPolicy.OwnedWatchUnverified)throw it
-            if(it is NativeResumeEpisode.PendingOutcome||NativeResumeEpisode.hasPending(ctx))throw NativeResumeEpisode.PendingOutcome()
+            if(it is NativeResumeEpisode.PendingOutcome||(NativeResumeEpisode.activeLegacyInput(ctx)||CurrentOfficialResumeStore.hasCurrentInput(ctx)))throw NativeResumeEpisode.PendingOutcome()
             Logger.w("TOMORROW","$tag failed: "+it.message);fallback
         }
-        if(NativeResumeEpisode.hasPending(ctx)){failed=true;throw NativeResumeEpisode.PendingOutcome()}
+        if((NativeResumeEpisode.activeLegacyInput(ctx)||CurrentOfficialResumeStore.hasCurrentInput(ctx))){failed=true;throw NativeResumeEpisode.PendingOutcome()}
         return v
     }
     /** Codex B18i-4: the foreground window is HyperOS's launcher (Recents), read from the live active root. */
@@ -104,21 +104,12 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             if (resumeTries > 2) return false
             inspectedResumeWindows[prompt.windowId] = resumeTries
             failed = true
-            val justRestarted = restartedAfterAd
+            if(narrow)return false // not ordinary input authority even if the exact same native dialog is visible
             restartedAfterAd = false
-            val row = guarded<JSONObject?>("resume_reserved", null) {
-                controller.resumeReservedInterrupted(e, "CH" + java.util.UUID.randomUUID(), pass, restartedAfterAd = justRestarted)
-            }
-            Logger.w("TOMORROW", "run=$run resume_prompt page=$cat n=$resumeTries boost=" + row?.optInt("boost") + " state=" + row?.optString("state"))
-            if (row != null && row.optString("date") == pass.target) {
-                val phase = MaxBoostCompletionStore.phase(ctx, pass.target, row.getString("key"))
-                val outcome = TomorrowReserveOutcomePolicy.of(row, "resumed", phase)
-                if (outcome.result == "RESERVED" && outcome.pageTrusted) {
-                    val title = Dist.normalize(row.getString("title")).trim()
-                    TomorrowReserveStore.of(ctx).card(pass.target, "$title|${pass.target}", run, "RESERVED", "resumed:boost=5")
-                }
-            }
-            if (row == null || stopped()) return false
+            val outcome=controller.resumeCurrentOfficial(day,e,NativeResumeHandler.Entry.TOMORROW,pass){!stopped()}
+            Logger.i("TOMORROW","run=$run current_native_resume outcome="+outcome.name+" old_ledger_unchanged=true")
+            if(outcome==CurrentOfficialResume.Outcome.HELD)throw NativeResumeEpisode.PendingOutcome()
+            if(outcome!=CurrentOfficialResume.Outcome.ROUTED||stopped())return false
             kotlinx.coroutines.delay(1500)
             val again = guarded("prepare $cat after_resume", false) { e.prepareTomorrowCategory(cat) }
             if (again) failed = failedBefore
@@ -132,18 +123,20 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         promptRestarts++
         // Codex B18i-3: from here a failed recovery always leaves the pass failed.
         failed = true
-        // Codex B18i-2/3: the first action is Recents, sent here and only if the system accepts it. Any earlier safe() refusal,
-        // a changed prompt, stopped() (includes account safety) or a rejected Recents refuses it and every later action.
+        // The shared recovery port owns the one actual Recents input; this adapter only rechecks reservation authority.
         var sent = false; var refused = false
         val out = ManagedAppCleanup.run(ctx, StartupPolicy.ANA, { val ok = !refused && !stopped(); if (!ok) refused = true; ok }, dispatch = { block ->
             if (refused) return@run false
             if (!sent) {
-                if (promptWindow() != w1 || stopped() ||
-                    !ctx.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)) { refused = true; return@run false }
-                sent = true; return@run true }
+                if(promptWindow()!=w1||stopped()){refused=true;return@run false}
+                block()
+                if(!sent)refused=true
+                return@run sent
+            }
             // Codex B18i-4: every later gesture and the Home only over the foreground launcher (Recents).
             if (!launcherInFront()) { refused = true; return@run false }
-            block(); true }, foregroundOnly = true)
+            block(); true }, foregroundOnly = true,originalBeforeRecents={promptWindow()==w1&&!stopped()},
+            recoveryReason=TaskRecoveryJournal.Reason.RESERVATION_RECOVERY,onRecentsAccepted={sent=true})
         // A removal followed by any refusal (or no Home) is not a recovery.
         val removed = sent && !refused && out.optBoolean("recentTaskRemoved") && out.optBoolean("returnedHome")
         Logger.w("TOMORROW", "run=$run leftover_prompt_restart page=$cat removed=$removed refused=$refused close=" + out.optString("closeState"))
@@ -159,7 +152,11 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     override suspend fun lockedAfterScan(cat: Cat) = guarded("locked after scan $cat", null) { nav{e.tomorrowLockedAfterScan(cat)} }
     override suspend fun unlock(beforeTap: () -> Boolean) = if(narrow)UnlockTap.REFUSED_BEFORE_TAP else guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
     override suspend fun scan(cat: Cat): List<TomorrowCard>? = guarded<List<TomorrowCard>?>("scan $cat", null) { nav{e.scanTomorrowCards(cat)} }
-    override suspend fun open(card: TomorrowCard) = guarded("open", false) { ownOpened=null;nav{e.openTomorrowCard(card)}.also{if(it)ownOpened=card} }
+    override suspend fun open(card: TomorrowCard) = guarded("open", false) {
+        ownOpened=null
+        CardOpenObserver.open(ctx,run,TaskRecoveryJournal.Subject(card.title,Dist.parse(card.title)?.meters,category=card.page),
+            {!stopped()&&ReserveDay.active===pass}){nav{e.openTomorrowCard(card)}}.also{if(it)ownOpened=card}
+    }
     override suspend fun detail() = guarded("detail", TomorrowDetail(null, null, false, null, 0, false, "")) { e.tomorrowDetail() }
     override suspend fun manualUnitEligible()=narrow&&!stopped()&&ReserveDay.beforeNewUnit(pass.target)&&!stopped()&&(!grid||GridOriginalFront.page(ctx))
     override suspend fun gridInitialAvailable(c:TomorrowCard,card:ChallengeCard):Boolean {
@@ -185,6 +182,11 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         if (stopped()||grid&&!gridInitialAvailable(card,regular)) return ReserveOutcome(if(grid)"GRID_NO_SUBMIT" else "UNCONFIRMED", "stopped_before_dispatch")
         val child = "CH" + java.util.UUID.randomUUID()
         val (row, why) = try { controller.reserveCard(e, child, pass, regular, openedListCard=ownOpened?.takeIf{it==card}) to "done" } catch (t: Exception) {
+            if(t is CurrentOfficialResume.RoutedCurrentWork){
+                // Correct day/category is already witnessed for the current session, but the originally
+                // submitted reservation remains distinct and cannot be reported complete or retried.
+                return ReserveOutcome("OBSERVED_RESERVED","current_native_returned_original_reservation_unverified")
+            }
             if(t is kotlinx.coroutines.CancellationException||t is NativeResumeEpisode.PendingOutcome||
                 t is StalledAdRestartPolicy.OwnedWatchUnverified)throw t
             Logger.w("TOMORROW", "reserve ${regular.key} stopped: " + t.message)
@@ -272,12 +274,24 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         val out = ManagedAppCleanup.run(ctx, StartupPolicy.ANA, { val ok = !refused && live(); if (!ok) refused = true; ok }, dispatch = { block ->
             if (refused) return@run false
             if (!recentsSent) {
-                if (probe() != w1 || !live() || !sameScene() ||
-                    !ctx.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)) {
-                    refused = true; Logger.w("TOMORROW", "untrusted_restart_aborted ad_window_changed_or_recents_rejected"); return@run false }
-                recentsSent = true; return@run true }
+                if(probe()!=w1||!live()||!sameScene()){
+                    refused=true
+                    Logger.w("TOMORROW","untrusted_restart_aborted ad_window_changed")
+                    return@run false
+                }
+                block()
+                if(!recentsSent)refused=true
+                return@run recentsSent
+            }
             if (!launcherInFront()) { refused = true; return@run false }
-            block(); true }, foregroundOnly = true)
+            block(); true }, foregroundOnly = true,originalBeforeRecents={probe()==w1&&live()&&sameScene()},
+            recoveryReason=TaskRecoveryJournal.Reason.RESERVATION_RECOVERY,
+            recoveryTask=TaskRecoveryJournal.ClosingTask(ad.optString("runId"),ad.optInt("index"),ad.optLong("startedAt"),
+                TaskRecoveryJournal.Subject(row.optString("title"),row.optInt("meters"),category=Cat.ofName(row.optString("cat")),
+                    count=row.optInt("boost"),points=row.optInt("offeredReward"),
+                    mission=ad.optJSONObject("officialBinding")?.optLong("missionId"),
+                    participant=ad.optJSONObject("officialBinding")?.optLong("participationId")),row.optString("key")),
+            onRecentsAccepted={recentsSent=true})
         if (!recentsSent) {
             FaultStore.recoveryEvent(run,incident,"restart","not_sent")
             Logger.i("TOMORROW", "untrusted_restart_not_sent key="+row.getString("key"))
@@ -459,7 +473,7 @@ object TomorrowReserveStep {
     private suspend fun execute(svc: AutoAccessibilityService, run: String,onPartial:((DayReviewFacts.End)->Unit)?,manual:ManualTomorrowPolicy.Snapshot?,manualLive:(()->Boolean)?,grid:GridOriginalFront.Ticket?=null): TomorrowSummary {
         val settings = Prefs.loadBlocking(svc); val day = TokyoDate.of()
         // A caller cannot bypass admission by jumping straight into the original controller.
-        if(NativeResumeEpisode.hasPending(svc))throw NativeResumeEpisode.PendingOutcome()
+        if(NativeResumeEpisode.activeLegacyInput(svc)||CurrentOfficialResumeStore.hasCurrentInput(svc))throw NativeResumeEpisode.PendingOutcome()
         val dayProof=checkNotNull(DayFirstReservation.read(svc,day).ticket){"today_unconfirmed_or_outside_window"}
         check(!RewardClaimPolicy.nativeRetained(svc,day)){RewardClaimPolicy.RETAINED_NATIVE}
         val engine = AutomationEngine(svc, settings)

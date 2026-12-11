@@ -812,6 +812,17 @@ class Ui(private val svc: AutoAccessibilityService) {
     fun back(): Boolean = ExistingUiInput.ordinaryNavigation(manualNativeInput!=null,
         {actionAllowed()&&inputFenceClear()}){svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)}
 
+    /** Recovery only. Ordinary navigation keeps the existing Back behavior. */
+    internal fun recoveryGlobal(action:Int,owner:UiOwnership.Token,confirmedSnapshot:()->Boolean):Boolean =
+        synchronized(ReliableLedger){synchronized(AccountSafetyStore){
+            var sent=false
+            val owned=CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){
+                if(manualNativeInput==null&&actionAllowed()&&inputFenceClear()&&confirmedSnapshot())
+                    sent=ExistingUiInput.send({inputFenceClear()&&confirmedSnapshot()}){svc.performGlobalAction(action)}
+            }
+            owned&&sent
+        }}
+
     fun home():Boolean=ExistingUiInput.send(::inputFenceClear){svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)}
 
     fun launchApp(pkg: String): Boolean {

@@ -287,6 +287,21 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         return true
     }
     /** A painted control uses its observed glyph bounds, never the entire canvas centre. */
+    /** One live protected watch's actual close; both current and previously matched watches use this boundary. */
+    internal fun sendProtectedAdAction(node:android.view.accessibility.AccessibilityNodeInfo,ui:Ui,
+        owner:UiOwnership.Token,mayAct:()->Boolean,before:()->Unit={}):Boolean {
+        if(!mayAct())return false
+        return when(dispatchCommonMBridgeClose(node,mayAct)){
+            MBridgePlaybackPolicy.CommonClose.UNCERTAIN->{before();false}
+            MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE->{
+                val r=controlBounds(node)?:return false
+                if(!node.refresh()||!node.isVisibleToUser||!node.isEnabled||!node.isClickable||controlBounds(node)!=r)return false
+                ui.clickExactSemanticOwned(node,owner){if(!mayAct())false else {before();true}}
+            }
+            MBridgePlaybackPolicy.CommonClose.SENT->{before();true}
+            else->false
+        }
+    }
     fun controlBounds(node: android.view.accessibility.AccessibilityNodeInfo): android.graphics.Rect? {
         rightStoreEndCross?.let{
             if(ownedUnityWindow()!=it.window)return null

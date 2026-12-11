@@ -24,11 +24,13 @@ class AutoAccessibilityService : AccessibilityService() {
 
         private val eventRunLock=Any()
         private data class ActiveRun(val id:String,val routineDay:String?=null,val nativeFence:RoutineExitFence?=null,val explicitManualLease:Boolean=false,
-            val explicitNativeHandoff:Boolean=false)
+            val explicitNativeHandoff:Boolean=false,val nativeChallengeDay:String?=null,val nativeChallengeLimits:Map<Cat,Int>?=null)
         @Volatile private var currentRun=ActiveRun("")
             set(value){synchronized(eventRunLock){field=value}}
         val currentRunId: String get()=currentRun.id
         fun activeRoutineDay():String?=currentRun.routineDay.takeIf{isRunning}
+        internal fun nativeTodayScopeDay():String?=currentRun.let{if(isRunning)it.routineDay?:it.nativeChallengeDay else null}
+        internal fun nativeDirectLimits():Map<Cat,Int>?=currentRun.nativeChallengeLimits.takeIf{isRunning}
 
         @Volatile
         var stopRequested: Boolean = false
@@ -344,7 +346,7 @@ class AutoAccessibilityService : AccessibilityService() {
      * so the 00:03 run always finds the phone free. Returns false when something else holds the phone.
      */
     @Synchronized internal fun startTomorrowReserve(reason:String,canStart:()->Boolean={true},origin:DayReviewFacts.Origin?=null,dayProof:DayFirstReservation.Ticket?=null,arrival:DayFirstGrid.Arrival?=null):Boolean{
-        if(NativeResumeEpisode.hasPending(this))return false
+        if(NativeResumeEpisode.activeLegacyInput(this)||CurrentOfficialResumeStore.hasCurrentInput(this))return false
         if(arrival==null||dayProof==null||arrival.day!=dayProof.day||DayFirstGrid.arrival(arrival.at,System.currentTimeMillis(),dayProof.start)!=arrival||!DayFirstReservation.current(dayProof))return false
         val secondary=!arrival.primary
         if(!canStart())return false
@@ -370,12 +372,14 @@ class AutoAccessibilityService : AccessibilityService() {
                 fun ongoing()=instance===this@AutoAccessibilityService&&currentRunId==run&&!stopRequested&&CheckinRuntime.activeApp==null&&
                     CheckinRuntime.ownership.valid(idle,android.os.SystemClock.elapsedRealtime())&&DayFirstReservation.current(dayProof,entry=false)
                 fun owner()=ongoing()&&DayFirstReservation.current(dayProof)&&DayFirstGrid.arrival(arrival.at,System.currentTimeMillis(),dayProof.start)==arrival
-                if(!owner()||NativeResumeEpisode.hasPending(this@AutoAccessibilityService))return@launch
+                if(!owner()||NativeResumeEpisode.activeLegacyInput(this@AutoAccessibilityService)||
+                    CurrentOfficialResumeStore.hasCurrentInput(this@AutoAccessibilityService))return@launch
                 // On secondary slots the screen may only be prepared by the proven fixed-sweep path, never a generic wake or swipe.
                 if(!secondary)wake.acquire(untilStop)
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"预约明日任务")){"foreground_execution_unavailable"}
                 val me=this@AutoAccessibilityService
-                if(NativeResumeEpisode.hasPending(me)||RewardClaimPolicy.nativeRetained(me,dayProof.day))return@launch
+                if(NativeResumeEpisode.activeLegacyInput(me)||CurrentOfficialResumeStore.hasCurrentInput(me)||
+                    RewardClaimPolicy.nativeRetained(me,dayProof.day))return@launch
                 val scene=if(secondary)GridOriginalFront.prepare(me,run,::owner) else null
                 if(secondary&&scene==null){Logger.i("TOMORROW","run=$run fixed_native_unverified_no_business");return@launch}
                 if(!secondary){overlay.show();val ready=DeviceReady.ensure(me,run);check(ready.ready){"device_not_ready:"+ready.reason}}
@@ -773,7 +777,11 @@ class AutoAccessibilityService : AccessibilityService() {
     fun startChallenges(categories: List<Cat> = listOf(Cat.WALK, Cat.BIKE, Cat.MOV_ANY, Cat.CAR), allCards: Boolean = false, adBudget: Int = 6, pilot: Boolean = false, resumePilot: Cat? = null, reviewedNoGain: Boolean = false, reviewedReceipt: Boolean = false, reviewedInitial: Boolean = false, reviewedTitle: String? = null, settingsOverride:AppSettings?=null) {
         if (isRunning) return
         val runId = "CH" + java.util.UUID.randomUUID().toString()
-        currentRun=ActiveRun(runId); stopRequested = false; isRunning = true
+        val settings=settingsOverride?:Prefs.loadBlocking(this)
+        val frozen=TravelSelectionPolicy.queue(categories,settings).associateWith{settings.kmOf(it)*1000}
+        currentRun=if(pilot||resumePilot!=null)ActiveRun(runId) else ActiveRun(runId,
+            nativeChallengeDay=TokyoDate.of(),nativeChallengeLimits=frozen)
+        stopRequested = false; isRunning = true
         scope.launch {
             try {
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"挑战接取与 Boost")){"foreground_execution_unavailable"}

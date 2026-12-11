@@ -161,7 +161,8 @@ object ReliableLedger {
         val integrity=sql.rawQuery("PRAGMA quick_check",null).use{check(it.moveToFirst());it.getString(0)}
         check(integrity=="ok"){"ledger_snapshot_integrity_failed"}
         val records=JSONArray();val imports=JSONArray()
-        sql.rawQuery("SELECT area,scope,identity,ordinal,payload FROM records ORDER BY area,scope,ordinal,identity",null).use{cur->
+        sql.rawQuery("SELECT area,scope,identity,ordinal,payload FROM records WHERE area NOT IN (?, ?) ORDER BY area,scope,ordinal,identity",
+            arrayOf(TaskRecoveryJournal.AREA,CurrentOfficialResumeStore.AREA)).use{cur->
             while(cur.moveToNext())records.put(JSONObject().put("area",cur.getString(0)).put("scope",cur.getString(1))
                 .put("identity",cur.getString(2)).put("ordinal",cur.getInt(3)).put("payload",cur.getString(4)))
         }

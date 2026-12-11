@@ -867,7 +867,10 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         if(RewardClaimPolicy.nativeRetained(svc,date))return blockedResult(runId,date,RewardClaimPolicy.RETAINED_NATIVE)
         // A separate manual ADS run has no authority to replace a sent, unresolved native continuation.
         // Read-only quota evidence remains available through DayReceiptFacts; this active runner does not launch.
-        if(NativeResumeEpisode.hasPending(svc))return DailyAdResult(runId,date,0,0,0,0,0,false,
+        val pendingModal=NativeResumeHandler.read(svc,NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY){
+            existingDailyInput()&&NativeDailyLaunchRecovery.awakeUnlocked(svc)
+        })
+        if(pendingModal!=null||NativeResumeEpisode.activeLegacyInput(svc)||CurrentOfficialResumeStore.hasCurrentInput(svc))return DailyAdResult(runId,date,0,0,0,0,0,false,
             AutoAccessibilityService.stopRequested,NativeResumeEpisode.HOLD,"原生续领奖励仍待核对，未进入每日广告")
         if(!copyVeto.clear())return blockedResult(runId,date,DailyNativePosition.COPY_HOLD)
         // Codex B18b gate (1): every daily-ad entry (routine or manual): a leftover ad window of an unproven limited video
@@ -890,14 +893,15 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             val runLimit = maxAttempts.coerceIn(1, DAILY_AD_LIMIT)
             overlay.show()
             val readiness=DeviceReady.ensure(svc,runId)
+            val challengeStillOwns=ChallengeStore.pendingRows(svc,date).any{!NativeResumeEpisode.historicalTail(svc,date,it)}
             val independentIsolation=if(readiness.ready&&existingDailyInput()&&!blocked()&&!AutoAccessibilityService.stopRequested&&
-                Prefs.loadBlocking(svc).adEnabled&&AccountSafety.authorize(svc,"daily_ads_isolation")&&ChallengeStore.hasPending(svc,date)){
+                Prefs.loadBlocking(svc).adEnabled&&AccountSafety.authorize(svc,"daily_ads_isolation")&&challengeStillOwns){
                 PendingInitialJoinStore.onlyIsolatedPending(svc,date)||ChallengeTaskController(svc).isolateForIndependentDaily(runId,date)
             }else false
             if(RewardClaimPolicy.nativeRetained(svc,date)){blockedReason=RewardClaimPolicy.RETAINED_NATIVE}
             else if (!readiness.ready) { blockedReason=readiness.reason }
             else if (!AccountSafety.authorize(svc,"daily_ads")){blockedReason="account_safety_human_required"}
-            else if (PendingInitialJoinPolicy.blocksDailyNavigation(ChallengeStore.hasPending(svc,date),
+            else if (PendingInitialJoinPolicy.blocksDailyNavigation(challengeStillOwns,
                 independentIsolation)) { blockedReason = "unfinished_challenge_blocks_daily_navigation" }
             else if (!Prefs.loadBlocking(svc).adEnabled) { detail = "disabled" }
             else if (blocked()) { blockedReason = "accessibility_or_keyguard" }

@@ -47,13 +47,107 @@ internal object NativeResumeHandler {
         }
         return if(confirmed&&entered)Dispatch.SENT else if(entered)Dispatch.INPUT_UNCERTAIN else Dispatch.NOT_SENT
     }
-    fun dispatch(svc:AutoAccessibilityService,ui:Ui,scope:Scope,scene:Scene,record:()->Boolean):Dispatch {
+    fun dispatch(svc:AutoAccessibilityService,ui:Ui,scope:Scope,scene:Scene,
+        owner:UiOwnership.Token?=null,record:()->Boolean):Dispatch {
         val node=control(svc,ui,scope,scene)?:return Dispatch.NOT_SENT
         return dispatchEdge(permit={
             control(svc,ui,scope,scene)==node&&record()&&control(svc,ui,scope,scene)==node
-        },perform={before->ui.clickExactSemanticSent(node,before)})
+        },perform={before->if(owner==null)ui.clickExactSemanticSent(node,before)
+            else ui.clickExactSemanticOwned(node,owner,before)})
     }
 
+    /** An admitted current native modal never borrows old counts or attempts for its physical operation. */
+    fun startCurrent(svc:AutoAccessibilityService,ui:Ui,scope:Scope,ticket:CurrentOfficialResume.Ticket,
+        scene:Scene,owner:UiOwnership.Token,departure:CurrentOfficialResume.Departure?=null,
+        beforeInput:()->Boolean={true},markEdge:(Long)->Unit={}):Dispatch {
+        if(scope.entry==Entry.OBSERVE_ONLY||ticket.scope.owner!=owner.run||owner.app!="ANA"||
+            ticket.prompt!=CurrentOfficialResume.Prompt(scene.window,scene.activity,scene.generation,true))return Dispatch.NOT_SENT
+        fun exact()=scope.live()&&CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&
+            control(svc,ui,scope,scene)!=null
+        // Source conflict/history reads occur outside the dedicated durable mutation; the input itself
+        // still rechecks the actual native window and exclusive owner after every durable phase.
+        if(!exact()||!beforeInput()||!CurrentOfficialResumeStore.prepare(svc,ticket,departure,::exact))return Dispatch.NOT_SENT
+        if(!CurrentOfficialResumeStore.edge(svc,ticket,::exact)){
+            CurrentOfficialResumeStore.releaseLocalRefusal(svc,ticket,false)
+            return Dispatch.NOT_SENT
+        }
+        val result=dispatch(svc,ui,scope,scene,owner){
+            if(!beforeInput()||!exact())false else {markEdge(android.os.SystemClock.uptimeMillis());true}
+        }
+        if(result==Dispatch.NOT_SENT){
+            // This return is synchronous proof the Android edge wasn't invoked, not a late false callback.
+            CurrentOfficialResumeStore.releaseLocalRefusal(svc,ticket,true)
+            return result
+        }
+        val recorded=CurrentOfficialResumeStore.dispatch(svc,ticket,result==Dispatch.SENT)
+        return if(recorded)result else Dispatch.INPUT_UNCERTAIN
+    }
+
+    /** The existing admitted lane remains responsible for actual watch, native MAX and selected-list access.
+     * This shared wrapper guards its official resume dispatch and the independent current outcome, not old bookkeeping. */
+    interface CurrentWork {
+        fun begin(ticket:CurrentOfficialResume.Ticket,owner:UiOwnership.Token,live:()->Boolean)
+        fun markResumeEdge(atUptime:Long)
+        suspend fun initialOffer():CurrentOfficialResume.Offer?
+        suspend fun offer():CurrentOfficialResume.Offer?
+        suspend fun watch(offer:CurrentOfficialResume.Offer):CurrentOfficialResume.Offer?
+        suspend fun finishMax(offer:CurrentOfficialResume.Offer):Boolean
+        suspend fun list():CurrentOfficialResume.ListReturn?
+    }
+    suspend fun resumeCurrent(svc:AutoAccessibilityService,ui:Ui,scope:Scope,workScope:CurrentOfficialResume.Scope,
+        work:CurrentWork,previous:List<CurrentOfficialResume.Audit> = emptyList(),
+        departure:CurrentOfficialResume.Departure?=null,beforeInput:()->Boolean={true}):CurrentOfficialResume.Outcome {
+        val owner=CheckinRuntime.ownership.owner()?:return CurrentOfficialResume.Outcome.NOT_SENT
+        fun live()=workScope.valid()&&owner.app=="ANA"&&owner.run==workScope.owner&&scope.live()&&
+            AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==owner.run&&
+            TokyoDate.of()==workScope.day&&CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&
+            NativeDailyLaunchRecovery.awakeUnlocked(svc)&&AccountSafetyStore.pending(svc)==null&&
+            when(workScope.rail){
+                CurrentOfficialResume.Rail.TODAY->ReserveDay.active==null
+                CurrentOfficialResume.Rail.TOMORROW->ReserveDay.active?.let{
+                    it.run==owner.run&&it.runDay==workScope.day&&it.target==workScope.target&&ReserveDay.live(it.target)
+                }==true
+            }
+        if(!live())return CurrentOfficialResume.Outcome.NOT_SENT
+        val exact=Scope(scope.entry,::live)
+        val input=Scope(scope.entry){live()&&beforeInput()}
+        val scene=prepare(svc,ui,input)?:return CurrentOfficialResume.Outcome.NOT_SENT
+        if(!input.live()||!AccountSafety.authorize(svc,"current_official_native_resume"))return CurrentOfficialResume.Outcome.NOT_SENT
+        val ticket=CurrentOfficialResume.Ticket(java.util.UUID.randomUUID().toString(),workScope,
+            CurrentOfficialResume.Prompt(scene.window,scene.activity,scene.generation,true),System.currentTimeMillis())
+        work.begin(ticket,owner,exact.live)
+        var currentCard:CurrentOfficialResume.Card?=null
+        var linked:TaskRecoveryJournal.Ack?=null
+        return CurrentOfficialResume.run(workScope,object:CurrentOfficialResume.Port {
+            override fun live()=exact.live()
+            override suspend fun action()=startCurrent(svc,ui,exact,ticket,scene,owner,departure,beforeInput,work::markResumeEdge)
+            override suspend fun initialOffer()=work.initialOffer()
+            override suspend fun nativeOffer()=work.offer()
+            override suspend fun watch(offer:CurrentOfficialResume.Offer)=work.watch(offer)
+            override suspend fun finishMax(offer:CurrentOfficialResume.Offer)=work.finishMax(offer)
+            override suspend fun nativeList()=work.list()
+            override suspend fun pause(ms:Long){delay(ms)}
+            override fun rememberBaseline(offer:CurrentOfficialResume.Offer):Boolean {
+                if(!CurrentOfficialResumeStore.baseline(svc,ticket,offer,previous,exact.live))return false
+                currentCard=offer.card
+                linked=TaskRecoveryJournal.attachCurrent(svc,workScope,ticket.token)
+                previous.take(8).forEachIndexed{index,observed->
+                    val mismatch=observed.differences(offer.card).joinToString(",").ifBlank{"none_or_unreadable"}
+                    Logger.i("CHRESUME","run=${owner.run} current_resume_audit index=$index mismatch=$mismatch old_ledger_unchanged=true")
+                }
+                return true
+            }
+            override fun rememberReceipt(before:CurrentOfficialResume.Offer,after:CurrentOfficialResume.Offer)=
+                CurrentOfficialResumeStore.receipt(svc,ticket,before,after,exact.live)
+            override fun rememberRouted(at:CurrentOfficialResume.ListReturn):Boolean {
+                if(!CurrentOfficialResumeStore.routed(svc,ticket,at,exact.live))return false
+                val ack=linked
+                val card=currentCard
+                if(ack!=null&&card!=null)TaskRecoveryJournal.measuredCurrentRoute(svc,ack,ticket.token,card,at)
+                return true
+            }
+        })
+    }
     /** An already-admitted legacy policy may supply its own prior checks, not its own second native episode. */
     fun startAdapter(svc:AutoAccessibilityService,ui:Ui,scope:Scope,scene:Scene,day:String,
         finalProof:()->Boolean={true},maxBinding:MaxBoostBinding?=null,record:()->Boolean):Started {

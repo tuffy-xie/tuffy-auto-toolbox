@@ -118,6 +118,16 @@ private class MaxBoostUi(private val svc:AutoAccessibilityService) {
         val trace="activity=${AutoAccessibilityService.foregroundActivity};window=${root?.windowId};active=${window?.isActive};focused=${window?.isFocused};page=$page;trusted=$trusted;OKs=${ok.size};bounds=$rect;ready=$controlReady;reward=$reward;button_no_clickable=${container?.isClickable};OK_clickable=${ok.singleOrNull()?.isClickable};text_bounds=$textRect;title_count=${fields["title_count"]};button_class=${container?.className};OK_class=${ok.singleOrNull()?.className};native_boost_list=${pkg+":id/boost_list" in ids}"
         return MaxBoostUiSnapshot(frame,fields,trace)
     }
+    fun exactCurrentOk(expected:MaxBoostFrame):AccessibilityNodeInfo? {
+        if(expected.page!=MaxBoostPage.MAX_DIALOG||!expected.trusted||!expected.ready||expected.controls!=1||
+            capture().frame!=expected||FocusedOwnedWindow.window(svc,pkg)!=expected.windowId)return null
+        val ns=ui.foregroundNodes().filter{it.isVisibleToUser&&it.isEnabled&&it.windowId==expected.windowId&&it.packageName?.toString()==pkg}
+        val text=ns.singleOrNull{it.viewIdResourceName==pkg+":id/button_no_text"&&ui.label(it)=="OK"}?:return null
+        val container=ns.singleOrNull{it.viewIdResourceName==pkg+":id/button_no"}?:return null
+        if(!hasNativeContainer(text,expected.windowId))return null
+        return listOf(container,text).firstOrNull{it.isClickable&&it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}}
+    }
+
     suspend fun click(binding:MaxBoostBinding,expected:MaxBoostFrame,number:Int,mayDispatch:(()->Boolean)?=null):MaxBoostClick {
         val latest=capture(binding)
         if(latest.frame!=expected||!latest.frame.ready)return MaxBoostClick("NONE",false,null,"fresh_window_or_bounds_changed")
@@ -150,6 +160,79 @@ private class MaxBoostUi(private val svc:AutoAccessibilityService) {
 }
 
 object MaxBoostCoordinator {
+    private class CurrentOfficialRouted:IllegalStateException()
+    /** Common MAX completion protocol, bound here to the newly witnessed native session rather than a legacy ad row. */
+    internal suspend fun finishCurrent(svc:AutoAccessibilityService,engine:AutomationEngine,scope:CurrentOfficialResume.Scope,
+        offer:CurrentOfficialResume.Offer,live:()->Boolean,exactMax:suspend ()->Boolean,
+        dispatch:(String,AccessibilityNodeInfo,()->Boolean)->Boolean):SharedChallengeContinuation.ListStamp? {
+        if(!offer.max||!offer.valid(scope)||!live()||!exactMax())return null
+        val screen=MaxBoostUi(svc)
+        val ui=Ui(svc)
+        val pass=ReserveDay.active?.takeIf{it.target==scope.target}
+        val first=screen.capture().frame
+        if(first.page!=MaxBoostPage.MAX_DIALOG||first.windowId!=offer.window||first.reward!=offer.points)return null
+        var attempts=0
+        var ackAccepted=false
+        var list:SharedChallengeContinuation.ListStamp?=null
+        fun allowed()=live()&&AccountSafetyStore.pending(svc)==null
+        suspend fun sameDetail(snap:MaxBoostUiSnapshot):Boolean {
+            if(!snap.frame.trusted||snap.frame.page!=MaxBoostPage.DETAIL||
+                !Cards.sameListTitle(snap.fields["text_name"].orEmpty(),offer.card.title)||
+                !ReserveDay.detailDate(snap.fields["text_date"],emptyList(),scope.target)||
+                !ChallengeDetailReceipt.attendedOn(snap.fields["text_attended"],scope.target))return false
+            val id=if(offer.card.mission!=null||offer.card.participant!=null)ui.officialChallengeIdentity()?:return false else null
+            return (id==null||offer.card.mission?.let{it==id.missionId}!=false&&offer.card.participant?.let{it==id.participationId}!=false)&&
+                allowed()&&screen.capture().frame==snap.frame
+        }
+        val port=object:MaxBoostCompletionPort {
+            override fun now()=SystemClock.elapsedRealtime()
+            override fun allowed()=live()&&AccountSafetyStore.pending(svc)==null
+            override suspend fun ensureDurableBinding(){check(offer.max&&offer.valid(scope)&&exactMax())}
+            override fun persistedAttempts()=attempts
+            override suspend fun frame()=screen.capture().frame.let{f->
+                // These are the only two real postconditions. A HOME launch is not return to the filtered list.
+                if(f.page==MaxBoostPage.HOME||f.page==MaxBoostPage.DETAIL&&attempts==0)f.copy(trusted=false) else f}
+            override suspend fun reserveAttempt(number:Int){
+                check(number==1&&exactMax()){"current_max_once_or_control_changed"}
+                attempts=number
+            }
+            override suspend fun click(frame:MaxBoostFrame,number:Int):MaxBoostClick {
+                if(number!=1||!exactMax())return MaxBoostClick("NONE",false,null,"current_official_max_changed")
+                val epoch=DetailEvents.generation()
+                val n=screen.exactCurrentOk(frame)
+                val sent=n!=null&&dispatch("MAX",n){
+                    allowed()&&frame.windowId==offer.window&&DetailEvents.generation()==epoch&&screen.exactCurrentOk(frame)==n
+                }
+                ackAccepted=sent
+                return MaxBoostClick("NATIVE_ACTION_CLICK",sent,null,"current_official_max_postcondition_required")
+            }
+            override suspend fun actionResult(number:Int,result:MaxBoostClick){}
+            override suspend fun dismissed(page:MaxBoostPage){}
+            override suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean =
+                ackAccepted&&SharedChallengeContinuation.returnToMeasuredList(page,{
+                    val snap=screen.capture()
+                    if(!sameDetail(snap))return@returnToMeasuredList false
+                    val n=ui.foregroundNodes().singleOrNull{it.windowId==snap.frame.windowId&&
+                        it.packageName?.toString()==MaxBoostDialogPolicy.PACKAGE&&it.isVisibleToUser&&it.isEnabled&&it.isClickable&&
+                        it.viewIdResourceName==MaxBoostDialogPolicy.PACKAGE+":id/close"&&
+                        it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}}?:return@returnToMeasuredList false
+                    val epoch=DetailEvents.generation()
+                    if(!dispatch("DETAIL",n){allowed()&&DetailEvents.generation()==epoch&&
+                            FocusedOwnedWindow.window(svc,MaxBoostDialogPolicy.PACKAGE)==snap.frame.windowId&&
+                            screen.capture().frame==snap.frame})return@returnToMeasuredList false
+                    delay(1300L);true
+                },{
+                    list=engine.observeSharedCategoryStamp(offer.card.cat,scope.target,::allowed,pass)
+                    list!=null
+                })
+            override suspend fun routed(){}
+            override suspend fun failure(code:String,detail:String){Logger.w("MAXBOOST","run="+scope.owner+" current_only "+code+" "+detail)}
+            override suspend fun pause(ms:Long){delay(ms)}
+        }
+        return try{MaxBoostCompletionFlow(offer.points,offer.card.cat.name,port).run();list}
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:IllegalStateException){null}
+    }
     fun visible(svc:AutoAccessibilityService):Boolean {
         // Cheap candidate check on ordinary pages: no bitmap, full tree dump, value map or trace allocation.
         val ui=Ui(svc);val root=svc.rootInActiveWindow?:return false
@@ -336,72 +419,19 @@ object MaxBoostCoordinator {
                 }
                 Logger.i("MAXBOOST","run=$run key=${binding.key} attempt=$number outcome=$result")
             }
-            var quotaHeld=false
-            var resumeSession:NativeResumeHandler.Started?=null
-            override fun resumeHeldByQuota()=quotaHeld
             override suspend fun resumeFinalDialog():Boolean {
-                if(shared!=null||NativeResumeEpisode.hasPending(svc))return false // no second reopen from an anonymous MAX scene
-                // R5b review 2: a reservation's final dialog is never resumed (no 再開する), during the pass or after it.
-                if(ChallengeStore.find(svc,binding.date,binding.key)?.optString("reserveSource")==ReserveDay.SOURCE)return false
-                // Codex review round 4: the same 「再開する」 quota as every other entry: a prompt another card's open
-                // interruption may own is never tapped here, nor one for a card whose own five are spent.
-                val today=ChallengeStore.rows(svc,binding.date).let{a->(0 until a.length()).map{a.getJSONObject(it)}}
-                // Codex B18 gate (1): an unproven limited video join of the day may own the prompt too.
-                fun others(rows:List<JSONObject>)=LimitedVideoHold.active(svc,binding.date)||ChallengeRecoveryPolicy.otherOpen(rows,binding.key,binding.date){MaxBoostCompletionStore.phase(svc,binding.date,it.optString("key"))}
-                // Codex review A4: refused by quota or ownership (never a sixth tap, never another card's prompt): named apart
-                // from an identity failure, so the run reports this card's interruption as held, not an unknown screen.
-                if(others(today)||today.any{it.optString("key")==binding.key&&(ChallengeRecoveryPolicy.atResumeLimit(it)||ResumeQuota.needsRestart(it))}){
-                    quotaHeld=true;return false}
-                val old=MaxBoostCompletionStore.read(svc,binding)?:return false
-                val unresolved=TravelSelection.hasUnresolvedAd(svc,binding.date)||OfficialAdStore.attempts(svc,binding.date).any{!it.terminal||it.state==AdState.UNCONFIRMED}
-                val observed=screen.capture(binding)
-                // A saved completed row alone cannot identify an anonymous official resume prompt.
-                if(!allowed()||!MaxBoostDialogPolicy.finalResumeAllowed(MaxBoostCompletionStore.valid(svc,binding),TokyoDate.of()==binding.date,
-                    unresolved,AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity),old.optBoolean("finalResumeRequested"),
-                    MaxBoostDialogPolicy.resumeIdentity(observed.fields,binding)))return false
-                if(observed.frame.page!=MaxBoostPage.RESUME_PROMPT)return false
-                // Codex review A4–A5: the Max final 「再開する」 is counted on the row's interruption account (next to the ads,
-                // never inside them, so this binding's ads digest is unchanged), in the same quota as the official loop and the
-                // joined detail, inside the ledger transaction (stop, ownership and limit re-checked there), before it is sent.
-                var ordinal=0
-                ReliableLedger.updateChallenge(svc,binding.date,binding.key){cur->
-                    val ad=cur.optJSONArray("ads")?.optJSONObject(binding.adIndex-1)?:return@updateChallenge null
-                    if(ad.optLong("startedAt")!=binding.adStarted||cur.optJSONArray("ads")?.length()!=binding.adIndex)return@updateChallenge null
-                    // Codex review A6 (1): ReliableLedger only inside its own transaction (never the ChallengeStore monitor).
-                    if(others(ReliableLedger.challenges(svc,binding.date).let{a->(0 until a.length()).map{a.getJSONObject(it)}})||
-                        UnassignedResumeBudget.used(svc,TokyoDate.of(),cur)>0)return@updateChallenge null
-                    ordinal=ResumeQuota.consume(cur,ResumeQuota.counted(cur),AutoAccessibilityService.stopRequested)?:return@updateChallenge null
-                    cur
-                }?:run{quotaHeld=!AutoAccessibilityService.stopRequested;return false}
-                // The one-final-resume mark is written only once the tap is counted (a refused count leaves no mark).
-                MaxBoostCompletionStore.update(svc,binding){it.put("finalResumeRequested",true).put("finalResumeIntentAt",System.currentTimeMillis()).put("finalResumeRun",run).put("finalResumeOrdinal",ordinal)}
-                val ui=Ui(svc);ui.refreshCache();val root=svc.rootInActiveWindow?:return false
-                val ns=ui.foregroundNodes().filter{it.windowId==root.windowId&&it.isVisibleToUser}
-                val labels=ns.map{ui.label(it)};val ids=ns.mapNotNull{it.viewIdResourceName}.toSet()
-                val fresh=screen.capture(binding)
-                if(!allowed()||fresh.frame!=observed.frame||!MaxBoostDialogPolicy.resumeIdentity(fresh.fields,binding)||!MaxBoostDialogPolicy.resumeShape(root.packageName?.toString(),AutoAccessibilityService.foregroundActivity,
-                    svc.windows.any{it.id==root.windowId&&(it.isActive||it.isFocused)},ids,labels))return false
-                val scope=NativeResumeHandler.Scope(NativeResumeHandler.Entry.MAX_FINAL){
-                    allowed()&&!AutoAccessibilityService.stopRequested&&NativeDailyLaunchRecovery.awakeUnlocked(svc)
+                if(shared!=null||manualPass!=null)return false
+                val active=ReserveDay.active
+                if(active?.gridContinue!=null||active?.manualUnit!=null)return false
+                val day=active?.runDay?:binding.date
+                val audit=CurrentOfficialResume.Audit(binding.date,binding.title,binding.meters,null,null,
+                    binding.adRun+"|"+binding.adIndex+"|"+binding.adStarted,"historical_MAX_binding")
+                return when(ChallengeTaskController(svc).resumeCurrentOfficial(day,engine,NativeResumeHandler.Entry.MAX_FINAL,
+                    active,listOf(audit),::allowed)){
+                    CurrentOfficialResume.Outcome.ROUTED->throw CurrentOfficialRouted()
+                    CurrentOfficialResume.Outcome.HELD->throw NativeResumeEpisode.PendingOutcome()
+                    CurrentOfficialResume.Outcome.NOT_SENT->false
                 }
-                val scene=NativeResumeHandler.prepare(svc,ui,scope,root.windowId)?:return false
-                fun proof():Boolean{
-                    val latest=screen.capture(binding)
-                    return allowed()&&!AutoAccessibilityService.stopRequested&&latest.frame==observed.frame&&
-                        latest.frame.page==MaxBoostPage.RESUME_PROMPT&&MaxBoostDialogPolicy.resumeIdentity(latest.fields,binding)
-                }
-                val started=NativeResumeHandler.startAdapter(svc,ui,scope,scene,binding.date,finalProof=::proof,maxBinding=binding){proof()}
-                if(started.dispatch!=NativeResumeHandler.Dispatch.NOT_SENT)resumeSession=started
-                val sent=started.dispatch==NativeResumeHandler.Dispatch.SENT
-                MaxBoostCompletionStore.update(svc,binding){it.put("finalResumeDispatched",sent)
-                    .put("nativeResumeInput",started.dispatch.name)}
-                if(started.dispatch==NativeResumeHandler.Dispatch.INPUT_UNCERTAIN)throw NativeResumeEpisode.PendingOutcome()
-                if(sent)runCatching{ReliableLedger.updateChallenge(svc,binding.date,binding.key){cur->
-                    val ad=cur.optJSONArray("ads")?.optJSONObject(binding.adIndex-1)?:return@updateChallenge null
-                    if(ad.optLong("startedAt")!=binding.adStarted)return@updateChallenge null
-                    ResumeQuota.markSent(cur,ordinal);cur}}
-                Logger.i("MAXBOOST","run=$run key=${binding.key} bound_final_resume=$sent original_ads_unchanged=true")
-                return sent
             }
             override suspend fun dismissed(page:MaxBoostPage){
                 check(MaxBoostCompletionStore.valid(svc,binding)){"MAX_BOOST_DIALOG_DISMISS_FAILED:binding_changed_after_close"}
@@ -462,10 +492,6 @@ object MaxBoostCoordinator {
             }
             override suspend fun routed(){
                 MaxBoostCompletionStore.update(svc,binding){it.put("phase","ROUTED")}
-                resumeSession?.let{session->
-                    if(!NativeResumeHandler.finishExact(svc,session){MaxBoostCompletionStore.routedExactly(svc,binding)})
-                        throw NativeResumeEpisode.PendingOutcome()
-                }
                 Logger.i("MAXBOOST","run=$run key=${binding.key} category=${binding.cat} today_verified=true continue_scan=true")
             }
             override suspend fun failure(code:String,detail:String){
@@ -475,6 +501,7 @@ object MaxBoostCoordinator {
             override suspend fun pause(ms:Long){delay(ms)}
         }
         try{MaxBoostCompletionFlow(binding,port).run()}
+        catch(_:CurrentOfficialRouted){return} // current scoped outcome is not a verified receipt for the old MAX binding
         catch(t:MaxBoostCompletionFailure){throw t}
         catch(t:Exception){
             if(t is kotlinx.coroutines.CancellationException||t is NativeResumeEpisode.PendingOutcome)throw t

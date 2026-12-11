@@ -40,7 +40,12 @@ object ManagedAppCleanup {
     internal suspend fun run(svc:AutoAccessibilityService,pkg:String,safe:()->Boolean,dispatch:((()->Unit)->Boolean)?=null,
         /** 12/06 Codex B18i-4: the tomorrow pass reads Recents only from the foreground launcher window (default off: unchanged). */
         foregroundOnly:Boolean=false,originalBeforeRecents:(()->Boolean)?=null,strictAdRecovery:Boolean=false,
-        rememberRemoval:((()->Boolean)->Unit)?=null):JSONObject {
+        rememberRemoval:((()->Boolean)->Unit)?=null,
+        recoveryReason:TaskRecoveryJournal.Reason=TaskRecoveryJournal.Reason.RECENTS_RECOVERY,
+        recoveryTask:TaskRecoveryJournal.ClosingTask?=null,
+        rememberIncident:((TaskRecoveryJournal.Ack)->Unit)?=null,
+        onRecentsAccepted:(()->Unit)?=null,
+        precommittedIncident:TaskRecoveryJournal.Ack?=null):JSONObject {
         val out=JSONObject().put("appId",pkg).put("returnedHome",false).put("recentTaskRemoved",false)
             .put("processState","PROCESS_NOT_VERIFIED").put("closeState","CLOSE_LIMITED").put("forceStopped",false)
         if(strictAdRecovery&&(!foregroundOnly||originalBeforeRecents==null))return out
@@ -48,7 +53,23 @@ object ManagedAppCleanup {
         val ui=Ui(svc)
         val appLabel=runCatching{svc.packageManager.getApplicationLabel(svc.packageManager.getApplicationInfo(pkg,0)).toString()}.getOrDefault("")
         val aliases=setOf(appLabel,when(pkg){StartupPolicy.ANA->"ANA Pocket";CheckinApp.RAKUTEN.pkg->"楽天PointClub";CheckinApp.TIKTOK.pkg->"TikTok Lite";else->"いきなり！ステーキ"}).filter{it.isNotBlank()}.toSet()
-        fun act(block:()->Unit):Boolean {if(!safe())return false;return dispatch?.invoke(block)?:run{block();true}}
+        val incident=if(pkg==StartupPolicy.ANA){
+            (precommittedIncident?:TaskRecoveryJournal.prepare(svc,recoveryReason,TaskRecoveryJournal.Action.RECENTS,recoveryTask,safe))
+                ?.takeIf{TaskRecoveryJournal.beforePhysical(svc,it)}
+                ?:return out.put("removalStage","RECOVERY_SNAPSHOT_NOT_COMMITTED")
+        }else null
+        if(incident!=null)rememberIncident?.invoke(incident)
+        var recentsEntered=false
+        fun act(block:()->Unit):Boolean {
+            if(!safe()||incident!=null&&(if(recentsEntered)!TaskRecoveryJournal.sameOwnerAfterPhysical(svc,incident)
+                else !TaskRecoveryJournal.beforePhysical(svc,incident)))return false
+            return dispatch?.invoke(block)?:run{block();true}
+        }
+        fun requestRecents():Boolean {
+            val accepted=svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+            if(accepted){recentsEntered=true;onRecentsAccepted?.invoke()}
+            return accepted
+        }
         suspend fun swipe(x:Int,y:Int,ex:Int,ey:Int,duration:Long,edge:()->Boolean={true})=
             kotlinx.coroutines.suspendCancellableCoroutine<Boolean>{c->
                 var entered=false
@@ -88,11 +109,14 @@ object ManagedAppCleanup {
         }
         // Native daily only: a failed identity/ownership/Recents check exits the whole cleanup, including its HOME tail.
         if(originalBeforeRecents!=null&&!ManagedCleanupPolicy.openOnOriginalSurface(::act,originalBeforeRecents){
-                svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+                requestRecents()
             })return out.put("removalStage","ORIGINAL_SURFACE_OR_RECENTS_NOT_CONFIRMED")
         withTimeoutOrNull(15_000){
             if(!safe())return@withTimeoutOrNull
-            if(originalBeforeRecents==null)act{svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)}
+            if(originalBeforeRecents==null){
+                var sent=false
+                if(!act{sent=requestRecents()}||!sent)return@withTimeoutOrNull
+            }
             delay(600)
             repeat(3){
                 val nodes=recents()?:return@withTimeoutOrNull

@@ -104,7 +104,8 @@ interface MaxBoostCompletionPort {
     suspend fun failure(code:String,detail:String)
     suspend fun pause(ms:Long)
 }
-class MaxBoostCompletionFlow(private val binding:MaxBoostBinding,private val port:MaxBoostCompletionPort) {
+class MaxBoostCompletionFlow(private val reward:Int,private val category:String,private val port:MaxBoostCompletionPort) {
+    constructor(binding:MaxBoostBinding,port:MaxBoostCompletionPort):this(binding.reward,binding.cat,port)
     private suspend fun fail(code:String,detail:String):Nothing {
         port.failure(code,detail);throw MaxBoostCompletionFailure(code,detail)
     }
@@ -119,7 +120,7 @@ class MaxBoostCompletionFlow(private val binding:MaxBoostBinding,private val por
             when(f.page){
                 MaxBoostPage.MAX_DIALOG -> {
                     otherSince=null
-                    if(!f.trusted||f.reward!=binding.reward)fail("MAX_BOOST_DIALOG_DISMISS_FAILED","window_or_bound_reward_mismatch")
+                    if(!f.trusted||f.reward!=reward)fail("MAX_BOOST_DIALOG_DISMISS_FAILED","window_or_bound_reward_mismatch")
                     if(f.controls>1)fail("MAX_BOOST_DIALOG_DISMISS_FAILED","ambiguous_ok_controls")
                     if(f.controls==1&&f.ready&&port.now()-stableSince>=300&&port.now()-lastClick>=2500){
                         if(attempts>=MaxBoostDialogPolicy.MAX_ATTEMPTS)fail("MAX_BOOST_DIALOG_DISMISS_FAILED","attempt_budget_exhausted")
@@ -145,7 +146,7 @@ class MaxBoostCompletionFlow(private val binding:MaxBoostBinding,private val por
                     if(port.now()-stableSince>=300){
                         if(resumed&&f.page!=MaxBoostPage.DETAIL)fail("MAX_BOOST_DIALOG_DISMISS_FAILED","resumed_task_detail_identity_not_verified")
                         port.dismissed(f.page)
-                        if(!port.restoreCategory(binding.cat,f.page))fail("MAX_BOOST_CATEGORY_RESTORE_FAILED","native_category_or_today_not_verified")
+                        if(!port.restoreCategory(category,f.page))fail("MAX_BOOST_CATEGORY_RESTORE_FAILED","native_category_or_today_not_verified")
                         if(!port.allowed())fail("MAX_BOOST_CATEGORY_RESTORE_FAILED","stopped_date_permission_or_safety_changed_before_continuation")
                         port.routed();return MaxBoostCompletionResult(f.page,attempts)
                     }

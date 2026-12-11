@@ -367,12 +367,28 @@ object StalledAdRestart {
         if(live())Notifier.recoveryNeedsReview(svc,incident,"ADS")
         Logger.w("ADBLANK","run=$run relaunch_not_observed");return false
     }
-    /** Same already-admitted watch executor; reservation has its own owner/date/cutoff and once accounting. */
+    /** A physically accepted watch with a truly ended unknown result, independent of its storage schema. */
+    internal data class OwnedAttempt(val key:String,val startedAt:Long,val timeout:String,val dispatched:Boolean,
+        val departure:Boolean,val terminalUnknown:Boolean,val alreadyRecovered:Boolean,val diagnostic:String,
+        val legacyCapture:Boolean=true)
     internal suspend fun recoverOwnedChallengeWatch(svc:AutoAccessibilityService,date:String,run:String,key:String,ad:JSONObject,
         owner:UiOwnership.Token,scene:WatchEvidence,quietInWatch:String?,watchLive:()->Boolean,boundStillUnknown:()->Boolean,
-        enteredExactCloseStillStuck:()->Boolean,progressProbe:suspend (Boolean)->String?,reservation:ReserveDay.Pass?=null):Boolean {
+        enteredExactCloseStillStuck:()->Boolean,progressProbe:suspend (Boolean)->String?,reservation:ReserveDay.Pass?=null,
+        recoveryTask:TaskRecoveryJournal.ClosingTask?=null,onIncident:((TaskRecoveryJournal.Ack)->Unit)?=null):Boolean =
+        recoverOwnedWatch(svc,date,run,OwnedAttempt(challengeKey(date,key,ad),ad.optLong("startedAt"),ad.optString("reason"),
+            ad.optString("dispatchPhase")=="DISPATCHED"&&ad.optLong("dispatchCompletedAt")>0L,ad.optBoolean("adDepartureObserved"),
+            ad.optString("state")=="UNCONFIRMED"&&!ad.optBoolean("confirmed")&&ad.optLong("finishedAt")>0L,
+            ad.has("nativeRecoveryStartedAt")||ad.has("nativeRecoveryStage")||ad.optInt("nativeRecoveryAttempts")>0,
+            FaultStore.recoveryId(ad.optString("runId"),"challenge",key.substringBefore('|')+"_"+ad.optInt("index"))),
+            owner,scene,quietInWatch,watchLive,boundStillUnknown,enteredExactCloseStillStuck,progressProbe,reservation,recoveryTask,onIncident)
+
+    /** Same already-admitted watch executor; reservation has its own owner/date/cutoff and once accounting. */
+    internal suspend fun recoverOwnedWatch(svc:AutoAccessibilityService,date:String,run:String,ad:OwnedAttempt,
+        owner:UiOwnership.Token,scene:WatchEvidence,quietInWatch:String?,watchLive:()->Boolean,boundStillUnknown:()->Boolean,
+        enteredExactCloseStillStuck:()->Boolean,progressProbe:suspend (Boolean)->String?,reservation:ReserveDay.Pass?=null,
+        recoveryTask:TaskRecoveryJournal.ClosingTask?=null,onIncident:((TaskRecoveryJournal.Ack)->Unit)?=null):Boolean {
         val ui=Ui(svc)
-        fun sameBusinessDay()=if(reservation==null)ReserveDay.active==null&&AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date
+        fun sameBusinessDay()=if(reservation==null)ReserveDay.active==null&&AutoAccessibilityService.nativeTodayScopeDay()==date&&TokyoDate.of()==date
             else ReserveDay.active===reservation&&StalledAdRestartPolicy.primaryReservationWatch(reservation,date,TokyoDate.of(),
                 TomorrowClock.nowMinute(),AutoAccessibilityService.currentRunId)
         fun live()=watchLive()&&AutoAccessibilityService.instance===svc&&sameBusinessDay()&&
@@ -387,16 +403,11 @@ object StalledAdRestart {
             return labels.isNotEmpty()&&!AdSignals.limit(labels)&&!AdSignals.error(labels)&&!AdSignals.receipt(labels)&&
                 !MBridgePlaybackPolicy.mustWait(labels)&&enteredExactCloseStillStuck()&&scene.sdk.current(svc)&&live()
         }
-        val identity=challengeKey(date,key,ad)
+        val identity=ad.key
         val p=prefs(svc)
-        val reason=ad.optString("reason")
-        if(!StalledAdRestartPolicy.ownedWatchTimeout(reason,live(),ad.optString("dispatchPhase")=="DISPATCHED"&&
-                ad.optLong("dispatchCompletedAt")>0L,ad.optBoolean("adDepartureObserved"),
-                ad.optString("state")=="UNCONFIRMED"&&!ad.optBoolean("confirmed")&&ad.optLong("finishedAt")>0L,
-                ad.has("nativeRecoveryStartedAt")||ad.has("nativeRecoveryStage")||ad.optInt("nativeRecoveryAttempts")>0)||
+        if(!StalledAdRestartPolicy.ownedWatchTimeout(ad.timeout,live(),ad.dispatched,ad.departure,ad.terminalUnknown,ad.alreadyRecovered)||
             !AccountSafety.authorize(svc,"owned_challenge_stall_restart")||!boundStillUnknown())return false
-        val b=Bound(identity,date,"CHALLENGES","UNCONFIRMED",reason,ad.optLong("startedAt"),false,quietInWatch!=null,
-            FaultStore.recoveryId(ad.optString("runId"),"challenge",key.substringBefore('|')+"_"+ad.optInt("index")))
+        val b=Bound(identity,date,"CHALLENGES","UNCONFIRMED",ad.timeout,ad.startedAt,false,quietInWatch!=null,ad.diagnostic)
         val usedCount=if(reservation==null)p.getInt("count_"+date,0) else 0
         val limit=if(reservation==null)StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT else 1
         if(!StalledAdRestartPolicy.eligible(date,date,b.stage,b.state,b.reason,b.startedAt,System.currentTimeMillis(),false,
@@ -407,15 +418,21 @@ object StalledAdRestart {
         return removeTaskAndRelaunch(svc,date,run,b,ui,owner,live=::live,originalSdk=::sdk,beforeClaim=boundStillUnknown,
             beforeRecovery={
                 StalledAdRestartPolicy.sameMeasuredQuiet(measured,progressProbe(true))&&sdk()
-            },reservation=reservation)
+            },reservation=reservation,recoveryTask=recoveryTask,onIncident=onIncident,legacyCapture=ad.legacyCapture)
     }
-    /** One attempt per bound ad: remove the ANA task and reopen it. No ledger change, no new viewing, no reward inferred. */
+    /** One attempt per bound ad: remove the ANA task and reopen it. No business receipt, viewing or reward inferred. */
     private suspend fun removeTaskAndRelaunch(svc:AutoAccessibilityService,date:String,run:String,b:Bound,ui:Ui,owner:UiOwnership.Token?,
         live:()->Boolean,originalSdk:(()->Boolean)?=null,beforeClaim:()->Boolean={true},beforeRecovery:suspend ()->Boolean={true},
-        reservation:ReserveDay.Pass?=null):Boolean {
-        Evidence.write(svc,"open_ad_restart_"+run+"_before.txt","identity="+b.key+";stage="+b.stage+";JST="+TokyoDate.time()+";timed_out_ad_still_open;no_new_viewing;no_reward_inferred\n"+ui.dump())
+        reservation:ReserveDay.Pass?=null,recoveryTask:TaskRecoveryJournal.ClosingTask?=null,
+        onIncident:((TaskRecoveryJournal.Ack)->Unit)?=null,legacyCapture:Boolean=true):Boolean {
+        if(legacyCapture)
+            Evidence.write(svc,"open_ad_restart_"+run+"_before.txt","identity="+b.key+";stage="+b.stage+";JST="+TokyoDate.time()+";timed_out_ad_still_open;no_new_viewing;no_reward_inferred\n"+ui.dump())
         val incident=b.incident ?: FaultStore.recoveryId(run,b.stage.lowercase(),"restart")
-        FaultStore.beforeRecovery(svc,run,b.stage.lowercase(),"restart",incident,"restart")
+        if(legacyCapture)FaultStore.beforeRecovery(svc,run,b.stage.lowercase(),"restart",incident,"restart")
+        // The new durable private snapshot is taken before both the durable once and final pixel/tree probe, never
+        // between that last scene proof and the physical Recents edge.
+        val precommitted=TaskRecoveryJournal.prepare(svc,TaskRecoveryJournal.Reason.AD_CANNOT_CLOSE,
+            TaskRecoveryJournal.Action.RECENTS,recoveryTask){live()&&beforeClaim()&&originalSdk?.invoke()!=false}?:return false
         var claimed=false
         val finalProbeAt=StalledAdRestartPolicy.decideAfterClaim({live()&&(originalSdk?.invoke()!=false)},
             {beforeClaim()&&(if(reservation==null)reserve(svc,date,b,run) else reserveOwnedReservation(svc,reservation,b)).also{claimed=it}}){
@@ -443,9 +460,12 @@ object StalledAdRestart {
             }&&accepted
         }
         var verifiedRemoval: (()->Boolean)?=null
+        var privateIncident:TaskRecoveryJournal.Ack?=null
         val cleanup=ManagedAppCleanup.run(svc,PKG,live,::action,foregroundOnly=originalSdk!=null,
             originalBeforeRecents=if(originalSdk==null)null else ::originalEdge,strictAdRecovery=originalSdk!=null,
-            rememberRemoval={verifiedRemoval=it})
+            rememberRemoval={verifiedRemoval=it},
+            recoveryReason=TaskRecoveryJournal.Reason.AD_CANNOT_CLOSE,recoveryTask=recoveryTask,
+            rememberIncident={privateIncident=it;onIncident?.invoke(it)},precommittedIncident=precommitted)
         FaultStore.recoveryEvent(run,incident,"restart",if(cleanup.optBoolean("recentTaskRemoved"))"task_removed" else "removal_unverified")
         if(!cleanup.optBoolean("recentTaskRemoved")){mark(svc,b,"BLOCKED_NO_REPEAT");Logger.w("ADRESTART","run=$run task_removal_not_confirmed");return false}
         if(originalSdk!=null)mark(svc,b,"RECENTS_REMOVAL_VERIFIED")
@@ -463,6 +483,7 @@ object StalledAdRestart {
                 (originalSdk==null||live()&&MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)&&
                     svc.rootInActiveWindow?.let{GridOriginalFront.clear(svc,it.windowId)}==true)){
                 mark(svc,b,"RELAUNCHED_REVIEW_REQUIRED")
+                if(originalSdk!=null)privateIncident?.let{TaskRecoveryJournal.normalReopenObserved(svc,it)}
                 FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
                 Logger.i("ADRESTART","run=$run relaunched; official review still required");return true
             }
@@ -503,53 +524,10 @@ object StalledAdRestart {
         if(!allowed&&!loginOffer)return false
         // The initial navigation stage may not interrupt a separately reserved challenge or daily viewing.
         if(stage=="STARTUP"&&(TravelSelection.hasUnresolvedAd(svc,date)||OfficialAdStore.attempts(svc,date).any{!it.terminal||it.state==AdState.UNCONFIRMED}))return false
-        // The same Recents removal used for an open ad; the app-info stop below never worked on this phone.
-        if(loginOffer){Logger.w("ADRESTART","run=$run login_offer_still_shown_after_ad; restarting ANA once");return removeTaskAndRelaunch(svc,date,run,b,ui,owner,live=::live)}
-        // Same no-progress evidence as every other ad restart entry; HOME and completed MAX_BOOST are not open ads.
-        if(stage !in setOf("HOME","MAX_BOOST")&&!stallVerified(svc,date,run,b,live=::live))return false
-        // The app-info stop below failed every time it ran on this phone (Nov 1-3); an open ad is closed from Recents instead.
-        if(stage in setOf("STARTUP","CHALLENGES")&&AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
-            return removeTaskAndRelaunch(svc,date,run,b,ui,owner,live=::live)
-        fun act(block:()->Unit):Boolean = live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}
-        fun nodes()=ui.foregroundNodes().filter{it.isVisibleToUser}
-        fun labels()=nodes().map{ui.label(it)}
-        fun exact(text:String)=nodes().filter{ui.label(it)==text}.singleOrNull()
-        fun usable(n:AccessibilityNodeInfo?):Boolean {var p=n;repeat(8){val node=p?:return false;if(!node.isEnabled)return false;if(node.isClickable)return true;p=node.parent};return false}
-        suspend fun proof(tag:String){Evidence.write(svc,"stalled_restart_"+run+"_"+tag+".txt","identity="+b.key+";stage="+stage+";JST="+TokyoDate.time()+";no_new_viewing;no_reward_inferred\n"+ui.dump());Evidence.capture(svc,ui,"stalled_restart_"+run+"_"+tag+".png")}
-        FaultStore.capture(svc,run,"stalled_restart","user_authorized_timeout_restart",b.startedAt.toString())
-        if(!live()||!reserve(svc,date,b,run))return false
-        Logger.w("ADRESTART","run="+run+" stage="+stage+" bound="+b.key+" one system restart requested; unknown preserved")
-        val ok=withTimeoutOrNull(55_000L){
-            if(!act{svc.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+PKG)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})return@withTimeoutOrNull false
-            var info=false
-            for(i in 0 until 25){if(!live())return@withTimeoutOrNull false;delay(300);ui.refreshCache();if(StalledAdRestartPolicy.appInfo(ui.currentPackage().orEmpty(),AutoAccessibilityService.foregroundActivity,labels())){info=true;break}}
-            if(!info||!live()||!StalledAdRestartPolicy.appInfo(ui.currentPackage().orEmpty(),AutoAccessibilityService.foregroundActivity,labels()))return@withTimeoutOrNull false
-            val stop=exact("结束运行")?:return@withTimeoutOrNull false
-            if(!usable(stop))return@withTimeoutOrNull false
-            proof("observed_ana_app_info")
-            var clicked=false;if(!act{clicked=ui.clickSemantic(stop)}||!clicked)return@withTimeoutOrNull false
-            var dialog=false
-            for(i in 0 until 15){if(!live())return@withTimeoutOrNull false;delay(300);ui.refreshCache();if(StalledAdRestartPolicy.confirmation(ui.currentPackage().orEmpty(),labels(),info)){dialog=true;break}}
-            if(!dialog||!live()||!StalledAdRestartPolicy.confirmation(ui.currentPackage().orEmpty(),labels(),info))return@withTimeoutOrNull false
-            val confirm=exact("确定")?:return@withTimeoutOrNull false
-            if(!usable(confirm))return@withTimeoutOrNull false
-            proof("observed_stop_confirmation")
-            clicked=false;if(!act{clicked=ui.clickSemantic(confirm)}||!clicked)return@withTimeoutOrNull false
-            delay(1400);ui.refreshCache()
-            val stopped=runCatching{svc.packageManager.getApplicationInfo(PKG,0).flags and ApplicationInfo.FLAG_STOPPED!=0}.getOrDefault(false)
-            val disabled=ui.currentPackage()=="com.miui.securitycenter"&&exact("结束运行")?.let{!usable(it)}==true
-            if(!live()||(!stopped&&!disabled))return@withTimeoutOrNull false
-            mark(svc,b,"SYSTEM_STOP_CONFIRMED");proof("system_stop_confirmed")
-            if(!act{ui.home()})return@withTimeoutOrNull false
-            delay(650)
-            var launched=false;if(!act{launched=ui.launchApp(PKG)}||!launched)return@withTimeoutOrNull false
-            var foreground=false
-            for(i in 0 until 50){if(!live())return@withTimeoutOrNull false;delay(400);ui.refreshCache();if(ui.currentPackage()==PKG){foreground=true;break}}
-            if(!foreground||!live())return@withTimeoutOrNull false
-            proof("normal_relaunch_observed");true
-        }?:false
-        mark(svc,b,if(ok)"RELAUNCHED_REVIEW_REQUIRED" else "BLOCKED_NO_REPEAT")
-        Logger.w("ADRESTART","run="+run+" success="+ok+"; ledger unchanged; official review still required")
-        return ok
+        if(loginOffer)Logger.w("ADRESTART","run=$run login_offer_still_shown_after_ad; restarting ANA once")
+        // Every automatic recovery now uses the acknowledged ANA Recents path. Do not bypass a refusal
+        // by opening Settings and pressing a force-stop control there.
+        if(!loginOffer&&stage !in setOf("HOME","MAX_BOOST")&&!stallVerified(svc,date,run,b,live=::live))return false
+        return removeTaskAndRelaunch(svc,date,run,b,ui,owner,live=::live)
     }
 }

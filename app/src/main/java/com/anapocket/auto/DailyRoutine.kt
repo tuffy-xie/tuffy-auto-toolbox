@@ -325,11 +325,16 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             val copyAlreadyHeld=!copyVeto.clear()
             val rewardHeld=RewardClaimPolicy.nativeRetained(svc,date)
             val handoff=legacyApproval?.takeUnless{copyAlreadyHeld||rewardHeld}?.let{ChallengeTaskController(svc).resumeHistoricalNative(date,it)}
+            val preflight=if(copyAlreadyHeld||rewardHeld||legacyApproval!=null)CurrentOfficialResume.Outcome.NOT_SENT else
+                ChallengeTaskController(svc).resumeCurrentOfficial(date,AutomationEngine(svc,settings),
+                    NativeResumeHandler.Entry.ORDINARY_ROUTINE,mayProceed=copyVeto::clear)
             var lateProgress=NativeResumeEpisode.LateProgress.NONE
             if(copyAlreadyHeld){exitFence.retainedNativePreflight();result=DailyNativePosition.heldOutcome()}
             else if(rewardHeld){exitFence.retainedNativePreflight();result=RewardClaimPolicy.heldOutcome()}
-            else if((handoff!=null&&handoff!=NativeResumeEpisode.LegacyHandoff.RESOLVED)||
-                NativeResumeEpisode.retainsHold(svc,run,date){lateProgress=it}){
+            else if(preflight==CurrentOfficialResume.Outcome.HELD||CurrentOfficialResumeStore.hasCurrentInput(svc)||
+                (handoff!=null&&handoff!=NativeResumeEpisode.LegacyHandoff.RESOLVED)||
+                preflight!=CurrentOfficialResume.Outcome.ROUTED&&NativeResumeEpisode.activeLegacyInput(svc)&&
+                    NativeResumeEpisode.retainsHold(svc,run,date){lateProgress=it}){
 
                 exitFence.retainedNativePreflight()
                 val owner=CheckinRuntime.ownership.owner()
@@ -343,6 +348,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 val stillNative=native!=null&&NativeResumeHandler.read(svc,inspect)==native
                 val base=NativeResumeEpisode.hold()
                 val detail=when{
+                    preflight==CurrentOfficialResume.Outcome.HELD||CurrentOfficialResumeStore.hasCurrentInput(svc)->
+                        "Current ANA continuation sent; exact official MAX and original list not yet verified"
                     lateProgress==NativeResumeEpisode.LateProgress.OWNED_NEXT_CHECK->"已核实同一任务的迟到官方结果并进入下一次核对，尚未证实整张卡收尾"
                     lateProgress==NativeResumeEpisode.LateProgress.OFFICIAL_RECEIPT->"已核实同一任务的迟到官方结果，尚不具备继续条件，未开始下一次"
                     handoff==NativeResumeEpisode.LegacyHandoff.NOT_SENT->"未发送：没有取得当前 ANA 原生操作条件；旧记录保留"
