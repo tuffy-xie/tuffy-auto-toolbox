@@ -11,12 +11,13 @@ internal object OrdinaryOpenRejectionDiagnostics {
         ACTION_DOES_NOT_CONTAIN_TITLE, ITEM_DOES_NOT_CONTAIN_ACTION, OUTSIDE_LIST_BOUNDS, EXACT_PROOF_CHANGED
     }
     data class Sample(val gate:Gate,val lists:Int=-1,val visibleTitles:Int=-1,val matchingTitles:Int=-1,
-        val candidateActions:Int=-1,val clickableFields:Int=-1) {
+        val candidateActions:Int=-1,val clickableFields:Int=-1,val focusFailure:FocusedOwnedWindow.Failure?=null) {
         fun fields(stage:Stage,cat:Cat):String {
             fun count(v:Int)=v.coerceIn(-1,31)
             return " check="+stage.name+" category="+cat.name+" reject="+gate.name+
                 " list_nodes="+count(lists)+" visible_titles="+count(visibleTitles)+" title_candidates="+count(matchingTitles)+
-                " candidate_actions="+count(candidateActions)+" clickable_fields="+count(clickableFields)
+                " candidate_actions="+count(candidateActions)+" clickable_fields="+count(clickableFields)+
+                " focus_gate="+(focusFailure?.name?:"NOT_EVALUATED")
         }
     }
     class Limit(private val perRun:Int=16,private val perReason:Int=2) {

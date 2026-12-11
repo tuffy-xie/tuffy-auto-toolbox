@@ -21,7 +21,7 @@ internal object CurrentResumeUiConflict {
         val state=svc.activityEvent?:return no(StandaloneAdsProbeGate.CACHED_EVENT_MISSING)
         val ui=Ui(svc)
         ui.refreshCache()
-        val window=FocusedOwnedWindow.window(svc,StartupPolicy.ANA,diagnostic)?:return null
+        val window=FocusedOwnedWindow.window(svc,StartupPolicy.ANA,diagnostic?.let{it::rejectFocus})?:return null
         if(state.pkg!=StartupPolicy.ANA)return no(StandaloneAdsProbeGate.CACHED_EVENT_OTHER_APP)
         if(state.window!=window)return no(StandaloneAdsProbeGate.CACHED_EVENT_WRONG_WINDOW)
         if(state.component!=MaxBoostDialogPolicy.ACTIVITY)return no(StandaloneAdsProbeGate.CACHED_EVENT_WRONG_HOST)
@@ -51,7 +51,7 @@ internal object CurrentResumeUiConflict {
         }
         val result=CurrentOfficialResume.Neutral(svc.resumeObservationSession,day,state.sequence,state.atUptime,window,shape)
         if(svc.activityEvent!=state)return no(StandaloneAdsProbeGate.NATIVE_STAMP_CHANGED)
-        if(FocusedOwnedWindow.window(svc,StartupPolicy.ANA,diagnostic)!=window)return no(StandaloneAdsProbeGate.FOCUS_CHANGED)
+        if(FocusedOwnedWindow.window(svc,StartupPolicy.ANA,diagnostic?.let{it::rejectFocus})!=window)return no(StandaloneAdsProbeGate.FOCUS_CHANGED)
         return result
     }
     /** Shared actual neutral ANA reader; ads has to acquire its own lease and verify the target control. */

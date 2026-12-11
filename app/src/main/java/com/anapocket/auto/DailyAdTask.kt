@@ -522,17 +522,17 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         return false
     }
     private fun standaloneScene(day:String,diagnostic:StandaloneAdsProbeDiagnostics?=null):CurrentOfficialResume.Neutral? {
-        val found=FocusedOwnedWindow.window(svc,pkg,diagnostic)?:return null
+        val found=FocusedOwnedWindow.window(svc,pkg,diagnostic?.let{it::rejectFocus})?:return null
         return CurrentResumeUiConflict.nativeForStandaloneAds(svc,day,diagnostic)?.takeIf{
             (it.window==found||standaloneRejected(diagnostic,StandaloneAdsProbeGate.FOCUS_CHANGED))&&
                 (copyVeto.clear()||standaloneRejected(diagnostic,StandaloneAdsProbeGate.UNVERIFIED_RECEIPT))&&
-                (FocusedOwnedWindow.window(svc,pkg,diagnostic)==found||
+                (FocusedOwnedWindow.window(svc,pkg,diagnostic?.let{it::rejectFocus})==found||
                     standaloneRejected(diagnostic,StandaloneAdsProbeGate.FOCUS_CHANGED))
         }
     }
 
     internal fun standaloneCandidate(day:String,diagnostic:StandaloneAdsProbeDiagnostics?=null)=standaloneScene(day,diagnostic)?.takeIf{
-        FocusedOwnedWindow.window(svc,pkg,diagnostic)==it.window||standaloneRejected(diagnostic,StandaloneAdsProbeGate.FOCUS_CHANGED)
+        FocusedOwnedWindow.window(svc,pkg,diagnostic?.let{it::rejectFocus})==it.window||standaloneRejected(diagnostic,StandaloneAdsProbeGate.FOCUS_CHANGED)
     }
 
 
@@ -571,7 +571,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         return StandaloneAdsOnly.awaitNative(::stillAdmitted,{
             diagnostic?.beginSample()
             StandaloneAdsOnly.inspectFocused(
-                {FocusedOwnedWindow.window(svc,pkg,diagnostic)?.also{diagnostic?.sawFocus()}},
+                {FocusedOwnedWindow.window(svc,pkg,diagnostic?.let{it::rejectFocus})?.also{diagnostic?.sawFocus()}},
                 {diagnostic?.endEarly(StandaloneAdsProbeGate.FOCUS_CHANGED)}){window->
                 val measured=standaloneRequestCandidate(day,diagnostic)?.takeIf{
                     it.scene.window==window||standaloneRejected(diagnostic,StandaloneAdsProbeGate.FOCUS_CHANGED)

@@ -168,15 +168,22 @@ class AutomationEngine(
                 var matching=-1
                 var roleClicks=-1
                 var allClicks=-1
+                var focusFailure:FocusedOwnedWindow.Failure?=null
                 fun reject(gate:OpenGate):MeasuredOpenControl? {
-                    record(OrdinaryOpenRejectionDiagnostics.Sample(gate,lists,titles,matching,roleClicks,allClicks))
+                    record(OrdinaryOpenRejectionDiagnostics.Sample(gate,lists,titles,matching,roleClicks,allClicks,focusFailure))
                     return null
+                }
+                fun ownsExpectedWindow():Boolean {
+                    val actual=FocusedOwnedWindow.window(svc,pkg){focusFailure=it}
+                    if(actual==window)return true
+                    if(actual!=null)focusFailure=FocusedOwnedWindow.Failure.OWNED_DIFFERENT_WINDOW
+                    return false
                 }
                 if(!purpose.live())return reject(OpenGate.SCOPE_NOT_LIVE)
                 if(DetailEvents.generation()!=gen)return reject(OpenGate.GENERATION_CHANGED)
                 if(ReserveDay.active!=null)return reject(OpenGate.RESERVATION_ACTIVE)
                 if(AutoAccessibilityService.foregroundActivity!=MaxBoostDialogPolicy.ACTIVITY)return reject(OpenGate.WRONG_NATIVE_ACTIVITY)
-                if(FocusedOwnedWindow.window(svc,pkg)!=window)return reject(OpenGate.FOCUSED_WINDOW_NOT_OWNED)
+                if(!ownsExpectedWindow())return reject(OpenGate.FOCUSED_WINDOW_NOT_OWNED)
                 if(todayList(card.cat)==null)return reject(OpenGate.TODAY_LIST_UNPROVEN)
                 val visible=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser&&
                     it.packageName?.toString()==pkg}
@@ -221,7 +228,7 @@ class AutomationEngine(
                 if(!itemBounds.contains(actionBounds))return reject(OpenGate.ITEM_DOES_NOT_CONTAIN_ACTION)
                 if(!listBounds.contains(actionBounds)||!listBounds.contains(titleBounds))return reject(OpenGate.OUTSIDE_LIST_BOUNDS)
                 if(DetailEvents.generation()!=gen)return reject(OpenGate.GENERATION_CHANGED)
-                if(FocusedOwnedWindow.window(svc,pkg)!=window)return reject(OpenGate.FOCUSED_WINDOW_NOT_OWNED)
+                if(!ownsExpectedWindow())return reject(OpenGate.FOCUSED_WINDOW_NOT_OWNED)
                 return MeasuredOpenControl(label,action,titleBounds,actionBounds)
             }
             var initial:OrdinaryOpenRejectionDiagnostics.Sample?=null
