@@ -43,11 +43,20 @@ internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token
             else->"NATIVE_DAILY"
         }
 
-        /** A real same-day full native surface is read-only: no tab or Watch port is available here. */
-        suspend fun observeFullWithoutWatch(shape:String,stillOwned:()->Boolean,stable:suspend ()->Int?,
-            fresh:()->Int?,publish:(Int)->Boolean):Boolean {
-            if(shape!=NATIVE_DAILY_FULL||!stillOwned()||stable()!=DAILY_AD_LIMIT||!stillOwned()||
-                fresh()!=DAILY_AD_LIMIT||!stillOwned())return false
+
+        fun sameDayFreshCap(day:String,row:org.json.JSONObject?):Boolean =
+            DayReceiptFacts.counter(day,row).complete&&row?.optString("source") in setOf(
+                "fresh_native_reopened_entry_stable_4samples_3seconds",
+                "new_reserved_ad_fresh_receipt_and_exact_plus_one",
+                "standalone_fresh_current_day_cap_without_watch")
+
+        /** Settings 25/25 display has no day stamp. If not already trusted, anchor it by authentic same-day
+         * native tab return. There is deliberately no Watch port at this boundary. */
+        suspend fun observeFullWithoutWatch(shape:String,stillOwned:()->Boolean,knownFresh:()->Boolean,
+            stable:suspend ()->Int?,roundTrip:suspend ()->Int?,fresh:()->Int?,publish:(Int)->Boolean):Boolean {
+            if(shape!=NATIVE_DAILY_FULL||!stillOwned())return false
+            val observed=if(knownFresh())stable() else roundTrip()
+            if(observed!=DAILY_AD_LIMIT||!stillOwned()||fresh()!=DAILY_AD_LIMIT||!stillOwned())return false
             return publish(DAILY_AD_LIMIT)
         }
 

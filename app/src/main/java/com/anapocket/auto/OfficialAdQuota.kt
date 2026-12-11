@@ -113,6 +113,14 @@ object OfficialAdStore {
         val key=(if(sameCountRaw)"counter_only_observation_" else "counter_")+date
         check(sp(c).edit().putString(key,row.toString()).commit())
     }
+
+    /** The Settings cap path has no attempt receipt and cannot write a stale/foreign counter after waiting for this lock. */
+    @Synchronized internal fun publishStandaloneCap(c:Context,day:String,run:String,live:()->Boolean):Boolean {
+        if(TokyoDate.of()!=day||!live())return false
+        observe(c,day,DAILY_AD_LIMIT,run,"standalone_fresh_current_day_cap_without_watch")
+        return live()&&StandaloneAdsOnly.sameDayFreshCap(day,observation(c,day))
+    }
+
     private fun reviewKeys(c:Context,date:String,rows:List<AdAttempt>):Set<String>{
         val a=JSONArray(sp(c).getString("load_reviews_"+date,"[]"));check(a.length()<=OfficialLoadFailurePolicy.MAX_REVIEWS){"load_review_limit"}
         val keys=(0 until a.length()).map{

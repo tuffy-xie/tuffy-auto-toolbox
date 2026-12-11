@@ -3,6 +3,7 @@ package com.anapocket.auto
 
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -73,33 +74,52 @@ class StandaloneAdsJournalTest {
     }
 
 
-    @Test fun actualFullNativeRouteNeedsRealOwnedCounterAndNeverHasAWatchPort()=runBlocking {
+
+    @Test fun actualFullNativeRouteNeedsSameDayFreshProofAndNeverHasAWatchPort()=runBlocking {
         var writes=0
         var reads=0
+        var trips=0
         var owner=true
         var official:Int?=25
+        var refreshed:Int?=null
         val full=StandaloneAdsOnly.nativeDailyShape(25,limitCopy=true)!!
+        fun saved(d:String,source:String)=JSONObject().put("date",d).put("watched",25).put("runId",run)
+            .put("checkedAt",java.time.LocalDate.parse(d).atStartOfDay(java.time.ZoneId.of("Asia/Tokyo")).toInstant().toEpochMilli())
+            .put("source",source)
+        val source="fresh_native_reopened_entry_stable_4samples_3seconds"
+        var prior=saved("2026-12-10",source)
         val cap:(Int)->Boolean={v->assertEquals(25,v);writes++;true}
         suspend fun read(shape:String=full)=StandaloneAdsOnly.observeFullWithoutWatch(shape,{owner},
-            {reads++;official},{official},cap)
+            {StandaloneAdsOnly.sameDayFreshCap(day,prior)},{reads++;official},{trips++;refreshed},{official},cap)
         assertNull(StandaloneAdsOnly.nativeDailyShape(null,limitCopy=true))
         assertNull(StandaloneAdsOnly.nativeDailyShape(9,limitCopy=true))
+        assertFalse(StandaloneAdsOnly.sameDayFreshCap(day,saved(day,"stable_native_daily_quota_cap")))
         assertFalse(read("NATIVE_DAILY"))
-        assertEquals(0,reads)
+        assertEquals(0,reads+trips)
         owner=false
         assertFalse(read())
         assertEquals(0,writes)
-        owner=true;official=null
+        owner=true
+        assertFalse(read()) // retained previous-day 25 wasn't refreshed, even if both visible trees would repeat it
+        assertEquals(1,trips)
+        assertEquals(0,writes)
+        refreshed=24
         assertFalse(read())
         assertEquals(0,writes)
-        official=25
-        assertTrue(read())
+        refreshed=25
+        assertTrue(read()) // approved native alternate-tab return, no Watch port
         assertEquals(1,writes)
-        assertFalse(StandaloneAdsOnly.observeFullWithoutWatch(full,{owner},{25},{owner=false;25},cap))
-        assertEquals(1,writes) // same window lost after the last apparent 25: publication is never entered
+        assertEquals(3,trips)
+        prior=saved(day,source)
+        assertTrue(read())
+        assertEquals(1,reads)
+        assertEquals(3,trips) // previously trusted same-day 25 needs no fresh tab action
+        assertEquals(2,writes)
+        assertFalse(StandaloneAdsOnly.observeFullWithoutWatch(full,{owner},{true},{25},{error("no tab")},{owner=false;25},cap))
+        assertEquals(2,writes) // same window lost after the last apparent 25: never enter publication
         owner=true
-        assertFalse(StandaloneAdsOnly.observeFullWithoutWatch(full,{owner},{25},{25},{false}))
-        assertEquals(1,writes) // publication boundary can refuse independently after earlier witness checks
+        assertFalse(StandaloneAdsOnly.observeFullWithoutWatch(full,{owner},{true},{25},{error("no tab")},{25},{false}))
+        assertEquals(2,writes) // pretend write got the lock only after foreign focus; final publication can refuse
     }
 
     @Test fun exactOwnPlusOneNeverClaimsARewardAndLateFocusInvalidatesFinalCas(){

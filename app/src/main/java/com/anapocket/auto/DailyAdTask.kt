@@ -400,6 +400,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
     private var standalone:StandaloneAdsOnly?=null
     private var standaloneSdkFence:(()->Boolean)?=null
     private var standaloneAdmission:StandaloneAdsOnly.Focused<CurrentOfficialResume.Neutral>?=null
+    private data class FreshStandalonePosition(val day:String,val window:Int,val value:Int)
+    private var freshStandalonePosition:FreshStandalonePosition?=null
     private fun standaloneLease(only:StandaloneAdsOnly)=AutoAccessibilityService.instance===svc&&AutoAccessibilityService.isRunning&&
         only.owns(TokyoDate.of(),AutoAccessibilityService.currentRunId,CheckinRuntime.ownership.owner(),
             android.os.SystemClock.elapsedRealtime())
@@ -710,8 +712,32 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         evidence(runId,"counter_after_refresh","officialBeforeRefresh="+first.value+";officialAfterRefresh=$current;old_records_preserved")
         Logger.i("ADBASELINE","run=$runId refreshed="+first.value+"->$current")
         return current.takeIf{live()&&NativeEarnNavigation.selected(ui,first.window,"広告視聴")&&
-            nativeCounter(owner,date)?.value==it}
+            nativeCounter(owner,date)?.value==it}?.also{
+            if(standalone!=null)freshStandalonePosition=FreshStandalonePosition(date,first.window,it)
+        }
     }
+
+    /** Single Settings result gate. A potential cap may stop the loop, but cannot report completion here on text alone. */
+    private suspend fun confirmStandaloneCap(only:StandaloneAdsOnly):Boolean {
+        if(!standaloneLive(only))return false
+        val initial=standaloneNative(only)?:return false
+        fun scope()=standaloneLive(only)&&FocusedOwnedWindow.window(svc,pkg)==initial.window
+        fun sameFull()=scope()&&standaloneNative(only)?.let{
+            it.window==initial.window&&it.shape==StandaloneAdsOnly.NATIVE_DAILY_FULL
+        }==true&&nativeCounter(only.lease,only.day)?.value==DAILY_AD_LIMIT
+        fun previousProof()=StandaloneAdsOnly.sameDayFreshCap(only.day,OfficialAdStore.observation(svc,only.day))
+        fun localProof()=freshStandalonePosition==FreshStandalonePosition(only.day,initial.window,DAILY_AD_LIMIT)
+        return StandaloneAdsOnly.observeFullWithoutWatch(initial.shape,::scope,{previousProof()||localProof()},
+            {val event=svc.activityEvent;stableCounter(only.day,only.lease,event)},
+            {refreshOfficialEntry(only.lease.run,only.day,::scope)},
+            {nativeCounter(only.lease,only.day)?.value}){
+            if(!sameFull())false
+            else if(previousProof())sameFull()
+            else if(!localProof())false
+            else OfficialAdStore.publishStandaloneCap(svc,only.day,only.lease.run,::sameFull)
+        }
+    }
+
     private fun advancedCounterWindow(date:String):Int? {
         val owner=CheckinRuntime.ownership.owner() ?: return null
         val ownsUi=owner.app=="ANA" && owner.run==AutoAccessibilityService.currentRunId &&
@@ -1051,16 +1077,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             return blockedResult(runId,only.day,"standalone_ads_requires_clean_ana_foreground")
         val native=standaloneNative(only)?:return blockedResult(runId,only.day,"standalone_ads_scope_lost")
         if(native.shape==StandaloneAdsOnly.NATIVE_DAILY_FULL){
-            val event=svc.activityEvent?:return blockedResult(runId,only.day,"standalone_full_counter_unverified")
-            fun sameCap()=standaloneLive(only)&&standaloneNative(only)==native&&svc.activityEvent==event
-            val confirmed=StandaloneAdsOnly.observeFullWithoutWatch(native.shape,::sameCap,
-                {stableCounter(only.day,only.lease,event)},{nativeCounter(only.lease,only.day)?.value}){
-                if(!sameCap()||nativeCounter(only.lease,only.day)?.value!=it)false else {
-                    OfficialAdStore.observe(svc,only.day,it,runId,"stable_native_daily_quota_cap")
-                    true
-                }
-            }
-            return if(confirmed)standaloneResult(runId,only.day,"",true,"official_limit",inspectOwned=false)
+            return if(confirmStandaloneCap(only))standaloneResult(runId,only.day,"",true,"official_limit",inspectOwned=false)
                 else blockedResult(runId,only.day,"standalone_full_counter_unverified")
         }
         Logger.i("ADTASK","run=$runId standalone_native_foreground_confirmed old_history_not_credited")
@@ -1186,9 +1203,6 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     if(initialCounter<25 && advancedCounter==null && !OfficialAdStore.allResolved(svc,date,readOnly=only!=null))
                         return blockedResult(runId,date,"new_official_attempt_requires_review")
                     if(OfficialAdQuota.isComplete(initialCounter)){
-                        if(only!=null&&standaloneLive(only)&&standaloneNative(only)?.shape==StandaloneAdsOnly.NATIVE_DAILY_FULL&&
-                            nativeCounter(only.lease,date)?.value==DAILY_AD_LIMIT)
-                            OfficialAdStore.observe(svc,date,initialCounter,runId,"fresh_native_reopened_entry_stable_4samples_3seconds")
                         limit=true;detail="official_limit"
                     }
                     var expectedCounter:Int = initialCounter
@@ -1348,7 +1362,11 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                                     blockedReason="fresh_official_position_changed_after_unknown_preserved";break
                                 }
                                 officialCounter(past.value,DailyNativePosition.SOURCE)
-                                if(only!=null&&stillPast())OfficialAdStore.observe(svc,date,past.value,runId,DailyNativePosition.SOURCE)
+                                if(only!=null&&stillPast()){
+                                    freshStandalonePosition=freshStandalonePosition?.takeIf{it.day==date&&it.value==before}
+                                        ?.let{FreshStandalonePosition(date,past.window,past.value)}
+                                    if(past.value<DAILY_AD_LIMIT)OfficialAdStore.observe(svc,date,past.value,runId,DailyNativePosition.SOURCE)
+                                }
                                 Logger.i("ADBASELINE","run=$runId same_day_position=$before->"+past.value+" original_unconfirmed no_credit=true")
                                 expectedCounter=past.value;advancedCounter=past.value
                                 if(OfficialAdQuota.isComplete(past.value)){limit=true;detail="official_limit_with_unconfirmed_attempt"}
@@ -1412,7 +1430,6 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                                     standaloneNative(only)?.shape==StandaloneAdsOnly.NATIVE_DAILY_FULL&&
                                     nativeCounter(only.lease,date)?.value==DAILY_AD_LIMIT)){
                                     limit=true;detail="official_limit_with_unconfirmed_attempt"
-                                    if(only!=null)OfficialAdStore.observe(svc,date,DAILY_AD_LIMIT,runId,"stable_native_daily_quota_cap")
                                 }
                             }
                             // Unknown provider/receipt text is never a verified Settings 25/25 cap.
@@ -1421,8 +1438,12 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                         }
                         officialCounter(receipt.after,if(receipt.after==before+1)"new_reserved_ad_fresh_receipt_and_exact_plus_one"
                             else "new_reserved_ad_own_receipt_plus_prior_reviewed_late_count")
-                        if(only!=null&&strictOwnedReturn()&&nativeCounter(owner,date)?.value==receipt.after&&receipt.after==before+1)
-                            OfficialAdStore.observe(svc,date,receipt.after,runId,"new_reserved_ad_fresh_receipt_and_exact_plus_one")
+                        if(only!=null&&strictOwnedReturn()&&nativeCounter(owner,date)?.value==receipt.after&&receipt.after==before+1){
+                            freshStandalonePosition=freshStandalonePosition?.takeIf{it.day==date&&it.value==before}
+                                ?.let{FreshStandalonePosition(date,watch.window,receipt.after)}
+                            if(receipt.after<DAILY_AD_LIMIT)
+                                OfficialAdStore.observe(svc,date,receipt.after,runId,"new_reserved_ad_fresh_receipt_and_exact_plus_one")
+                        }
                         expectedCounter = receipt.after
                         delay(1200L)
                     }
@@ -1449,7 +1470,11 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             if (wake.isHeld) wake.release()
         }
         if(!copyVeto.clear()){blockedReason=DailyNativePosition.COPY_HOLD;limit=false}
-        if(only!=null)return standaloneResult(runId,date,blockedReason,limit,detail,inspectOwned=runStartsForResult>0)
+        if(only!=null){
+            val proven=limit&&confirmStandaloneCap(only)
+            return standaloneResult(runId,date,if(limit&&!proven)"standalone_full_counter_unverified" else blockedReason,
+                proven,if(limit&&!proven)"" else detail,inspectOwned=runStartsForResult>0)
+        }
         if (limit) DailyAdStore.setState(svc, AdState.LIMIT_REACHED, date)
         else if (blockedReason.isNotEmpty()) DailyAdStore.setState(svc, AdState.BLOCKED, date)
         val c = DailyAdStore.counters(svc, date)
