@@ -949,7 +949,7 @@ internal object TaskRecoveryJournal {
         val counted=field("title_count")?.let(ui::label)
         val points=field("current_point")?.let(ui::label)?.replace(",","")?.removeSuffix("pt")?.trim()?.toIntOrNull()
         val ordinal=counted?.let{if(MaxBoostDialogPolicy.hasCopy(listOf(it)))5 else ChallengeSignals.nextBoost(listOf(it))?.minus(1)}
-        val actual=Subject(title,parsed.meters,category=parsed.cat,count=ordinal,points=points)
+        val actual=Subject(title,parsed.meters,category=parsed.category,count=ordinal,points=points)
         if(!sameSurface(svc,scope,pin)||!live())return@readSafely null
         OrdinaryDetail(pin,actual,date,field("button_join_boost")?.takeIf{it.isEnabled},close)
     }
