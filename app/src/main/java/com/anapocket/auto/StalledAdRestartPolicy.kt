@@ -53,6 +53,10 @@ object StalledAdRestartPolicy {
     internal const val OWNED_WATCH_HOLD="owned_challenge_stall_outcome_unverified"
     internal class OwnedWatchUnverified:IllegalStateException(OWNED_WATCH_HOLD)
     internal fun genericMayUse(ownedWatchReview:Boolean)=!ownedWatchReview
+    internal fun primaryReservationWatch(pass:ReserveDay.Pass,ledgerDay:String,phoneDay:String,minute:Int,controller:String?)=
+        pass.run.startsWith("TM")&&pass.manualUnit==null&&pass.gridQuick==null&&pass.gridContinue==null&&
+            ledgerDay==pass.target&&TomorrowReservePolicy.target(pass.runDay)==pass.target&&
+            ReserveDay.live(pass,ledgerDay,phoneDay,minute,controller)
     internal fun sameMeasuredQuiet(measured:String?,current:String?)=measured!=null&&current==measured
     internal fun mayRemoveAfterClose(exactCurrentControl:Boolean,enteredSameClose:Boolean,sameScene:Boolean,quietAfterClose:Boolean)=
         exactCurrentControl&&enteredSameClose&&sameScene&&quietAfterClose

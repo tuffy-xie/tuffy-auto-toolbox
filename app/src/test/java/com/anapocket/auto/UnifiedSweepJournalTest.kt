@@ -89,6 +89,16 @@ class UnifiedSweepJournalTest {
         assertNull(project(txt,tmDay().put("reserved",11)));assertNull(UnifiedSweepFacts.tm(day,day,tm,at,txt,stamp,txt))
         val failed=JSONObject(txt).put("logFirstCommit",false).toString();assertNull(UnifiedSweepFacts.tm(day,target,tm,at,failed,stamp,failed))
     }
+    @Test fun bookingOnlyNowAndPreviouslyReportedNeverBecomeBoostOrAnExtraReservation(){
+        val attempts=JSONArray().put(JSONObject().put("result","OBSERVED_RESERVED"))
+            .put(JSONObject().put("result","ALREADY_RESERVED")).put(JSONObject().put("result","PARTIAL"))
+        val raw=JSONObject(tmText()).put("outcomes",attempts).toString()
+        val r=UnifiedSweepFacts.tm(day,target,tm,at,raw,tmDay().put("reserved",0),raw)!!
+        val counts=r.getJSONObject("counts")
+        assertEquals(2,counts.getInt("bookingObservedBoostUnverified"))
+        assertEquals(0,counts.getInt("newReserved"));assertFalse(r.has("confirmedBoost"))
+        assertEquals("PARTIAL_REPORTED",r.getString("reported"))
+    }
     @Test fun actualExtraTomorrowStatusesCannotDisappearIntoAZeroOrImplicitSuccess(){
         val extra=listOf("OPEN_FAILED","DEFERRED","MISMATCH","PERIOD_UNREAD","OTHER_FUTURE_RESULT")
         val dayRow=tmDay().put("reserved",0)

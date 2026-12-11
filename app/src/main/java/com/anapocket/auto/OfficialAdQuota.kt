@@ -72,7 +72,7 @@ object OfficialAdStore {
      * [attempts] takes this monitor and then ReliableLedger; calling it inside a ledger transaction reversed that order.
      */
     // Claude B11 self-review: the same integrity checks as [attempts]; a corrupt journal throws (the isolation never commits).
-    fun attemptsInLedger(c:Context,date:String):List<AdAttempt> = checkedJournal(c,date)
+    fun attemptsInLedger(c:Context,date:String,readOnly:Boolean=false):List<AdAttempt> = checkedJournal(c,date,readOnly)
     private fun save(c:Context,date:String,rows:List<AdAttempt>){
         val previous=attempts(c,date)
         check(rows.size>=previous.size&&previous.indices.all{i->val old=previous[i];val next=rows[i]

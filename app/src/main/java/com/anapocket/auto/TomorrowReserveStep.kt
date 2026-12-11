@@ -37,6 +37,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         val v=runCatching { block() }.getOrElse {
             if(it is kotlinx.coroutines.CancellationException)throw it
             failed=true
+            if(it is StalledAdRestartPolicy.OwnedWatchUnverified)throw it
             if(it is NativeResumeEpisode.PendingOutcome||NativeResumeEpisode.hasPending(ctx))throw NativeResumeEpisode.PendingOutcome()
             Logger.w("TOMORROW","$tag failed: "+it.message);fallback
         }
@@ -184,7 +185,8 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         if (stopped()||grid&&!gridInitialAvailable(card,regular)) return ReserveOutcome(if(grid)"GRID_NO_SUBMIT" else "UNCONFIRMED", "stopped_before_dispatch")
         val child = "CH" + java.util.UUID.randomUUID()
         val (row, why) = try { controller.reserveCard(e, child, pass, regular, openedListCard=ownOpened?.takeIf{it==card}) to "done" } catch (t: Exception) {
-            if(t is kotlinx.coroutines.CancellationException||t is NativeResumeEpisode.PendingOutcome)throw t
+            if(t is kotlinx.coroutines.CancellationException||t is NativeResumeEpisode.PendingOutcome||
+                t is StalledAdRestartPolicy.OwnedWatchUnverified)throw t
             Logger.w("TOMORROW", "reserve ${regular.key} stopped: " + t.message)
             ChallengeStore.find(ctx, pass.target, regular.key) to ("error:" + (t.message ?: t.javaClass.simpleName)).take(160)
         }
@@ -241,7 +243,8 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     private suspend fun recoverReservationAd(row: JSONObject, ad: JSONObject, sameScene: () -> Boolean = { true }): Boolean = guarded("recover_untrusted", false) {
         // A confirmed new dispatch has its own recovery. The same attempt cannot consume another restart in this pass.
         val attempt = ResumeQuota.attemptOf(ad)
-        val bound = OfficialChallengeBinding.valid(row, ad) && ReservationStallRecovery.timedOut(ad)
+        val bound = StalledAdRestartPolicy.genericMayUse(ad.optBoolean(StalledAdRestartPolicy.OWNED_WATCH_REVIEW))&&
+            OfficialChallengeBinding.valid(row, ad) && ReservationStallRecovery.timedOut(ad)
         if (!bound || attempt in restartedAttempts || LimitedVideoHold.active(ctx, day)) return@guarded false
         // Codex B18h: own liveness (not stopped(): after 23:23 a stuck ad is still cleared before 23:30), an ANA ad window
         // in front right now, unlocked, account safety clear.

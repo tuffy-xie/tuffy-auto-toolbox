@@ -120,6 +120,15 @@ object StalledAdRestart {
                 p.edit().putString(b.key,marker.toString()).putInt("count_"+date,p.getInt("count_"+date,0)+1).commit()
         }
     }
+    // The primary reservation already allows one recovery per attempt. Keep that rail independent of the Today counter.
+    @Synchronized private fun reserveOwnedReservation(c:Context,pass:ReserveDay.Pass,b:Bound):Boolean{
+        val p=prefs(c)
+        return StalledAdRestartPolicy.reserve(p.contains(b.key),0,1){
+            p.edit().putString(b.key,JSONObject().put("date",pass.target).put("sourceDay",pass.runDay).put("identity",b.key)
+                .put("controllerRun",pass.run).put("requestedAt",System.currentTimeMillis()).put("state","REQUESTED")
+                .put("reason",b.reason).put("noRewardInferred",true).put("removalTries",1).toString()).commit()
+        }
+    }
     /** The second try after a removal that left the ANA task in place; it still counts toward the daily restart limit. */
     @Synchronized private fun reserveAgain(c:Context,date:String,b:Bound,run:String,removalTry:Int):Boolean {
         val p=prefs(c);val prior=p.getString(b.key,null)?.let{JSONObject(it)}?:return false
@@ -200,8 +209,9 @@ object StalledAdRestart {
     }
     private fun uncountedKey(date:String,a:AdAttempt)="UNCOUNTED|"+dailyKey(date,a)
     /** The reservation path checks for competing dispatches without importing or updating today's journals. */
-    fun reservationCanOwnForegroundAd(c:Context,day:String,started:Long):Boolean {
-        val daily=OfficialAdStore.attempts(c,day,readOnly=true).lastOrNull()?.startedAt ?: 0L
+    fun reservationCanOwnForegroundAd(c:Context,day:String,started:Long,inLedger:Boolean=false):Boolean {
+        val history=if(inLedger)OfficialAdStore.attemptsInLedger(c,day,readOnly=true) else OfficialAdStore.attempts(c,day,readOnly=true)
+        val daily=history.lastOrNull()?.startedAt ?: 0L
         val login=LoginBonusStore.readForDisplay(c,day)?.optLong("startedAt") ?: 0L
         val rows=ReliableLedger.challengesForDisplay(c,day)
         val travel=(0 until rows.length()).any { i ->
@@ -337,13 +347,16 @@ object StalledAdRestart {
         if(live())Notifier.recoveryNeedsReview(svc,incident,"ADS")
         Logger.w("ADBLANK","run=$run relaunch_not_observed");return false
     }
-    /** Use the shared once/budget/review/Recents path for an already-admitted, still-current exact RT watch. */
+    /** Same already-admitted watch executor; reservation has its own owner/date/cutoff and once accounting. */
     internal suspend fun recoverOwnedChallengeWatch(svc:AutoAccessibilityService,date:String,run:String,key:String,ad:JSONObject,
         owner:UiOwnership.Token,scene:WatchEvidence,quietInWatch:String?,watchLive:()->Boolean,boundStillUnknown:()->Boolean,
-        enteredExactCloseStillStuck:()->Boolean,progressProbe:suspend (Boolean)->String?):Boolean {
+        enteredExactCloseStillStuck:()->Boolean,progressProbe:suspend (Boolean)->String?,reservation:ReserveDay.Pass?=null):Boolean {
         val ui=Ui(svc)
-        fun live()=watchLive()&&AutoAccessibilityService.instance===svc&&AutoAccessibilityService.activeRoutineDay()==date&&
-            AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&owner.app=="ANA"&&owner.run==run&&
+        fun sameBusinessDay()=if(reservation==null)ReserveDay.active==null&&AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date
+            else ReserveDay.active===reservation&&StalledAdRestartPolicy.primaryReservationWatch(reservation,date,TokyoDate.of(),
+                TomorrowClock.nowMinute(),AutoAccessibilityService.currentRunId)
+        fun live()=watchLive()&&AutoAccessibilityService.instance===svc&&sameBusinessDay()&&
+            AutoAccessibilityService.currentRunId==run&&owner.app=="ANA"&&owner.run==run&&
             CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&
             !AutoAccessibilityService.stopRequested&&AccountSafetyStore.changeSerial==scene.sdk.safety&&AccountSafetyStore.pending(svc)==null
         fun sdk():Boolean {
@@ -363,26 +376,30 @@ object StalledAdRestart {
             !AccountSafety.authorize(svc,"owned_challenge_stall_restart")||!boundStillUnknown())return false
         val b=Bound(identity,date,"CHALLENGES","UNCONFIRMED",reason,ad.optLong("startedAt"),false,quietInWatch!=null,
             FaultStore.recoveryId(ad.optString("runId"),"challenge",key.substringBefore('|')+"_"+ad.optInt("index")))
+        val usedCount=if(reservation==null)p.getInt("count_"+date,0) else 0
+        val limit=if(reservation==null)StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT else 1
         if(!StalledAdRestartPolicy.eligible(date,date,b.stage,b.state,b.reason,b.startedAt,System.currentTimeMillis(),false,
-                p.contains(identity),p.getInt("count_"+date,0),live(),sdk(),StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT))return false
+                p.contains(identity),usedCount,live(),sdk(),limit))return false
         var measured=quietInWatch
         if(!stallVerified(svc,date,run,b,::sdk,forceQuietReview=true,ownedProbe=progressProbe,rememberQuiet={measured=it})||
             !boundStillUnknown()||!sdk())return false
         return removeTaskAndRelaunch(svc,date,run,b,ui,owner,live=::live,originalSdk=::sdk,beforeClaim=boundStillUnknown,
             beforeRecovery={
                 StalledAdRestartPolicy.sameMeasuredQuiet(measured,progressProbe(true))&&sdk()
-            })
+            },reservation=reservation)
     }
     /** One attempt per bound ad: remove the ANA task and reopen it. No ledger change, no new viewing, no reward inferred. */
     private suspend fun removeTaskAndRelaunch(svc:AutoAccessibilityService,date:String,run:String,b:Bound,ui:Ui,owner:UiOwnership.Token?,
-        live:()->Boolean,originalSdk:(()->Boolean)?=null,beforeClaim:()->Boolean={true},beforeRecovery:suspend ()->Boolean={true}):Boolean {
+        live:()->Boolean,originalSdk:(()->Boolean)?=null,beforeClaim:()->Boolean={true},beforeRecovery:suspend ()->Boolean={true},
+        reservation:ReserveDay.Pass?=null):Boolean {
         Evidence.write(svc,"open_ad_restart_"+run+"_before.txt","identity="+b.key+";stage="+b.stage+";JST="+TokyoDate.time()+";timed_out_ad_still_open;no_new_viewing;no_reward_inferred\n"+ui.dump())
         val incident=b.incident ?: FaultStore.recoveryId(run,b.stage.lowercase(),"restart")
         FaultStore.beforeRecovery(svc,run,b.stage.lowercase(),"restart",incident,"restart")
         var claimed=false
         val finalProbeAt=StalledAdRestartPolicy.decideAfterClaim({live()&&(originalSdk?.invoke()!=false)},
-            {beforeClaim()&&reserve(svc,date,b,run).also{claimed=it}}){
-            Logger.w("ADRESTART","run=$run stage="+b.stage+" bound="+b.key+" removing_ana_task; unknown preserved")
+            {beforeClaim()&&(if(reservation==null)reserve(svc,date,b,run) else reserveOwnedReservation(svc,reservation,b)).also{claimed=it}}){
+            Logger.w("ADRESTART","run=$run stage="+b.stage+" bound="+b.key+
+                (if(originalSdk==null)" removing_ana_task" else " restart_claimed_pending_final_probe")+"; unknown preserved")
             val started=SystemClock.elapsedRealtime()
             started.takeIf{beforeRecovery()}
         }

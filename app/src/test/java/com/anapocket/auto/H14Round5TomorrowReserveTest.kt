@@ -91,6 +91,18 @@ class H14Round5TomorrowReserveTest {
         assertNull(st.tabState(target,Cat.WALK))
     }
 
+    @Test fun bookingOnlyAndSeparatelyUnconfirmedCardRetainTheOriginalLocalReviewWithoutResubmit(){
+        val a=card(Cat.WALK,walk500);val b=card(Cat.WALK,walk2)
+        val st=store("mixed_booking")
+        assertTrue(st.submit(target,TomorrowReservePolicy.identity(b),"TM_noon"))
+        val f=FakePort(mapOf(Cat.WALK to listOf(a,b)),mutableSetOf(),details(a,b)+
+            (TomorrowReservePolicy.identity(a) to free(a.title,reservedDay=target)))
+        val r=run(f,settings(AnaMode.BOTH,Cat.WALK),st)
+        assertEquals(listOf("OBSERVED_RESERVED","UNCONFIRMED"),r.outcomes.map{it.result})
+        assertTrue(r.supportsExistingLocalReview)
+        assertFalse(r.complete);assertEquals(0,r.reserved);assertTrue(f.joins.isEmpty())
+        assertEquals("SUBMITTED",st.cardState(target,TomorrowReservePolicy.identity(b)))
+    }
     @Test fun finalCardFocusLossCannotPublishCompletionEvenIfNoFollowingUnitReadsTheFence()=runBlocking{
         val a=card(Cat.WALK,walk500);val f=FakePort(mapOf(Cat.WALK to listOf(a)),mutableSetOf(),details(a))
         var focus=true

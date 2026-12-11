@@ -7,6 +7,21 @@ import org.junit.Test
 
 class OwnedChallengeStallRecoveryTest {
     private val P=StalledAdRestartPolicy
+    @Test fun primaryReservationCanOnlyRecoverItsAlreadyOpenedTargetThroughExistingStop() {
+        val day="2026-12-11";val target="2026-12-12";val run="TMprimary"
+        val pass=ReserveDay.Pass(day,target,run)
+        fun eligible(p:ReserveDay.Pass=pass,ledger:String=target,phone:String=day,
+            minute:Int=TomorrowWindowPolicy.STOP_MINUTE-1,controller:String?=run)=
+            P.primaryReservationWatch(p,ledger,phone,minute,controller)
+        assertTrue(eligible())
+        assertFalse(DayFirstGrid.newUnitRoom(TomorrowWindowPolicy.STOP_MINUTE-1))
+        assertFalse(eligible(minute=TomorrowWindowPolicy.STOP_MINUTE))
+        assertFalse(eligible(phone=target));assertFalse(eligible(ledger=day));assertFalse(eligible(controller="TMother"))
+        assertFalse(eligible(pass.copy(target=day),ledger=day))
+        assertFalse(eligible(pass.copy(manualUnit={true})))
+        assertFalse(eligible(pass.copy(gridQuick={true},gridContinue={true})))
+        assertFalse(eligible(pass.copy(run="RTwrong"),controller="RTwrong"))
+    }
     @Test fun sameTerminalRowIsIneligibleWithoutThisWatchAndFreshPhysicalDeparture() {
         fun may(reason:String="ad_timeout_95s",live:Boolean=true,dispatch:Boolean=true,departure:Boolean=true,
             unknown:Boolean=true,prior:Boolean=false)=P.ownedWatchTimeout(reason,live,dispatch,departure,unknown,prior)

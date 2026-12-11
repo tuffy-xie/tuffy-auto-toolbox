@@ -551,7 +551,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             ui.currentPackage()==pkg&&MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)
         val watchController=AutoAccessibilityService.currentRunId
         val watchOwner=CheckinRuntime.ownership.owner()
-        fun ownsStallLane()=ownedGrid==null&&ReserveDay.active==null&&freshOriginalError&&!initial&&
+        val watchReserve=ReserveDay.active
+        fun primaryWatch(pass:ReserveDay.Pass)=ReserveDay.active===pass&&
+            StalledAdRestartPolicy.primaryReservationWatch(pass,date,TokyoDate.of(),TomorrowClock.nowMinute(),watchController)
+        fun ownsStallLane()=ownedGrid==null&&freshOriginalError&&!initial&&
+            (if(watchReserve==null)ReserveDay.active==null else primaryWatch(watchReserve))&&
             (shared!=null||closeDriver.commonMBridgeOwnsWatch())
         val stallCloseProbe=AdUiClose(svc) // observation-only, no action authority or prior one-shot suppression
         data class EnteredClose(val scene:StalledAdRestart.WatchEvidence,val node:AccessibilityNodeInfo,val at:Long)
@@ -904,7 +908,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }catch(t:Throwable){closeDriver.releaseVisualCache();throw t}finally{closeNode=null}
         // R5b review: a reservation counts only the receipt that passed [receiptObserved] (bound participation + fresh copy).
         val ownedStall=ownsStallLane()&&!result.reward&&StalledAdRestartPolicy.ownedWatchTimeout(result.reason,
-            active===a&&activeRow===row&&watchController.startsWith("RT"),dispatched&&a.optString("dispatchPhase")=="DISPATCHED",
+            active===a&&activeRow===row&&(if(watchReserve==null)watchController.startsWith("RT") else primaryWatch(watchReserve)),
+            dispatched&&a.optString("dispatchPhase")=="DISPATCHED",
             a.optBoolean("adDepartureObserved"),result.state==AdState.UNCONFIRMED&&!a.optBoolean("confirmed"),false)
         val restartSdk=if(ownedStall)terminalSdk?.takeIf{stallScene()==it} else null
         if(ownedStall)a.put(StalledAdRestartPolicy.OWNED_WATCH_REVIEW,true)
@@ -933,15 +938,20 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     NativeResumeEpisode.Match(row.getString("key"),runId,a.getInt("index"),a.getLong("startedAt"),
                         id.missionId,checkNotNull(id.participationId),previous-1,checkNotNull(rewardBefore),checkNotNull(expectedReward),steps)
                 }
-                fun live()=active===a&&activeRow===row&&AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date&&
+                fun expectedDay()=if(watchReserve==null)ReserveDay.active==null&&AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date
+                    else primaryWatch(watchReserve)
+                fun live()=active===a&&activeRow===row&&expectedDay()&&
                     AutoAccessibilityService.currentRunId==watchController&&watchOwner.run==watchController&&
                     CheckinRuntime.ownership.valid(watchOwner,android.os.SystemClock.elapsedRealtime())&&
                     (shared==null||sharedLive?.invoke()==true)&&!blocked()&&!AutoAccessibilityService.stopRequested&&
-                    ReserveDay.active==null&&AccountSafetyStore.pending(svc)==null&&AccountSafetyStore.changeSerial==restartSdk.sdk.safety
+                    AccountSafetyStore.pending(svc)==null&&AccountSafetyStore.changeSerial==restartSdk.sdk.safety
                 fun currentExact(current:JSONObject,latest:JSONObject):Boolean {
                     val fixed=a.optJSONObject("officialBinding")?:return false
                     return panel!=null&&matchedCurrent(current,panel,date)===latest&&
                         current.optString("state")=="UNCONFIRMED"&&latest.optString("state")=="UNCONFIRMED"&&
+                        (watchReserve==null||current.optString("reserveSource")==ReserveDay.SOURCE&&
+                            current.optString("reserveRunDay")==watchReserve.runDay&&
+                            row.optString("reserveRun").isNotBlank()&&current.optString("reserveRun")==row.optString("reserveRun"))&&
                         latest.optJSONObject("officialBinding")?.toString()==fixed.toString()&&fixed.optString("controllerRun")==watchController&&
                         latest.optString("reason")==result.reason&&latest.optBoolean("adDepartureObserved")&&
                         latest.optLong("finishedAt")==a.optLong("finishedAt")&&latest.optLong("dispatchCompletedAt")==a.optLong("dispatchCompletedAt")&&
@@ -949,8 +959,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         (shared==null||shared.acceptsReceipt(current,latest,panel.identity.copy(boostCount=previous),previous))&&live()
                 }
                 fun stillUnknown():Boolean {
+                    // This is also the final ChallengeStore -> ReliableLedger -> account lock's predicate.
+                    // Read the official-ad journal under that monitor without taking OfficialAdStore's inverse lock.
+                    val inLedger=Thread.holdsLock(ReliableLedger)
+                    if(watchReserve!=null&&!StalledAdRestart.reservationCanOwnForegroundAd(svc,watchReserve.runDay,a.optLong("startedAt"),inLedger=inLedger))return false
+                    val daily=if(inLedger)OfficialAdStore.attemptsInLedger(svc,date,readOnly=true) else OfficialAdStore.attempts(svc,date,readOnly=true)
                     if(panel==null||!live()||LimitedVideoHold.active(svc,date)||
-                        MaxBoostCoordinator.hasPending(svc,date,readOnly=true)||OfficialAdStore.attempts(svc,date,readOnly=true).any{!it.terminal}||
+                        MaxBoostCoordinator.hasPending(svc,date,readOnly=true)||daily.any{!it.terminal}||
                         LoginBonusStore.readForDisplay(svc,date)?.optString("state") in setOf("AD_OPENING","AD_PLAYING","AD_CLOSE_AVAILABLE"))return false
                     val all=ReliableLedger.challengesForDisplay(svc,date)
                     if((0 until all.length()).any{i->all.getJSONObject(i).let{it.optString("key")!=panel.key&&
@@ -962,7 +977,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 val sameQuiet=quietDigest?.takeIf{quietSdk==restartSdk&&
                     OpaqueRecoveryPolicy.freshStallReview(OpaqueRecoveryPolicy.STALL_QUIET_MS,quietAt,System.currentTimeMillis())}
                 if(panel!=null&&StalledAdRestart.recoverOwnedChallengeWatch(svc,date,watchController,panel.key,a,watchOwner,restartSdk,
-                        sameQuiet,::live,::stillUnknown,{mayRemoveScene(restartSdk)},{force->measureStallScene(restartSdk,force)})){
+                        sameQuiet,::live,::stillUnknown,{mayRemoveScene(restartSdk)},{force->measureStallScene(restartSdk,force)},watchReserve)){
                     navigationEpoch++
                     // No resume click, no new viewing, no native navigation on return. Only the same ad's positive receipt.
                     repeat(8){
