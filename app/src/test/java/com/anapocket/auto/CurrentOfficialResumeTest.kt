@@ -1140,7 +1140,8 @@ class CurrentOfficialResumeTest {
         assertNull(CurrentOfficialResume.baselineState(acceptRenewed(interrupted(sameNarrow),sameNarrow),next,measuredFarther))
         val anonymousNarrow=old.copy(scope=oldRange)
         val oldOutside=interrupted(anonymousNarrow)
-        assertNotNull(CurrentOfficialResume.baselineState(acceptRenewed(oldOutside,anonymousNarrow),next,measuredFarther))
+        // The general native Resume can start its SDK before any range filter sees the card.
+        assertNull(CurrentOfficialResume.baselineState(acceptRenewed(oldOutside,anonymousNarrow),next,measuredFarther))
         val corrupted=JSONObject(oldOutside.toString())
         corrupted.getJSONObject("active").getJSONObject("limits").put("unexpected_category",1)
         assertNull(CurrentOfficialResume.baselineState(acceptRenewed(corrupted,anonymousNarrow),next,measuredFarther))

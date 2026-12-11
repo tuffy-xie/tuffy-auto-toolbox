@@ -238,21 +238,6 @@ internal object CurrentOfficialResume {
             past.optString("activity").isNotBlank()&&past.optLong("generation",-1)>=0&&past.optLong("openedAt")>0&&
             priorPromptScope(past)!=null
 
-    private fun priorRangeProvesDisjoint(past:JSONObject,current:Card):Boolean {
-        val prior=priorPromptScope(past)?:return false
-        val raw=past.optJSONObject("limits")?.takeIf{it.length()>0}?:return false
-        val limits=linkedMapOf<Cat,Int>()
-        for(key in raw.keys().asSequence()){
-            val cat=Cat.ofName(key)?.takeIf{it.name==key}?:return false
-            val n=raw.opt(key)
-            val meters=when(n){is Int->n;is Long->n.takeIf{it in 1L..Int.MAX_VALUE.toLong()}?.toInt();else->null}
-                ?.takeIf{it>0}?:return false
-            limits[cat]=meters
-        }
-        val scoped=prior.copy(limits=limits)
-        return scoped.queueKey()==past.optString("queueKey")&&!scoped.allowedCard(current.cat,current.meters)
-    }
-
     private fun ownsUnsettledFirstProvider(past:JSONObject,first:JSONObject?):Boolean {
         if(first==null||past.optString("phase")!=Phase.SENT.name||!past.optBoolean("accepted"))return false
         val acceptedAt=past.optLong("acceptedAt")
@@ -280,10 +265,9 @@ internal object CurrentOfficialResume {
             val original=past.optJSONObject("currentCardBeforeInput")?.takeIf{it.optString("day")==current.day}
             val m=original?.optLong("mission")?:0L;val p=original?.optLong("participant")?:0L
             val cm=current.mission;val cp=current.participant
-            // Actual official identity wins over a category or distance label that changed after the click.
-            if(m>0&&p>0&&cm!=null&&cp!=null)return@none m==cm&&p==cp
-            if((m>0&&m==cm)||(p>0&&p==cp))return@none true
-            !priorRangeProvesDisjoint(past,current)
+            // Today Resume may start its first SDK before a card/range is known. A saved limit, even a
+            // faithful one, cannot exclude that anonymous physical effect. Complete distinct official IDs can.
+            !(m>0&&p>0&&cm!=null&&cp!=null&&(m!=cm||p!=cp))
         }
     }
 
