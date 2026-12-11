@@ -34,6 +34,14 @@ class TodayMaxPhysicalRouteTest {
         assertFalse(MaxBoostEdge.OWN_ENTERED_UNCERTAIN.postProved(true,true,false))
         assertFalse(MaxBoostEdge.OWN_ENTERED_UNCERTAIN.postProved(true,false,true))
         assertTrue(MaxBoostEdge.OWN_ENTERED_UNCERTAIN.postProved(true,true,true))
+        val expected=OfficialChallengeIdentity(41,52,5)
+        val own=MaxBoostEdge.OWN_ENTERED_UNCERTAIN
+        assertTrue(own.exactReturnedDetail(expected,expected.copy(boostCount=null),true))
+        assertFalse(own.exactReturnedDetail(expected,expected,false))
+        assertFalse(own.exactReturnedDetail(expected,expected.copy(boostCount=4),true))
+        assertFalse(own.exactReturnedDetail(expected,expected.copy(participationId=53),true))
+        assertFalse(own.exactReturnedDetail(expected,expected.copy(participationId=null),true))
+        assertFalse(own.exactReturnedDetail(expected.copy(participationId=null),expected,true))
     }
     @Test fun sameNonceProvenZeroCanBeSafelyReconsideredButOnlyOnceInRealFlow()=runBlocking {
         val key=TodayMaxInput.Key.of("2026-12-12",Cat.WALK,"ウォーキング 5km",5000,41,52)!!

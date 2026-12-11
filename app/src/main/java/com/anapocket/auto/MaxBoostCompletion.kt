@@ -12,6 +12,9 @@ internal enum class MaxBoostEdge {
     val physical get()=this==OWN_ENTERED_UNCERTAIN||this==ACCEPTED
     fun postProved(generationAdvanced:Boolean,sameScope:Boolean,matchingOfficialPost:Boolean)=
         physical&&generationAdvanced&&sameScope&&matchingOfficialPost
+    fun exactReturnedDetail(expected:OfficialChallengeIdentity?,fresh:OfficialChallengeIdentity?,nativeFive:Boolean)=
+        nativeFive&&expected!=null&&expected.participationId!=null&&fresh!=null&&expected.sameParticipation(fresh)&&
+            (fresh.boostCount==null||fresh.boostCount==5)
     fun asClick()=MaxBoostClick(if(this==KNOWN_ZERO)"NONE" else "NATIVE_ACTION_CLICK",
         this==ACCEPTED,null,"current_official_max_"+name.lowercase())
 }

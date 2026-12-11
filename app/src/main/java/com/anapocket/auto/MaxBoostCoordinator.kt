@@ -296,6 +296,40 @@ private class MaxBoostUi(private val svc:AutoAccessibilityService) {
 
 object MaxBoostCoordinator {
     private class CurrentOfficialRouted:IllegalStateException()
+    /** Own false delivery is only recovered by the original exact native joined task visibly at five. */
+    private fun stillNativeHost(before:ForegroundActivityEvent?,now:ForegroundActivityEvent?)=
+        before!=null&&now!=null&&before.pkg==StartupPolicy.ANA&&now.pkg==before.pkg&&
+            before.component==now.component&&MaxBoostDialogPolicy.nativeHost(now.component)&&
+            (now==before||now.sequence==before.sequence+1&&now.atUptime>before.atUptime)
+    private suspend fun uncertainDetail(svc:AutoAccessibilityService,screen:MaxBoostUi,ui:Ui,
+        original:MaxBoostUiSnapshot,title:String,day:String,expected:OfficialChallengeIdentity?,
+        sameOwner:()->Boolean):(() -> Boolean)? {
+        if(expected?.participationId==null||original.frame.page!=MaxBoostPage.DETAIL||!original.frame.trusted)return null
+        val activity=svc.activityEvent?:return null
+        val generation=DetailEvents.generation()
+        val safety=AccountSafetyStore.changeSerial
+        fun nativeFive(frame:MaxBoostUiSnapshot)=ChallengeDetailReceipt.maxMatches(title,day,
+            frame.fields["text_name"],frame.fields["text_date"],frame.fields["text_attended"],
+            frame.fields["boost_count_text"],frame.fields["text_point_value"]?.replace(",","")?.toIntOrNull())
+        fun still():Boolean {
+            if(!sameOwner()||svc.activityEvent!=activity||DetailEvents.generation()!=generation||
+                AccountSafetyStore.changeSerial!=safety||activity.pkg!=StartupPolicy.ANA||
+                !MaxBoostDialogPolicy.nativeHost(activity.component)||
+                FocusedOwnedWindow.window(svc,StartupPolicy.ANA)!=original.frame.windowId)return false
+            val measured=screen.capture()
+            return measured.frame==original.frame&&nativeFive(measured)&&DetailEvents.generation()==generation&&
+                svc.activityEvent==activity&&sameOwner()
+        }
+        if(!still())return null
+        val first=ui.officialChallengeIdentity()
+        if(!MaxBoostEdge.OWN_ENTERED_UNCERTAIN.exactReturnedDetail(expected,first,true)||!still())return null
+        delay(350L)
+        if(!still())return null
+        val again=ui.officialChallengeIdentity()
+        return (::still).takeIf{it()&&first==again&&
+            MaxBoostEdge.OWN_ENTERED_UNCERTAIN.exactReturnedDetail(expected,again,true)}
+    }
+
     /** Common MAX completion protocol, bound here to the newly witnessed native session rather than a legacy ad row. */
     internal suspend fun finishCurrent(svc:AutoAccessibilityService,engine:AutomationEngine,scope:CurrentOfficialResume.Scope,
         offer:CurrentOfficialResume.Offer,live:()->Boolean,exactMax:suspend ()->Boolean,
@@ -309,7 +343,8 @@ object MaxBoostCoordinator {
         var attempts=0
         var ackAccepted=false
         var currentEdge:MaxBoostEdge?=null;var edgeGeneration=-1L
-        var edgeForeign=-1L;var edgeSession=""
+        var edgeForeign=-1L;var edgeSession="";var sentActivity="";var sentEvent:ForegroundActivityEvent?=null
+        var exactUncertainReturn:(()->Boolean)?=null
         var list:SharedChallengeContinuation.ListStamp?=null
         fun allowed()=live()&&AccountSafetyStore.pending(svc)==null
         suspend fun sameDetail(snap:MaxBoostUiSnapshot):Boolean {
@@ -338,11 +373,12 @@ object MaxBoostCoordinator {
                 val epoch=DetailEvents.generation()
                 val n=screen.exactCurrentOk(frame)?:return MaxBoostClick("NONE",false,null,"current_official_MAX_OK_missing")
                 val foreign=svc.anaForeignWindowSequence.get();val session=svc.resumeObservationSession
+                val host=AutoAccessibilityService.foregroundActivity;val rawEvent=svc.activityEvent
                 val edge=dispatch("MAX",n){
                     allowed()&&frame.windowId==offer.window&&DetailEvents.generation()==epoch&&screen.exactCurrentOk(frame)==n
                 }
                 ackAccepted=edge==MaxBoostEdge.ACCEPTED
-                currentEdge=edge;edgeGeneration=epoch;edgeForeign=foreign;edgeSession=session
+                currentEdge=edge;edgeGeneration=epoch;edgeForeign=foreign;edgeSession=session;sentActivity=host;sentEvent=rawEvent
                 return edge.asClick()
             }
             override suspend fun actionResult(number:Int,result:MaxBoostClick){}
@@ -360,15 +396,22 @@ object MaxBoostCoordinator {
                         svc.anaForeignWindowSequence.get()==edgeForeign&&svc.resumeObservationSession==edgeSession,true)==true)&&
                     SharedChallengeContinuation.returnToMeasuredList(page,{
                     val snap=screen.capture()
-                    if(!sameDetail(snap)||!ackAccepted&&
-                        (svc.anaForeignWindowSequence.get()!=edgeForeign||svc.resumeObservationSession!=edgeSession))
-                        return@returnToMeasuredList false
+                    if(ackAccepted){if(!sameDetail(snap))return@returnToMeasuredList false}
+                    else{
+                        val m=offer.card.mission?:return@returnToMeasuredList false
+                        val p=offer.card.participant?:return@returnToMeasuredList false
+                        fun continuous()=allowed()&&DetailEvents.generation()>edgeGeneration&&
+                            svc.anaForeignWindowSequence.get()==edgeForeign&&svc.resumeObservationSession==edgeSession&&
+                            AutoAccessibilityService.foregroundActivity==sentActivity&&stillNativeHost(sentEvent,svc.activityEvent)
+                        exactUncertainReturn=uncertainDetail(svc,screen,ui,snap,offer.card.title,scope.target,
+                            OfficialChallengeIdentity(m,p,5),::continuous)?:return@returnToMeasuredList false
+                    }
                     val n=ui.foregroundNodes().singleOrNull{it.windowId==snap.frame.windowId&&
                         it.packageName?.toString()==MaxBoostDialogPolicy.PACKAGE&&it.isVisibleToUser&&it.isEnabled&&it.isClickable&&
                         it.viewIdResourceName==MaxBoostDialogPolicy.PACKAGE+":id/close"&&
                         it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}}?:return@returnToMeasuredList false
                     val epoch=DetailEvents.generation()
-                    if(dispatch("DETAIL",n){allowed()&&DetailEvents.generation()==epoch&&
+                    if(dispatch("DETAIL",n){allowed()&&(ackAccepted||exactUncertainReturn?.invoke()==true)&&DetailEvents.generation()==epoch&&
                             FocusedOwnedWindow.window(svc,MaxBoostDialogPolicy.PACKAGE)==snap.frame.windowId&&
                             screen.capture().frame==snap.frame}!=MaxBoostEdge.ACCEPTED)return@returnToMeasuredList false
                     delay(1300L);true
@@ -582,6 +625,8 @@ object MaxBoostCoordinator {
                 DetailEvents.generation()==generation&&AccountSafetyStore.changeSerial==safety&&liveNow()
         var issuedTodayMax:Pair<TodayMaxInput.Key,String>?=null
         var todayPhysical:MaxBoostEdge?=null;var todayGeneration=-1L;var todayForeign=-1L;var todaySession=""
+        var todayActivity="";var todayEvent:ForegroundActivityEvent?=null;var uncertainPost:Pair<MaxBoostFrame,()->Boolean>?=null
+        var verifiedTodayList:(()->Boolean)?=null
         val port=object:MaxBoostCompletionPort {
             override fun now()=SystemClock.elapsedRealtime()
             override fun allowed()=liveNow()&&AccountSafety.authorize(svc,"max_boost_completion")
@@ -600,14 +645,21 @@ object MaxBoostCoordinator {
             }
             override fun persistedAttempts()=MaxBoostCompletionStore.read(svc,binding)!!.optInt("attempts")
             override fun persistedResumeRequested()=MaxBoostCompletionStore.read(svc,binding)!!.optBoolean("finalResumeRequested")
-            override suspend fun frame()=screen.capture(binding).frame.let{f->
-                if((todayOwner!=null||currentQueue?.verifiedToday==true)&&f.page!=MaxBoostPage.MAX_DIALOG&&
-                    MaxBoostDialogPolicy.safePost(f.page)&&todayPhysical!=null){
-                    val canProve=todayPhysical==MaxBoostEdge.ACCEPTED||f.page==MaxBoostPage.DETAIL&&
-                        todayPhysical?.postProved(DetailEvents.generation()>todayGeneration,liveNow()&&
-                            svc.anaForeignWindowSequence.get()==todayForeign&&svc.resumeObservationSession==todaySession,true)==true
-                    if(canProve)f else f.copy(trusted=false)
-                }else f
+            override suspend fun frame():MaxBoostFrame {
+                val snap=screen.capture(binding);val f=snap.frame
+                val action=todayPhysical
+                if((todayOwner==null&&currentQueue?.verifiedToday!=true)||!MaxBoostDialogPolicy.safePost(f.page)||
+                    action==null||action==MaxBoostEdge.ACCEPTED)return f
+                fun sameOwner()=allowed()&&DetailEvents.generation()>todayGeneration&&
+                    svc.anaForeignWindowSequence.get()==todayForeign&&svc.resumeObservationSession==todaySession&&
+                    AutoAccessibilityService.foregroundActivity==todayActivity&&stillNativeHost(todayEvent,svc.activityEvent)
+                if(action!=MaxBoostEdge.OWN_ENTERED_UNCERTAIN||f.page!=MaxBoostPage.DETAIL||!sameOwner())return f.copy(trusted=false)
+                val existing=uncertainPost
+                if(existing?.first==f&&existing.second())return f
+                val proof=uncertainDetail(svc,screen,Ui(svc),snap,binding.title,binding.date,queueIdentity,::sameOwner)
+                    ?:return f.copy(trusted=false)
+                uncertainPost=f to proof
+                return f
             }
             override suspend fun reserveAttempt(number:Int){
                 if(strictOwner!=null&&number!=1)
@@ -642,6 +694,7 @@ object MaxBoostCoordinator {
                             ?:return MaxBoostClick("NONE",false,null,"current_native_MAX_identity_missing")
                         var edge=TodayMaxInput.Result.KNOWN_ZERO
                         val foreign=svc.anaForeignWindowSequence.get();val session=svc.resumeObservationSession
+                        val host=AutoAccessibilityService.foregroundActivity;val rawEvent=svc.activityEvent
                         ui.clickExactSemanticOwnedAtBoundary(node,strictOwner,::exact){live,emit->
                             val nonce=java.util.UUID.randomUUID().toString()
                             edge=TodayMaxInput.send(svc,key,nonce,live,emit)
@@ -655,7 +708,7 @@ object MaxBoostCoordinator {
                             TodayMaxInput.Result.OWN_ENTERED_UNCERTAIN->MaxBoostEdge.OWN_ENTERED_UNCERTAIN
                             TodayMaxInput.Result.ACCEPTED->MaxBoostEdge.ACCEPTED
                         }
-                        todayPhysical=typed;todayGeneration=generation;todayForeign=foreign;todaySession=session
+                        todayPhysical=typed;todayGeneration=generation;todayForeign=foreign;todaySession=session;todayActivity=host;todayEvent=rawEvent
                         return typed.asClick()
                     }
                     val sent=ui.clickExactSemanticOwned(node,strictOwner,::exact)
@@ -708,6 +761,7 @@ object MaxBoostCoordinator {
                 }
             }
             override suspend fun dismissed(page:MaxBoostPage){
+                if(todayPhysical==MaxBoostEdge.OWN_ENTERED_UNCERTAIN)return // No pre-route legacy writes for false delivery.
                 check(MaxBoostCompletionStore.valid(svc,binding)){"MAX_BOOST_DIALOG_DISMISS_FAILED:binding_changed_after_close"}
                 MaxBoostCompletionStore.update(svc,binding){it.put("phase","DISMISSED").put("verifiedPage",page.name)}
                 // Codex review A5: the final dialog closed and verified ends any interruption this row counted (row account only).
@@ -727,7 +781,8 @@ object MaxBoostCoordinator {
                             !GridOriginalFront.clear(svc,actual.windowId))return@returnToMeasuredList false
                         val ui=Ui(svc)
                         val official=ui.officialChallengeIdentity()?:return@returnToMeasuredList false
-                        fun exactDetail()=if(strictOwner!=null)safeMeasuredFrame(actual,generation,safety)
+                        fun exactDetail()=if(strictOwner!=null)safeMeasuredFrame(actual,generation,safety)&&
+                             (todayPhysical!=MaxBoostEdge.OWN_ENTERED_UNCERTAIN||uncertainPost?.second?.invoke()==true)
                             else allowed()&&DetailEvents.generation()==generation&&
                                 GridOriginalFront.clear(svc,actual.windowId)&&screen.capture(binding).frame==actual
                         if(!strictIdentity.sameParticipation(official)||!exactDetail())return@returnToMeasuredList false
@@ -743,7 +798,13 @@ object MaxBoostCoordinator {
                         if(strictOwner==null)engine.observeSharedCategory(c,binding.date,::allowed,ReserveDay.active?.takeIf{it.target==binding.date})
                         else{
                             val list=engine.measureCurrentOfficialList(setOf(c),binding.date,live=::allowed)
-                            list!=null&&engine.acceptCurrentOfficialList(list,live=::allowed)
+                             val accepted=list!=null&&engine.acceptCurrentOfficialList(list,live=::allowed)
+                             if(!accepted||list==null)false
+                             else if(todayPhysical==MaxBoostEdge.OWN_ENTERED_UNCERTAIN){
+                                 val current=engine.observeSharedCategoryStamp(c,binding.date,::allowed,menu=true)
+                                 verifiedTodayList=current?.let{engine.pinTodaySharedList(it,::allowed)}
+                                 verifiedTodayList?.invoke()==true
+                             }else true
                         }
                     })
                 }
@@ -776,8 +837,13 @@ object MaxBoostCoordinator {
                 }
             }
             override suspend fun routed(){
-                issuedTodayMax?.let{(key,nonce)->TodayMaxInput.routed(svc,key,nonce,::liveNow)}
-                MaxBoostCompletionStore.update(svc,binding){it.put("phase","ROUTED")}
+                fun still()=liveNow()&&(todayPhysical!=MaxBoostEdge.OWN_ENTERED_UNCERTAIN||verifiedTodayList?.invoke()==true)
+                check(still()){"MAX_BOOST_CATEGORY_RESTORE_FAILED:actual_owned_list_no_longer_same"}
+                MaxBoostCompletionStore.update(svc,binding){
+                    check(still()){"MAX_BOOST_CATEGORY_RESTORE_FAILED:actual_owned_list_no_longer_same"}
+                    it.put("phase","ROUTED")
+                }
+                issuedTodayMax?.let{(key,nonce)->TodayMaxInput.routed(svc,key,nonce,::still)}
                 Logger.i("MAXBOOST","run=$run key=${binding.key} category=${binding.cat} today_verified=true continue_scan=true")
             }
             override suspend fun failure(code:String,detail:String){

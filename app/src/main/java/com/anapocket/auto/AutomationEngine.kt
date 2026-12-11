@@ -1180,6 +1180,29 @@ class AutomationEngine(
         return HandedBackScan(result,scope.terminal,menu&&current()&&todayDatePins[cat]==openingDay,
             menu&&scope.continuous&&(scope.explicitEmpty||scope.coverage.whole()))
     }
+    /** Synchronous just-sampled Today list witness for an exact routing CAS, never new input permission. */
+    internal fun pinTodaySharedList(stamp:SharedChallengeContinuation.ListStamp,live:()->Boolean):(() -> Boolean)? {
+        val epoch=DetailEvents.generation();val session=svc.resumeObservationSession
+        val foreign=svc.anaForeignWindowSequence.get();val revision=Prefs.fixedRevision.get()
+        val event=svc.activityEvent;val owner=CheckinRuntime.ownership.owner()?:return null
+        fun owned()=live()&&AutoAccessibilityService.instance===svc&&CheckinRuntime.ownership.owner()==owner&&
+            CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&
+            svc.resumeObservationSession==session&&svc.anaForeignWindowSequence.get()==foreign&&
+            DetailEvents.generation()==epoch&&Prefs.fixedLive(revision)&&svc.activityEvent==event&&stamp.day==scanDate
+        fun dom():String? {
+            ui.refreshCache()
+            if(!owned()||!physicalCurrentQueue(stamp.window,stamp.category,::owned,menu=true)||
+                nativeTailSelection(stamp.window)?.let{it!=stamp.category}==true)return null
+            if(!stamp.position.startsWith("VERIFIED_NATIVE_EMPTY:")&&dailyPositionSignature()!=stamp.position)return null
+            val nodes=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==stamp.window&&it.packageName?.toString()==pkg}
+            if(nodes.isEmpty())return null
+            return nodes.joinToString("\u0001"){n->listOf(n.viewIdResourceName,n.className,n.text,n.contentDescription,
+                n.isSelected,n.isEnabled,Rect().also(n::getBoundsInScreen).toShortString()).joinToString("\u0000")}.takeIf{owned()}
+        }
+        val snapshot=dom()?:return null
+        return {dom()==snapshot&&owned()}
+    }
+
     private fun scanTailFields(stamp:SharedChallengeContinuation.ListStamp):String? {
         if(FocusedOwnedWindow.window(svc,pkg)!=stamp.window)return null
         val nodes=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==stamp.window}

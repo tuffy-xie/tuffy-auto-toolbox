@@ -30,7 +30,7 @@ internal class CurrentNativeBoostWork(
         return CurrentOfficialResume.Departure(ticket.token,ticket.prompt.window,next.window,true,true,rebuilt.key)
     }
     override fun begin(ticket:CurrentOfficialResume.Ticket,owner:UiOwnership.Token,live:()->Boolean){
-        this.ticket=ticket;this.owner=owner;alive=live;nativeMaxIssued=null;nativeMaxUncertain=null
+        this.ticket=ticket;this.owner=owner;alive=live;nativeMaxIssued=null;nativeMaxUncertain=null;finalListProof=null
         resumeBeforeEvent=svc.activityEvent?.sequence?:0L
         availableCurrentOpen=ticket.actualCardBefore
     }
@@ -78,6 +78,7 @@ internal class CurrentNativeBoostWork(
         !RewardClaimPolicy.nativeRetained(svc,ticket.scope.day)&&!NativeDailySurface.unverifiedReceiptCopy(svc,ui)
     private var nativeMaxIssued:Pair<TodayMaxInput.Key,String>?=null
     private var nativeMaxUncertain:CurrentOfficialResume.Offer?=null
+    private var finalListProof:Pair<CurrentOfficialResume.ListReturn,()->Boolean>?=null
     private fun todayMaxEdge(offer:CurrentOfficialResume.Offer,n:AccessibilityNodeInfo,current:()->Boolean):MaxBoostEdge {
         val key=TodayMaxInput.Key.of(offer.card)?:return MaxBoostEdge.HELD_OR_UNCERTAIN
         fun exact()=alive()&&nativeLive()&&current()
@@ -291,9 +292,17 @@ internal class CurrentNativeBoostWork(
         val fresh=engine.observeSharedCategoryStamp(prior.category,prior.day,::nativeLive,pass,menu=pass==null)?:return null
         if(fresh!=prior)return null
         val actual=CurrentOfficialResume.ListReturn(fresh.window,fresh.day,fresh.category,fresh.position)
+        if(ticket.scope.rail!=CurrentOfficialResume.Rail.TODAY)return actual
+        val same=engine.pinTodaySharedList(fresh,::nativeLive)?:return null
         val uncertain=nativeMaxUncertain
-        if(uncertain!=null&&!CurrentOfficialResumeStore.verifyUncertainMaxReturn(svc,ticket,uncertain,actual,::nativeLive))return null
-        nativeMaxIssued?.let{(key,nonce)->TodayMaxInput.routed(svc,key,nonce,::nativeLive)}
+        if(uncertain!=null&&!CurrentOfficialResumeStore.verifyUncertainMaxReturn(svc,ticket,uncertain,actual,same))return null
+        if(!same())return null
+        finalListProof=actual to same
         return actual
+    }
+    override fun listStillCurrent(at:CurrentOfficialResume.ListReturn):Boolean=
+        ticket.scope.rail!=CurrentOfficialResume.Rail.TODAY||finalListProof?.let{it.first==at&&it.second()}==true
+    override fun listCommitted(at:CurrentOfficialResume.ListReturn){
+        nativeMaxIssued?.let{(key,nonce)->TodayMaxInput.routed(svc,key,nonce){listStillCurrent(at)}}
     }
 }
