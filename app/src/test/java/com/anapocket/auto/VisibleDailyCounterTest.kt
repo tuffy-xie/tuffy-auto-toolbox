@@ -88,7 +88,11 @@ class VisibleDailyCounterTest {
         assertTrue(current.contains("sameOfficialHome(w,AutoAccessibilityService.foregroundStamp,AutoAccessibilityService.foregroundActivity)"))
         assertTrue(current.contains("FocusedOwnedWindow.window(svc,PKG)"))
         assertTrue(native.contains("AccountRiskPolicy.detect("))
-        assertTrue(focused.contains("it.id==id&&it.isFocused&&it.isActive&&it.type==AccessibilityWindowInfo.TYPE_APPLICATION"))
+        val exactFocusSelection=Regex(
+            """val focus=windows\.singleOrNull\{([A-Za-z_][A-Za-z_0-9]*)->\s*"""+
+                """\(\1\.id==id&&\1\.isFocused&&\1\.isActive&&\1\.type==AccessibilityWindowInfo\.TYPE_APPLICATION\)\.also\{[^}\r\n]+\}\s*\}\?:return no\("""
+        )
+        assertNotNull(exactFocusSelection.find(focused))
         for(source in listOf(a,native,focused))for(s in listOf("ui.tap","ui.click","launchApp","refreshOfficialEntry","DeviceReady.ensure","overlay.show",
             "OfficialAdStore.observe","OfficialAdStore.reserve","OfficialAdStore.finish","hasRecordedReceipt(","AccountSafety.authorize",
             "ReliableLedger.","RoutineRetry.","RoutineStore.","FaultStore.","Evidence.capture"))assertFalse(s,source.contains(s))
