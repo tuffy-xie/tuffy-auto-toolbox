@@ -168,12 +168,30 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     override suspend fun locked() = guarded("locked", null) { e.tomorrowLocked() }
     override suspend fun lockedAfterScan(cat: Cat) = guarded("locked after scan $cat", null) { nav{e.tomorrowLockedAfterScan(cat)} }
     override suspend fun unlock(beforeTap: () -> Boolean) = if(narrow)UnlockTap.REFUSED_BEFORE_TAP else guarded("unlock", UnlockTap.STUCK) { e.tomorrowUnlock(beforeTap) }
-    override suspend fun scan(cat: Cat): List<TomorrowCard>? = guarded<List<TomorrowCard>?>("scan $cat", null) { nav{e.scanTomorrowCards(cat)} }
-    override suspend fun verifiesEmptyForIncident(cat:Cat):Boolean =
-        !narrow&&!stopped()&&e.tomorrowLockedAfterScan(cat)==false&&
-            e.observeSharedCategoryStamp(cat,pass.target,{!stopped()},pass)?.position?.startsWith("VERIFIED_NATIVE_EMPTY:")==true
+    private val scannedForIncident=mutableMapOf<Cat,Pair<TaskRecoveryJournal.QueueEpoch,Long>>()
+    private val emptyForIncident=mutableMapOf<Cat,TaskRecoveryJournal.EmptyColumn>()
+    override suspend fun scan(cat: Cat): List<TomorrowCard>? = guarded<List<TomorrowCard>?>("scan $cat", null) {
+        val epoch=if(narrow)null else TaskRecoveryJournal.queueEpoch(ctx)
+        val started=System.currentTimeMillis()
+        scannedForIncident.remove(cat)
+        emptyForIncident.remove(cat)
+        val result=nav{e.scanTomorrowCards(cat)}
+        if(result!=null&&epoch!=null&&TaskRecoveryJournal.queueEpoch(ctx)==epoch)scannedForIncident[cat]=epoch to started
+        result
+    }
+    override suspend fun verifiesEmptyForIncident(cat:Cat):Boolean {
+        val (epoch,started)=scannedForIncident[cat]?:return false
+        if(narrow||stopped()||TaskRecoveryJournal.queueEpoch(ctx)!=epoch||e.tomorrowLockedAfterScan(cat)!=false)return false
+        val native=e.observeSharedCategoryStamp(cat,pass.target,{!stopped()},pass)
+            ?.takeIf{it.position.startsWith("VERIFIED_NATIVE_EMPTY:")}?:return false
+        if(stopped()||TaskRecoveryJournal.queueEpoch(ctx)!=epoch)return false
+        val active=CurrentOfficialResumeStore.read(ctx)?.optJSONObject("active")?:return false
+        val cap=active.optJSONObject("limits")?.optInt(cat.name)?.takeIf{it>0}?:return false
+        emptyForIncident[cat]=TaskRecoveryJournal.EmptyColumn(epoch,cat,cap,started,System.currentTimeMillis(),native.window)
+        return true
+    }
     override fun verifiedWholeEmptyForIncident(scanned:Map<Cat,Int>){
-        if(!narrow&&!stopped())TaskRecoveryJournal.verifiedEmpty(ctx,run,scanned){!stopped()}
+        if(!narrow&&!stopped())TaskRecoveryJournal.verifiedEmpty(ctx,run,scanned,emptyForIncident.values){!stopped()}
     }
     override suspend fun open(card: TomorrowCard) = guarded("open", false) {
         ownOpened=null

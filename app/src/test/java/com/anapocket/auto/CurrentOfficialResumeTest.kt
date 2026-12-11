@@ -352,6 +352,51 @@ class CurrentOfficialResumeTest {
         assertEquals(2,secondOpens)
     }
 
+    @Test fun compactVisibleSameTitleCanReadDistinctMissionWithoutCertifyingAWholeColumn(){
+        val original="CAR|native visible title"
+        val old="""{"state":"UNCONFIRMED","oldOfficialMission":30}"""
+        assertFalse(ChallengeScanPolicy.verifiedCurrentListTop(false,false,false,false))
+        // Both missing prior and archived mismatch allow the proven current visible list to be used, for different purposes.
+        assertEquals(CurrentOfficialResume.VisibleNext.UNTOUCHED,CurrentOfficialResume.visibleNext(false,null,null,false))
+        assertEquals(CurrentOfficialResume.VisibleNext.INSPECT_ONLY,CurrentOfficialResume.visibleNext(true,old,old,false))
+        assertNull(CurrentOfficialResume.visibleNext(true,old,old,true))
+        assertNull(CurrentOfficialResume.visibleNext(false,old+" ",old,false))
+        val sent=mutableListOf<String>()
+        for(mission in listOf<Long?>(null,30,40)){
+            val current=mission?.let{OfficialChallengeIdentity(it,null,null)}
+            val fresh=CurrentOfficialResume.officialAliasKey(original,30,current)
+            if(fresh!=null)sent+=fresh
+        }
+        assertEquals(listOf("CAR|native visible title|CURRENT_OFFICIAL_MISSION:40"),sent)
+        assertEquals("""{"state":"UNCONFIRMED","oldOfficialMission":30}""",old)
+    }
+
+    @Test fun wholeScopeCannotBorrowAColumnScannedBeforeTheLatestRelaunch(){
+        val before=TaskRecoveryJournal.QueueEpoch("old-handback",scope.owner,day,day,100L)
+        val active=before.copy(token="new-same-owner-handback",after=200L)
+        val chosen=mapOf(Cat.WALK to 2_000,Cat.CAR to 10_000)
+        val walk=TaskRecoveryJournal.EmptyColumn(active,Cat.WALK,2_000,220L,255L,12)
+        val car=TaskRecoveryJournal.EmptyColumn(active,Cat.CAR,10_000,275L,299L,14)
+        assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk.copy(epoch=before),car),350L))
+        assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk.copy(started=199L),car),350L))
+        assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(car),350L))
+        assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk.copy(cap=4_000),car),350L))
+        assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk,car.copy(window=-1)),350L))
+        assertTrue(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk,car),350L))
+    }
+
+    @Test fun tomorrowSdkEvidenceRequiresAnActualUnobstructedStableNativeInputWindow(){
+        val host=MaxBoostDialogPolicy.ACTIVITY
+        val native=ForegroundActivityEvent.fromWindowState(host,StartupPolicy.ANA,30,500L){12L}!!
+        assertNull(CurrentOfficialResume.WatchEdge.fromFocusedNative(30,null,host,native,true,550L))
+        assertNull(CurrentOfficialResume.WatchEdge.fromFocusedNative(30,30,host,native.copy(window=33),true,550L))
+        assertNull(CurrentOfficialResume.WatchEdge.fromFocusedNative(30,30,host,native.copy(pkg="foreign.app"),true,550L))
+        assertNull(CurrentOfficialResume.WatchEdge.fromFocusedNative(30,30,host,native,false,550L))
+        assertNull(CurrentOfficialResume.WatchEdge.fromFocusedNative(30,30,host,null,true,550L))
+        assertEquals(CurrentOfficialResume.WatchEdge(30,12,550),
+            CurrentOfficialResume.WatchEdge.fromFocusedNative(30,30,host,native,true,550L))
+    }
+
     @Test fun normalListUsesOrdinaryOrderButAnExactRecoveredChallengeMayHandBackWithoutItsReceipt(){
         val limits=scope.copy(limits=mapOf(Cat.CAR to 12_000))
         // Absence of old business data is acceptable with real recovery, not a synthetic shortcut for ordinary work.

@@ -366,6 +366,16 @@ internal object CurrentOfficialResume {
     }
     /** Uptime and last observed Android state captured inside the truly owned semantic WATCH edge. */
     internal data class WatchEdge(val entryWindow:Int,val sequence:Long,val uptime:Long) {
+        companion object{
+            /** Marks evidence for a linked incident only; failure here grants no proof, not a new dispatch policy. */
+            fun fromFocusedNative(window:Int,focused:Int?,component:String,floor:ForegroundActivityEvent?,
+                stable:Boolean,at:Long):WatchEdge? {
+                if(!stable||window<0||focused!=window||floor==null||floor.pkg!=StartupPolicy.ANA||
+                    floor.window!=window||floor.component!=component||!MaxBoostDialogPolicy.nativeHost(component)||
+                    AdSdkWindows.contains(component)||floor.sequence<=0||floor.atUptime !in 1 until at)return null
+                return WatchEdge(window,floor.sequence,at)
+            }
+        }
         fun ownsProvider(event:ForegroundActivityEvent?,sdk:StalledAdRestart.WatchSdk?):Boolean =
             // A later SDK alone cannot hide intermediate activity while only the latest raw event is retained.
             event!=null&&sdk!=null&&entryWindow>=0&&uptime>0L&&event.sequence==sequence+1L&&event.atUptime>uptime&&
@@ -379,6 +389,11 @@ internal object CurrentOfficialResume {
     /** The durable OPEN intent has already committed. A moved frame emits no click and never falls through. */
     internal fun dispatchMeasuredOpen(current:()->Boolean,emit:((()->Boolean)->Boolean):Boolean =
         current()&&emit(current)
+    internal enum class VisibleNext { UNTOUCHED, INSPECT_ONLY }
+    /** A visible card is not a whole-column proof. Frozen old business bytes can permit a detail read only. */
+    internal fun visibleNext(canonicalAttempted:Boolean,currentRow:String?,inertSnapshot:String?,alreadyInspected:Boolean):VisibleNext? =
+        if(currentRow==null){if(canonicalAttempted)null else VisibleNext.UNTOUCHED}
+        else if(!alreadyInspected&&currentRow==inertSnapshot)VisibleNext.INSPECT_ONLY else null
     internal fun officialAliasKey(canonical:String,oldMission:Long?,newMission:OfficialChallengeIdentity?):String? =
         newMission?.let{fresh->
             fresh.missionId.takeIf{canonical.isNotBlank()&&oldMission!=null&&oldMission>0&&it>0&&

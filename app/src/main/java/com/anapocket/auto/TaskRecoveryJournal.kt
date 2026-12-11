@@ -430,14 +430,43 @@ internal object TaskRecoveryJournal {
             .put("index",ad.optInt("index")).put("startedAt",ad.optLong("startedAt")).put("acceptedAt",sent)
             .put("category",category.name).put("mission",mission).put("title",title.take(180)).put("meters",meter)
     }
-    fun verifiedEmpty(svc:AutoAccessibilityService,controller:String,measured:Map<Cat,Int>,live:()->Boolean):Boolean{
+    data class QueueEpoch(val token:String,val controller:String,val source:String,val target:String,val after:Long)
+    data class EmptyColumn(val epoch:QueueEpoch,val category:Cat,val cap:Int,val started:Long,val observed:Long,val window:Int)
+    fun queueEpoch(svc:AutoAccessibilityService):QueueEpoch? {
+        val scope=owner(svc)?:return null
+        val active=CurrentOfficialResumeStore.read(svc)?.optJSONObject("active")?:return null
+        if(active.optString("sourceDay")!=scope.day||active.optString("targetDay")!=scope.target||
+            active.optString("phase")!=CurrentOfficialResume.Phase.ROUTED.name||active.has("queueEvidence"))return null
+        val token=active.optString("token").takeIf{it.isNotBlank()}?:return null
+        val after=when(scope.token.run){
+            active.optString("owner")->active.optLong("routedAt")
+            active.optString("adoptedBy")->active.optLong("adoptedAt")
+            else->return null
+        }
+        if(after<=0L)return null
+        return QueueEpoch(token,scope.token.run,scope.day,scope.target,after)
+    }
+    internal fun wholeScopeEmpty(epoch:QueueEpoch,measured:Map<Cat,Int>,columns:Collection<EmptyColumn>,now:Long):Boolean =
+        measured.isNotEmpty()&&columns.size==measured.size&&columns.map{it.category}.toSet()==measured.keys&&
+            columns.all{w->w.epoch==epoch&&w.cap>0&&measured[w.category]==w.cap&&
+                w.started>=epoch.after&&w.observed in w.started..now&&w.window>=0}
+    fun verifiedEmpty(svc:AutoAccessibilityService,controller:String,measured:Map<Cat,Int>,
+        columns:Collection<EmptyColumn>,live:()->Boolean):Boolean{
         val scope=owner(svc)?:return false
-        if(measured.isEmpty()||!live()||scope.token.run!=controller)return false
+        val epoch=queueEpoch(svc)?:return false
+        val now=System.currentTimeMillis()
+        if(!live()||scope.token.run!=controller||!wholeScopeEmpty(epoch,measured,columns,now))return false
         val proof=JSONObject()
         measured.forEach{(cat,meters)->proof.put(cat.name,meters)}
+        val observed=JSONArray().also{rows->columns.sortedBy{it.category.name}.forEach{w->
+            rows.put(JSONObject().put("category",w.category.name).put("window",w.window)
+                .put("started",w.started).put("observed",w.observed))
+        }}
         return conclude(svc,scope,Return.Next.VERIFIED_COMPLETE_SCAN_EMPTY,JSONObject()
             .put("kind","VERIFIED_FULL_SELECTED_SCOPE_EMPTY").put("run",controller).put("scannedScope",proof)
-            .put("observedAt",System.currentTimeMillis()))
+            .put("queueToken",epoch.token).put("categoryObservations",observed).put("observedAt",now)){
+                live()&&queueEpoch(svc)==epoch
+            }
     }
     internal fun nextWitnessValid(outcome:Return.Next,next:JSONObject,listAt:Long,current:JSONObject,now:Long):Boolean {
         return when(outcome){
