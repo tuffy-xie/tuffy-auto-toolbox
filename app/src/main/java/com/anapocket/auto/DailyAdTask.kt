@@ -1055,7 +1055,10 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             fun sameCap()=standaloneLive(only)&&standaloneNative(only)==native&&svc.activityEvent==event
             val confirmed=StandaloneAdsOnly.observeFullWithoutWatch(native.shape,::sameCap,
                 {stableCounter(only.day,only.lease,event)},{nativeCounter(only.lease,only.day)?.value}){
-                OfficialAdStore.observe(svc,only.day,it,runId,"stable_native_daily_quota_cap")
+                if(!sameCap()||nativeCounter(only.lease,only.day)?.value!=it)false else {
+                    OfficialAdStore.observe(svc,only.day,it,runId,"stable_native_daily_quota_cap")
+                    true
+                }
             }
             return if(confirmed)standaloneResult(runId,only.day,"",true,"official_limit",inspectOwned=false)
                 else blockedResult(runId,only.day,"standalone_full_counter_unverified")
@@ -1409,7 +1412,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                                     standaloneNative(only)?.shape==StandaloneAdsOnly.NATIVE_DAILY_FULL&&
                                     nativeCounter(only.lease,date)?.value==DAILY_AD_LIMIT)){
                                     limit=true;detail="official_limit_with_unconfirmed_attempt"
-                                    if(only!=null)OfficialAdStore.observe(svc,date,afterUnknown,runId,"stable_native_daily_quota_cap")
+                                    if(only!=null)OfficialAdStore.observe(svc,date,DAILY_AD_LIMIT,runId,"stable_native_daily_quota_cap")
                                 }
                             }
                             // Unknown provider/receipt text is never a verified Settings 25/25 cap.
