@@ -100,9 +100,18 @@ object ColumnSweepPolicy {
 
 /** A complete snapshot of one column: the eligible cards (distance only) and the same-day candidates it could not place. */
 data class ColumnScan<C>(val cards:List<C>,val unclear:List<String> = emptyList())
+/** Native semantic identity for empty-only evidence; a visible unlabeled or ambiguous selection is not identity. */
+internal object NativeColumnCategory {
+    data class Role(val enabled:Boolean,val text:String?,val description:String?)
+    fun selected(roles:List<Role>):Cat? {
+        val role=roles.singleOrNull()?.takeIf{it.enabled}?:return null
+        val label=listOfNotNull(role.text,role.description).map{it.trim()}.filter{it.isNotBlank()}.distinct().singleOrNull()
+        return Cat.ofJp(label)
+    }
+}
 /** Last measured frame that actually belonged to the complete scan, not a later same-category list guess. */
 internal data class NativeColumnTail(val stamp:SharedChallengeContinuation.ListStamp,val generation:Long,val revision:Long,
-    val nativeFields:String,val nativeSelection:String?=null) {
+    val nativeFields:String,val nativeSelection:Cat?=null) {
     fun matches(current:SharedChallengeContinuation.ListStamp?,currentGeneration:Long,currentRevision:Long,
         fields:String?)=current==stamp&&generation==currentGeneration&&revision==currentRevision&&
             nativeFields.isNotBlank()&&nativeFields==fields
@@ -127,6 +136,22 @@ internal object RebasedColumnSweep {
     fun frozenScopeValid(admittedRevision:Long,currentRevision:Long,liveSettingsMatch:Boolean)=
         liveSettingsMatch&&admittedRevision==currentRevision
     data class Route<T>(val token:String,val list:T)
+    /** Find the current foreground, not whichever category most recently yielded an empty observation. */
+    suspend fun lateRoute(token:String,day:String,allowed:Set<Cat>,live:()->Boolean,
+        measure:suspend (Set<Cat>)->CurrentOfficialResume.ListReturn?,
+        hasCandidate:suspend (CurrentOfficialResume.ListReturn)->Boolean):Route<CurrentOfficialResume.ListReturn>? {
+        if(token.isBlank()||allowed.isEmpty()||!live())return null
+        val current=measure(allowed)?.takeIf{it.id>=0&&it.day==day&&it.cat in allowed&&it.position.isNotBlank()}
+            ?:return null
+        if(!live()||!hasCandidate(current)||!live()||measure(setOf(current.cat))!=current||!live())return null
+        return Route(token,current)
+    }
+    /** A locally pinned viewport can only refine the queue that actually observed it. */
+    fun <T> routeFor(token:String?,late:Route<T>?,returned:T?,applies:(T)->Boolean):Route<T>? {
+        if(token.isNullOrBlank())return null
+        return late?.takeIf{it.token==token&&applies(it.list)}
+            ?:returned?.takeIf(applies)?.let{Route(token,it)}
+    }
     suspend fun <T,R> run(allCards:Boolean,initial:Route<T>?,fresh:suspend ()->Route<T>?,
         runPlan:suspend (Route<T>?)->R):R {
         var current=initial

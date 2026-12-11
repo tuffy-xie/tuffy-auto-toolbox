@@ -453,7 +453,7 @@ internal object TaskRecoveryJournal {
             columns.all{w->w.epoch==epoch&&w.cap>0&&measured[w.category]==w.cap&&
                 w.started>=epoch.after&&w.observed in w.started..now&&now-w.observed in 0..60_000L&&
                 w.terminal.stamp.window>=0&&w.terminal.stamp.day==epoch.target&&w.terminal.stamp.category==w.category&&
-                w.terminal.stamp.position.isNotBlank()&&w.terminal.nativeFields.isNotBlank()}
+                w.terminal.nativeSelection==w.category&&w.terminal.stamp.position.isNotBlank()&&w.terminal.nativeFields.isNotBlank()}
     fun verifiedEmpty(svc:AutoAccessibilityService,controller:String,measured:Map<Cat,Int>,
         columns:Collection<EmptyColumn>,live:()->Boolean):Boolean{
         val scope=owner(svc)?:return false

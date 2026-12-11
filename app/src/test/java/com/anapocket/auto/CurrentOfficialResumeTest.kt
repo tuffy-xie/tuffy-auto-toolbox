@@ -375,8 +375,8 @@ class CurrentOfficialResumeTest {
         val before=TaskRecoveryJournal.QueueEpoch("old-handback",scope.owner,day,day,100L)
         val active=before.copy(token="new-same-owner-handback",after=200L)
         val chosen=mapOf(Cat.WALK to 2_000,Cat.CAR to 10_000)
-        val walkTail=NativeColumnTail(SharedChallengeContinuation.ListStamp(12,day,Cat.WALK,"empty walk"),8L,2L,"walk-fields")
-        val carTail=NativeColumnTail(SharedChallengeContinuation.ListStamp(14,day,Cat.CAR,"empty car"),12L,2L,"car-fields")
+        val walkTail=NativeColumnTail(SharedChallengeContinuation.ListStamp(12,day,Cat.WALK,"empty walk"),8L,2L,"walk-fields",Cat.WALK)
+        val carTail=NativeColumnTail(SharedChallengeContinuation.ListStamp(14,day,Cat.CAR,"empty car"),12L,2L,"car-fields",Cat.CAR)
         val walk=TaskRecoveryJournal.EmptyColumn(active,Cat.WALK,2_000,220L,255L,walkTail)
         val car=TaskRecoveryJournal.EmptyColumn(active,Cat.CAR,10_000,275L,299L,carTail)
         assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk.copy(epoch=before),car),350L))
@@ -387,6 +387,10 @@ class CurrentOfficialResumeTest {
             stamp=SharedChallengeContinuation.ListStamp(-1,day,Cat.CAR,"empty car")))),350L))
         assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk,car.copy(terminal=carTail.copy(revision=3))),350L))
         assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk,car),70_000L))
+        assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk,car.copy(terminal=carTail.copy(
+            nativeSelection=null))),350L))
+        assertFalse(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk,car.copy(terminal=carTail.copy(
+            nativeSelection=Cat.BIKE))),350L))
         assertTrue(TaskRecoveryJournal.wholeScopeEmpty(active,chosen,listOf(walk,car),350L))
     }
 
@@ -476,6 +480,66 @@ class CurrentOfficialResumeTest {
         val wrong=RebasedColumnSweep.LateReturn<String>()
         assertNull(wrong.take({stillNative}){stillNative=false;"now a foreign/wrong-date list"})
         assertEquals(listOf("C"),actions)
+    }
+
+    @Test fun currentForegroundCategoryWinsAndSecondRecoveryDoesNotBorrowLatePosition()=runBlocking{
+        val admitted=setOf(Cat.WALK,Cat.CAR)
+        val olderEmptyWalk=CurrentOfficialResume.ListReturn(14,day,Cat.WALK,"older-empty-walk")
+        val carC=CurrentOfficialResume.ListReturn(14,day,Cat.CAR,"actual-CAR-showing-C")
+        val carD=carC.copy(position="new-reopen-CAR-showing-D")
+        val asked=mutableListOf<Set<Cat>>()
+        val opened=mutableListOf<String>()
+        var selected=carC
+        var token="first-recovery"
+        val admittedToken=token
+        var returned=olderEmptyWalk
+        val pinned=RebasedColumnSweep.lateRoute(admittedToken,day,admitted,{token==admittedToken},
+            measure={cats->asked.add(cats);selected.takeIf{it.cat in cats}},
+            hasCandidate={it==carC})
+        assertEquals(listOf(admitted,setOf(Cat.CAR)),asked)
+        assertEquals(RebasedColumnSweep.Route(admittedToken,carC),pinned)
+        val attempted=mutableSetOf<String>()
+        fun current()=RebasedColumnSweep.routeFor(token,pinned,returned){it.cat==Cat.CAR}
+        RebasedColumnSweep.run(true,current(),fresh={current()}){route->
+            assertEquals(selected,route!!.list)
+            val candidate=if(route.list==carC)"C" else "D"
+            ColumnSweepRunner<String>{it}.run(true,attempted,scan={ColumnScan(listOf(candidate))},
+                mayRetry={false},exempt={false},live={true},process={key->
+                    assertTrue(CurrentOfficialResume.dispatchMeasuredOpen({route.token==token&&route.list==selected}){
+                        edge->edge().also{if(it)opened+=key}
+                    })
+                    if(key=="C"){
+                        // In production this is the fresh acknowledged current watch recovery.
+                        token="second-recovery";selected=carD;returned=carD
+                        throw CurrentOfficialResume.RoutedCurrentWork()
+                    }
+                    CardStep.STOP_COLUMN
+                },recheck={error("the pre-recovery plan cannot run again")})
+        }
+        assertEquals(listOf("C","D"),opened)
+        assertNull(RebasedColumnSweep.routeFor(token,pinned,olderEmptyWalk){it.cat==Cat.CAR})
+        assertNull(RebasedColumnSweep.lateRoute("new",day,admitted,{true},
+            measure={carC.copy(day="2026-12-12")},hasCandidate={error("wrong day cannot inspect next")}))
+        var changed=carC
+        assertNull(RebasedColumnSweep.lateRoute("new",day,admitted,{true},
+            measure={changed},hasCandidate={changed=carD;true}))
+    }
+
+    @Test fun nativeEmptyWitnessNeedsTheActualCategoryNameNotTheSameScreenSlot(){
+        fun selected(vararg values:NativeColumnCategory.Role)=NativeColumnCategory.selected(values.toList())
+        fun role(text:String?=null,desc:String?=null,enabled:Boolean=true)=NativeColumnCategory.Role(enabled,text,desc)
+        assertEquals(Cat.CAR,selected(role(text=Cat.CAR.jp,desc=Cat.CAR.jp)))
+        assertEquals(Cat.WALK,selected(role(desc=Cat.WALK.jp)))
+        assertNull(selected(role()))
+        assertNull(selected(role(text=Cat.CAR.jp,desc=Cat.BIKE.jp)))
+        assertNull(selected(role(text=Cat.CAR.jp,enabled=false)))
+        assertNull(selected(role(text=Cat.CAR.jp),role(text=Cat.BIKE.jp)))
+        assertNull(selected(role(text=Cat.CAR.jp+" 10km")))
+        val empty=SharedChallengeContinuation.ListStamp(14,day,Cat.CAR,"VERIFIED_NATIVE_EMPTY:CAR")
+        val saved=NativeColumnTail(empty,9,5,"native-empty",selected(role(text=Cat.CAR.jp)))
+        val newlySelected=selected(role(text=Cat.BIKE.jp))!!
+        // Same physical slot/window and unchanged event counter do not equate different semantic roles.
+        assertFalse(saved.matches(empty.copy(category=newlySelected),9,5,"native-empty"))
     }
 
     @Test fun preferenceChangeBeforeFirstScanDoesNotAuthorizeOldCapsOrFalseNoNext(){
