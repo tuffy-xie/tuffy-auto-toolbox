@@ -67,7 +67,7 @@ object DailyDigest {
         // unless a today run did happen (manual start, or the mode was switched after it ran): that run is reported (review P2).
         val s=Prefs.loadBlocking(c);if(!s.enabled||(!s.mode.today&&RoutineStore.read(c,date)==null))return null
         val cats=travel.filter{s.catOn(it)}
-        val all=ChallengeStore.rows(c,date);val rows=(0 until all.length()).map{all.getJSONObject(it)}.filter{r->cats.any{it.name==r.optString("cat")}}
+        val all=runCatching{ReliableLedger.challengesForDisplay(c,date)}.getOrElse{org.json.JSONArray()};val rows=(0 until all.length()).map{all.getJSONObject(it)}.filter{r->cats.any{it.name==r.optString("cat")}}
         val official=DayReceiptFacts.counter(c,date).official
         val login=DayReceiptFacts.login(date,LoginBonusStore.readForDisplay(c,date)).displayState
         val safety=AccountSafetyStore.pending(c)
@@ -85,7 +85,7 @@ object DailyDigest {
         val reason=when{AutoAccessibilityService.isRunning||routine?.optString("state")=="RUNNING"->"仍在执行";routine==null->"今天还没运行"
             routineFinished&&verdict.complete->"";routineFinished->DigestPolicy.openReason(verdict,limitedHold);else->TaskFailureText.short(routine.optString("detail"))}
         return DigestAna(done,rows.count{it.optString("state") in maxed},rows.size,official,s.adEnabled,DigestPolicy.loginLabel(login),
-            rows.count{ChallengeStore.unconfirmedAd(it)},DailyAdStore.counters(c,date).unconfirmed,reason,MedalVideoStore.label(c,date))
+            rows.count{ChallengeStore.unconfirmedAd(it)},0,reason,MedalVideoStore.label(c,date))
     }
     fun app(c:Context,date:String,app:CheckinApp):DigestApp? {
         val st=CheckinStore(c,app);if(!st.config().enabled)return null

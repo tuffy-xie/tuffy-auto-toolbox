@@ -47,12 +47,10 @@ object RoutineSummary {
   if(safety!=null)unknown.add(safety.optString("title"))
   val ls=DayReceiptFacts.login(date,LoginBonusStore.readForDisplay(c,date)).displayState;val login=when(ls){"REWARD_CONFIRMED"->"已领取";"NOT_PRESENT"->"本次未出现弹窗";"UNCONFIRMED","FAILED"->"领奖结果待核对";else->"未检查"}
   if(ls=="REWARD_CONFIRMED")done.add(0,"签到") else if(ls in setOf("UNCONFIRMED","FAILED"))unknown.add("签到")
-  val counts=runCatching{DailyAdStore.counters(c,date,readOnly=true)}.getOrNull()
   val official=DayReceiptFacts.counter(c,date).official
   val ads=if(!s.adEnabled){disabled.add("每日广告");"未开启"} else {
    if(official!=25)pending.add("每日广告")
-   if((counts?.unconfirmed?:0)>0)unknown.add("广告"+(counts?.unconfirmed?:0)+"次")
-   (official?.let{"官方"+it+"/25"}?:"官方次数未核对")+"；本机确认"+(counts?.completed?:0)+"次"
+   (official?.let{"官方"+it+"/25"}?:"官方次数未核对")
   }
   if(!s.rewardEnabled)disabled.add("领取报酬") else {
    val range=RewardRange.of(s.rewardRange);val n=RewardClaimStore.claimed(RewardClaimStore.read(c,date))

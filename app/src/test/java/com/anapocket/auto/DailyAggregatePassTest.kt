@@ -7,7 +7,7 @@ import org.junit.Test
 
 class DailyAggregatePassTest {
     private class NativeLoop(private val initial:Int?,private val results:List<Pair<Boolean,Int?>>,
-        private val returning:Boolean=true,private val capVerified:Boolean=true):DailyAggregatePass.Port {
+        private val returning:Boolean=true,private val capVerified:Boolean=true,private val accepted:Boolean=true):DailyAggregatePass.Port {
         var started=0
         var closed=0
         var waits=mutableListOf<Long>()
@@ -37,7 +37,7 @@ class DailyAggregatePassTest {
                 }
             }).awaitReceipt(before)
             return DailyAggregatePass.Return(true,returning&&receipt.reason!="accessibility_or_keyguard",
-                playback.observe(DailyAggregatePass.Renderer(null,true),3_100L))
+                accepted&&playback.observe(DailyAggregatePass.Renderer(null,true),3_100L))
         }
         override suspend fun counter(before:Int,graceMs:Long):Int? {
             waits.add(graceMs)
@@ -128,5 +128,28 @@ class DailyAggregatePassTest {
         assertEquals(1,loop.safeReturns)
         assertEquals(listOf(4_000L),loop.waits)
         assertTrue(loop.commits.isEmpty())
+    }
+
+    @Test fun terminalFollowedByPlayerRestartIsNoLongerCertified(){
+        val proof=DailyAggregatePass.Playback()
+        assertFalse(proof.observe(DailyAggregatePass.Renderer(3,false),0))
+        assertFalse(proof.observe(DailyAggregatePass.Renderer(1,false),2_000))
+        assertTrue(proof.observe(DailyAggregatePass.Renderer(null,true),3_200))
+        assertFalse(proof.observe(DailyAggregatePass.Renderer(12,false),3_800))
+        assertFalse(proof.observe(DailyAggregatePass.Renderer(null,true),4_900))
+        proof.invalidate()
+        assertFalse(proof.observe(DailyAggregatePass.Renderer(null,true),16_000))
+    }
+
+    @Test fun physicallyInvokedButRejectedIsObserveOnlyAndNeverAFlatView()=runBlocking{
+        val returned=NativeLoop(12,listOf(true to 12),accepted=false)
+        assertEquals("daily_renderer_completion_unverified",DailyAggregatePass.run(returned,25).reason)
+        assertEquals(1,returned.started)
+        assertEquals(1,returned.safeReturns)
+        assertTrue(returned.commits.isEmpty())
+        val unknown=NativeLoop(12,listOf(true to 12),accepted=false,returning=false)
+        assertEquals("daily_watch_outcome_unverified",DailyAggregatePass.run(unknown,25).reason)
+        assertEquals(1,unknown.started)
+        assertEquals(0,unknown.safeReturns)
     }
 }

@@ -1090,6 +1090,39 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         return runDailyAggregate(runId,only.day,request.maxAttempts)
     }
 
+    /** Natural daily Ads can follow only its own already visible, native navigation; no login/old row reads. */
+    private suspend fun navigateAggregateAds(owner:UiOwnership.Token,date:String,live:()->Boolean):Boolean {
+        if(nativeCounter(owner,date)!=null)return live()
+        val selected=mutableSetOf<String>()
+        repeat(12){
+            if(!live()||!existingDailyInput()||closeDriver.isRecoverableSurface()||
+                NativeDailySurface.unverifiedReceiptCopy(svc,ui))return false
+            ui.refreshCache()
+            if(nativeCounter(owner,date)!=null)return live()
+            val window=FocusedOwnedWindow.window(svc,pkg)?:return false
+            val generation=DetailEvents.generation()
+            val labels=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==window}.map(ui::label)
+            if(AutoAccessibilityService.foregroundStamp!=Triple(VisibleDailyCounter.HOME,pkg,window)||
+                ChallengeSignals.dialog(labels)||MaxBoostCoordinator.visible(svc)||
+                NativeResumeHandler.read(svc,NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY,live))!=null)
+                return false
+            val role=listOf("広告視聴","ためる").firstNotNullOfOrNull{label->
+                NativeEarnNavigation.read(ui,window,label)?.let{label to it}
+            }
+            if(role!=null&&selected.add(role.first)){
+                val (label,node)=role
+                val bounds=android.graphics.Rect().also(node::getBoundsInScreen).takeUnless{it.isEmpty}?:return false
+                if(!ui.clickExactSemanticOwned(node,owner){
+                    live()&&existingDailyInput()&&FocusedOwnedWindow.window(svc,pkg)==window&&
+                        DetailEvents.generation()==generation&&NativeEarnNavigation.read(ui,window,label)==node&&
+                        android.graphics.Rect().also(node::getBoundsInScreen)==bounds
+                })return false
+            }
+            delay(500L)
+        }
+        return nativeCounter(owner,date)!=null&&live()
+    }
+
     /** The Settings lane supplies its already admitted own idle lease; the routine supplies its existing controller lease. */
     internal suspend fun runDailyAggregate(runId:String,date:String,maxAttempts:Int=DAILY_AD_LIMIT):DailyAdResult {
         admittedSourceDay=date
@@ -1113,7 +1146,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             val scope=NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY,::roundLive)
             if(NativeResumeHandler.read(svc,scope)!=null||StalledAdRestart.watchSdk(svc)!=null)
                 return failed("daily_other_current_effect_in_front")
-            if(!navigate(runId))return failed("ads_page_unreachable")
+            if(nativeCounter(owner,date)==null&&
+                (DailyAggregatePass.pending(svc,date)!=null||!navigateAggregateAds(owner,date,::roundLive)))
+                return failed("ads_page_unreachable")
         }
         var ownEdge:DailyAggregatePass.Edge?=null
         var returnEvent:ForegroundActivityEvent?=null
@@ -1147,7 +1182,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 var causal:CurrentOfficialResume.WatchEdge?=null
                 returnEvent=null;returnWindow=null
                 closeDriver.beginFlow()
-                val sent=ui.clickExactSemanticOwnedAtBoundary(target.node,owner,::exact){valid,emit->
+                val sent=try{ui.clickExactSemanticOwnedAtBoundary(target.node,owner,::exact){valid,emit->
                     if(!valid()||!DailyAggregatePass.arm(svc,edge,valid))false
                     else if(!valid()){
                         DailyAggregatePass.settle(svc,edge,null,noInput=true,live={true});false
@@ -1165,8 +1200,11 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                             emit()
                         }
                     }
-                }
-                if(!physical||!sent)return no
+                }}catch(e:kotlinx.coroutines.CancellationException){throw e}
+                  catch(_:RuntimeException){false}
+                if(!physical)return no
+                // False/exception at a real Android invocation is not a second chance. Its only next step
+                // is observation of the already captured causal edge, with SDK close disabled.
                 var failedSdk=false
                 var sdk:StalledAdRestart.WatchSdk?=null
                 var departure:ForegroundActivityEvent?=null
@@ -1202,9 +1240,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                             closeNode=closeDriver.observeOwnedDailyClose(window,observed.activity)
                             closeGeneration=DetailEvents.generation()
                             val rendered=closeDriver.dailyRendererSample(window,observed.activity)
-                            if(ownedSdk()&&rendered!=null)completeRenderer=
-                                playback.observe(rendered,android.os.SystemClock.elapsedRealtime())||completeRenderer&&!rendered.contaminated
-                            return AdFrame(true,false,closeAvailable=closeNode!=null&&ownedSdk(),adSurface=true)
+                            completeRenderer=if(ownedSdk()&&rendered!=null)playback.observe(rendered,android.os.SystemClock.elapsedRealtime())
+                                else {playback.invalidate();false}
+                            return AdFrame(true,false,closeAvailable=sent&&closeNode!=null&&ownedSdk(),adSurface=true)
                         }
                         val current=nativeCounter(owner,date)
                         val realReturn=current!=null&&causal?.ownsNativeReturn(event,departure,current.window)==true&&
@@ -1213,9 +1251,11 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                             returnEvent=event;returnWindow=current?.window
                             return AdFrame(true,true,current?.value)
                         }
+                        if(departure!=null){playback.invalidate();completeRenderer=false}
                         return AdFrame(ui.currentPackage()==pkg,false)
                     }
                     override suspend fun close():Boolean {
+                        if(!sent)return false
                         val n=closeNode?:return false
                         val sdkNow=sdk?:return false
                         fun exactClose()=ownedSdk()&&DetailEvents.generation()==closeGeneration&&
@@ -1229,7 +1269,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 finally{closeDriver.releaseVisualCache()}
                 val scopedReturn=returnEvent!=null&&returnWindow!=null&&roundLive()&&svc.activityEvent==returnEvent&&
                     FocusedOwnedWindow.window(svc,pkg)==returnWindow
-                return DailyAggregatePass.Return(true,scopedReturn,completeRenderer)
+                return DailyAggregatePass.Return(true,scopedReturn,sent&&completeRenderer)
             }
             private fun sameReturned():Boolean=returnEvent!=null&&roundLive()&&svc.activityEvent==returnEvent&&
                 FocusedOwnedWindow.window(svc,pkg)==returnWindow&&!closeDriver.isRecoverableSurface()

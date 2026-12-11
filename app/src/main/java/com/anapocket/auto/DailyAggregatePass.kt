@@ -54,6 +54,7 @@ internal object DailyAggregatePass {
         private var start:Pair<Int,Long>?=null
         private var last:Pair<Int,Long>?=null
         private var tainted=false
+        fun invalidate(){tainted=true}
         fun observe(frame:Renderer,at:Long):Boolean {
             if(frame.contaminated){tainted=true;return false}
             if(tainted)return false
