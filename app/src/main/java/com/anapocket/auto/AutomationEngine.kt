@@ -151,7 +151,8 @@ class AutomationEngine(
     }
 
     /** This is the ordinary Today intake only, not the current-resume queue or Tomorrow. */
-    internal suspend fun openOrdinaryChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose):
+    internal suspend fun openOrdinaryChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose,
+        focus:OrdinaryCardOpen.InitialFocus):
         OrdinaryCardOpen.Outcome<TaskRecoveryJournal.OrdinaryOpenPanel> {
         var outcome=OrdinaryCardOpen.Outcome<TaskRecoveryJournal.OrdinaryOpenPanel>(OrdinaryCardOpen.Result.REFUSED_BEFORE_INPUT)
         val meters=card.meters?:return outcome
@@ -163,7 +164,8 @@ class AutomationEngine(
             fun describe(stage:OrdinaryOpenRejectionDiagnostics.Stage,sample:OrdinaryOpenRejectionDiagnostics.Sample?):String =
                 if(sample!=null&&OrdinaryOpenRejectionDiagnostics.messages.allow(controller,stage,card.cat,sample.gate))
                     sample.fields(stage,card.cat) else ""
-            fun control(record:(OrdinaryOpenRejectionDiagnostics.Sample)->Unit):MeasuredOpenControl? {
+            fun control(record:(OrdinaryOpenRejectionDiagnostics.Sample)->Unit,
+                firstFocus:(FocusedOwnedWindow.Failure?)->Unit={}):MeasuredOpenControl? {
                 var lists=-1
                 var titles=-1
                 var matching=-1
@@ -184,7 +186,10 @@ class AutomationEngine(
                 if(DetailEvents.generation()!=gen)return reject(OpenGate.GENERATION_CHANGED)
                 if(ReserveDay.active!=null)return reject(OpenGate.RESERVATION_ACTIVE)
                 if(AutoAccessibilityService.foregroundActivity!=MaxBoostDialogPolicy.ACTIVITY)return reject(OpenGate.WRONG_NATIVE_ACTIVITY)
-                if(!ownsExpectedWindow())return reject(OpenGate.FOCUSED_WINDOW_NOT_OWNED)
+                if(!ownsExpectedWindow()){
+                    firstFocus(focusFailure)
+                    return reject(OpenGate.FOCUSED_WINDOW_NOT_OWNED)
+                }
                 if(todayList(card.cat)==null)return reject(OpenGate.TODAY_LIST_UNPROVEN)
                 val visible=ui.foregroundNodes().filter{it.windowId==window&&it.isVisibleToUser&&
                     it.packageName?.toString()==pkg}
@@ -236,7 +241,12 @@ class AutomationEngine(
                 return MeasuredOpenControl(label,action,titleBounds,actionBounds)
             }
             var initial:OrdinaryOpenRejectionDiagnostics.Sample?=null
-            val exact=control{if(initial==null)initial=it}
+            val exact=focus.initial(stillCurrent={
+                purpose.live()&&controller==AutoAccessibilityService.currentRunId&&
+                    DetailEvents.generation()==gen&&scanDate==meterExpected.day
+            },refresh=ui::refreshCache){firstFocus->
+                control({initial=it},firstFocus)
+            }
             if(exact==null){
                 Logger.w("CARDOPEN","run=${purpose.worker} phase=exact_list_control_unavailable"+
                     describe(OrdinaryOpenRejectionDiagnostics.Stage.INITIAL,initial))
@@ -254,7 +264,11 @@ class AutomationEngine(
                 owner={TaskRecoveryJournal.beginOrdinaryObservation(svc,purpose,scanDate)},
                 ownsExactUi={stillExact()},
                 beforeEmit={TaskRecoveryJournal.ordinaryEdge(svc,it,window,gen,::stillExact)},
-                send={ticket,atBoundary->ui.clickExactSemanticOwnedAtBoundary(exact.parent,ticket.scope.token,::stillExact,atBoundary)},
+                send={ticket,atBoundary->
+                    ui.clickExactSemanticOwnedAtBoundary(exact.parent,ticket.scope.token,::stillExact){allowed,emit->
+                        atBoundary(allowed){focus.emit(emit)}
+                    }
+                },
                 observeAndBind=bind@{ticket,accepted->
                     var previous:TaskRecoveryJournal.OrdinaryDetail?=null
                     repeat(24){

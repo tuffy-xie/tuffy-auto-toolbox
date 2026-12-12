@@ -1,6 +1,8 @@
 package com.anapocket.auto
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -87,6 +89,93 @@ class TodayWrappedCardControlTest {
             assertNull(opened.binding)
             assertTrue(opened.result.provesNoCardInput())
         }
+    }
+
+    private enum class Scene { CLEAR, TRANSIENT, PERSISTENT, UNKNOWN, LATE_FOCUS, CHANGED_CARD,
+        STALE_RUN, STALE_GENERATION, CHANGED_WINDOW, STOP, FINAL_MISMATCH, TIMEOUT_WAIT, TIMEOUT_EDGE,
+        FALSE, THROW, TIMEOUT_AFTER }
+
+    private suspend fun scenario(scene:Scene):OrdinaryCardOpen.Result {
+        var reads=0;var refreshed=0;var sent=0;var now=0L;var checks=0
+        val tree=Tree()
+        val target=OrdinaryCardOpen.Card("2026-12-12",Cat.WALK,"Walk 5km",5000)
+        val timeout=when(scene){Scene.TIMEOUT_WAIT->120L;Scene.TIMEOUT_AFTER->850L;else->20_000L}
+        val result=OrdinaryCardOpen.InitialFocus(timeout){now}.open<String>{focus->
+            val exact=focus.initial(stillCurrent={
+                ++checks==1||scene !in setOf(Scene.STALE_RUN,Scene.STALE_GENERATION,Scene.STOP)
+            },refresh={refreshed++}){head->
+                ++reads
+                when {
+                    scene==Scene.UNKNOWN->{head(FocusedOwnedWindow.Failure.OVERLAP_UNKNOWN);null}
+                    scene==Scene.LATE_FOCUS->null // tail failure cannot signal the first-check callback
+                    scene==Scene.PERSISTENT||reads==1&&scene!=Scene.CLEAR->{
+                        head(FocusedOwnedWindow.Failure.SYSTEM_OVERLAP);null
+                    }
+                    scene==Scene.CHANGED_WINDOW->{head(FocusedOwnedWindow.Failure.OWNED_DIFFERENT_WINDOW);null}
+                    else->{
+                        val current=if(scene==Scene.CHANGED_CARD)target.copy(meters=4000) else target
+                        tree.action()?.takeIf{OrdinaryCardOpen.matches(target,current)}
+                    }
+                }
+            }?:return@open OrdinaryCardOpen.Outcome(OrdinaryCardOpen.Result.REFUSED_BEFORE_INPUT)
+            OrdinaryCardOpen.observe(owner={Unit},ownsExactUi={tree.action()==exact},
+                beforeEmit={if(scene==Scene.TIMEOUT_EDGE)now=20_000L;Unit},
+                send={_,boundary->boundary({scene!=Scene.FINAL_MISMATCH&&tree.action()==exact}){
+                    focus.emit{sent++;if(scene==Scene.THROW)error("unreturned");scene!=Scene.FALSE}
+                }},observeAndBind={_,_->if(scene==Scene.TIMEOUT_AFTER)awaitCancellation();"bound"},audit={})
+        }
+        val once=scene in setOf(Scene.CLEAR,Scene.TRANSIENT,Scene.FALSE,Scene.THROW,Scene.TIMEOUT_AFTER)
+        assertEquals(scene.name,if(once)1 else 0,sent)
+        assertEquals(scene.name,if(scene in setOf(Scene.CLEAR,Scene.UNKNOWN,Scene.LATE_FOCUS,Scene.STALE_RUN,
+            Scene.STALE_GENERATION,Scene.STOP,Scene.TIMEOUT_WAIT))0 else 1,refreshed)
+        assertEquals(scene.name,1+refreshed,reads)
+        return result.result
+    }
+
+    @Test fun onlyTransientHeadOverlapMayReachOneFreshBoundEdge()=runBlocking {
+        for(s in listOf(Scene.CLEAR,Scene.TRANSIENT))assertEquals(OrdinaryCardOpen.Result.BOUND,scenario(s))
+    }
+
+    @Test fun rejectedOrExpiredReadsSpendNothingAndCannotProveEmpty()=runBlocking {
+        for(s in listOf(Scene.PERSISTENT,Scene.UNKNOWN,Scene.LATE_FOCUS,Scene.CHANGED_CARD,Scene.CHANGED_WINDOW,
+            Scene.STALE_RUN,Scene.STALE_GENERATION,Scene.STOP,Scene.FINAL_MISMATCH,Scene.TIMEOUT_WAIT,Scene.TIMEOUT_EDGE)){
+            val actual=mutableSetOf<String>()
+            val r=ColumnSweepRunner<String>{it}.run(true,actual,scan={ColumnScan(listOf("A"))},
+                mayRetry={true},exempt={false},live={true},process={todayCardOpenStep(scenario(s),false)},
+                recheck={error("not a verified list")},todayCardInputs=TodayCardInputs())
+            assertEquals(s.name,0,r.firstAttempts)
+            assertTrue(actual.isEmpty())
+            assertNull(r.verdict)
+        }
+    }
+
+    @Test fun realEdgeWithoutResultStaysHeldAcrossScans()=runBlocking {
+        for(s in listOf(Scene.FALSE,Scene.THROW,Scene.TIMEOUT_AFTER)){
+            val actual=mutableSetOf<String>();var processed=0
+            val r=ColumnSweepRunner<String>{it}.run(true,actual,scan={ColumnScan(listOf("A"))},
+                mayRetry={true},exempt={false},live={true},process={
+                    processed++
+                    val result=scenario(s)
+                    assertEquals(OrdinaryCardOpen.Result.DISPATCH_RESULT_UNKNOWN,result)
+                    todayCardOpenStep(result,true)
+                },recheck={},todayCardInputs=TodayCardInputs())
+            assertEquals(1,processed);assertEquals(1,r.firstAttempts)
+            assertEquals(listOf("A"),r.pendingReview)
+            assertEquals(ColumnSweepPolicy.Verdict.PENDING_REVIEW,r.verdict)
+        }
+    }
+
+    @Test fun parentCancellationIsNotAChildRefusal()=runBlocking {
+        var entered=false
+        val outcome=withTimeoutOrNull(120L){
+            OrdinaryCardOpen.InitialFocus().open<String>{focus->
+                focus.initial<Unit>({true},{error("no refresh")}){head->
+                    entered=true;head(FocusedOwnedWindow.Failure.SYSTEM_OVERLAP);null
+                }
+                error("parent cancellation must escape")
+            }
+        }
+        assertTrue(entered);assertNull(outcome)
     }
 
     @Test fun uncertainRowStructureOtherCardOrAnotherControlNeverPicksAnAncestor() {

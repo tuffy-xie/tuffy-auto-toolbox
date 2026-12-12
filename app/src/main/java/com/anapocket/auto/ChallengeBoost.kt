@@ -2754,7 +2754,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         currentTaskOpen=null
         beforeCardPath?.invoke()
         val open=try{
-            if(queue==null)withTimeoutOrNull(20_000L){engine.openOrdinaryChallenge(card,purpose)}
+            if(queue==null)OrdinaryCardOpen.InitialFocus().open{engine.openOrdinaryChallenge(card,purpose,it)}
             else if(todayCommon)withTimeoutOrNull(45_000L){
                 var observed=OrdinaryCardOpen.Outcome<TaskRecoveryJournal.OrdinaryOpenPanel>(OrdinaryCardOpen.Result.REFUSED_BEFORE_INPUT)
                 engine.openCurrentQueueCard(card,purpose,queue,observedToday={},todayOpenOutcome={observed=it})

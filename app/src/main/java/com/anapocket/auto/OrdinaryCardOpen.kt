@@ -1,6 +1,11 @@
 package com.anapocket.auto
 
 import org.json.JSONObject
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The ordinary path's production coordinator. The durable send fence is entered only by the exact native
  * emit callback, after Android node/owner checks. "Not accepted" after that point is not a retry signal. */
@@ -44,6 +49,47 @@ internal object OrdinaryCardOpen {
             currentSession==session&&generation>this.generation&&foreign==foreignSerial&&risk==this.risk&&
                 now-atUptime in 0..12_000L&&MaxBoostDialogPolicy.nativeHost(activity)&&!AdSdkWindows.contains(activity)&&
                 (focusedWindow==window||NativeOverlayTransition.followsOwnedOpen(sequence,atUptime,event,focusedWindow,now,12_000L))
+    }
+
+    /** One ordinary open, including the seek. Only a first focus rejection can request a second read. */
+    class InitialFocus(private val timeoutMs:Long=20_000L,
+        private val now:()->Long={System.nanoTime()/1_000_000L}) {
+        private var started=0L
+        private var resampling=false
+        private var entered=false
+        private var refusedAtEdge=false
+        private var permitted:()->Boolean={true}
+
+        suspend fun <B> open(block:suspend (InitialFocus)->Outcome<B>):Outcome<B> {
+            started=now()
+            val result=withTimeoutOrNull(timeoutMs){block(this@InitialFocus)}
+            // The original timeout remains uncertain unless this attempt took the read-only detour.
+            if(resampling&&!entered&&(result==null||refusedAtEdge))
+                return Outcome(Result.REFUSED_BEFORE_INPUT)
+            return result?:Outcome(Result.DISPATCH_RESULT_UNKNOWN)
+        }
+
+        suspend fun <N:Any> initial(stillCurrent:()->Boolean,refresh:()->Unit,
+            read:((FocusedOwnedWindow.Failure?)->Unit)->N?):N? {
+            var overlap=false
+            val exact=read{overlap=it==FocusedOwnedWindow.Failure.SYSTEM_OVERLAP}
+            if(exact!=null||!overlap||resampling||entered)return exact
+            resampling=true
+            val context=currentCoroutineContext()
+            permitted={stillCurrent()&&now()-started in 0 until timeoutMs&&context.isActive}
+            if(!permitted())return null
+            delay(350L)
+            context.ensureActive()
+            if(!permitted())return null
+            refresh()
+            return read{}?.takeIf{permitted()}
+        }
+
+        fun emit(send:()->Boolean):Boolean {
+            if(!permitted()){refusedAtEdge=true;return false}
+            entered=true
+            return send()
+        }
     }
 
     class Accepted<P:Any> internal constructor(val edge:P)
