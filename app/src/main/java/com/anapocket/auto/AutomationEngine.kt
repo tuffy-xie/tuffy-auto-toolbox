@@ -215,7 +215,9 @@ class AutomationEngine(
                 fun canClick(n:AccessibilityNodeInfo)=inScope(n)&&n.isEnabled&&n.isClickable&&
                     n.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}
                 roleClicks=0
-                val action=CardOwnershipPolicy.exactAction(label,item){n->canClick(n).also{if(it)roleClicks++}}
+                val direct=CardOwnershipPolicy.exactAction(label,item){n->canClick(n).also{if(it)roleClicks++}}
+                val outerRow=if(direct==null&&roleClicks==0)wrappedTodayCardAction(label,period,item,list,window) else null
+                val action=direct?:outerRow
                     ?:return reject(if(roleClicks>1)OpenGate.MULTIPLE_NATIVE_ACTIONS else OpenGate.NO_EXACT_NATIVE_ACTION)
                 val tagFields=fields.filter(::canClick).distinct()
                 allClicks=tagFields.size
@@ -226,7 +228,8 @@ class AutomationEngine(
                 val listBounds=Rect().also(list::getBoundsInScreen)
                 if(titleBounds.isEmpty||itemBounds.isEmpty||actionBounds.isEmpty)return reject(OpenGate.EMPTY_BOUNDS)
                 if(!actionBounds.contains(titleBounds))return reject(OpenGate.ACTION_DOES_NOT_CONTAIN_TITLE)
-                if(!itemBounds.contains(actionBounds))return reject(OpenGate.ITEM_DOES_NOT_CONTAIN_ACTION)
+                if(outerRow==null&&!itemBounds.contains(actionBounds)||outerRow!=null&&!actionBounds.contains(itemBounds))
+                    return reject(OpenGate.ITEM_DOES_NOT_CONTAIN_ACTION)
                 if(!listBounds.contains(actionBounds)||!listBounds.contains(titleBounds))return reject(OpenGate.OUTSIDE_LIST_BOUNDS)
                 if(DetailEvents.generation()!=gen)return reject(OpenGate.GENERATION_CHANGED)
                 if(!ownsExpectedWindow())return reject(OpenGate.FOCUSED_WINDOW_NOT_OWNED)
@@ -302,9 +305,10 @@ class AutomationEngine(
                  sameCardTitle(it,ui.label(it),card.title,meters,card.cat,false)}
                 .singleOrNull()?:return null
             val fields=nativeCardFields(title)
-            if(fields.isEmpty()||fields.count{it.viewIdResourceName=="$pkg:id/text_name"}!=1||
-                !DailyCardDeadline.matches(fields.singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}
-                    ?.takeIf{it.windowId==w&&it.isVisibleToUser}?.let(ui::label),scanDate))return null
+            if(fields.isEmpty()||fields.count{it.viewIdResourceName=="$pkg:id/text_name"}!=1)return null
+            val period=fields.singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}
+                ?.takeIf{it.windowId==w&&it.isVisibleToUser}?:return null
+            if(!DailyCardDeadline.matches(ui.label(period),scanDate))return null
             val own=fields.first()
             var ancestor=own.parent
             var belongs=false
@@ -313,9 +317,13 @@ class AutomationEngine(
                 ancestor=ancestor?.parent
             }
             if(!belongs)return null
-            // Exactly this native list item's own control, never a generic ancestor or a screen coordinate.
-            val action=CardOwnershipPolicy.exactAction(title,own){it.windowId==w&&it.isVisibleToUser&&it.isEnabled&&it.isClickable&&
-                it.packageName?.toString()==pkg&&it.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}}?:return null
+            // The same exact card only; the transparent-body compatibility is Today-only.
+            fun canClick(n:AccessibilityNodeInfo)=n.windowId==w&&n.isVisibleToUser&&n.isEnabled&&n.isClickable&&
+                n.packageName?.toString()==pkg&&n.actionList.any{a->a.id==AccessibilityNodeInfo.ACTION_CLICK}
+            val direct=CardOwnershipPolicy.exactAction(title,own,::canClick)
+            val outerRow=if(direct==null&&observedToday!=null&&listOf(title,own).none(::canClick))
+                wrappedTodayCardAction(title,period,own,list,w) else null
+            val action=direct?:outerRow?:return null
             val titleBounds=Rect().also(title::getBoundsInScreen)
             val actionBounds=Rect().also(action::getBoundsInScreen)
             if(titleBounds.isEmpty||actionBounds.isEmpty||!outer.contains(titleBounds)||!outer.contains(actionBounds))
@@ -407,6 +415,36 @@ class AutomationEngine(
         ui.refreshCache()
         return ui.activeNodes(pkg = pkg,foregroundOnly=true).firstOrNull { it.isVisibleToUser && it.viewIdResourceName == "$pkg:id/category_filter_compose_view" }
     }
+    /** Today-only fallback for a transparent card body inside its own directly clickable native row. */
+    private fun wrappedTodayCardAction(title:AccessibilityNodeInfo,period:AccessibilityNodeInfo,
+        item:AccessibilityNodeInfo,list:AccessibilityNodeInfo,window:Int):AccessibilityNodeInfo? =
+        CardOwnershipPolicy.readWrappedTodayAction read@{
+            fun native(n:AccessibilityNodeInfo)=n.windowId==window&&n.packageName?.toString()==pkg&&
+                NativeDailyRewardHandoff.nativeViewClass(n.className)&&!n.isScrollable&&
+                n.viewIdResourceName!="$pkg:id/list"&&!ChallengeScanPolicy.adContainer(n.viewIdResourceName)
+            fun nativeClick(n:AccessibilityNodeInfo)=n.actionList.any{it.id==AccessibilityNodeInfo.ACTION_CLICK}
+            fun children(n:AccessibilityNodeInfo):List<AccessibilityNodeInfo>? {
+                val count=n.childCount
+                if(count>96)return null
+                val result=ArrayList<AccessibilityNodeInfo>(count)
+                for(i in 0 until count)result.add(n.getChild(i)?:return null)
+                return result
+            }
+            fun mounted(container:AccessibilityNodeInfo,row:AccessibilityNodeInfo):Boolean =
+                container.refresh()&&CardOwnershipPolicy.uniquelyMounted(row,container.childCount,container::getChild)
+            val row=CardOwnershipPolicy.singleWrappedTodayAction(title,period,item,list,{it.parent},::mounted,::children,::native,
+                {it.viewIdResourceName=="$pkg:id/text_name"},{it.viewIdResourceName=="$pkg:id/text_period"},
+                {it.isEnabled&&(it.isClickable||nativeClick(it))},
+                {native(it)&&it.isVisibleToUser&&it.isEnabled&&it.isClickable&&nativeClick(it)&&
+                    it.className?.toString()=="android.view.ViewGroup"})?:return@read null
+            val rowBox=Rect().also(row::getBoundsInScreen)
+            val bodyBox=Rect().also(item::getBoundsInScreen)
+            val titleBox=Rect().also(title::getBoundsInScreen)
+            val listBox=Rect().also(list::getBoundsInScreen)
+            row.takeIf{!rowBox.isEmpty&&!bodyBox.isEmpty&&!titleBox.isEmpty&&rowBox.contains(bodyBox)&&
+                rowBox.contains(titleBox)&&listBox.contains(rowBox)}
+        }
+
     private fun nativeCardFields(title: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
         var parent = title.parent
         repeat(3) {

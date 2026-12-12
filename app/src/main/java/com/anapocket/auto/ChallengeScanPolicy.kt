@@ -627,6 +627,42 @@ object CardOwnershipPolicy {
     fun <T> exactAction(title:T,item:T,clickable:(T)->Boolean):T? =
         listOf(title,item).distinct().singleOrNull(clickable)
 
+    /** These fallback probes only read Android nodes; a vanished node cannot be a dispatched card action. */
+    internal inline fun <T:Any> readWrappedTodayAction(read:()->T?):T?=try {read()}
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:RuntimeException){null}
+
+    /** Check only reciprocal direct membership; other list rows need not expose their contents. */
+    internal fun <T:Any> uniquelyMounted(row:T,childCount:Int,directChildAt:(Int)->T?):Boolean {
+        // Same supported frame ceiling as Ui.foregroundNodes; independent of the single-card subtree budget.
+        if(childCount !in 1..2000)return false
+        var found=false
+        for(i in 0 until childCount)if(directChildAt(i)==row){
+            if(found)return false
+            found=true
+        }
+        return found
+    }
+
+    /** A directly owned outer row, not the list and not any arbitrary ancestor of a title. */
+    internal fun <T:Any> singleWrappedTodayAction(title:T,period:T,item:T,list:T,
+        parent:(T)->T?,isMounted:(T,T)->Boolean,children:(T)->List<T>?,isOwnedNative:(T)->Boolean,
+        isTitle:(T)->Boolean,isPeriod:(T)->Boolean,hasPossibleClick:(T)->Boolean,exactRowClick:(T)->Boolean):T? {
+        val row=parent(item)?.takeIf{it!=list&&parent(it)==list&&isMounted(list,it)&&exactRowClick(it)}?:return null
+        val seen=mutableSetOf<T>()
+        var knownTitle:T?=null
+        var knownPeriod:T?=null
+        fun inspect(n:T,depth:Int,underBody:Boolean):Boolean {
+            if(depth>8||seen.size>=96||!seen.add(n)||n==list||!isOwnedNative(n)||n!=row&&hasPossibleClick(n))return false
+            val inBody=underBody||n==item
+            if(isTitle(n)){if(!inBody||knownTitle!=null)return false;knownTitle=n}
+            if(isPeriod(n)){if(!inBody||knownPeriod!=null)return false;knownPeriod=n}
+            val parts=children(n)?:return false
+            return parts.all{parent(it)==n&&inspect(it,depth+1,inBody)}
+        }
+        return row.takeIf{inspect(it,0,false)&&item in seen&&knownTitle==title&&knownPeriod==period}
+    }
+
     /** A real list wrapper may be in the native parent chain, but it is never itself a click candidate. */
     fun <T:Any> belongsTo(item:T,list:T,parent:(T)->T?,valid:(T)->Boolean):Boolean {
         var cursor=parent(item)
