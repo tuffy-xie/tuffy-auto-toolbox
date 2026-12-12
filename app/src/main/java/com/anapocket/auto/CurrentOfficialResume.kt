@@ -195,6 +195,46 @@ internal object CurrentOfficialResume {
             .put("ownedWatchFrontier",ticket.ownedWatchFrontier?.json()?:JSONObject.NULL)
             .put("replaces",prior?.optString("token")?:JSONObject.NULL))
     }
+    /**
+     * Exact duplicate of an already archived, never-entered preparation. The actual current Today input
+     * transaction may bypass that inert pointer, but the real predecessor must pass normal admission.
+     */
+    internal fun prepareInputState(old:JSONObject?,ticket:Ticket,departure:Departure?,
+        renewed:NativeRenewal?=null):JSONObject? {
+        val active=old?.optJSONObject("active")
+        val key=active?.optString("token").orEmpty()
+        val neverSent=old?.optJSONObject("neverSent")
+        if(ticket.scope.rail!=Rail.TODAY||old==null||active==null||active.optString("phase")!=Phase.PREPARED.name||
+            active.optString("owner")==ticket.scope.owner||neverSent?.has(key)!=true)
+            return prepareState(old,ticket,departure,renewed)
+        if(!ticket.valid()||neverSent.has(ticket.token)||!exactPriorPrompt(key,active)||
+            neverSent.optJSONObject(key)?.toString()!=active.toString()||
+            active.opt("accepted")!=false||active.has("acceptedAt")||active.has("firstProvider")||
+            active.has("nativeActions")||active.has("offer")||active.has("reopened")||active.has("routedAt")||
+            active.optJSONArray("futureOrdinals")?.length()!=0||
+            !active.has("ownedWatchFrontier")||!active.isNull("ownedWatchFrontier")||!active.has("replaces"))return null
+        val originalHistory=old.optJSONObject("history")
+        if(old.has("history")&&(originalHistory==null||
+                originalHistory.has(key)&&originalHistory.optJSONObject(key)?.toString()!=active.toString()))return null
+        val neutral=old.optJSONObject("neutralObserved")
+        if(neutral!=null&&neutral.optString("token")==key&&neutral.optString("observationSession").isNotBlank()&&
+            neutral.optLong("sequence")>0L&&neutral.optLong("elapsed")>0L&&neutral.optInt("window",-1)>=0&&
+            neutral.optString("shape").isNotBlank())return null
+        val scratch=JSONObject(old.toString())
+        scratch.remove("active")
+        if(!active.isNull("replaces")){
+            val predecessorKey=(active.opt("replaces") as? String)?.takeIf{it.isNotBlank()&&it!=key}?:return null
+            val predecessor=originalHistory?.optJSONObject(predecessorKey)?.takeIf{
+                it.optString("token")==predecessorKey&&Phase.values().any{phase->phase.name==it.optString("phase")}
+            }?:return null
+            scratch.getJSONObject("history").remove(predecessorKey)
+            scratch.put("active",JSONObject(predecessor.toString()))
+        }
+        val admitted=prepareState(scratch,ticket,departure,renewed)?:return null
+        if(!active.isNull("replaces")&&originalHistory!=null)admitted.put("history",JSONObject(originalHistory.toString()))
+        return admitted
+    }
+
     internal fun edgeState(old:JSONObject,ticket:Ticket):JSONObject? =
         change(old,ticket,Phase.PREPARED){it.put("phase",Phase.EDGE.name)}
     internal fun dispatchState(old:JSONObject,ticket:Ticket,accepted:Boolean):JSONObject? =
@@ -629,7 +669,7 @@ internal object CurrentOfficialResumeStore {
         ReliableLedger.mutate(c,AREA,SLOT,KEY){old->if(live())fn(old) else null}!=null
     fun prepare(c:android.content.Context,t:CurrentOfficialResume.Ticket,departure:CurrentOfficialResume.Departure?,
         live:()->Boolean,renewed:CurrentOfficialResume.NativeRenewal?=null)=
-        update(c,live){CurrentOfficialResume.prepareState(it,t,departure,renewed)}
+        update(c,live){CurrentOfficialResume.prepareInputState(it,t,departure,renewed)}
     fun measuredQueueToken(c:android.content.Context,scope:CurrentOfficialResume.Scope):String? =
         read(c)?.optJSONObject("active")?.takeIf{a->
             a.optString("phase")==CurrentOfficialResume.Phase.ROUTED.name&&a.optString("queueKey")==scope.queueKey()&&
