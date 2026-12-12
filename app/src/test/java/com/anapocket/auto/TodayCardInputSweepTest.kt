@@ -113,6 +113,27 @@ class TodayCardInputSweepTest {
         assertEquals(CardStep.STOP_COLUMN,cardScopeStopped(proofDriven=false))
     }
 
+    @Test fun categoryFailureBeforeOpeningDoesNotConsumeARetryAndRechecksOnlyAProvenList()=runBlocking {
+        val actual=mutableSetOf<String>()
+        val visits=mutableListOf<String>()
+        var navChecks=0
+        var aGone=false
+        val r=ColumnSweepRunner<String>{it}.run(true,actual,
+            scan={ColumnScan(if(aGone)emptyList()else listOf("A"))},
+            mayRetry={false},exempt={false},live={true},process={
+                visits+=it
+                if(visits.size==1)todayPreCardFailure(enteredCardPath=false,hardHold=false){navChecks++;true}!!
+                else {aGone=observe(true,0).binding!=null;CardStep.NEXT}
+            },recheck={},todayCardInputs=TodayCardInputs())
+        assertEquals(listOf("A","A"),visits)
+        assertEquals(1,navChecks)
+        assertEquals(1,r.firstAttempts)
+        assertEquals(setOf("A"),actual)
+        assertEquals(ColumnSweepPolicy.Verdict.PASS,r.verdict)
+        assertNull(todayPreCardFailure(enteredCardPath=true,hardHold=false){error("after-card may not use the preflight exit")})
+        assertEquals(CardStep.NO_CARD_INPUT_STOP,todayPreCardFailure(enteredCardPath=false,hardHold=true){error("hard hold may not probe")})
+    }
+
     @Test fun unverifiedListStopsWithoutItsNextCardAndOnlyActualUnknownDebits()=runBlocking {
         for(issued in listOf(false,true)){
             val actual=mutableSetOf<String>()

@@ -181,6 +181,13 @@ internal fun todayCardOpenStep(result:OrdinaryCardOpen.Result,verifiedList:Boole
     else->if(verifiedList)CardStep.CARD_INPUT_UNCERTAIN else CardStep.CARD_INPUT_UNCERTAIN_STOP
 }
 
+/** Category/read failures below this boundary precede any physical card action. */
+internal suspend fun todayPreCardFailure(enteredCardPath:Boolean,hardHold:Boolean,
+    verifyCurrentList:suspend()->Boolean):CardStep? {
+    if(enteredCardPath)return null
+    return todayCardOpenStep(OrdinaryCardOpen.Result.REFUSED_BEFORE_INPUT,!hardHold&&verifyCurrentList())
+}
+
 /** Run-local only: an issued or uncertain card action cannot be reissued in this live sweep. */
 class TodayCardInputs {
     private val uncertain=mutableSetOf<String>()

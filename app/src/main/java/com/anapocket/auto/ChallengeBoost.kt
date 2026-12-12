@@ -2723,7 +2723,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
 
     private suspend fun processChallenge(engine: AutomationEngine, runId: String, date: String, card: ChallengeCard,
         adBudget: Int,pilot:Boolean,queuedRejoin:OrdinaryCardOpen.Rejoin?=null,oldTitleAlias:JSONObject?=null,
-        proofDrivenOpen:Boolean=false,actualRowKey:((String)->Unit)?=null):Boolean {
+        proofDrivenOpen:Boolean=false,beforeCardPath:(()->Unit)?=null,actualRowKey:((String)->Unit)?=null):Boolean {
         if(!TravelSelection.enabled(svc,card.cat)){
             TravelSelection.audit(svc,date,runId,card.cat)
             if(proofDrivenOpen)throw TodayCardOpenDeferred(OrdinaryCardOpen.Result.REFUSED_BEFORE_INPUT,scopeStopped=true)
@@ -2752,6 +2752,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         val purpose=TaskRecoveryJournal.OpenPurpose(runId,TaskRecoveryJournal.Subject(card.title,card.meters,category=card.cat,mission=rejoin?.mission),::currentOpen)
         currentTaskOpen=null
+        beforeCardPath?.invoke()
         val open=try{
             if(queue==null)withTimeoutOrNull(20_000L){engine.openOrdinaryChallenge(card,purpose)}
             else if(todayCommon)withTimeoutOrNull(45_000L){
@@ -3920,43 +3921,54 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         live={live()},
                         todayCardInputs=todayCardInputs,
                         process=process@{card->
-                            val latestScope=Prefs.loadBlocking(svc)
-                            if(!latestScope.catOn(cat)||!TodayMenuProof.inEffectiveRange(actualIngress[cat],
-                                    latestScope.kmOf(cat)*1000,card.meters))return@process cardScopeStopped(todayCardInputs!=null)
-                            if(queueHandoff!=null){
-                                if(!sameHandbackAdmission()||challengeBlocks()||maxBlocks()||!cleanIsolationPage())
-                                    throw NativeResumeEpisode.PendingOutcome()
-                                val current=Prefs.loadBlocking(svc)
-                                val exact=card.meters?.let{m->m>0&&m<=(actualIngress[cat]?:0)&&m<=current.kmOf(cat)*1000}==true
-                                if(!current.catOn(cat)||!exact)return@process cardScopeStopped(todayCardInputs!=null)
-                            }
-                            val existing=if(!menuMode&&currentTravelQueue!=null)ChallengeStore.find(svc,date,card.key) else null
+                            var actualKey:String?=null
                             var rejoin:OrdinaryCardOpen.Rejoin?=null
                             var examineSameTitle:JSONObject?=null
-                            // R5b review 2: last evening's reservation of this same card is history: never re-joined, never a category issue.
-                            if(existing!=null&&ReserveDay.handedOver(existing)){record(card,"SKIPPED","reserved_last_evening_no_dispatch");return@process CardStep.NEXT}
-                            if(canonicalViewChanged(card.key in viewKeys,existing,auditBlockers?.get(card.key))){
-                                // The pending read-only candidate is no longer the unchanged archived proof.
-                                throw NativeResumeEpisode.PendingOutcome()
+                            var enteredCardPath=false
+                            var enteredLegacyTry=false
+                            fun observedRow(key:String):JSONObject?=if(menuMode){
+                                runCatching{ReliableLedger.existingDayReviewRow(svc,date,key)}.getOrNull()
+                            } else ChallengeStore.find(svc,date,key)
+                            suspend fun reopenSafeList():Boolean {
+                                fun liveList()=live()&&sameHandbackAdmission()&&
+                                    (queueHandoff==null||currentTravelQueue?.live(svc)==true)
+                                return try{liveList()&&engine.observeSharedCategoryStamp(cat,date,::liveList,menu=true)!=null}
+                                catch(e:kotlinx.coroutines.CancellationException){throw e}
+                                catch(_:RuntimeException){false}
                             }
-                            if(existing?.optJSONArray("ads")?.length()?.let{it>0}==true){
-                                // The card is in this fresh 参加可能 list; the user allows one re-join when 参加中 also proved it absent.
-                                if(currentTravelQueue?.live(svc)==true&&auditBlockers?.get(card.key)==existing.toString()){
-                                    examineSameTitle=existing
-                                }else if(card.key !in viewKeys&&OrdinaryCardOpen.verifiedRejoin(existing,date,card).also{rejoin=it}!=null){
-                                    Logger.i("ACQUIRE","run=$runId key=${card.key} rejoin_evidence_ready_not_consumed")
-                                }else{
-                                    // A joinable-list inconsistency never grants permission to overwrite/replay an ad.
-                                    // allCards: the final re-scan keeps it 待核实; it does not mark the whole run by itself.
-                                    categoryIssues++;if(!allCards)partial=true;record(card,"UNCERTAIN","recorded_attempt_kept_no_rejoin");return@process CardStep.NEXT
-                                }
-                            }
-                            if(currentTravelQueue!=null)record(card,"INSPECTING") else runCatching{record(card,"INSPECTING")}
-                            var actualKey:String?=if(!menuMode&&examineSameTitle==null)card.key else null
-                             fun observedRow(key:String):JSONObject?=if(menuMode){
-                                 runCatching{ReliableLedger.existingDayReviewRow(svc,date,key)}.getOrNull()
-                             } else ChallengeStore.find(svc,date,key)
                             try{
+                                val latestScope=Prefs.loadBlocking(svc)
+                                if(!latestScope.catOn(cat)||!TodayMenuProof.inEffectiveRange(actualIngress[cat],
+                                        latestScope.kmOf(cat)*1000,card.meters))return@process cardScopeStopped(todayCardInputs!=null)
+                                if(queueHandoff!=null){
+                                    if(!sameHandbackAdmission()||challengeBlocks()||maxBlocks()||!cleanIsolationPage())
+                                        throw NativeResumeEpisode.PendingOutcome()
+                                    val current=Prefs.loadBlocking(svc)
+                                    val exact=card.meters?.let{m->m>0&&m<=(actualIngress[cat]?:0)&&m<=current.kmOf(cat)*1000}==true
+                                    if(!current.catOn(cat)||!exact)return@process cardScopeStopped(todayCardInputs!=null)
+                                }
+                                val existing=if(!menuMode&&currentTravelQueue!=null)ChallengeStore.find(svc,date,card.key) else null
+                                // R5b review 2: last evening's reservation of this same card is history: never re-joined, never a category issue.
+                                if(existing!=null&&ReserveDay.handedOver(existing)){record(card,"SKIPPED","reserved_last_evening_no_dispatch");return@process CardStep.NEXT}
+                                if(canonicalViewChanged(card.key in viewKeys,existing,auditBlockers?.get(card.key))){
+                                    // The pending read-only candidate is no longer the unchanged archived proof.
+                                    throw NativeResumeEpisode.PendingOutcome()
+                                }
+                                if(existing?.optJSONArray("ads")?.length()?.let{it>0}==true){
+                                    // The card is in this fresh 参加可能 list; the user allows one re-join when 参加中 also proved it absent.
+                                    if(currentTravelQueue?.live(svc)==true&&auditBlockers?.get(card.key)==existing.toString()){
+                                        examineSameTitle=existing
+                                    }else if(card.key !in viewKeys&&OrdinaryCardOpen.verifiedRejoin(existing,date,card).also{rejoin=it}!=null){
+                                        Logger.i("ACQUIRE","run=$runId key=${card.key} rejoin_evidence_ready_not_consumed")
+                                    }else{
+                                        // A joinable-list inconsistency never grants permission to overwrite/replay an ad.
+                                        // allCards: the final re-scan keeps it 待核实; it does not mark the whole run by itself.
+                                        categoryIssues++;if(!allCards)partial=true;record(card,"UNCERTAIN","recorded_attempt_kept_no_rejoin");return@process CardStep.NEXT
+                                    }
+                                }
+                                if(currentTravelQueue!=null)record(card,"INSPECTING") else runCatching{record(card,"INSPECTING")}
+                                actualKey=if(!menuMode&&examineSameTitle==null)card.key else null
+                                enteredLegacyTry=true
                                 if(categoryEpoch!=navigationEpoch){
                                     if(returning!=null){
                                         val latestList=engine.measureCurrentOfficialList(setOf(cat),date,live=::live)
@@ -3967,7 +3979,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     categoryEpoch=navigationEpoch
                                 }
                                 if(processChallenge(engine,runId,date,card,adBudget,pilot,rejoin,examineSameTitle,
-                                        proofDrivenOpen=todayCardInputs!=null){actualKey=it}){
+                                        proofDrivenOpen=todayCardInputs!=null,beforeCardPath={enteredCardPath=true}){actualKey=it}){
                                     record(card,"JOINED",observedRow=actualKey?.let(::observedRow))
                                     pilotResult=RoutineStepResult("PARTIALLY_COMPLETED","试运行："+card.title+" 接取确认，Boost待验证")
                                     return@process CardStep.STOP_COLUMN
@@ -3982,12 +3994,19 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 if(t is TodayCardOpenDeferred){
                                     if(t.scopeStopped)return@process cardScopeStopped(true)
                                     // Do not navigate out of an unverified detail: only a fresh exact official list may carry on.
-                                    fun liveList()=live()&&sameHandbackAdmission()&&
-                                        (queueHandoff==null||currentTravelQueue?.live(svc)==true)
-                                    val list=liveList()&&engine.observeSharedCategoryStamp(cat,date,::liveList,menu=true)!=null
+                                    val list=reopenSafeList()
                                     todayOpenLeftUnverified=!list
                                     return@process todayCardOpenStep(t.result,list)
                                 }
+                                if(todayCardInputs!=null){
+                                    val prep=todayPreCardFailure(enteredCardPath,t is NativeResumeEpisode.PendingOutcome||
+                                        t is StalledAdRestartPolicy.OwnedWatchUnverified||pendingAdapter!=null,::reopenSafeList)
+                                    if(prep!=null){
+                                        todayOpenLeftUnverified=prep==CardStep.NO_CARD_INPUT_STOP
+                                        return@process prep
+                                    }
+                                }
+                                if(!enteredLegacyTry)throw t
                                 if(t is CurrentOfficialResume.RoutedCurrentWork){
                                     val kept=actualKey?.let(::observedRow)
                                     record(card,"UNCERTAIN","legacy_receipt_unverified_current_native_returned",observedRow=kept)
