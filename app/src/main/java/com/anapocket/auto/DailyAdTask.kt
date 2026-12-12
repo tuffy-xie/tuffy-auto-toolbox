@@ -1127,46 +1127,60 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
     private suspend fun navigateAggregateAds(owner:UiOwnership.Token,date:String,live:()->Boolean,
         diagnostic:NaturalAdsNavigationDiagnostics):Boolean {
         fun reject(reason:NaturalAdsNavigationDiagnostics.Reason)=diagnostic.reject(reason)
-        if(nativeCounter(owner,date)!=null)return live()||reject(NaturalAdsNavigationDiagnostics.Reason.ROUND_NOT_LIVE)
-        val selected=mutableSetOf<String>()
+        val route=NaturalAdsRoute()
+        fun reached(pane:NativeDailySurface.Sample):Boolean =
+            if(!route.acceptsWindow(pane.window))diagnostic.paneUnproven(true)
+            else live()||reject(NaturalAdsNavigationDiagnostics.Reason.ROUND_NOT_LIVE)
+        nativeCounter(owner,date)?.let{return reached(it)}
         repeat(12){
             diagnostic.poll()
             if(!live())return reject(NaturalAdsNavigationDiagnostics.Reason.ROUND_NOT_LIVE)
+            if(DailyAggregatePass.pending(svc,date)!=null)
+                return reject(NaturalAdsNavigationDiagnostics.Reason.CURRENT_DAILY_EDGE)
             if(!existingDailyInput())return reject(NaturalAdsNavigationDiagnostics.Reason.EXISTING_INPUT_VETO)
             if(closeDriver.isRecoverableSurface())return reject(NaturalAdsNavigationDiagnostics.Reason.RECOVERABLE_AD_SURFACE)
             if(NativeDailySurface.unverifiedReceiptCopy(svc,ui))return reject(NaturalAdsNavigationDiagnostics.Reason.UNVERIFIED_RECEIPT)
             ui.refreshCache()
-            if(nativeCounter(owner,date)!=null)return live()||reject(NaturalAdsNavigationDiagnostics.Reason.ROUND_NOT_LIVE)
+            nativeCounter(owner,date)?.let{return reached(it)}
             var focus:FocusedOwnedWindow.Failure?=null
             val window=FocusedOwnedWindow.window(svc,pkg){focus=it}?:return diagnostic.reject(
                 NaturalAdsNavigationDiagnostics.Reason.FOCUSED_WINDOW_INVALID,focus)
+            if(!route.acceptsWindow(window))return diagnostic.paneUnproven(true)
             val generation=DetailEvents.generation()
             val labels=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==window}.map(ui::label)
-            if(AutoAccessibilityService.foregroundStamp!=Triple(VisibleDailyCounter.HOME,pkg,window))
+            val host=Triple(VisibleDailyCounter.HOME,pkg,window)
+            if(AutoAccessibilityService.foregroundStamp!=host)
                 return reject(NaturalAdsNavigationDiagnostics.Reason.HOME_STAMP_MISMATCH)
             if(ChallengeSignals.dialog(labels))return reject(NaturalAdsNavigationDiagnostics.Reason.CHALLENGE_DIALOG)
             if(MaxBoostCoordinator.visible(svc))return reject(NaturalAdsNavigationDiagnostics.Reason.MAX_DIALOG)
             if(NativeResumeHandler.read(svc,NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY,live))!=null)
                 return reject(NaturalAdsNavigationDiagnostics.Reason.CURRENT_RESUME)
-            val role=listOf("広告視聴","ためる").firstNotNullOfOrNull{label->
-                NativeEarnNavigation.read(ui,window,label)?.let{label to it}
-            }
-            if(role!=null&&selected.add(role.first)){
-                val (label,node)=role
+            val role=route.next(window,generation,
+                ads={NativeEarnNavigation.read(ui,window,NaturalAdsRoute.Control.ADS.label)},
+                earnFrom={ManualTomorrow.navigationFrame(svc)},
+                homeEarn={NativeEarnNavigation.read(ui,window,NaturalAdsRoute.Control.EARN.label)},
+                selectedAds={NativeEarnNavigation.selected(ui,window,NaturalAdsRoute.Control.ADS.label)})
+            if(role!=null){
+                val (control,node)=role
                 val bounds=android.graphics.Rect().also(node::getBoundsInScreen).takeUnless{it.isEmpty}
                     ?:return reject(NaturalAdsNavigationDiagnostics.Reason.EMPTY_NAVIGATION_BOUNDS)
                 diagnostic.beginControl()
-                val sent=ui.clickExactSemanticOwnedAtBoundary(node,owner,{
-                    live()&&existingDailyInput()&&FocusedOwnedWindow.window(svc,pkg)==window&&
-                        DetailEvents.generation()==generation&&NativeEarnNavigation.read(ui,window,label)==node&&
-                        android.graphics.Rect().also(node::getBoundsInScreen)==bounds
-                }){_,emit->diagnostic.invokeControl(emit)}
+                val sent=route.dispatch(control,window,generation){
+                    ui.clickExactSemanticOwnedAtBoundary(node,owner,{
+                        live()&&existingDailyInput()&&DailyAggregatePass.pending(svc,date)==null&&
+                            (control!=NaturalAdsRoute.Control.EARN||ManualTomorrow.navigationFrame(svc)==window)&&
+                            !NativeEarnNavigation.selected(ui,window,NaturalAdsRoute.Control.ADS.label)&&
+                            FocusedOwnedWindow.window(svc,pkg)==window&&AutoAccessibilityService.foregroundStamp==host&&
+                            DetailEvents.generation()==generation&&NativeEarnNavigation.read(ui,window,control.label)==node&&
+                            android.graphics.Rect().also(node::getBoundsInScreen)==bounds
+                    }){valid,emit->valid()&&diagnostic.invokeControl(emit)}
+                }
                 if(!diagnostic.controlResult(sent))return false
             }
             delay(500L)
         }
-        if(nativeCounter(owner,date)==null)return diagnostic.paneUnproven(selected.isNotEmpty())
-        return live()||reject(NaturalAdsNavigationDiagnostics.Reason.ROUND_NOT_LIVE)
+        val pane=nativeCounter(owner,date)?:return diagnostic.paneUnproven(route.sentControl||route.waitingForPane)
+        return reached(pane)
     }
 
     /** The Settings lane supplies its already admitted own idle lease; the routine supplies its existing controller lease. */
