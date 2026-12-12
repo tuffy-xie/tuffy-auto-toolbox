@@ -555,6 +555,19 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         observedNativeSemanticClose=observed
         return observed?.takeIf{nativeCloseEdges[it.family]?.entered!=true}?.node
     }
+    internal fun fyberEdge()=nativeCloseEdges.getOrPut(NativeOwnedAdClose.Family.FYBER){MBridgePlaybackPolicy.EndCardAction()}
+
+    /** Rebind ownership only. Do not restart a flow, reset an edge, or fall back to a gesture. */
+    internal fun carryFyberClose(n:android.view.accessibility.AccessibilityNodeInfo,owner:UiOwnership.Token,
+                               edge:MBridgePlaybackPolicy.EndCardAction,live:()->Boolean) {
+        val seen=observedNativeSemanticClose?:return
+        if(seen.family!=NativeOwnedAdClose.Family.FYBER||seen.node!=n||flowOwner!=null||
+            nativeCloseEdges.isNotEmpty()||edge.entered||!live())return
+        flowOwner=owner;flowRun=owner.run;flowDate=TokyoDate.of()
+        nativeCloseEdges[seen.family]=edge
+        try { dispatchCommonMBridgeClose(n,live) } finally { releaseVisualCache() }
+    }
+
     private fun ownedFlow():Boolean {
         val owner=flowOwner?:return false
         return AutoAccessibilityService.instance===svc&&AutoAccessibilityService.isRunning&&

@@ -81,6 +81,7 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     internal val nativeHomeEvents=NativeHomeEvents()
+    internal val loginFyberRetry=LoginFyberRetry()
     internal val resumeObservationSession=java.util.UUID.randomUUID().toString()
     // Passive negative evidence for the currently observed ANA operation, including generic external window classes.
     internal val anaForeignWindowSequence=java.util.concurrent.atomic.AtomicLong()
@@ -97,6 +98,7 @@ class AutoAccessibilityService : AccessibilityService() {
     var lastSummary: String = ""
 
     override fun onServiceConnected() {
+        loginFyberRetry.invalidate()
         super.onServiceConnected()
         instance = this
         FixedSweepWake.bind(this)
@@ -142,6 +144,8 @@ class AutoAccessibilityService : AccessibilityService() {
     @Volatile internal var gridExternalLoss:String?=null;private set
     internal val fixedEventSeq=java.util.concurrent.atomic.AtomicLong()
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if(event?.eventType==AccessibilityEvent.TYPE_VIEW_CLICKED&&event.packageName?.toString()==StartupPolicy.ANA)
+            loginFyberRetry.clicked(event.windowId)
         if(event!=null&&isRunning&&(currentRunId.startsWith("FX")||observedGridRun==currentRunId))fixedEventSeq.incrementAndGet()
         if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED&&gridNativeEntered!=null&&gridNativeEntered==observedGridRun&&
             event.packageName?.toString()!=StartupPolicy.ANA)gridExternalLoss=gridNativeEntered
@@ -158,6 +162,7 @@ class AutoAccessibilityService : AccessibilityService() {
             // Generic FrameLayout/View announcements must not erase the actual SDK Activity.
             ForegroundActivityEvent.fromWindowState(component,event.packageName?.toString().orEmpty(),
                 event.windowId,event.eventTime,activityEventSequence::incrementAndGet)?.let{observed->
+                loginFyberRetry.changed(observed)
                 foregroundActivity=observed.component
                 foregroundStamp=observed.stamp()
                 activityEvent=observed
@@ -183,10 +188,12 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        loginFyberRetry.invalidate()
         Logger.w("A11Y", "onInterrupt")
     }
 
     override fun onDestroy() {
+        loginFyberRetry.invalidate()
         FixedSweepWake.unbind(this)
         CheckinRuntime.serviceLost()
         requestStop("service_destroyed")
@@ -198,6 +205,7 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     fun requestStop(reason:String="user") {
+        loginFyberRetry.invalidate()
         // The first reason wins: a user stop followed by the watchdog's must stay a user stop (no retry).
         // Codex review round 4: set under the ledger's lock, so a ledger write that checks the stop inside it either commits
         // before the stop or sees it; a set-aside is never written after a stop.
@@ -578,6 +586,7 @@ class AutoAccessibilityService : AccessibilityService() {
             })
             if(result!=IndependentRetryCollision.Admission.STARTED)return result
         }
+        loginFyberRetry.publish(run,retryRefusal!=null&&retryDebit!=null&&legacyApproval==null&&!mode.challengesOnly)
         var legacyFgsAttempted=false
         fun releaseNativeHandoff(token:UiOwnership.Token){
             val handBack=synchronized(this){

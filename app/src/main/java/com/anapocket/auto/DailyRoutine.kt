@@ -92,8 +92,9 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(legacyApproval==null)AnaProcessRecovery.routineProgress(svc,RoutineStore.read(svc,date))
                 Logger.i("ROUTINE","run=$run stage=$stage state="+result.state+" "+result.detail)
             }
-            private suspend fun startupWithChallengeResume(allowLogin:Boolean, gateRun:String=run, launch:Boolean=true,checkLegacyHandover:Boolean=true):StartupResult {
+            private suspend fun startupWithChallengeResume(allowLogin:Boolean, gateRun:String=run, launch:Boolean=true,checkLegacyHandover:Boolean=true,retry:Boolean=false):StartupResult {
                 val flow=StartupFlow(svc,copyVeto::clear)
+                if(retry)flow.scheduledLoginRetry()
                 val result=flow.prepare(gateRun,launch=launch,allowLoginSubmission=allowLogin,checkLegacyHandover=checkLegacyHandover)
                 if(result.reason==DailyNativePosition.COPY_HOLD)copyVeto.hold()
                 if(result.reason!=StartupAdSequence.CHALLENGE_RESUME)return result
@@ -133,7 +134,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 startupWaitingForAds=currentAggregatePending()&&!passedDailyAtCap()
                 if(startupWaitingForAds)
                     return RoutineStepResult("DEFERRED","先核对已预留的每日广告，未重新打开观看")
-                val checked=startupWithChallengeResume(true,checkLegacyHandover=!clearToday)
+                val checked=startupWithChallengeResume(true,checkLegacyHandover=!clearToday,retry=svc.loginFyberRetry.takeAdmission(run))
                 if(realTravelHandback!=null)return RoutineStepResult("DEFERRED","current_official_list_verified_travel_first")
                 val result=if(checked.ok&&checked.loginState=="UNCONFIRMED"&&StartupFlow(svc).reconcileLoginHistory(run,date))
                     checked.copy(loginState="REWARD_CONFIRMED") else checked

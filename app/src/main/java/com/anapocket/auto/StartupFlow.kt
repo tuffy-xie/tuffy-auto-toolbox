@@ -60,6 +60,69 @@ data class StartupResult(val ok:Boolean,val loginState:String,val closedPopups:I
 
 /** Called only at navigation boundaries, never in the middle of a reserved challenge/daily ad. */
 class StartupFlow(private val svc:AutoAccessibilityService,private val mayNavigate:(()->Boolean)?=null) {
+    private var scheduledRetry=false
+    internal fun scheduledLoginRetry(){scheduledRetry=true}
+    private var observing:LoginFyberRetry.First?=null
+    private fun beforeStartupInput():Boolean {
+        observing?.attempted()
+        return existingAllowed()
+    }
+    private fun fyberScreen():LoginFyberRetry.Screen? {
+        val event=svc.activityEvent?:return null
+        if(event.component!=LoginFyberRetry.SDK||event.pkg!=pkg)return null
+        val stamp=StalledAdRestart.watchSdk(svc)?:return null
+        val root=ui.root()?:return null
+        if(root.packageName?.toString()!=pkg||root.windowId!=stamp.window||event.window!=stamp.window||
+            !stamp.current(svc)||svc.activityEvent!=event)return null
+        return svc.loginFyberRetry.screen(event,root,stamp.safety)
+    }
+
+    /** Only an admitted routine retry can spend an unused first-session native edge.
+     * Old rows have no edge: wait passively for ANA, never replay a claim or infer payment. */
+    private suspend fun recoverFyber(run:String,date:String,key:LoginFyberRetry.Key,until:Long):Boolean {
+        val guard=svc.loginFyberRetry
+        val ticket=guard.take(key)
+        val owner=CheckinRuntime.ownership.owner()?:return false
+        val risk=AccountSafetyStore.changeSerial
+        val foreign=svc.anaForeignWindowSequence.get()
+        val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+        fun live()=job?.isActive==true&&SystemClock.elapsedRealtime()<until&&
+            AutoAccessibilityService.instance===svc&&AutoAccessibilityService.currentRunId==run&&
+            AutoAccessibilityService.isRunning&&ReserveDay.active==null&&!blocked()&&existingAllowed()&&
+            owner.run==run&&owner.app=="ANA"&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&
+            svc.anaForeignWindowSequence.get()==foreign&&risk==AccountSafetyStore.changeSerial&&
+            AccountSafetyStore.pending(svc)==null&&!LimitedVideoHold.active(svc,date)&&
+            LoginBonusStore.readForDisplay(svc,date)?.let{LoginFyberRetry.original(it,date)}==key
+        // The final exact() callback already runs inside ReliableLedger, never invert the store lock.
+        fun clear()=synchronized(ReliableLedger){
+            OfficialAdStore.attemptsInLedger(svc,date,readOnly=true).none{!it.completed||!it.rewardConfirmed}&&
+                DailyAggregatePass.pending(svc,date)==null&&CurrentOfficialResumeStore.pending(svc)==null
+        }
+        if(!live()||!clear())return false
+        return guard.observe(until,ticket,SystemClock::elapsedRealtime,::live,{
+            ui.refreshCache()
+            fyberScreen()
+        },{
+            val w=ui.root()?.windowId?:return@observe null
+            if(NativeDailySurface.sameOfficialHome(w,AutoAccessibilityService.foregroundStamp,
+                    AutoAccessibilityService.foregroundActivity){FocusedOwnedWindow.window(svc,pkg)}&&
+                normal()&&!sdkSurface()&&!challengeResumeVisible()&&!MaxBoostCoordinator.visible(svc)&&
+                !AdSignals.error(labels())&&!AdSignals.receipt(labels())&&
+                !StartupPolicy.nativePopup(ui.currentPackage(),ids(),false,false,false))w else null
+        },{permit,screen->
+            val generation=DetailEvents.generation()
+            fun exact()=live()&&clear()&&fyberScreen()==screen&&guard.current(permit)&&generation==DetailEvents.generation()&&
+                svc.activityEvent==screen.event&&job?.isActive==true&&!AutoAccessibilityService.stopRequested&&SystemClock.elapsedRealtime()<until
+            val node=close.observeProtectedClose()
+            if(node==null)false else {
+                if(NativeOwnedAdClose.role(node.viewIdResourceName)==NativeOwnedAdClose.Family.FYBER&&
+                    node.windowId==screen.event.window&&exact())
+                    close.carryFyberClose(node,owner,permit.edge,::exact)
+                true
+            }
+        },{delay(it)})
+    }
+
     private var pinnedSourceDay:String?=null
     internal fun onSourceDay(date:String)=apply{
         check(pinnedSourceDay==null||pinnedSourceDay==date){"startup_source_day_changed"}
@@ -68,8 +131,8 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
     private fun sourceDay()=pinnedSourceDay?:ReserveDay.active?.runDay?:AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
     private fun existingAllowed()=TokyoDate.of()==sourceDay()&&mayNavigate?.invoke()!=false&&
         !RewardClaimPolicy.nativeRetained(svc,sourceDay())
-    private val ui=Ui(svc).also{it.existingInputFence=::existingAllowed}
-    private val close=AdUiClose(svc).also{it.existingInputFence(::existingAllowed)}
+    private val ui=Ui(svc).also{it.existingInputFence=::beforeStartupInput}
+    private val close=AdUiClose(svc).also{it.existingInputFence(::beforeStartupInput)}
     private val pkg=StartupPolicy.ANA
     private fun nodes()=ui.foregroundNodes().filter{it.isVisibleToUser}
     private fun labels()=nodes().map{ui.label(it)}
@@ -141,7 +204,8 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
         if(handover){delay(1200);val r=ReserveHandover.closeLeftover(svc,run,::existingAllowed)
             if(r!=ReserveHandover.Close.NOT_OURS)closed++
             if(r==ReserveHandover.Close.CLOSED)proof(run,"reserve_handover_dialog_closed","close_only;ledger_unchanged")}
-        var until=SystemClock.elapsedRealtime()+35_000L
+        val originalDeadline=SystemClock.elapsedRealtime()+35_000L
+        var until=originalDeadline
         while(SystemClock.elapsedRealtime()<until){
             if(mayNavigate?.invoke()==false)return StartupResult(false,"UNCONFIRMED",closed,DailyNativePosition.COPY_HOLD)
             if(RewardClaimPolicy.nativeRetained(svc,ReserveDay.active?.runDay?:date))
@@ -250,10 +314,14 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
                 if(loginButton()==null)return StartupResult(false,"BLOCKED",closed,"签到领奖按钮不可用")
                 val row=LoginBonusStore.reserve(svc,date,run)?:return StartupResult(false,"BLOCKED",closed,"签到记录不允许重复启动")
                 proof(run,"login_before_click",row.toString())
+                var first:LoginFyberRetry.First?=null
                 val sent=AdDispatchProtocol.dispatch({phase->row.put("dispatchPhase",phase).put(if(phase=="ARMED")"dispatchArmedAt" else "dispatchCompletedAt",System.currentTimeMillis());LoginBonusStore.save(svc,date,row)},
-                    {!blocked()&&TokyoDate.of()==date&&loginButton()?.let{tap(it)}==true})
+                    {!blocked()&&TokyoDate.of()==date&&loginButton()?.let{button->
+                        first=svc.activityEvent?.let{LoginFyberRetry.First(it,SystemClock.uptimeMillis())}
+                        tap(button)
+                    }==true})
                 if(!sent){row.put("state","UNCONFIRMED").put("reason","login_dispatch_unconfirmed");LoginBonusStore.save(svc,date,row);return StartupResult(false,"UNCONFIRMED",closed,"签到提交尚未确认，原记录保留待核对")}
-                val watched=observeAd(run,date,row)
+                val watched=observeAd(run,date,row,first)
                 if(!watched){
                     if(StartupPolicy.repressInPlace(row.optString("reason"),row.optInt("repressRequests"),row.optBoolean("adDepartureObserved"))){
                         // The loop finds the same dialog and the approved press runs at once ([StartupPolicy.repressInPlace]).
@@ -284,6 +352,12 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
                 val prior=loginRow()
                 if(prior?.optString("state")=="UNCONFIRMED"){
                     if(ReserveDay.active!=null)return StartupResult(false,"UNCONFIRMED",closed,"reserve_pass_no_login_recovery")
+                    if(scheduledRetry&&recordLogin&&allowLoginSubmission&&AutoAccessibilityService.foregroundActivity==LoginFyberRetry.SDK){
+                        val key=LoginFyberRetry.original(prior,date)
+                        val home=key!=null&&recoverFyber(run,date,key,minOf(originalDeadline,until))
+                        return StartupResult(home,"UNCONFIRMED",closed,
+                            if(home)"" else "login_blank_or_original_scene_unconfirmed_no_replay")
+                    }
                     val confirmed=returnTimedOutBlankLogin(run,date,prior)
                     return StartupResult(confirmed,if(confirmed)"REWARD_CONFIRMED" else "UNCONFIRMED",closed,
                         if(confirmed)"" else "login_blank_or_original_scene_unconfirmed_no_replay")
@@ -441,6 +515,7 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
             }
             override suspend fun observedAd(){
                 thisSessionSawAd=true
+                observing?.observe(fyberScreen(),SystemClock.elapsedRealtime())
                 if(row!=null){row.put("adDepartureObserved",true).put("state","AD_PLAYING").put("adActivity",AutoAccessibilityService.foregroundActivity);LoginBonusStore.save(svc,date,row)}
                 // Which SDK window the login video really was; the text dump alone could not tell on 11/13 and 11/14.
                 Logger.i("STARTAD","run=$run "+(if(row==null)"startup" else "login")+" ad_observed activity="+AutoAccessibilityService.foregroundActivity+" pkg="+ui.currentPackage())
@@ -449,6 +524,7 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
             }
             override suspend fun close(){
                 val n=closeNode?:return
+                observing?.attempted()
                 if(close.dispatchCommonMBridgeClose(n){thisSessionSawAd&&!blocked()&&sameDate()}
                         !=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE)return
                 val b=close.controlBounds(n)?:return
@@ -460,9 +536,11 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
         }
         return try{StartupAdSequence(port).run(row!=null)}finally{closeNode=null;close.releaseVisualCache()}
     }
-    private suspend fun observeAd(run:String,date:String,row:JSONObject):Boolean{
+    private suspend fun observeAd(run:String,date:String,row:JSONObject,first:LoginFyberRetry.First?=null):Boolean{
+        svc.loginFyberRetry.invalidate()
         try{
-            val result=session(run,date,row)
+            observing=first
+            val result=try{session(run,date,row)}finally{observing=null}
             if(result.state=="REWARD_CONFIRMED"){
                 row.put("state","REWARD_CONFIRMED").put("completed",true).put("rewardConfirmed",true).put("finishedAt",System.currentTimeMillis())
                     .put("evidence","fresh_foreground_ANA_reward_receipt_after_reserved_login_ad")
@@ -479,6 +557,14 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
                 if(!row.has("reason"))row.put("reason","login_reward_not_confirmed")
                 LoginBonusStore.save(svc,date,row);proof(run,"login_unconfirmed",row.toString())
                 FaultStore.capture(svc,run,"login",row.optString("reason"))
+                if(first!=null&&row.optString("runId")==run&&AutoAccessibilityService.instance===svc&&
+                    AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&!blocked()){
+                    val key=LoginFyberRetry.original(row,date)
+                    if(key!=null){
+                        first.observe(fyberScreen(),SystemClock.elapsedRealtime())
+                        svc.loginFyberRetry.remember(key,first,close.fyberEdge(),SystemClock.elapsedRealtime())
+                    }
+                }
             }
         }
     }
