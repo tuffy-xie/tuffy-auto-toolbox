@@ -132,6 +132,29 @@ class NativeDailyRewardHandoffTest {
         assertEquals(listOf("REWARDS:RUNNING","REWARDS:DONE"),p.marks.filter{it.startsWith("REWARDS:")})
         assertEquals("BLOCKED",clear.state);assertEquals(cause,clear.detail)
     }
+    @Test fun ordinaryListStopPreservesReasonWithoutResumeOrAnyLaterStage()=runBlocking{
+        val stop=OrdinaryCardOpen.listStop()
+        val calls=mutableListOf<String>()
+        val port=object:RoutinePort{
+            override fun stopped()=false
+            override fun sameDate()=true
+            override suspend fun progress(stage:String,result:RoutineStepResult){}
+            override suspend fun startup()=RoutineStepResult("DONE","")
+            override suspend fun challenges():RoutineStepResult{calls+="CHALLENGES";return stop}
+            override suspend fun limited(travel:RoutineStepResult?):RoutineStepResult?{calls+="LIMITED";return null}
+            override suspend fun ads():RoutineStepResult{calls+="ADS";error("unexpected ADS")}
+            override suspend fun rewards(blockedBefore:Boolean):RoutineStepResult{calls+="REWARDS";error("unexpected REWARDS")}
+        }
+        val outcome=RoutineSequence(port).run()
+        assertEquals(listOf("CHALLENGES"),calls)
+        assertEquals(listOf("STARTUP","CHALLENGES"),outcome.steps.keys.toList())
+        assertEquals("BLOCKED",outcome.state)
+        assertEquals("today_card_not_sent_list_unverified",outcome.detail)
+        assertEquals(outcome.detail,stop.blockedReason)
+        assertEquals(stop,outcome.steps["CHALLENGES"])
+        assertTrue(OrdinaryCardOpen.stoppedAtList(outcome.steps["CHALLENGES"]))
+        assertFalse(NativeResumeEpisode.held(outcome))
+    }
     @Test fun productionAggregateStopDefersRewardsAndNeverRestoresOldNativeProofFromDisk()=runBlocking{
         val d=listOf("src/main/java/com/anapocket/auto","app/src/main/java/com/anapocket/auto").map{File(it)}.first{it.isDirectory}
         val s=File(d,"DailyRoutine.kt").readText()
@@ -146,9 +169,25 @@ class NativeDailyRewardHandoffTest {
         assertTrue(gate.contains("NativeDailyRewardHandoff.observe(svc,run,date,proof)"))
         val rewards=s.substringAfter("override suspend fun rewards(").substringBefore("val result:RoutineOutcome")
         assertTrue(rewards.indexOf("if(currentAggregatePending())return") in 0 until rewards.indexOf("RewardClaimTask(svc)"))
-        val loop=s.substringAfter("while(legacyApproval==null").substringBefore("restarts++")
-        assertTrue(loop.indexOf("if(aggregateBlockedThisRound||currentAggregatePending()") in
-            0 until loop.indexOf("StalledAdRestart.recoverBlankDaily"))
+        val start=s.indexOf("while(legacyApproval==null")
+        assertTrue("missing restart loop",start>=0)
+        val end=s.indexOf("restarts++",start)
+        assertTrue("missing restart increment",end>start)
+        // Compare the entire first executable guard, not a substring in a comment or a later branch.
+        val loop=s.substring(start,end).lineSequence().map{it.substringBefore("//").trim()}
+            .filter{it.isNotEmpty()}.joinToString("")
+        val body=loop.indexOf('{')
+        assertTrue("missing restart loop body",body>0)
+        val guard="if(OrdinaryCardOpen.stoppedAtList(outcome.steps[\"CHALLENGES\"])||"+
+            "aggregateBlockedThisRound||currentAggregatePending()||SharedChallengeContinuation.held(outcome)||"+
+            "NativeResumeEpisode.held(outcome)||DailyNativePosition.waiting(outcome)||"+
+            "RewardClaimPolicy.waiting(outcome)||RewardClaimPolicy.nativeRetained(svc,date)||"+
+            "LimitedVideoHold.byRun(svc,date,run))break"
+        val recovery="if(!StalledAdRestart.recoverBlankDaily(svc,date,run,nativeLoadingProof,copyVeto)){"
+        val call=loop.indexOf(recovery)
+        assertTrue("missing in-loop recovery",call>=0)
+        assertEquals("earlier unguarded recovery",call+"if(!".length,loop.indexOf("StalledAdRestart.recoverBlankDaily("))
+        assertTrue("all stop conditions must break before recovery",loop.substring(body+1,call).startsWith(guard+"val stage="))
         val oldHelper=File(d,"NativeDailyRewardHandoff.kt").readText()
         assertTrue(oldHelper.contains("AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date"))
         assertTrue(oldHelper.contains("!nativeViewClass(n.className)"))
