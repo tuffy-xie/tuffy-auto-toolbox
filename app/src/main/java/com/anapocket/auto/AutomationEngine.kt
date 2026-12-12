@@ -151,9 +151,10 @@ class AutomationEngine(
     }
 
     /** This is the ordinary Today intake only, not the current-resume queue or Tomorrow. */
-    internal suspend fun openOrdinaryChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose):TaskRecoveryJournal.OrdinaryOpenPanel? {
-        val meters=card.meters?:return null
-        var admitted:TaskRecoveryJournal.OrdinaryOpenPanel?=null
+    internal suspend fun openOrdinaryChallenge(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose):
+        OrdinaryCardOpen.Outcome<TaskRecoveryJournal.OrdinaryOpenPanel> {
+        var outcome=OrdinaryCardOpen.Outcome<TaskRecoveryJournal.OrdinaryOpenPanel>(OrdinaryCardOpen.Result.REFUSED_BEFORE_INPUT)
+        val meters=card.meters?:return outcome
         seekChallenge(card){fresh->
             val window=fresh.windowId
             val gen=DetailEvents.generation()
@@ -268,10 +269,10 @@ class AutomationEngine(
                     Logger.w("CARDOPEN","run=${purpose.worker} phase=exact_list_control_recheck_unavailable"+reason)
                 }
             }
-            admitted=result.binding
-            admitted!=null
+            outcome=result
+            result.binding!=null
         }
-        return admitted
+        return outcome
     }
 
     private data class MeasuredOpenControl(val title:AccessibilityNodeInfo,val parent:AccessibilityNodeInfo,
@@ -279,7 +280,8 @@ class AutomationEngine(
     /** Once-only native card open on an already admitted measured original queue. No generic return,
      * emergency launch, Back, fallback gesture or seeking on a different claimed day/category. */
     internal suspend fun openCurrentQueueCard(card:ChallengeCard,purpose:TaskRecoveryJournal.OpenPurpose,
-        queue:CurrentTravelQueueProof,observedToday:((TaskRecoveryJournal.OrdinaryOpenPanel)->Unit)?=null):Boolean {
+        queue:CurrentTravelQueueProof,observedToday:((TaskRecoveryJournal.OrdinaryOpenPanel)->Unit)?=null,
+        todayOpenOutcome:((OrdinaryCardOpen.Outcome<TaskRecoveryJournal.OrdinaryOpenPanel>)->Unit)?=null):Boolean {
         val meters=card.meters?:return false
         val settingsRevision=Prefs.fixedRevision.get()
         if(!queue.scope.allowsCurrentCard(CurrentOfficialResume.Card(scanDate,card.cat,card.title,meters),
@@ -345,6 +347,7 @@ class AutomationEngine(
                             }
                             null
                         },audit={Logger.i("CARDBROWSE","today_handback="+it.name)})
+                    todayOpenOutcome?.invoke(controlled)
                     val pin=controlled.binding?:return false
                     observedToday(pin)
                     return true

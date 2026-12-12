@@ -78,14 +78,15 @@ object ColumnSweepPolicy {
      * (last evening's reservation hand-over): neither processed nor counted against the column.
      */
     /** [unclear] same-day candidates of the snapshot that could not be placed (Codex review 12/06 A): never a PASS. */
-    fun decide(pass:Int,planKeys:List<String>,attempted:Set<String>,retryable:Set<String>,exempt:Set<String>,unclear:List<String> = emptyList()):Step {
+    fun decide(pass:Int,planKeys:List<String>,attempted:Set<String>,retryable:Set<String>,exempt:Set<String>,
+        unclear:List<String> = emptyList(),deferred:Set<String> = emptySet()):Step {
         val open=planKeys.distinct().filter{it !in exempt}
         // H14 cross-day (user 12/06 「待核实的不能隐去」): last evening's reservation is still never joined here, but a card of its
         // key that ANA lists as joinable TODAY shows that reservation is not today's confirmed card (attribution / identity
         // unproven, or a second instance): 待核実, listed, never a PASS.
         val held=planKeys.distinct().filter{it in exempt}
-        val process=open.filter{it !in attempted||it in retryable}
-        val review=open.filter{it in attempted&&it !in retryable}+held+unclear.distinct().map{UNCLEAR_PREFIX+it}
+        val process=open.filter{it !in deferred&&(it !in attempted||it in retryable)}
+        val review=open.filter{it in deferred||it in attempted&&it !in retryable}+held+unclear.distinct().map{UNCLEAR_PREFIX+it}
         return when {
             process.isEmpty()&&review.isEmpty()->Step(Verdict.PASS,emptyList(),emptyList())
             process.isEmpty()->Step(Verdict.PENDING_REVIEW,emptyList(),review)
@@ -171,7 +172,21 @@ internal data class NativeColumnTail(val stamp:SharedChallengeContinuation.ListS
 }
 /** [verdict] null = no final complete re-scan (stopped, column left early): never a PASS. */
 data class ColumnSweepResult(val verdict:ColumnSweepPolicy.Verdict?,val pendingReview:List<String>,val passes:Int,val firstAttempts:Int)
-enum class CardStep { NEXT, STOP_COLUMN }
+enum class CardStep { NEXT, STOP_COLUMN, NO_CARD_INPUT, NO_CARD_INPUT_STOP, CARD_INPUT_UNCERTAIN, CARD_INPUT_UNCERTAIN_STOP }
+
+internal fun cardScopeStopped(proofDriven:Boolean)=if(proofDriven)CardStep.NO_CARD_INPUT_STOP else CardStep.STOP_COLUMN
+
+internal fun todayCardOpenStep(result:OrdinaryCardOpen.Result,verifiedList:Boolean)=when{
+    result.provesNoCardInput()->if(verifiedList)CardStep.NO_CARD_INPUT else CardStep.NO_CARD_INPUT_STOP
+    else->if(verifiedList)CardStep.CARD_INPUT_UNCERTAIN else CardStep.CARD_INPUT_UNCERTAIN_STOP
+}
+
+/** Run-local only: an issued or uncertain card action cannot be reissued in this live sweep. */
+class TodayCardInputs {
+    private val uncertain=mutableSetOf<String>()
+    fun hold(key:String){uncertain.add(key)}
+    fun deferred(key:String)=key in uncertain
+}
 
 /** An actual exceptional UI handback discards the previous runner, not merely its next index. */
 internal object RebasedColumnSweep {
@@ -231,7 +246,7 @@ internal object RebasedColumnSweep {
 class ColumnSweepRunner<C>(private val key:(C)->String) {
     suspend fun run(allCards:Boolean,attempted:MutableSet<String>,scan:suspend()->ColumnScan<C>,
         mayRetry:(C)->Boolean,exempt:(C)->Boolean,live:()->Boolean,process:suspend(C)->CardStep,recheck:suspend()->Unit,
-        onStep:(Int,ColumnSweepPolicy.Step)->Unit={_,_->}):ColumnSweepResult {
+        todayCardInputs:TodayCardInputs?=null,onStep:(Int,ColumnSweepPolicy.Step)->Unit={_,_->}):ColumnSweepResult {
         val retried=mutableSetOf<String>();var pass=0;var first=0
         // Codex review B3: a title found unclear by any scan of this sweep stays 待核实 until a later scan places it as
         // today's card; a re-scan that simply no longer shows it proves nothing.
@@ -248,14 +263,32 @@ class ColumnSweepRunner<C>(private val key:(C)->String) {
             // instance, see [ScanInstanceTrace]).
             unclearSeen.addAll(s.unclear)
             val exemptKeys=s.cards.filter(exempt).map(key).toSet()
-            val retry=s.cards.filter{key(it) in attempted&&key(it) !in retried&&key(it) !in exemptKeys&&mayRetry(it)}.map(key).toSet()
-            val step=ColumnSweepPolicy.decide(pass,s.cards.map(key),attempted,retry,exemptKeys,unclearSeen.toList())
+            val deferred=s.cards.map(key).filter{todayCardInputs?.deferred(it)==true}.toSet()
+            val retry=s.cards.filter{key(it) in attempted&&key(it) !in retried&&key(it) !in exemptKeys&&
+                key(it) !in deferred&&mayRetry(it)}.map(key).toSet()
+            val step=ColumnSweepPolicy.decide(pass,s.cards.map(key),attempted,retry,exemptKeys,unclearSeen.toList(),deferred)
             onStep(pass,step)
             if(step.verdict!=ColumnSweepPolicy.Verdict.PROCESS)return ColumnSweepResult(step.verdict,step.pendingReview,pass,first)
+            val seenInPass=if(todayCardInputs==null)null else mutableSetOf<String>()
             for(card in s.cards.filter{key(it) in step.process}){
                 if(!live())return ColumnSweepResult(null,step.pendingReview,pass,first)
-                if(key(card) in attempted)retried.add(key(card)) else {attempted.add(key(card));first++}
-                if(process(card)==CardStep.STOP_COLUMN)return ColumnSweepResult(null,step.pendingReview,pass,first)
+                val k=key(card)
+                fun debit(){if(k in attempted)retried.add(k) else {attempted.add(k);first++}}
+                val budget=todayCardInputs
+                if(budget==null){
+                    debit()
+                    if(process(card)==CardStep.STOP_COLUMN)return ColumnSweepResult(null,step.pendingReview,pass,first)
+                }else{
+                    if(budget.deferred(k)||seenInPass?.add(k)!=true)continue
+                    val outcome=try{process(card)}catch(t:Exception){debit();throw t}
+                    when(outcome){
+                        CardStep.NO_CARD_INPUT,CardStep.NO_CARD_INPUT_STOP->Unit
+                        CardStep.CARD_INPUT_UNCERTAIN,CardStep.CARD_INPUT_UNCERTAIN_STOP->{debit();budget.hold(k)}
+                        CardStep.NEXT,CardStep.STOP_COLUMN->debit()
+                    }
+                    if(outcome==CardStep.STOP_COLUMN||outcome==CardStep.NO_CARD_INPUT_STOP||outcome==CardStep.CARD_INPUT_UNCERTAIN_STOP)
+                        return ColumnSweepResult(null,step.pendingReview,pass,first)
+                }
             }
             if(!live())return ColumnSweepResult(null,step.pendingReview,pass,first)
             // Always re-read the whole column after processing; a clean pass is never assumed complete.

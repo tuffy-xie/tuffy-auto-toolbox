@@ -47,7 +47,10 @@ internal object OrdinaryCardOpen {
     }
 
     class Accepted<P:Any> internal constructor(val edge:P)
-    enum class Result { REFUSED_BEFORE_INPUT, FENCED_NO_INPUT, DISPATCHED_UNVERIFIED, DISPATCH_RESULT_UNKNOWN, BOUND }
+    enum class Result {
+        REFUSED_BEFORE_INPUT, FENCED_NO_INPUT, DISPATCHED_UNVERIFIED, DISPATCH_RESULT_UNKNOWN, BOUND;
+        fun provesNoCardInput()=this==REFUSED_BEFORE_INPUT||this==FENCED_NO_INPUT
+    }
     data class Outcome<B>(val result:Result,val binding:B?=null)
 
     suspend fun <T:Any,P:Any,B:Any> execute(intend:()->T?, reserve:(T)->Boolean,beforeEmit:(T)->P?,
