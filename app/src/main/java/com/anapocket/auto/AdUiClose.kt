@@ -577,7 +577,19 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     }
 
     /** Exactly one semantic action on the certified node; the consumer still owns its receipt/return. */
-    internal fun dispatchCommonMBridgeClose(n:android.view.accessibility.AccessibilityNodeInfo,callerLive:()->Boolean):MBridgePlaybackPolicy.CommonClose {
+    internal fun dispatchCommonMBridgeClose(n:android.view.accessibility.AccessibilityNodeInfo,callerLive:()->Boolean)=
+        dispatchCommonMBridgeClose(n,callerLive,null,null)
+
+    /** A matched login control owns this frame even if the final fence refuses it. */
+    internal fun firstLoginFyber(n:android.view.accessibility.AccessibilityNodeInfo,first:LoginFyberRetry.First,
+                                 allowed:()->Boolean,callerLive:()->Boolean):Boolean {
+        val seen=observedNativeSemanticClose?:return false
+        if(seen.node!=n||seen.family!=NativeOwnedAdClose.Family.FYBER)return false
+        dispatchCommonMBridgeClose(n,callerLive,first,allowed)
+        return true
+    }
+    private fun dispatchCommonMBridgeClose(n:android.view.accessibility.AccessibilityNodeInfo,callerLive:()->Boolean,
+            first:LoginFyberRetry.First?,allowed:(()->Boolean)?):MBridgePlaybackPolicy.CommonClose {
         // Known native reward acknowledgement is never an SDK close, even when its previous activity stamp is stale.
         if(nativeRewardRetained())return MBridgePlaybackPolicy.CommonClose.REFUSED
         // Same SDK warning can appear after the caller's earlier close scan; it owns this late frame, too.
@@ -587,12 +599,20 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         if(native?.node==n){
             val owner=flowOwner?:return MBridgePlaybackPolicy.CommonClose.REFUSED
             fun live()=callerLive()&&ownedFlow()&&flowOwner==owner&&native.stamp.current(svc)&&controlOf(n)==native.control
-            return nativeCloseEdges.getOrPut(native.family){MBridgePlaybackPolicy.EndCardAction()}.dispatch(true,
-                {live()&&AccountSafety.authorize(svc,"certified_native_ad_close")},
-                {live()&&readCommonNativeClose()==native&&live()}){edge->
-                    ui.clickExactSemanticOwned(n,owner,edge)
+            val action=nativeCloseEdges.getOrPut(native.family){MBridgePlaybackPolicy.EndCardAction()}
+            fun admitted()=live()&&AccountSafety.authorize(svc,"certified_native_ad_close")
+            fun exact()=live()&&readCommonNativeClose()==native&&live()
+            if(first!=null){
+                if(native.family!=NativeOwnedAdClose.Family.FYBER||allowed==null)return MBridgePlaybackPolicy.CommonClose.REFUSED
+                // Same live vetoes, without treating reads of the startup fence as other input.
+                val login=Ui(svc).also{it.existingInputFence={allowed()&&!nativeRewardRetained()}}
+                return first.dispatch(action,::admitted,::exact){check,atEdge->
+                    login.clickExactSemanticOwnedAtBoundary(n,owner,check,atEdge)
                 }
+            }
+            return action.dispatch(true,::admitted,::exact){edge->ui.clickExactSemanticOwned(n,owner,edge)}
         }
+        if(first!=null)return MBridgePlaybackPolicy.CommonClose.REFUSED
         if(nativeSubtypeCandidate(warningNodes)||NativeOwnedAdClose.role(n.viewIdResourceName)!=null)
             return MBridgePlaybackPolicy.CommonClose.REFUSED
         if(nativeSemanticSeen)return MBridgePlaybackPolicy.CommonClose.REFUSED

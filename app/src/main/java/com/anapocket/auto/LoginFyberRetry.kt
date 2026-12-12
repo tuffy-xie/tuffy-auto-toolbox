@@ -25,6 +25,27 @@ internal class LoginFyberRetry {
         private var first:Screen?=null
         private var since=0L
         fun attempted(){clean=false}
+
+        // The platform's Boolean never proves a return. Keep the same edge across all frames.
+        enum class Phase { PREPARED, INPUT_ENTERED, ANA_RETURNED }
+        private var prepared:MBridgePlaybackPolicy.EndCardAction?=null
+        private var returned=false
+        val phase:Phase? get()=when {
+            returned->Phase.ANA_RETURNED
+            prepared?.entered==true->Phase.INPUT_ENTERED
+            prepared!=null->Phase.PREPARED
+            else->null
+        }
+        fun returnedToAna(){if(prepared!=null)returned=true}
+        fun dispatch(edge:MBridgePlaybackPolicy.EndCardAction,admitted:()->Boolean,exact:()->Boolean,
+                     semantic:(()->Boolean, (()->Boolean,()->Boolean)->Boolean)->Boolean):MBridgePlaybackPolicy.CommonClose {
+            if(returned||prepared!=null&&prepared!==edge)return MBridgePlaybackPolicy.CommonClose.REFUSED
+            prepared=edge
+            // Ui calls exact during preflight and again in allowed(), after its final input fence.
+            return edge.dispatch(true,admitted,{true}){enter->
+                semantic(exact){allowed,emit->allowed()&&enter()&&emit()}
+            }
+        }
         fun observe(s:Screen?,now:Long) {
             if(s==null||before.pkg!=StartupPolicy.ANA||before.window<0||s.event.window==before.window||
                 before.atUptime>requestedAt||s.event.atUptime<=requestedAt||before.sequence>=s.event.sequence||
@@ -32,7 +53,7 @@ internal class LoginFyberRetry {
             if(first==null){first=s;since=now}
         }
         fun unused(now:Long,edge:MBridgePlaybackPolicy.EndCardAction):Screen?=
-            first?.takeIf{clean&&!edge.entered&&now-since>=StartupAdSequence.REWARD_VIEW_MS}
+            first?.takeIf{clean&&!returned&&(prepared==null||prepared===edge)&&!edge.entered&&now-since>=StartupAdSequence.REWARD_VIEW_MS}
     }
     data class Ticket(val key:Key,val screen:Screen,val edge:MBridgePlaybackPolicy.EndCardAction)
     // Generation belongs to this service, not to the ticket: an intervening ANA scene must

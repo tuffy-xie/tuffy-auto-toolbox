@@ -135,6 +135,104 @@ class LoginFyberRetryTest {
         assertTrue(restored);assertEquals(1,c.clicks);assertTrue(c.at>=916_250)
         assertFalse(StartupPolicy.loginConfirmed(true,true,false,true))
     }
+    private fun firstSession()=LoginFyberRetry.First(before,100).apply{observe(old,151)}
+
+    // Same two-pass protocol as Ui.exactSemanticOwned: only the final callback may touch Android.
+    private fun send(first:LoginFyberRetry.First,action:MBridgePlaybackPolicy.EndCardAction=edge,
+                     admitted:Boolean=true,live:()->Boolean={true},lastFence:()->Boolean={true},emit:()->Boolean)=
+        first.dispatch(action,{admitted},live){check,atBoundary->
+            check()&&ExistingUiInput.send(lastFence){atBoundary(check,emit)}
+        }
+
+    @Test fun lastFenceAndChangedTargetAreBothZeroInput(){
+        for(i in 0..2){
+            val first=firstSession()
+            var checks=0
+            val result=send(first,admitted=i!=0,live={++checks==1},lastFence={i!=1}){error("input")}
+            assertEquals(MBridgePlaybackPolicy.CommonClose.REFUSED,result)
+            assertEquals(i,checks)
+            assertFalse(edge.entered)
+            assertEquals(LoginFyberRetry.First.Phase.PREPARED,first.phase)
+            held.remember(key,first,edge,300_000)
+            assertSame(edge,held.take(key)?.edge)
+        }
+    }
+    @Test fun dispatchedFalseThrowAndCancellationNeverRearmEvenIfNothingClosed(){
+        for(i in 0..3){
+            val first=firstSession()
+            val action=MBridgePlaybackPolicy.EndCardAction()
+            val boom=if(i==3)kotlinx.coroutines.CancellationException("cancel") else IllegalStateException("binder")
+            var sends=0
+            val outcome=runCatching{
+                send(first,action){
+                    sends++
+                    assertTrue(action.entered)
+                    assertEquals(LoginFyberRetry.First.Phase.INPUT_ENTERED,first.phase)
+                    if(i>1)throw boom
+                    i==0
+                }
+            }
+            if(i>1)assertSame(boom,outcome.exceptionOrNull())
+            else assertEquals(if(i==0)MBridgePlaybackPolicy.CommonClose.SENT else MBridgePlaybackPolicy.CommonClose.UNCERTAIN,outcome.getOrThrow())
+            assertEquals(MBridgePlaybackPolicy.CommonClose.REFUSED,send(first,action){sends++;true})
+            assertEquals(MBridgePlaybackPolicy.CommonClose.REFUSED,send(first,MBridgePlaybackPolicy.EndCardAction()){sends++;true})
+            held.remember(key,first,action,300_000)
+            assertNull(held.take(key));assertEquals(1,sends)
+            assertEquals(LoginFyberRetry.First.Phase.INPUT_ENTERED,first.phase)
+        }
+    }
+    @Test fun firstSessionThenFormalRetryOnlyForConfirmedNoInput()=runBlocking {
+        for(mode in 0..3){
+            val first=firstSession();val action=MBridgePlaybackPolicy.EndCardAction()
+            var elapsed=0L;var sends=0;var prepares=0;var receipts=0
+            val result=StartupAdSequence(object:StartupAdPort{
+                override fun now()=elapsed
+                override fun stopped()=false
+                override fun sameDate()=true
+                override suspend fun frame()=when{
+                    sends==1&&mode==2->StartupAdFrame(receipt=true)
+                    sends==1&&mode==3->{first.returnedToAna();StartupAdFrame(normal=true)}
+                    else->StartupAdFrame(ad=true,close=!action.entered)
+                }
+                override suspend fun observedAd(){}
+                override suspend fun pause(ms:Long){elapsed+=ms}
+                override suspend fun confirmedReceipt(){receipts++;first.returnedToAna()}
+                override suspend fun close(){
+                    assertTrue(elapsed>=90_000)
+                    prepares++
+                    send(first,action,lastFence={mode!=0}){sends++;true}
+                }
+            }).run(true)
+            assertEquals(if(mode==0)3 else 1,prepares)
+            assertEquals(if(mode==0)0 else 1,sends)
+            assertEquals(if(mode==2)1 else 0,receipts)
+            if(mode<2){assertEquals(300_000L,elapsed);assertEquals(LoginFyberRetry.TIMEOUT,result.reason)}
+            if(mode==2)assertEquals("REWARD_CONFIRMED",result.state)
+            if(mode==3)assertEquals("UNCONFIRMED",result.state)
+            assertEquals(when(mode){
+                0->LoginFyberRetry.First.Phase.PREPARED
+                1->LoginFyberRetry.First.Phase.INPUT_ENTERED
+                else->LoginFyberRetry.First.Phase.ANA_RETURNED
+            },first.phase)
+            held.remember(key,first,action,300_000)
+            val c=Clock()
+            assertEquals(mode==0,poll(c,held.take(key),{if(c.clicks==0)fresh else null}))
+            assertEquals(if(mode==0)1 else 0,c.clicks)
+            assertNull(held.take(key))
+        }
+    }
+    @Test fun nativeFirstPathHasNoGestureFallbackOrCrossFamilyConsumption(){
+        val source=listOf(File("src/main/java/com/anapocket/auto"),File("app/src/main/java/com/anapocket/auto")).first{it.isDirectory}
+        val close=File(source,"AdUiClose.kt").readText().substringAfter("fun firstLoginFyber(").substringBefore("internal fun observeOwnedDailyClose")
+        assertTrue(close.contains("seen.node!=n||seen.family!=NativeOwnedAdClose.Family.FYBER"))
+        assertTrue(close.contains("allowed()&&!nativeRewardRetained()"))
+        assertTrue(close.contains("clickExactSemanticOwnedAtBoundary(n,owner,check,atEdge)"))
+        assertTrue(close.contains("ui.clickExactSemanticOwned(n,owner,edge)"))
+        assertFalse(close.contains(".tap("))
+        val flow=File(source,"StartupFlow.kt").readText().substringAfter("override suspend fun close(){")
+        assertTrue(flow.indexOf("close.firstLoginFyber(n,first,::existingAllowed)") in 0 until flow.indexOf("first?.attempted()"))
+        assertTrue(flow.contains("thisSessionSawAd&&!blocked()&&sameDate()})return"))
+    }
     @Test fun admissionAndNarrowPathOnly(){
         val source=listOf(File("src/main/java/com/anapocket/auto"),File("app/src/main/java/com/anapocket/auto")).first{it.isDirectory}
         fun src(n:String)=File(source,"$n.kt").readText()

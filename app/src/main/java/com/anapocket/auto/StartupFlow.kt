@@ -496,7 +496,14 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
                 val popup=StartupPolicy.nativePopup(ui.currentPackage(),ii,StartupPolicy.loginContext(ui.currentPackage(),ls),receipt,AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
                 closeNode=if(login||receipt||popup)null else close.identifyClose(allowOwnedWarningPlayback={ad&&!blocked()&&TokyoDate.of()==date})
                 if(closeNode==null&&!login&&!receipt&&!popup&&close.revealIfNeeded())closeNode=close.identifyClose(allowOwnedWarningPlayback={ad&&!blocked()&&TokyoDate.of()==date})
-                return StartupAdFrame(ad&&!popup,receipt,normal(),login,closeNode!=null,close.observedStoreOverlay,AdSignals.part(ls),ui.currentPackage()==pkg && AdSignals.error(ls),popup,advanceControl=close.observedAdvanceControl)
+                val frame=StartupAdFrame(ad&&!popup,receipt,normal(),login,closeNode!=null,close.observedStoreOverlay,AdSignals.part(ls),ui.currentPackage()==pkg && AdSignals.error(ls),popup,advanceControl=close.observedAdvanceControl)
+                val first=observing
+                if(first?.phase!=null&&!ad&&frame.normal&&!popup&&!receipt&&!frame.error&&!login&&!frame.store&&sameDate()){
+                    val w=ui.root()?.windowId
+                    if(w!=null&&NativeDailySurface.sameOfficialHome(w,AutoAccessibilityService.foregroundStamp,
+                        AutoAccessibilityService.foregroundActivity){FocusedOwnedWindow.window(svc,pkg)})first.returnedToAna()
+                }
+                return frame
             }
             override suspend fun dismissPopup():Boolean{
                 val x=node("image_close")?:return false;val r=Rect();x.getBoundsInScreen(r);val d=svc.resources.displayMetrics.density
@@ -512,6 +519,7 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
                 row.put("state","REWARD_CONFIRMED").put("completed",true).put("rewardConfirmed",true).put("finishedAt",System.currentTimeMillis())
                     .put("evidence","fresh_foreground_ANA_reward_receipt_after_reserved_login_ad")
                 LoginBonusStore.save(svc,date,row)
+                observing?.returnedToAna()
             }
             override suspend fun observedAd(){
                 thisSessionSawAd=true
@@ -524,7 +532,9 @@ class StartupFlow(private val svc:AutoAccessibilityService,private val mayNaviga
             }
             override suspend fun close(){
                 val n=closeNode?:return
-                observing?.attempted()
+                val first=observing
+                if(first!=null&&close.firstLoginFyber(n,first,::existingAllowed){thisSessionSawAd&&!blocked()&&sameDate()})return
+                first?.attempted()
                 if(close.dispatchCommonMBridgeClose(n){thisSessionSawAd&&!blocked()&&sameDate()}
                         !=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE)return
                 val b=close.controlBounds(n)?:return
