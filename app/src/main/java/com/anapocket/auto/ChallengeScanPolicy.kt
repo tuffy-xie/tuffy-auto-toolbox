@@ -124,6 +124,22 @@ internal object TodayMenuProof {
         if(hashes.size!=scan.cards.size)return Result(scope,State.UNKNOWN)
         return Result(scope,State.REMAINING,hashes.joinToString("+"))
     }
+    /** The official menu fact survives inability to navigate further; it grants no UI action by itself. */
+    suspend fun finishVerifiedEmpty(day:String,caps:Map<Cat,Int>,witness:(Cat)->Result?,
+        mayNavigate:suspend()->Boolean):RoutineStepResult? {
+        if(caps.isEmpty()||!caps.all{(cat,cap)->witness(cat)?.let{
+            it.scope==Scope(day,cat,cap)&&it.proven&&it.state==State.EMPTY
+        }==true})return null
+        val summary=caps.entries.joinToString("; "){(cat,cap)->cat.name+" "+cap+"m EMPTY"}
+        return guardVerifiedEmptyExit(RoutineStepResult("DONE","Today joinable menu: "+summary),mayNavigate)
+    }
+
+    suspend fun guardVerifiedEmptyExit(result:RoutineStepResult,mayNavigate:suspend()->Boolean):RoutineStepResult {
+        val safe=try{mayNavigate()}catch(e:kotlinx.coroutines.CancellationException){throw e}
+                 catch(_:RuntimeException){false}
+        return if(safe)result else NativeResumeEpisode.hold().copy(detail=result.detail+"; safe continuation not verified")
+    }
+
     /** The next native page must start with the same ordered suffix, once on both pages. */
     fun overlaps(before:List<String>,after:List<String>):Boolean =
         before.isNotEmpty()&&after.isNotEmpty()&&before.all{it.isNotBlank()}&&after.all{it.isNotBlank()}&&

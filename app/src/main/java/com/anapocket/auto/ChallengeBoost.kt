@@ -3324,7 +3324,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
 
     internal suspend fun run(runId: String, categories: List<Cat>, allCards: Boolean = false, adBudget: Int = 6, pilot: Boolean = false, settingsOverride:AppSettings?=null, reuseCompleted:Boolean=false,
             /** R5b review 9: only the full daily routine may submit a check-in found in front of a pending max journal. */
-            allowLogin:Boolean=false,currentHandoff:CurrentOfficialResume.ListReturn?=null,verifiedAdsHandback:(()->Boolean)?=null): RoutineStepResult {
+            allowLogin:Boolean=false,currentHandoff:CurrentOfficialResume.ListReturn?=null,verifiedAdsHandback:(()->Boolean)?=null,
+        witnessedMenuEmpty:(()->Unit)?=null): RoutineStepResult {
         val date = AutoAccessibilityService.nativeTodayScopeDay()?:TokyoDate.of()
         val menuMode=allCards&&AutoAccessibilityService.nativeTodayScopeDay()==date
         if(TokyoDate.of()!=date)return RoutineStepResult("BLOCKED","手机日期已变化",false)
@@ -4038,9 +4039,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             }else check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false,recordLogin=false)){"category_recheck_unreachable_"+cat}
                             categoryEpoch=navigationEpoch
                         },
-                        onStep={pass,step->
+                        onStep=stepObserver@{pass,step->
                             // Codex review B4: a scan step, not the column's result (published after carried cards below).
                             Logger.i("CHSWEEP","run=$runId category=$cat pass=$pass scan_step=${step.verdict} process=${step.process.size} pending_review=${step.pendingReview.size}")
+                            if(menuMode)return@stepObserver
                             if(step.verdict==ColumnSweepPolicy.Verdict.PROCESS){
                                 // Codex review B4: an unplaced title is written the moment a scan finds it, so a stop or an error
                                 // while other cards are processed never loses it; a later placement closes it (CLEARED below).
@@ -4159,14 +4161,20 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     Logger.w("ACQUIRE","run=$runId category=$cat local_scan_failure_continue=true reason=${t.message}")
                 }finally{engine.onUnplaced=null}
             }
+            if(menuMode){
+                val exitOwner=CheckinRuntime.ownership.owner()
+                fun mayExit()=exitOwner!=null&&exitOwner.run==AutoAccessibilityService.currentRunId&&exitOwner.app=="ANA"&&
+                    CheckinRuntime.ownership.valid(exitOwner,android.os.SystemClock.elapsedRealtime())&&live()&&
+                    sameHandbackAdmission()&&active==null&&activeRow==null&&pendingAdapter==null&&
+                    (queueHandoff==null||currentTravelQueue?.live(svc)==true)&&DailyAggregatePass.pending(svc,date)==null
+                TodayMenuProof.finishVerifiedEmpty(date,actualIngress,menuRead::get){
+                    mayExit()&&currentMenuAnchor()&&AccountSafety.authorize(svc,"acquisition_continue")&&mayExit()
+                }?.let{witnessedMenuEmpty?.invoke();return it}
+            }
             check(live()){"stopped_or_date_changed"}
             if(queueHandoff!=null&&!cleanIsolationPage())return NativeResumeEpisode.hold()
             check(independentPage()){"challenge_exit_not_safe"}
-            val nativeDone=menuMode&&sameHandbackAdmission()&&actualIngress.isNotEmpty()&&
-                actualIngress.all{(cat,cap)->menuRead[cat]?.let{
-                    it.scope==TodayMenuProof.Scope(date,cat,cap)&&it.state==TodayMenuProof.State.EMPTY
-                }==true}
-            if(queueHandoff!=null&&!nativeDone&&!CurrentOfficialResumeStore.queueDone(svc,AutoAccessibilityService.currentRunId,date,date)){
+            if(queueHandoff!=null&&!CurrentOfficialResumeStore.queueDone(svc,AutoAccessibilityService.currentRunId,date,date)){
                 fun precommitLive()=live()&&sameHandbackAdmission()&&currentTravelQueue?.live(svc)==true
                 val precommitEpoch=TaskRecoveryJournal.queueEpoch(svc)
                 val newest=independentlyEmpty.values.filter{it.epoch==precommitEpoch}.maxByOrNull{it.observed}
@@ -4216,7 +4224,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 val effective=actualIngress.map{(cat,cap)->menuRead[cat]?:TodayMenuProof.Result(
                     TodayMenuProof.Scope(date,cat,cap),TodayMenuProof.State.UNKNOWN)}
                 val summary=effective.joinToString("; "){it.scope.category.name+" "+it.scope.cap+"m "+it.state.name}
-                val complete=sameHandbackAdmission()&&(categories.isEmpty()||effective.isNotEmpty())&&effective.all{it.state==TodayMenuProof.State.EMPTY}
+                val complete=sameHandbackAdmission()&&(categories.isEmpty()||effective.isNotEmpty())&&effective.all{it.proven&&it.state==TodayMenuProof.State.EMPTY}
                 return RoutineStepResult(if(complete)"DONE" else "BLOCKED","Today joinable menu: "+summary,continueRun=true)
             }
             val scopeComplete=categories.filter{TravelSelection.enabled(svc,it)}.all{ChallengeScanStore.sourceComplete(ChallengeScanStore.read(svc,date,it))}

@@ -148,15 +148,33 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             }
             override suspend fun challenges():RoutineStepResult{
                 if(currentAggregatePending())return RoutineStepResult("DEFERRED","current_daily_watch_outcome_unverified")
+                val menuRevision=Prefs.fixedRevision.get()
                 val latest=Prefs.loadBlocking(svc)
                 val menuMode=AutoAccessibilityService.nativeTodayScopeDay()==date
+                var witnessedEmpty=false
+                fun witnessedMenuEmpty(){witnessedEmpty=true}
+                suspend fun verifiedMenuExit(result:RoutineStepResult):RoutineStepResult =
+                    TodayMenuProof.guardVerifiedEmptyExit(result){
+                        val exitOwner=CheckinRuntime.ownership.owner()
+                        fun live()=exitOwner!=null&&exitOwner.run==run&&exitOwner.app=="ANA"&&
+                            CheckinRuntime.ownership.valid(exitOwner,android.os.SystemClock.elapsedRealtime())&&
+                            Prefs.fixedLive(menuRevision)&&copyVeto.clear()&&!currentAggregatePending()
+                        result.continueRun&&live()&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date,::adsHandback)&&live()
+                    }
                 val current=realTravelHandback
                 if(current!=null){
                     val choices=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,latest)
                     if(current.cat !in choices||!copyVeto.clear())return NativeResumeEpisode.hold()
                     val first=listOf(current.cat)+choices.filter{it!=current.cat}
                     val observed=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),
-                        first.associateWith{latest.kmOf(it)}),first,allCards=true,allowLogin=false,currentHandoff=current)
+                        first.associateWith{latest.kmOf(it)}),first,allCards=true,allowLogin=false,currentHandoff=current,
+                        witnessedMenuEmpty=::witnessedMenuEmpty)
+                    if(menuMode&&(SharedChallengeContinuation.held(observed)||NativeResumeEpisode.held(observed)))return observed
+                    if(menuMode&&witnessedEmpty&&observed.state=="DONE"){
+                        val exit=verifiedMenuExit(observed)
+                        if(!NativeResumeEpisode.held(exit))realTravelHandback=null
+                        return exit
+                    }
                     val next=CurrentOfficialResumeStore.queueDone(svc,run,date,date)
                     if(!next&&observed.state!="DONE")return NativeResumeEpisode.hold().copy(detail="Current selected list verified; next authorized work not yet verified")
                     realTravelHandback=null
@@ -202,9 +220,11 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     return includeHandover(RoutineStepResult(if(partialReuse)"PARTIALLY_COMPLETED" else "ALREADY_DONE",
                         if(partialReuse)"完整扫描已保存；隔离项仍UNKNOWN，未重复扫描或观看" else "已开启的交通任务范围已处理，未重复观看"))
                 }
-                var result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=!challengesOnly,allowLogin=!challengesOnly,verifiedAdsHandback=::adsHandback)
+                var result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=!challengesOnly,allowLogin=!challengesOnly,verifiedAdsHandback=::adsHandback,
+                    witnessedMenuEmpty=::witnessedMenuEmpty)
                 // This specific in-progress original may not fall through to late login, daily ads or rewards.
                 if(SharedChallengeContinuation.held(result)||NativeResumeEpisode.held(result))return result
+                if(menuMode&&witnessedEmpty&&result.state=="DONE")return verifiedMenuExit(result)
                 // 11/24 00:03: ANA stayed open across midnight, STARTUP saw no login offer for 23 s, then the offer appeared and
                 // blocked the travel scan. The ADS gate later handled the same offer; do that here once and scan again.
                 if(LateLoginPolicy.candidate(result.detail,challengesOnly)&&copyVeto.clear()&&
@@ -215,9 +235,13 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     val gate=StartupFlow(svc,copyVeto::clear).prepare(run+"_late_login",launch=false)
                     if(gate.reason==DailyNativePosition.COPY_HOLD){copyVeto.hold();return DailyNativePosition.heldStep()}
                     Logger.i("ROUTINE","run=$run late_login_offer ok="+gate.ok+" login="+gate.loginState+" "+gate.reason)
-                    if(gate.ok)result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=true,allowLogin=!challengesOnly)
+                    if(gate.ok){
+                        witnessedEmpty=false
+                        result=ChallengeTaskController(svc).run(sweepLinks.ch("CH"+java.util.UUID.randomUUID().toString(),selected.associateWith{latest.kmOf(it)}),selected,allCards=true,reuseCompleted=true,allowLogin=!challengesOnly,witnessedMenuEmpty=::witnessedMenuEmpty)
+                    }
                 }
                 if(SharedChallengeContinuation.held(result)||NativeResumeEpisode.held(result))return result // a second CH entry after late login is equally scoped
+                if(menuMode&&witnessedEmpty&&result.state=="DONE")return verifiedMenuExit(result)
                 val verifiedExit=menuMode&&result.continueRun&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date,::adsHandback)
                 val maxBoost=MaxBoostDialogPolicy.blocksRoutine(result.detail,MaxBoostCoordinator.visible(svc)||
                     !verifiedExit&&MaxBoostCoordinator.hasPending(svc,date))
