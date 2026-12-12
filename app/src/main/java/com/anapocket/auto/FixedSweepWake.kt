@@ -140,7 +140,7 @@ internal object FixedSweepWake{
         if(session?.id!=id)return;val a=current;session=null;current=null
         if(a!=null)Handler(Looper.getMainLooper()).post{if(!a.isFinishing)a.finish()}
     }
-    suspend fun wake(s:AutoAccessibilityService,live:()->Boolean,quick:()->Boolean=live):String?{
+    suspend fun wake(s:AutoAccessibilityService,live:()->Boolean,quick:()->Boolean=live,rail:FixedSweepPlan.Rail?=null):String?{
         if(ManualTomorrow.awake(s))return null
         if(!nonsecure(s))return "credential_locked"
         if(!normalProfile(s))return "profile_locked_or_managed"
@@ -178,20 +178,23 @@ internal object FixedSweepWake{
                 if(!allowed)return@withTimeoutOrNull false
                 if(!finishOnly(id))return@withTimeoutOrNull false
                 note(id,"own_window_finish_requested")
-                var firstWindow:Int?=null;var lastHome:FixedHomeGate.Result?=null;var firstSeq=-1L
-                repeat(12){
-                    if(!valid()||session?.let{it.id==id&&it.episode.phase==OrdinaryWakeEpisode.Phase.RESTORING}!=true||!nonsecure(s)||!normalProfile(s)||!ManualTomorrow.awake(s))return@withTimeoutOrNull false
-                    val seq=s.fixedEventSeq.get()
-                    val native=GridOriginalFront.shape(s)
-                    val home=if(native==null)FixedHomeProbe.observe(s) else null
-                    if(seq==s.fixedEventSeq.get()&&seq==firstSeq){
-                        if(native!=null&&native==firstWindow&&valid()){note(id,"two_current_samples=ANA");return@withTimeoutOrNull true}
-                        if(home!=null&&lastHome!=null&&home.why==FixedHomeGate.Why.READY&&home.key!=null&&lastHome?.why==FixedHomeGate.Why.READY&&home.key==lastHome?.key&&
-                            FixedHomeProbe.edge(s,home)==null&&valid()){note(id,"two_current_samples=HOME source="+FixedHomeGate.source(home));return@withTimeoutOrNull true}
-                    }
-                    firstWindow=native;lastHome=home;firstSeq=seq;delay(180)
-                }
-                false
+                val today=rail==FixedSweepPlan.Rail.TODAY
+                fun restoring()=valid()&&session?.let{it.id==id&&it.episode.phase==OrdinaryWakeEpisode.Phase.RESTORING&&
+                    (!today||SystemClock.elapsedRealtime()<it.expires)}==true&&nonsecure(s)&&normalProfile(s)&&ManualTomorrow.awake(s)
+                val restored=FixedRestoreSamples.read(
+                    today=today, live=::restoring, sequence={s.fixedEventSeq.get()},
+                    handingOff={
+                        val root=s.rootInActiveWindow
+                        root==null||root.packageName?.toString()==s.packageName&&
+                            AutoAccessibilityService.foregroundStamp==Triple(FixedSweepWakeActivity::class.java.name,s.packageName,root.windowId)
+                    },
+                    native={GridOriginalFront.shape(s)},home={FixedHomeProbe.observe(s)},
+                    homeCurrent={FixedHomeProbe.edge(s,it)==null},pause={delay(180)},
+                    finalOwner={if(today)restoring() else valid()}
+                )?:return@withTimeoutOrNull false
+                if(restored.native!=null)note(id,"two_current_samples=ANA")
+                else note(id,"two_current_samples=HOME source="+FixedHomeGate.source(checkNotNull(restored.home)))
+                true
             }==true
             Logger.i("FIXED_SLEEP","episode="+id.take(8)+" restored_current_neutral="+ok)
             if(ok){if(m!=null)synchronized(this){AutoAccessibilityService.currentRunId?.let{chain.woke(it)}};null} else "ordinary_wake_or_restored_scene_unverified"
