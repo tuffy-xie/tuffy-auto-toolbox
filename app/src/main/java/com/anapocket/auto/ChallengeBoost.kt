@@ -2719,7 +2719,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private fun canonicalViewChanged(probe:Boolean,row:JSONObject?,old:String?)=
         probe&&(row==null||old==null||row.toString()!=old)
 
-    private class TodayCardOpenDeferred(val result:OrdinaryCardOpen.Result,val scopeStopped:Boolean=false):IllegalStateException()
+    private class TodayCardOpenDeferred(val result:OrdinaryCardOpen.Result,val scopeStopped:Boolean=false,
+        val focus:OrdinaryCardOpen.InitialFocus?=null):IllegalStateException()
 
     private suspend fun processChallenge(engine: AutomationEngine, runId: String, date: String, card: ChallengeCard,
         adBudget: Int,pilot:Boolean,queuedRejoin:OrdinaryCardOpen.Rejoin?=null,oldTitleAlias:JSONObject?=null,
@@ -2753,8 +2754,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val purpose=TaskRecoveryJournal.OpenPurpose(runId,TaskRecoveryJournal.Subject(card.title,card.meters,category=card.cat,mission=rejoin?.mission),::currentOpen)
         currentTaskOpen=null
         beforeCardPath?.invoke()
+        val focus=OrdinaryCardOpen.InitialFocus()
         val open=try{
-            if(queue==null)OrdinaryCardOpen.InitialFocus().open{engine.openOrdinaryChallenge(card,purpose,it)}
+            if(queue==null)focus.open{engine.openOrdinaryChallenge(card,purpose,it)}
             else if(todayCommon)withTimeoutOrNull(45_000L){
                 var observed=OrdinaryCardOpen.Outcome<TaskRecoveryJournal.OrdinaryOpenPanel>(OrdinaryCardOpen.Result.REFUSED_BEFORE_INPUT)
                 engine.openCurrentQueueCard(card,purpose,queue,observedToday={},todayOpenOutcome={observed=it})
@@ -2769,7 +2771,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val ordinaryPanel=open?.binding
         val ready=if(todayCommon)ordinaryPanel!=null&&TaskRecoveryJournal.sameOrdinaryPanel(svc,ordinaryPanel)
             else queue!=null&&withTimeoutOrNull(45_000L){engine.openCurrentQueueCard(card,purpose,queue)}==true
-        if(!ready&&proofDrivenOpen&&todayCommon)throw TodayCardOpenDeferred(open?.result?:OrdinaryCardOpen.Result.DISPATCH_RESULT_UNKNOWN)
+        if(!ready&&proofDrivenOpen&&todayCommon)throw TodayCardOpenDeferred(
+            open?.result?:OrdinaryCardOpen.Result.DISPATCH_RESULT_UNKNOWN,focus=focus.takeIf{queue==null})
         check(ready){"target_detail_unverified_"+card.cat}
         // 12/06 Codex review C: the detail title's distance is read like the scan read it (a tag's own number is not it).
         // Codex review B3: the node's text is compared as the full normalized title (a tagged or full-width title included).
@@ -3808,7 +3811,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     // complete joinable snapshot → process → complete re-scan until nothing actionable remains. Local records
                     // never gate the column; ANA's joinable list does. Pilot (!allCards) keeps one card of one snapshot.
                     var lastPlan=emptyList<ChallengeCard>()
-                    var todayOpenLeftUnverified=false
+                    var todayOpenStop:RoutineStepResult?=null
                     var completeCurrentQueueScan=false
                     var scopedEmpty:TaskRecoveryJournal.EmptyColumn?=null
                     val provisional=mutableListOf<ChallengeCard>()
@@ -3930,9 +3933,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             fun observedRow(key:String):JSONObject?=if(menuMode){
                                 runCatching{ReliableLedger.existingDayReviewRow(svc,date,key)}.getOrNull()
                             } else ChallengeStore.find(svc,date,key)
+                            fun ordinaryList()=queueHandoff==null&&currentTravelQueue==null&&
+                                pendingAdapter==null&&active==null&&activeRow==null
+                            fun liveList()=live()&&sameHandbackAdmission()&&
+                                (queueHandoff==null||currentTravelQueue?.live(svc)==true)
                             suspend fun reopenSafeList():Boolean {
-                                fun liveList()=live()&&sameHandbackAdmission()&&
-                                    (queueHandoff==null||currentTravelQueue?.live(svc)==true)
                                 return try{liveList()&&engine.observeSharedCategoryStamp(cat,date,::liveList,menu=true)!=null}
                                 catch(e:kotlinx.coroutines.CancellationException){throw e}
                                 catch(_:RuntimeException){false}
@@ -3995,15 +4000,25 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 if(t is TodayCardOpenDeferred){
                                     if(t.scopeStopped)return@process cardScopeStopped(true)
                                     // Do not navigate out of an unverified detail: only a fresh exact official list may carry on.
-                                    val list=reopenSafeList()
-                                    todayOpenLeftUnverified=!list
+                                    val local=t.focus!=null&&t.result.provesNoCardInput()&&ordinaryList()
+                                    val list=if(local&&t.focus?.awaitingList()==true)try{
+                                        t.focus.verifyList(t.result,{liveList()&&ordinaryList()},
+                                            {FocusedOwnedWindow.window(svc,StartupPolicy.ANA)}){owner->
+                                            engine.observeSharedCategoryStamp(cat,date,owner,menu=true)?.window
+                                        }
+                                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                                    catch(_:RuntimeException){false}
+                                    else reopenSafeList()
+                                    if(!list)todayOpenStop=if(local)OrdinaryCardOpen.listStop() else NativeResumeEpisode.hold()
                                     return@process todayCardOpenStep(t.result,list)
                                 }
                                 if(todayCardInputs!=null){
-                                    val prep=todayPreCardFailure(enteredCardPath,t is NativeResumeEpisode.PendingOutcome||
-                                        t is StalledAdRestartPolicy.OwnedWatchUnverified||pendingAdapter!=null,::reopenSafeList)
+                                    val hard=t is NativeResumeEpisode.PendingOutcome||
+                                        t is StalledAdRestartPolicy.OwnedWatchUnverified||pendingAdapter!=null
+                                    val prep=todayPreCardFailure(enteredCardPath,hard,::reopenSafeList)
                                     if(prep!=null){
-                                        todayOpenLeftUnverified=prep==CardStep.NO_CARD_INPUT_STOP
+                                        if(prep==CardStep.NO_CARD_INPUT_STOP)todayOpenStop=
+                                            if(!hard&&ordinaryList())OrdinaryCardOpen.listStop() else NativeResumeEpisode.hold()
                                         return@process prep
                                     }
                                 }
@@ -4074,7 +4089,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     pilotResult?.let{p->val open=runCatching{ChallengeScanStore.journalOpenTitles(svc,date)}.getOrElse{listOf("接取记录无法读取，状态待核实")}
                         return RoutineStepResult(p.state,p.detail+(if(open.isEmpty())"" else "\n未完成/待核实：\n"+open.distinct().joinToString("\n")),p.continueRun)}
                     val result=sweep!!
-                    if(todayOpenLeftUnverified)return NativeResumeEpisode.hold()
+                    todayOpenStop?.let{return it}
                     if(menuMode){
                         val witness=menuRead[cat]?.takeIf{live()&&sameHandbackAdmission()&&result.verdict!=null}
                             ?:TodayMenuProof.Result(menuScope,TodayMenuProof.State.UNKNOWN)

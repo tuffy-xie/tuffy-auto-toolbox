@@ -51,11 +51,18 @@ internal object OrdinaryCardOpen {
                 (focusedWindow==window||NativeOverlayTransition.followsOwnedOpen(sequence,atUptime,event,focusedWindow,now,12_000L))
     }
 
+    // Local no-input stop: keep the navigation/restart fence without inventing a resume episode.
+    private const val LIST_STOP="today_card_not_sent_list_unverified"
+    fun listStop()=RoutineStepResult("BLOCKED",LIST_STOP,false,LIST_STOP)
+    fun stoppedAtList(step:RoutineStepResult?)=step?.state=="BLOCKED"&&step.blockedReason==LIST_STOP
+
     /** One ordinary open, including the seek. Only a first focus rejection can request a second read. */
     class InitialFocus(private val timeoutMs:Long=20_000L,
         private val now:()->Long={System.nanoTime()/1_000_000L}) {
         private var started=0L
         private var resampling=false
+        private var listWindow:Int?=null
+        private var listLive:()->Boolean={false}
         private var entered=false
         private var refusedAtEdge=false
         private var permitted:()->Boolean={true}
@@ -69,7 +76,7 @@ internal object OrdinaryCardOpen {
             return result?:Outcome(Result.DISPATCH_RESULT_UNKNOWN)
         }
 
-        suspend fun <N:Any> initial(stillCurrent:()->Boolean,refresh:()->Unit,
+        suspend fun <N:Any> initial(stillCurrent:()->Boolean,refresh:()->Unit,window:Int=-1,
             read:((FocusedOwnedWindow.Failure?)->Unit)->N?):N? {
             var overlap=false
             val exact=read{overlap=it==FocusedOwnedWindow.Failure.SYSTEM_OVERLAP}
@@ -82,8 +89,31 @@ internal object OrdinaryCardOpen {
             context.ensureActive()
             if(!permitted())return null
             refresh()
-            return read{}?.takeIf{permitted()}
+            var blockedAgain=false
+            val fresh=read{blockedAgain=it==FocusedOwnedWindow.Failure.SYSTEM_OVERLAP}
+            if(fresh==null&&blockedAgain&&window>=0&&permitted()){
+                listWindow=window
+                listLive={stillCurrent()&&now()-started in 0 until timeoutMs}
+            }
+            return fresh?.takeIf{permitted()}
         }
+
+        // Only the list may settle here. Never retain a node or call the failed open again.
+        suspend fun verifyList(result:Result,live:()->Boolean,focused:()->Int?,
+                               stable:suspend (()->Boolean)->Int?):Boolean {
+            val window=listWindow?:return false
+            listWindow=null
+            if(entered||!result.provesNoCardInput())return false
+            fun current()=live()&&listLive()
+            fun clear()=current()&&focused()==window
+            return withTimeoutOrNull(6500L){
+                if(!current())return@withTimeoutOrNull false
+                delay(350L)
+                clear()&&stable(::clear)==window&&clear()
+            }==true
+        }
+
+        fun awaitingList()=listWindow!=null
 
         fun emit(send:()->Boolean):Boolean {
             if(!permitted()){refusedAtEdge=true;return false}

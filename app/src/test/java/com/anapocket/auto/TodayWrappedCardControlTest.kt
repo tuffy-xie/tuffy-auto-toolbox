@@ -91,6 +91,58 @@ class TodayWrappedCardControlTest {
         }
     }
 
+    @Test fun historicalDailyLabelsStillResolveOnlyTheirOwnNativeRow() {
+        for(card in listOf(OrdinaryCardOpen.Card("2026-12-10",Cat.CAR,"車、電車、モノレールで5km移動しよう！",5000),
+            OrdinaryCardOpen.Card("2026-12-11",Cat.WALK,"徒歩で2km移動しよう！",2000),
+            OrdinaryCardOpen.Card("2026-12-12",Cat.WALK,"徒歩で500m移動しよう！",500))){
+            val period=card.day.replace('-','/')+"まで"
+            fun find(expected:OrdinaryCardOpen.Card,ids:List<Int>)=
+                OrdinaryCardOpen.uniqueTodayTarget(expected,ids,{card.title},{period})
+            assertEquals(4,find(card,listOf(4)))
+            assertNull(find(card,listOf(4,6)))
+            assertNull(find(card.copy(day="2026-12-13"),listOf(4)))
+            assertNull(find(card.copy(category=Cat.BIKE),listOf(4)))
+            assertNull(find(card.copy(meters=10000),listOf(4)))
+            assertEquals(2,Tree().action())
+            assertNull(Tree(possibleClick=setOf(2,3)).action())
+        }
+    }
+
+    @Test fun refusedInitialOverlapCanOnlyReturnToTheSameFreshStableList()=runBlocking {
+        val noInput=OrdinaryCardOpen.Result.REFUSED_BEFORE_INPUT
+        for(scene in listOf("clear","otherWindow","lostOwner","unstable","uncertain","expired")){
+            var now=0L;var live=true;var reads=0
+            val gate=OrdinaryCardOpen.InitialFocus{now}
+            val attempt=gate.open<Unit>{f->
+                assertNull(f.initial<Unit>({live},{},48303){head->
+                    reads++;head(FocusedOwnedWindow.Failure.SYSTEM_OVERLAP);null
+                })
+                OrdinaryCardOpen.Outcome(noInput)
+            }
+            assertEquals(2,reads)
+            assertTrue(gate.awaitingList())
+            if(scene=="expired")now=20_000L
+            val result=if(scene=="uncertain")OrdinaryCardOpen.Result.DISPATCH_RESULT_UNKNOWN else attempt.result
+            val list=gate.verifyList(result,{live},{if(scene=="otherWindow")48304 else 48303}){check->
+                assertTrue(check())
+                if(scene=="lostOwner")live=false
+                if(scene=="unstable")null else 48303
+            }
+            assertEquals(scene,scene=="clear",list)
+            assertFalse(gate.verifyList(noInput,{true},{48303}){error("spent")})
+            assertEquals(when(scene){
+                "clear"->CardStep.NO_CARD_INPUT
+                "uncertain"->CardStep.CARD_INPUT_UNCERTAIN_STOP
+                else->CardStep.NO_CARD_INPUT_STOP
+            },todayCardOpenStep(result,list))
+        }
+        val stop=OrdinaryCardOpen.listStop()
+        assertTrue(OrdinaryCardOpen.stoppedAtList(stop))
+        assertFalse(stop.continueRun)
+        assertFalse(NativeResumeEpisode.held(stop))
+        assertFalse(OrdinaryCardOpen.stoppedAtList(NativeResumeEpisode.hold()))
+    }
+
     private enum class Scene { CLEAR, TRANSIENT, PERSISTENT, UNKNOWN, LATE_FOCUS, CHANGED_CARD,
         STALE_RUN, STALE_GENERATION, CHANGED_WINDOW, STOP, FINAL_MISMATCH, TIMEOUT_WAIT, TIMEOUT_EDGE,
         FALSE, THROW, TIMEOUT_AFTER }

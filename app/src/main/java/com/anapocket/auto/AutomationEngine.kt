@@ -244,7 +244,7 @@ class AutomationEngine(
             val exact=focus.initial(stillCurrent={
                 purpose.live()&&controller==AutoAccessibilityService.currentRunId&&
                     DetailEvents.generation()==gen&&scanDate==meterExpected.day
-            },refresh=ui::refreshCache){firstFocus->
+            },refresh=ui::refreshCache,window=window){firstFocus->
                 control({initial=it},firstFocus)
             }
             if(exact==null){
