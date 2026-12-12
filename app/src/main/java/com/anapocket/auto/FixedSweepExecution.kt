@@ -96,7 +96,7 @@ internal object FixedSweepExecution {
         fun log(result:String)=Logger.i("FIXED_SWEEP","rail=$rail day="+slot.day+" target="+target+" due="+slot.at+" run=$run result="+result)
         fun clearDailyEdge()=alive()&&!DailyAggregatePass.protectsNativeInput(svc,slot.day)
         if(!clearDailyEdge()||!current(svc,slot,rail,s))return "scope_changed_no_input"
-        FixedSweepWake.wake(svc,::clearDailyEdge,quickOwned)?.let{return it}
+        FixedSweepWake.wake(svc,::clearDailyEdge,quickOwned,rail)?.let{return it}
         val modalScope=NativeResumeHandler.Scope(NativeResumeHandler.Entry.OBSERVE_ONLY){alive()&&quickOwned()}
         if(NativeResumeHandler.read(svc,modalScope)!=null){
             log("native_resume_observed_for_next_independently_admitted_owner_no_input")
