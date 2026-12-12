@@ -7,9 +7,32 @@ import java.io.File
 
 /** Entries are local source reads only, not a new ledger. VERIFY never disables future scanning. */
 internal object FixedSweepEvidence {
+    data class LoginAttempt(val runId:String,val startedAt:Long)
+    fun historyAttempt(day:String,row:JSONObject?):LoginAttempt? =
+        row?.takeIf{LoginHistoryPolicy.eligible(it,day)}?.let{LoginAttempt(it.optString("runId"),it.optLong("startedAt"))}
+
     data class Facts(val complete:Boolean,val historyEligible:Boolean,val adsDone:Boolean,val loginDone:Boolean,
-        val scan:List<Cat>,val reason:String){
+        val scan:List<Cat>,val reason:String,val originalLogin:LoginAttempt?=null){
         fun state()=when{complete->FixedSweepPlan.State.COMPLETE;else->FixedSweepPlan.State.VERIFY}
+
+        /** A successful history lookup may refresh only the login prerequisite for this free join.
+         * The receipt belongs to the original sign-in, not to the FX that verified it. */
+        fun permitsPlainJoin(rail:FixedSweepPlan.Rail,day:String,historyConfirmed:Boolean,
+            live:()->Boolean,readLogin:(String)->JSONObject?,independent:()->Boolean):Boolean {
+            if(loginDone)return adsDone||independent()
+            if(rail!=FixedSweepPlan.Rail.TODAY||!historyEligible||!historyConfirmed)return false
+            val original=originalLogin?:return false
+            if(!live())return false
+            val confirmed=try{
+                val row=readLogin(day)?:return false
+                row.optString("runId")==original.runId&&row.optLong("startedAt")==original.startedAt&&
+                    row.optString("evidence")==LoginHistoryPolicy.SOURCE&&goodLogin(day,row)&&
+                    TokyoDate.of(row.optLong("historyCheckedAt"))==day
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+             catch(_:Exception){false}
+            if(!confirmed||!live())return false
+            return adsDone||(independent()&&live())
+        }
     }
     fun travelRow(c:Context,date:String,key:String):JSONObject?{
         val a=ReliableLedger.challengesForDisplay(c,date)
@@ -38,7 +61,8 @@ internal object FixedSweepEvidence {
         val sign=goodLogin(day,login)
         val scope=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,s)
         val todo=scope.filterNot{cat->ChallengeScanStore.todayMenuComplete(day,cat,s.kmOf(cat)*1000)}
-        return Facts(ads&&sign&&todo.isEmpty(),!sign&&login!=null&&LoginHistoryPolicy.eligible(login,day),ads,sign,todo,"source_flags")
+        val original=if(sign)null else historyAttempt(day,login)
+        return Facts(ads&&sign&&todo.isEmpty(),original!=null,ads,sign,todo,"source_flags",original)
     }
     /** An old summary without the effective selection is not proof of a newly expanded scope. */
     fun tomorrow(c:Context,day:String,s:AppSettings):Facts {

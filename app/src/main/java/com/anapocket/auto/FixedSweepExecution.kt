@@ -137,11 +137,13 @@ internal object FixedSweepExecution {
         // Never start a new watch, submit a login bonus or mark a travel card complete from its absence.
         if(!FixedSweepTrace.put(svc,slot.at,rail.name,"started",run=run))return "trace_unverified"
         log("NATIVE_SCAN_START")
-        if(rail==FixedSweepPlan.Rail.TODAY&&f.historyEligible){
+        val historyConfirmed=if(rail==FixedSweepPlan.Rail.TODAY&&f.historyEligible){
             val ok=StartupFlow(svc).reconcileLoginHistory(run,slot.day,alive)
             log(if(ok)"login_history_receipt_confirmed" else "login_history_unconfirmed")
-        }
+            ok
+        }else false
         if(!alive())return "stopped_after_history"
+        val sweepJob=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
         if(prior!=null){
             var verified=false
             fun frame()=alive()&&(ManualTomorrow.navigationFrame(svc)!=null||ManualTomorrow.nativeShape(svc,true)!=null)
@@ -184,7 +186,10 @@ internal object FixedSweepExecution {
             }
             if(counts==null){log("category_"+cat.name+"_locked_or_unverified");continue}
             if(!alive())return "interrupted_observation"
-            if(ordinary.isNotEmpty()&&f.loginDone&&(f.adsDone||FixedPlainJoin.independentEligible(svc,slot.day))){
+            if(ordinary.isNotEmpty()&&f.permitsPlainJoin(rail,slot.day,historyConfirmed,
+                live={sweepJob?.isActive==true&&alive()&&AutoAccessibilityService.currentRunId==run&&quickOwned()},
+                readLogin={LoginBonusStore.readForDisplay(svc,it)},
+                independent={FixedPlainJoin.independentEligible(svc,slot.day)})){
                 for(cc in ordinary){
                     if(!alive()||!current(svc,slot,rail,s))return "scope_changed_no_input"
                     val result=FixedPlainJoin.one(svc,engine,slot,cc,alive)
