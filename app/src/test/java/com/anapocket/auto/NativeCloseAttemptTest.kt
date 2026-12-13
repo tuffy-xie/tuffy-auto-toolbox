@@ -44,4 +44,52 @@ class NativeCloseAttemptTest {
             assertEquals(1,inputs)
         }
     }
+
+    @Test fun certifiedCloseConsumesBothEdgesOnlyOnPlatformEntry() {
+        for(mode in 0..3) {
+            val action=MBridgePlaybackPolicy.EndCardAction()
+            val once=StandaloneAdsOnly.CloseOnce()
+            var inputs=0
+            var marks=0
+            var verdict=MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE
+            val boom=if(mode==3)kotlinx.coroutines.CancellationException("cancel") else IllegalStateException("binder")
+            fun request(admitted:Boolean=true,clear:Boolean=true,exactReads:Int=2)=once.send({true}){entered->
+                var reads=0
+                verdict=action.dispatchProtected({admitted},{++reads<=exactReads},{marks++;entered()}){check,atEdge->
+                    check()&&ExistingUiInput.send({clear}){
+                        atEdge(check){
+                            inputs++
+                            assertTrue(action.entered)
+                            assertFalse(once.available())
+                            if(mode>1)throw boom
+                            mode==0
+                        }
+                    }
+                }
+                verdict==MBridgePlaybackPolicy.CommonClose.SENT
+            }
+            assertFalse(request(admitted=false))
+            assertFalse(request(exactReads=0))
+            assertFalse(request(clear=false))
+            assertEquals(MBridgePlaybackPolicy.CommonClose.REFUSED,verdict)
+            assertFalse(request(exactReads=1))
+            assertEquals(MBridgePlaybackPolicy.CommonClose.REFUSED,verdict)
+            assertFalse(action.entered)
+            assertTrue(once.available())
+            assertEquals(0,marks)
+            assertEquals(0,inputs)
+            val outcome=runCatching{request()}
+            if(mode>1)assertSame(boom,outcome.exceptionOrNull()) else {
+                assertEquals(mode==0,outcome.getOrThrow())
+                assertEquals(if(mode==0)MBridgePlaybackPolicy.CommonClose.SENT else MBridgePlaybackPolicy.CommonClose.UNCERTAIN,verdict)
+            }
+            assertTrue(action.entered)
+            assertFalse(once.available())
+            assertFalse(request())
+            assertEquals(MBridgePlaybackPolicy.CommonClose.REFUSED,
+                action.dispatchProtected({true},{true},{error("remark")}){_,_->error("duplicate")})
+            assertEquals(1,marks)
+            assertEquals(1,inputs)
+        }
+    }
 }

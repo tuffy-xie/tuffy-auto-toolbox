@@ -149,6 +149,14 @@ object MBridgePlaybackPolicy {
             if(!entered)return CommonClose.REFUSED
             return if(sent)CommonClose.SENT else CommonClose.UNCERTAIN
         }
+        // As in First.dispatch, both the SDK and the watch are consumed only after the final UI fence.
+        fun dispatchProtected(admitted:()->Boolean,exact:()->Boolean,onEntered:()->Unit,
+                              semantic:(()->Boolean,(()->Boolean,()->Boolean)->Boolean)->Boolean):CommonClose =
+            dispatch(true,admitted,{true}){enter->
+                semantic(exact){allowed,emit->
+                    if(!allowed()||!enter())false else {onEntered();emit()}
+                }
+            }
     }
 
     /** The native reward end card: only it carries the "猜你喜欢" more-offer row under the store button. */

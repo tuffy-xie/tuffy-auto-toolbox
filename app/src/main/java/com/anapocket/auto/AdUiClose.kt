@@ -291,8 +291,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     internal fun sendProtectedAdAction(node:android.view.accessibility.AccessibilityNodeInfo,ui:Ui,
         owner:UiOwnership.Token,mayAct:()->Boolean,before:()->Unit={}):Boolean {
         if(!mayAct())return false
-        return when(dispatchCommonMBridgeClose(node,mayAct)){
-            MBridgePlaybackPolicy.CommonClose.UNCERTAIN->{before();false}
+        return when(dispatchCommonMBridgeClose(node,mayAct,null,null,before)){
             MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE->{
                 val r=controlBounds(node)?:return false
                 if(!node.refresh()||!node.isVisibleToUser||!node.isEnabled||!node.isClickable||controlBounds(node)!=r)return false
@@ -300,7 +299,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
                     if(!allowed())false else {before();emit()}
                 }
             }
-            MBridgePlaybackPolicy.CommonClose.SENT->{before();true}
+            MBridgePlaybackPolicy.CommonClose.SENT->true
             else->false
         }
     }
@@ -591,7 +590,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         return true
     }
     private fun dispatchCommonMBridgeClose(n:android.view.accessibility.AccessibilityNodeInfo,callerLive:()->Boolean,
-            first:LoginFyberRetry.First?,allowed:(()->Boolean)?):MBridgePlaybackPolicy.CommonClose {
+            first:LoginFyberRetry.First?,allowed:(()->Boolean)?,protectedEntered:(()->Unit)?=null):MBridgePlaybackPolicy.CommonClose {
         // Known native reward acknowledgement is never an SDK close, even when its previous activity stamp is stale.
         if(nativeRewardRetained())return MBridgePlaybackPolicy.CommonClose.REFUSED
         // Same SDK warning can appear after the caller's earlier close scan; it owns this late frame, too.
@@ -612,6 +611,9 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
                     login.clickExactSemanticOwnedAtBoundary(n,owner,check,atEdge)
                 }
             }
+            if(protectedEntered!=null)return action.dispatchProtected(::admitted,::exact,protectedEntered){check,atEdge->
+                ui.clickExactSemanticOwnedAtBoundary(n,owner,check,atEdge)
+            }
             return action.dispatch(true,::admitted,::exact){edge->ui.clickExactSemanticOwned(n,owner,edge)}
         }
         if(first!=null)return MBridgePlaybackPolicy.CommonClose.REFUSED
@@ -623,8 +625,11 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         fun live()=callerLive()&&ownedFlow()&&
             AccountSafetyStore.changeSerial==observed.risk&&DetailEvents.generation()==observed.generation&&
             AutoAccessibilityService.foregroundActivity==MBridgePlaybackPolicy.REWARDED_PLAYER&&GridOriginalFront.clear(svc,observed.window)
-        val verdict=commonMBridgeEdge.dispatch(true,{live()&&AccountSafety.authorize(svc,"mbridge_end_card_close")},
-            {live()&&readCommonMBridgeEndCard()==observed&&live()}){edge->
+        fun admitted()=live()&&AccountSafety.authorize(svc,"mbridge_end_card_close")
+        fun exact()=live()&&readCommonMBridgeEndCard()==observed&&live()
+        val verdict=if(protectedEntered!=null)commonMBridgeEdge.dispatchProtected(::admitted,::exact,protectedEntered){check,atEdge->
+            flowOwner?.let{ui.clickExactSemanticOwnedAtBoundary(n,it,check,atEdge)}==true
+        }else commonMBridgeEdge.dispatch(true,::admitted,::exact){edge->
             flowOwner?.let{ui.clickExactSemanticOwned(n,it,edge)}==true}
         if(verdict in setOf(MBridgePlaybackPolicy.CommonClose.SENT,MBridgePlaybackPolicy.CommonClose.UNCERTAIN))
             Logger.i("ADCLOSE","run=$flowRun sdk=mbridge_common_end_card close=$verdict receipt_unverified")
