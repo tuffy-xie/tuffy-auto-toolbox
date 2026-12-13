@@ -270,16 +270,8 @@ class AutomationEngine(
                         atBoundary(allowed){focus.emit(emit)}
                     }
                 },
-                observeAndBind=bind@{ticket,accepted->
-                    var previous:TaskRecoveryJournal.OrdinaryDetail?=null
-                    repeat(24){
-                        if(!TaskRecoveryJournal.ordinaryContinuity(svc,ticket,accepted.edge,purpose.live))return@bind null
-                        val seen=TaskRecoveryJournal.ordinaryDetail(svc,ticket,accepted.edge,purpose.live)
-                        if(seen!=null&&seen==previous)return@bind TaskRecoveryJournal.observeOrdinaryOpened(svc,ticket,accepted,seen,purpose.live)
-                        previous=seen
-                        delay(300)
-                    }
-                    null
+                observeAndBind={ticket,accepted->
+                    TaskRecoveryJournal.awaitOrdinaryPanel(svc,ticket,accepted,24,purpose.live)
                 },audit={Logger.i("CARDOPEN","run=${purpose.worker} observational_open=$it")})
             if(OrdinaryOpenRejectionDiagnostics.isPreInputRefusal(result.result)){
                 val reason=describe(OrdinaryOpenRejectionDiagnostics.Stage.FINAL_RECHECK,final)
@@ -359,16 +351,8 @@ class AutomationEngine(
                         ownsExactUi={exact()},
                         beforeEmit={TaskRecoveryJournal.ordinaryEdge(svc,it,w,gen,::exact)},
                         send={_,boundary->ui.clickExactSemanticOwnedAtBoundary(key.parent,queue.owner,::exact,boundary)},
-                        observeAndBind=bind@{ticket,accepted->
-                            var previous:TaskRecoveryJournal.OrdinaryDetail?=null
-                            repeat(14){
-                                if(!TaskRecoveryJournal.ordinaryContinuity(svc,ticket,accepted.edge,::live))return@bind null
-                                val detail=TaskRecoveryJournal.ordinaryDetail(svc,ticket,accepted.edge,::live)
-                                if(detail!=null&&detail==previous)
-                                    return@bind TaskRecoveryJournal.observeOrdinaryOpened(svc,ticket,accepted,detail,::live)
-                                previous=detail;delay(300L)
-                            }
-                            null
+                        observeAndBind={ticket,accepted->
+                            TaskRecoveryJournal.awaitOrdinaryPanel(svc,ticket,accepted,14,::live)
                         },audit={Logger.i("CARDBROWSE","today_handback="+it.name)})
                     todayOpenOutcome?.invoke(controlled)
                     val pin=controlled.binding?:return false

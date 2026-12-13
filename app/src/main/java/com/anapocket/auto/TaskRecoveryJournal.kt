@@ -1,6 +1,8 @@
 package com.anapocket.auto
 
 import android.os.SystemClock
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -896,22 +898,55 @@ internal object TaskRecoveryJournal {
         return OrdinaryCardOpen.Edge(window,generation,foreign,pin.risk,source.sequence,SystemClock.uptimeMillis(),svc.resumeObservationSession)
     }
 
-    fun ordinaryContinuity(svc:AutoAccessibilityService,ticket:Opening,edge:OrdinaryCardOpen.Edge,live:()->Boolean)=
+    private fun ordinaryOwner(svc:AutoAccessibilityService,ticket:Opening,edge:OrdinaryCardOpen.Edge,live:()->Boolean)=
         live()&&owned(svc,ticket.scope)&&svc.resumeObservationSession==edge.session&&svc.anaForeignWindowSequence.get()==edge.foreignSerial&&
-            AccountSafetyStore.changeSerial==edge.risk&&FocusedOwnedWindow.window(svc,StartupPolicy.ANA)!=null
+            AccountSafetyStore.changeSerial==edge.risk
+
+    private fun ordinaryContinuity(svc:AutoAccessibilityService,ticket:Opening,edge:OrdinaryCardOpen.Edge,live:()->Boolean)=
+        ordinaryOwner(svc,ticket,edge,live)&&FocusedOwnedWindow.window(svc,StartupPolicy.ANA)!=null
+
+    suspend fun awaitOrdinaryPanel(svc:AutoAccessibilityService,ticket:Opening,
+        accepted:OrdinaryCardOpen.Accepted<OrdinaryCardOpen.Edge>,frames:Int,live:()->Boolean):OrdinaryOpenPanel? {
+        val edge=accepted.edge
+        val context=currentCoroutineContext()
+        fun current()=context.isActive&&ordinaryOwner(svc,ticket,edge,live)&&
+            MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)&&
+            !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
+            context.isActive&&SystemClock.uptimeMillis()-edge.atUptime in 0..12_000L
+        return OrdinaryPanelSettlement.await(frames,::current,focus={
+            var why:FocusedOwnedWindow.Failure?=null
+            val id=FocusedOwnedWindow.window(svc,StartupPolicy.ANA){why=it}
+            OrdinaryPanelSettlement.Focus(id,why)
+        },noForeignSurface={
+            readSafely {
+                val windows=svc.windows
+                val active=windows.filter{it.isActive||it.isFocused}
+                windows.none{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD||
+                    it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY}&&
+                    active.size<=1&&active.all{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION&&
+                        it.root?.packageName?.toString()==StartupPolicy.ANA}
+            }==true
+        },read={rejected->ordinaryDetail(svc,ticket,edge,::current,rejected)},
+            windowOf={it.surface.window},bind={observeOrdinaryOpened(svc,ticket,accepted,it,::current)},
+            stopped={why,focus->Logger.w("CARDOPEN","run=${ticket.worker} detail_stop=$why focus=${focus?:"NONE"}")})
+    }
 
     data class OrdinaryDetail(val surface:Surface,val subject:Subject,val dateLabel:String,
         val join:android.view.accessibility.AccessibilityNodeInfo?,val close:android.view.accessibility.AccessibilityNodeInfo)
 
-    fun ordinaryDetail(svc:AutoAccessibilityService,ticket:Opening,edge:OrdinaryCardOpen.Edge,
-        live:()->Boolean):OrdinaryDetail?=readSafely {
+    private fun ordinaryDetail(svc:AutoAccessibilityService,ticket:Opening,edge:OrdinaryCardOpen.Edge,
+        live:()->Boolean,rejected:(OrdinaryPanelSettlement.Stop)->Unit={}):OrdinaryDetail?=readSafely {
         val scope=ticket.scope
         if(ticket.ordinaryNonce==null||scope.pass!=null||scope.day!=scope.target||
             !ordinaryContinuity(svc,ticket,edge,live))return@readSafely null
         val pin=surface(svc,scope)?.takeUnless{it.provider}?:return@readSafely null
         if(!edge.permits(pin.window,pin.activity,pin.generation,svc.anaForeignWindowSequence.get(),pin.risk,
-                svc.activityEvent,SystemClock.uptimeMillis(),svc.resumeObservationSession))return@readSafely null
-        ordinaryPanelFields(svc,ticket,pin,live)?.takeIf{svc.anaForeignWindowSequence.get()==edge.foreignSerial}
+                svc.activityEvent,SystemClock.uptimeMillis(),svc.resumeObservationSession)){
+            rejected(OrdinaryPanelSettlement.Stop.TRANSITION);return@readSafely null
+        }
+        val detail=ordinaryPanelFields(svc,ticket,pin,live)
+        if(detail==null)rejected(OrdinaryPanelSettlement.Stop.FIELDS)
+        detail?.takeIf{svc.anaForeignWindowSequence.get()==edge.foreignSerial}
     }
 
     /** Read actual identity even when the accessibility generation callback has not caught up. */
