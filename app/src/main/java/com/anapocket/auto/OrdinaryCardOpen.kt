@@ -53,8 +53,31 @@ internal object OrdinaryCardOpen {
 
     // Local no-input stop: keep the navigation/restart fence without inventing a resume episode.
     private const val LIST_STOP="today_card_not_sent_list_unverified"
+    private const val DETAIL_STOP="today_card_detail_list_unverified"
     fun listStop()=RoutineStepResult("BLOCKED",LIST_STOP,false,LIST_STOP)
-    fun stoppedAtList(step:RoutineStepResult?)=step?.state=="BLOCKED"&&step.blockedReason==LIST_STOP
+    fun detailStop()=RoutineStepResult("BLOCKED",DETAIL_STOP,false,DETAIL_STOP)
+    fun stoppedAtList(step:RoutineStepResult?)=step?.state=="BLOCKED"&&
+        (step.blockedReason==LIST_STOP||step.blockedReason==DETAIL_STOP)
+
+    enum class PanelBlock {
+        PANEL_CHANGED, IDENTITY_MISSING, ALREADY_JOINED, JOIN_PENDING, SLOT_UNAVAILABLE,
+        CONTROL_MISSING, REJOIN_CHANGED, MISSION_CHANGED, JOIN_GUARD, REWARD_MISSING, BOOST_TABLE_MISSING
+    }
+
+    /** The pending-slot check and reservation must refer to the same unjoined official mission. */
+    fun sameJoinOffer(expected:Long?,observed:OfficialChallengeIdentity?)=
+        expected!=null&&expected>0&&observed?.missionId==expected&&observed.participationId==null
+
+    /** A detail open is an actual card input even when Join never ran. Hold its key in this sweep.
+     * Only an independently verified current menu may admit another candidate. */
+    fun afterDeferred(result:Result,verifiedList:Boolean,ordinary:Boolean,stop:(RoutineStepResult)->Unit):CardStep {
+        if(!verifiedList)stop(when{
+            !ordinary->NativeResumeEpisode.hold()
+            result.provesNoCardInput()->listStop()
+            else->detailStop()
+        })
+        return todayCardOpenStep(result,verifiedList)
+    }
 
     /** One ordinary open, including the seek. Only a first focus rejection can request a second read. */
     class InitialFocus(private val timeoutMs:Long=20_000L,

@@ -448,7 +448,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private suspend fun watch(runId: String, date: String, row: JSONObject, button: AccessibilityNodeInfo?, initial: Boolean,
         recovering: JSONObject? = null, reservedContinuation:Boolean=false,
         shared:SharedChallengeContinuation.Original?=null, sharedLive:(()->Boolean)?=null,
-        ordinaryPanel:TaskRecoveryJournal.OrdinaryOpenPanel?=null,rejoin:OrdinaryCardOpen.Rejoin?=null): Boolean {
+        ordinaryPanel:TaskRecoveryJournal.OrdinaryOpenPanel?=null,rejoin:OrdinaryCardOpen.Rejoin?=null,
+        expectedJoinMission:Long?=null,ordinaryMenu:Boolean=false): Boolean {
+        fun rejectedBeforeJoin(reason:OrdinaryCardOpen.PanelBlock=OrdinaryCardOpen.PanelBlock.JOIN_GUARD):Boolean {
+            if(ordinaryMenu&&ordinaryPanel!=null)throw TodayCardOpenDeferred(OrdinaryCardOpen.Result.BOUND,block=reason)
+            return false
+        }
         val ordinaryBasis=ordinaryPanel?.let{TaskRecoveryJournal.readJoinBasis(svc,it)}
         val basisGate=ordinaryBasis?.let{basis->OrdinaryCardOpen.JoinBasisGate(basis){
             ordinaryPanel?.let{TaskRecoveryJournal.readJoinBasis(svc,it)}
@@ -460,14 +465,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             return basisGate?.matches()==true&&joinKeyMatches(date)&&latest.catOn(cat)&&TodayMenuProof.inEffectiveRange(
                 activeTravelIngress?.get(cat),latest.kmOf(cat)*1000,ordinaryPanel.card.meters)
         }
-        if(!ordinaryBound()||ordinaryBasis?.node?.let{it!=button}==true)return false
+        if(!ordinaryBound()||ordinaryBasis?.node?.let{it!=button}==true)return rejectedBeforeJoin()
         val deferRejoin=ordinaryPanel!=null&&rejoin!=null
         var rejoinEntered=false
         var ordinaryEntered=false
         var rejoinPublished=false
         if(ReserveDay.active?.manualUnit!=null&&(recovering!=null||!ReserveDay.beforeNewUnit(date)))return false
         val measuredQueue=currentTravelQueue
-        if(measuredQueue!=null&&!measuredQueue.live(svc))return false
+        if(measuredQueue!=null&&!measuredQueue.live(svc))return rejectedBeforeJoin()
         var measuredInput:CurrentOfficialResume.WatchEdge?=null
         var measuredDeparture:ForegroundActivityEvent?=null
         var measuredCloseEntered=false
@@ -489,8 +494,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if (!initial && recovering == null) a.put("boostSteps", JSONArray(steps))
         if (initial && recovering == null) {
             val point = byId("button_join_boost_point_text")?.let { ui.label(it).removeSuffix("pt").replace(",", "").toIntOrNull() }
-                ?: error("initial_ad_join_reward_baseline_missing")
+                ?: if(ordinaryMenu&&ordinaryPanel!=null)return rejectedBeforeJoin(OrdinaryCardOpen.PanelBlock.REWARD_MISSING)
+                   else error("initial_ad_join_reward_baseline_missing")
             val initialSteps = ChallengeSignals.increments(labels())
+            if(initialSteps.size!=5&&ordinaryMenu&&ordinaryPanel!=null)
+                return rejectedBeforeJoin(OrdinaryCardOpen.PanelBlock.BOOST_TABLE_MISSING)
             check(initialSteps.size == 5) { "initial_boost_table_missing" }
             a.put("expectedJoinReward", point).put("initialBoostSteps", JSONArray(initialSteps))
         }
@@ -592,17 +600,23 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         fun measuredSdk()=causalSdk(measuredQueue?.live(svc)==true)
         if(recovering==null){
             if(!sharedFront())return false
-            val official=ui.officialChallengeIdentity()?:error("official_challenge_identity_unavailable_before_dispatch")
+            val reread=ui.officialChallengeIdentity()
+            if(ordinaryPanel!=null&&!OrdinaryCardOpen.sameJoinOffer(expectedJoinMission,reread))
+                return rejectedBeforeJoin(if(reread==null)OrdinaryCardOpen.PanelBlock.IDENTITY_MISSING
+                    else OrdinaryCardOpen.PanelBlock.MISSION_CHANGED)
+            val official=reread?:error("official_challenge_identity_unavailable_before_dispatch")
             if(!ordinaryBound()||ordinaryPanel?.card?.mission?.let{it!=official.missionId}==true||
-                rejoin?.let{!it.current(official)}==true)return false
+                rejoin?.let{!it.current(official)}==true)return rejectedBeforeJoin()
             if(shared!=null&&(!sharedFront()||!shared.acceptsOffer(row,official)))return false
             val observedAt=System.currentTimeMillis()
             if(initial){
                 check(!row.has("independentOfficialAliasMission")||row.optLong("independentOfficialAliasMission")==official.missionId){
                     "independent_official_alias_identity_changed_before_dispatch"}
-                check(byId("text_name")?.let{Cards.sameListTitle(ui.label(it),row.optString("title"))}==true&&
+                val unjoined=byId("text_name")?.let{Cards.sameListTitle(ui.label(it),row.optString("title"))}==true&&
                     ReserveDay.detailDate(byId("text_date")?.let{ui.label(it)},labels(),date)&&byId("text_attended")==null&&
-                    joinKeyMatches(date)){"official_unjoined_detail_identity_changed"}
+                    joinKeyMatches(date)
+                if(!unjoined&&ordinaryMenu&&ordinaryPanel!=null)return rejectedBeforeJoin(OrdinaryCardOpen.PanelBlock.PANEL_CHANGED)
+                check(unjoined){"official_unjoined_detail_identity_changed"}
             }else{
                 val prior=ads.optJSONObject(ads.length()-1)
                 val receipt=prior?.optJSONObject("officialReceiptIdentity")?:prior?.optJSONObject("officialBinding")?.takeIf{
@@ -636,7 +650,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 else if(rejoin==null){ChallengeStore.save(svc,date,row);true}
                 else ReliableLedger.updateChallenge(svc,date,rejoin.key){prior->row.takeIf{rejoin.matchesSaved(prior)}}!=null
             }
-            if(accepted!=true){TravelSelection.audit(svc,date,runId,cat);return false}
+            if(accepted!=true){TravelSelection.audit(svc,date,runId,cat);return rejectedBeforeJoin()}
         }
         else {
             val reserved=reservedContinuation&&PendingInitialJoinStore.binding(row)?.let{
@@ -1134,7 +1148,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(ordinaryPanel!=null&&initial&&!ordinaryEntered&&!deferRejoin){
             ordinaryPanel.open.ordinaryNonce?.let{ReliableLedger.discardOrdinaryZeroInput(svc,date,row,it)}
             active=null;activeRow=null
-            return false
+            return rejectedBeforeJoin()
         }
         val result = try{if(!blocked()&&!AutoAccessibilityService.stopRequested&&ReserveDay.live(date)&&dispatched)
             AdInteraction(port).awaitReceipt(previous) else AdReceipt(AdState.UNCONFIRMED,reason="dispatch_interrupted")
@@ -2720,7 +2734,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         probe&&(row==null||old==null||row.toString()!=old)
 
     private class TodayCardOpenDeferred(val result:OrdinaryCardOpen.Result,val scopeStopped:Boolean=false,
-        val focus:OrdinaryCardOpen.InitialFocus?=null):IllegalStateException()
+        val focus:OrdinaryCardOpen.InitialFocus?=null,val block:OrdinaryCardOpen.PanelBlock?=null,
+        val closeState:String="not_requested"):IllegalStateException()
 
     private suspend fun processChallenge(engine: AutomationEngine, runId: String, date: String, card: ChallengeCard,
         adBudget: Int,pilot:Boolean,queuedRejoin:OrdinaryCardOpen.Rejoin?=null,oldTitleAlias:JSONObject?=null,
@@ -2774,16 +2789,25 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(!ready&&proofDrivenOpen&&todayCommon)throw TodayCardOpenDeferred(
             open?.result?:OrdinaryCardOpen.Result.DISPATCH_RESULT_UNKNOWN,focus=focus.takeIf{queue==null})
         check(ready){"target_detail_unverified_"+card.cat}
-        // 12/06 Codex review C: the detail title's distance is read like the scan read it (a tag's own number is not it).
-        // Codex review B3: the node's text is compared as the full normalized title (a tagged or full-width title included).
-        check(nodes().any { Cards.sameListTitle(ui.label(it),card.title) && Cards.fromTodayTitle(ui.label(it))?.meters==card.meters }) { "detail_identity_mismatch" }
-        check(labels().any { AnaCalendarDate.same(it, date) }) { "detail_date_mismatch" }
         var identityKey=card.key
         var distinctMission:Long?=null
+        var joinMission:Long?=null
+        fun noJoin(reason:OrdinaryCardOpen.PanelBlock,closeState:String="not_requested"):Boolean {
+            if(proofDrivenOpen)throw TodayCardOpenDeferred(OrdinaryCardOpen.Result.BOUND,block=reason,closeState=closeState)
+            return false
+        }
+        // Read the full normalized title and its own distance again before the official identity read.
+        val sameTitle=nodes().any { Cards.sameListTitle(ui.label(it),card.title) && Cards.fromTodayTitle(ui.label(it))?.meters==card.meters }
+        if(!sameTitle&&proofDrivenOpen)return noJoin(OrdinaryCardOpen.PanelBlock.PANEL_CHANGED)
+        check(sameTitle) { "detail_identity_mismatch" }
+        val sameDay=labels().any { AnaCalendarDate.same(it,date) }
+        if(!sameDay&&proofDrivenOpen)return noJoin(OrdinaryCardOpen.PanelBlock.PANEL_CHANGED)
+        check(sameDay) { "detail_date_mismatch" }
         if(ordinaryPanel!=null){
             // Actual Join, not opening the detail, needs current official identity. No lookup of an old title row.
             val observed=ui.officialChallengeIdentity()
-            if(!currentOpen()||!TaskRecoveryJournal.sameOrdinaryPanel(svc,ordinaryPanel))return false
+            if(!currentOpen()||!TaskRecoveryJournal.sameOrdinaryPanel(svc,ordinaryPanel))
+                return noJoin(OrdinaryCardOpen.PanelBlock.PANEL_CHANGED)
             val mission=observed?.missionId
             val canonical=card.key
             val alias=mission?.let{canonical+"|CURRENT_OFFICIAL_MISSION:"+it}
@@ -2805,17 +2829,24 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     !OrdinaryCardOpen.durableJoinPending(svc,date,mission)
                 if(active!=null&&exactNew()&&MaxBoostCompletionStore.archiveRoutedLiveMission(svc,active,::exactNew))slot=activeKey
             }
-            if(observed==null||observed.participationId!=null||slot==null||currentPending||
-                OrdinaryCardOpen.currentJoinEdges.seen(svc.resumeObservationSession,date,observed.missionId)){
-                val close=TaskRecoveryJournal.ordinaryClose(svc,ordinaryPanel)?:return false
+            val seen=mission!=null&&OrdinaryCardOpen.currentJoinEdges.seen(svc.resumeObservationSession,date,mission)
+            if(observed==null||observed.participationId!=null||slot==null||currentPending||seen){
+                val why=when{
+                    observed==null->OrdinaryCardOpen.PanelBlock.IDENTITY_MISSING
+                    observed.participationId!=null->OrdinaryCardOpen.PanelBlock.ALREADY_JOINED
+                    currentPending||seen->OrdinaryCardOpen.PanelBlock.JOIN_PENDING
+                    else->OrdinaryCardOpen.PanelBlock.SLOT_UNAVAILABLE
+                }
+                val close=TaskRecoveryJournal.ordinaryClose(svc,ordinaryPanel)?:return noJoin(why,"missing")
                 if(!ui.clickExactSemanticOwned(close,ordinaryPanel.open.scope.token){
                         currentOpen()&&TaskRecoveryJournal.ordinaryClose(svc,ordinaryPanel)==close
-                    })return false
+                    })return noJoin(why,"unverified")
                 delay(650);ui.refreshCache()
-                return false // Postcondition/current menu is re-read by the existing sweep.
+                return noJoin(why,"accepted")
             }
             // Preserve any occupied business slot; use the existing typed alias understood by native MAX.
             identityKey=slot
+            joinMission=observed.missionId
             distinctMission=observed.missionId.takeIf{slot!=canonical}
         }
         if(oldTitleAlias!=null){
@@ -2853,13 +2884,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             Logger.i("ACQUIRE","run=$runId independently_verified_same_title_new_official_mission; old_receipt_unchanged=true")
         }
         val join=(if(todayCommon)ordinaryPanel?.let{TaskRecoveryJournal.readJoinBasis(svc,it)?.node} else
-            byId("button_join_boost")?.takeIf{it.isVisibleToUser&&it.isEnabled})?:error("observed_video_join_button_missing")
+            byId("button_join_boost")?.takeIf{it.isVisibleToUser&&it.isEnabled})
+            ?:if(proofDrivenOpen&&ordinaryPanel!=null)return noJoin(OrdinaryCardOpen.PanelBlock.CONTROL_MISSING)
+              else error("observed_video_join_button_missing")
         currentTaskOpen=if(todayCommon)ordinaryPanel?.open else card.meters?.let{
             TaskRecoveryJournal.exactOpening(svc,date,card.cat,card.title,it)}
         // No durable one-shot rejoin marker is consumed on an opener failure. Save the copy with its new reserved Join only.
         val rejoinRow=rejoin?.prepareForJoin(runId,System.currentTimeMillis(),
             ReliableLedger.existingDayReviewRow(svc,date,card.key),currentOpen())
-        if(rejoin!=null&&rejoinRow==null)return false
+        if(rejoin!=null&&rejoinRow==null)return noJoin(OrdinaryCardOpen.PanelBlock.REJOIN_CHANGED)
         val row=rejoinRow?:JSONObject().put("key",identityKey).put("date",date).put("cat",card.cat.name).put("title",card.title)
             .put("meters",card.meters).put("runId",runId).put("joined",false).put("boost",0).put("state","READY").put("ads",JSONArray())
         if(distinctMission!=null){
@@ -2868,9 +2901,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         if(ordinaryPanel!=null)row.put("ordinaryLiveJoinNonce",ordinaryPanel.open.ordinaryNonce)
         actualRowKey?.invoke(identityKey)
-        val joined=if(!todayCommon)watch(runId,date,row,join,true,rejoin=rejoin) else OrdinaryCardOpen.join(ordinaryPanel,
-            {currentOpen()&&(queue==null||currentTravelQueue===queue&&queue.live(svc))&&TaskRecoveryJournal.sameOrdinaryPanel(svc,it)}){
-            watch(runId,date,row,join,true,ordinaryPanel=it,rejoin=rejoin)
+        val joined=if(!todayCommon)watch(runId,date,row,join,true,rejoin=rejoin) else OrdinaryCardOpen.join(ordinaryPanel,{panel->
+            if(currentOpen()&&(queue==null||currentTravelQueue===queue&&queue.live(svc))&&
+                TaskRecoveryJournal.sameOrdinaryPanel(svc,panel))true else noJoin(OrdinaryCardOpen.PanelBlock.PANEL_CHANGED)
+        }){
+            watch(runId,date,row,join,true,ordinaryPanel=it,rejoin=rejoin,expectedJoinMission=joinMission,ordinaryMenu=proofDrivenOpen)
         }
         if(!joined&&!TravelSelection.enabled(svc,card.cat)){TravelSelection.audit(svc,date,runId,card.cat);return false}
         check(joined) { "join_not_confirmed_" + card.cat }
@@ -4000,8 +4035,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 if(t is TodayCardOpenDeferred){
                                     if(t.scopeStopped)return@process cardScopeStopped(true)
                                     // Do not navigate out of an unverified detail: only a fresh exact official list may carry on.
-                                    val local=t.focus!=null&&t.result.provesNoCardInput()&&ordinaryList()
-                                    val list=if(local&&t.focus?.awaitingList()==true)try{
+                                    val local=ordinaryList()
+                                    val list=if(local&&t.result.provesNoCardInput()&&t.focus?.awaitingList()==true)try{
                                         t.focus.verifyList(t.result,{liveList()&&ordinaryList()},
                                             {FocusedOwnedWindow.window(svc,StartupPolicy.ANA)}){owner->
                                             engine.observeSharedCategoryStamp(cat,date,owner,menu=true)?.window
@@ -4009,8 +4044,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     }catch(e:kotlinx.coroutines.CancellationException){throw e}
                                     catch(_:RuntimeException){false}
                                     else reopenSafeList()
-                                    if(!list)todayOpenStop=if(local)OrdinaryCardOpen.listStop() else NativeResumeEpisode.hold()
-                                    return@process todayCardOpenStep(t.result,list)
+                                    if(t.block!=null)record(card,"UNCERTAIN",
+                                        "join_not_sent_${t.block} close=${t.closeState} verified_list=$list",instanceUnbound=true)
+                                    return@process OrdinaryCardOpen.afterDeferred(t.result,list,local){todayOpenStop=it}
                                 }
                                 if(todayCardInputs!=null){
                                     val hard=t is NativeResumeEpisode.PendingOutcome||
