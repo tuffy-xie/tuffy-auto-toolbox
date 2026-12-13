@@ -20,7 +20,15 @@ internal object FocusedOwnedWindow {
         else->Failure.OTHER_HIGH_WINDOW
     }
 
-    fun window(svc:AutoAccessibilityService,pkg:String,onReject:((Failure)->Unit)?=null):Int? {
+    fun window(svc:AutoAccessibilityService,pkg:String,onReject:((Failure)->Unit)?=null):Int? =
+        inspect(svc,pkg,null,null,onReject)
+
+    fun cardWindow(svc:AutoAccessibilityService,pkg:String,target:Rect?,
+                   blocked:(NativeSystemBars.Block)->Unit,onReject:(Failure)->Unit):Int? =
+        inspect(svc,pkg,target,blocked,onReject)
+
+    private fun inspect(svc:AutoAccessibilityService,pkg:String,target:Rect?,
+                        blocked:((NativeSystemBars.Block)->Unit)?,onReject:((Failure)->Unit)?):Int? {
         fun no(reason:Failure):Int? {onReject?.invoke(reason);return null}
         val root=svc.rootInActiveWindow?:return no(Failure.NO_ROOT)
         if(root.packageName?.toString()!=pkg)return no(Failure.OTHER_ROOT)
@@ -33,6 +41,7 @@ internal object FocusedOwnedWindow {
         val focus=windows.singleOrNull{w->
             (w.id==id&&w.isFocused&&w.isActive&&w.type==AccessibilityWindowInfo.TYPE_APPLICATION).also{if(it)matched++}
         }?:return no(if(matched>1)Failure.NON_UNIQUE_FOCUS_MATCH else Failure.FOCUS_WINDOW_NOT_OWNED)
+        var bars:NativeSystemBars.Sample?=null
         for(w in windows){
             if(w.id==id)continue
             if(w.isFocused||w.isActive)return no(Failure.OTHER_ACTIVE_WINDOW)
@@ -40,9 +49,19 @@ internal object FocusedOwnedWindow {
             if(w.type==AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY)return no(Failure.ACCESSIBILITY_OVERLAY)
             if(w.layer>=focus.layer){
                 val why=FixedHomeProbe.area(w,bounds)
+                if(why==FixedHomeGate.Why.SYSTEM_BLOCKS_WORKSPACE&&pkg==StartupPolicy.ANA){
+                    val reason=try {
+                        val sample=bars?:NativeSystemBars.Sample(svc,focus,bounds,target).also{bars=it}
+                        sample.check(w)
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:RuntimeException){NativeSystemBars.Block.NO_METRICS}
+                    if(reason==null)continue
+                    blocked?.invoke(reason)
+                }
                 if(why!=null)return no(obstructionFailure(why))
             }
         }
+        if(bars?.live()==false){blocked?.invoke(NativeSystemBars.Block.CHANGED);return no(Failure.OWNED_DIFFERENT_WINDOW)}
         return id
     }
 }

@@ -659,17 +659,19 @@ class Ui(private val svc: AutoAccessibilityService) {
                         override fun onCompleted(d:GestureDescription?){refreshCache();if(cont.isActive)cont.resume(ObservedTapResult(true,true,"onCompleted"))}
                         override fun onCancelled(d:GestureDescription?){refreshCache();if(cont.isActive)cont.resume(ObservedTapResult(true,false,"onCancelled"))}
                     },null)
+                // Keep checks before arming any Join/Boost attempt. emit remains the Android call.
+                fun safePoint()=NativeSystemBars.safeTap(svc,x,y)
                 fun send()=ExistingUiInput.send(::inputFenceClear){
                     if(atBoundary!=null&&mayDispatch!=null)
-                        atBoundary({actionAllowed()&&inputFenceClear()&&mayDispatch()},::native) else native()
+                        atBoundary({safePoint()&&actionAllowed()&&inputFenceClear()&&mayDispatch()},::native) else native()
                 }
-                accepted=if(mayDispatch==null)send()
+                accepted=if(mayDispatch==null)safePoint()&&send()
                     else synchronized(ReliableLedger){
-                        if(owner==null)mayDispatch()&&send()
+                        if(owner==null)safePoint()&&mayDispatch()&&send()
                         else synchronized(AccountSafetyStore){
                             var entered=false
                             val live=CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){
-                                if(mayDispatch())entered=send()
+                                if(safePoint()&&mayDispatch())entered=send()
                             }
                             live&&entered
                         }
@@ -687,7 +689,7 @@ class Ui(private val svc: AutoAccessibilityService) {
     fun tapSent(x:Int,y:Int,mayDispatch:()->Boolean):Boolean {
         if(!actionAllowed())return false
         val gd=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply{moveTo(x.toFloat(),y.toFloat())},0,60)).build()
-        return synchronized(ReliableLedger){inputFenceClear()&&mayDispatch()&&svc.dispatchGesture(gd,null,null)}
+        return synchronized(ReliableLedger){inputFenceClear()&&NativeSystemBars.safeTap(svc,x,y)&&mayDispatch()&&svc.dispatchGesture(gd,null,null)}
     }
     /** [clickSemantic] with the same stop/dispatch serialization as [tapSent]. */
     /** Exact existing native action only: unlike clickSemanticSent, cannot climb to a different clickable ancestor. */
@@ -734,7 +736,7 @@ class Ui(private val svc: AutoAccessibilityService) {
             .build()
         return withTimeoutOrNull(3000L) {
             suspendCancellableCoroutine<Boolean> { cont ->
-                val ok=inputFenceClear()&&svc.dispatchGesture(
+                val ok=NativeSystemBars.safeTap(svc,x,y)&&inputFenceClear()&&svc.dispatchGesture(
                     gd,
                     object : AccessibilityService.GestureResultCallback() {
                         override fun onCompleted(d: GestureDescription?) {

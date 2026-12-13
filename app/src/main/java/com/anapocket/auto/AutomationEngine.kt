@@ -172,12 +172,13 @@ class AutomationEngine(
                 var roleClicks=-1
                 var allClicks=-1
                 var focusFailure:FocusedOwnedWindow.Failure?=null
+                var barBlock:NativeSystemBars.Block?=null
                 fun reject(gate:OpenGate):MeasuredOpenControl? {
-                    record(OrdinaryOpenRejectionDiagnostics.Sample(gate,lists,titles,matching,roleClicks,allClicks,focusFailure))
+                    record(OrdinaryOpenRejectionDiagnostics.Sample(gate,lists,titles,matching,roleClicks,allClicks,focusFailure,barBlock))
                     return null
                 }
-                fun ownsExpectedWindow():Boolean {
-                    val actual=FocusedOwnedWindow.window(svc,pkg){focusFailure=it}
+                fun ownsExpectedWindow(target:Rect?=null):Boolean {
+                    val actual=FocusedOwnedWindow.cardWindow(svc,pkg,target,{barBlock=it}){focusFailure=it}
                     if(actual==window)return true
                     if(actual!=null)focusFailure=FocusedOwnedWindow.Failure.OWNED_DIFFERENT_WINDOW
                     return false
@@ -237,7 +238,7 @@ class AutomationEngine(
                     return reject(OpenGate.ITEM_DOES_NOT_CONTAIN_ACTION)
                 if(!listBounds.contains(actionBounds)||!listBounds.contains(titleBounds))return reject(OpenGate.OUTSIDE_LIST_BOUNDS)
                 if(DetailEvents.generation()!=gen)return reject(OpenGate.GENERATION_CHANGED)
-                if(!ownsExpectedWindow())return reject(OpenGate.FOCUSED_WINDOW_NOT_OWNED)
+                if(!ownsExpectedWindow(actionBounds))return reject(OpenGate.FOCUSED_WINDOW_NOT_OWNED)
                 return MeasuredOpenControl(label,action,titleBounds,actionBounds)
             }
             var initial:OrdinaryOpenRejectionDiagnostics.Sample?=null
