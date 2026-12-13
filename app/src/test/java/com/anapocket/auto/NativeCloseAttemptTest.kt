@@ -92,4 +92,44 @@ class NativeCloseAttemptTest {
             assertEquals(1,inputs)
         }
     }
+
+    @Test fun measuredCloseRejectsLateFocusLossBeforeBothMarkersAndDoesNotPollAfterEntry() {
+        val sdk=StalledAdRestart.WatchSdk(29,MBridgePlaybackPolicy.REWARDED_PLAYER,1,2)
+        val scene=StalledAdRestart.WatchEvidence(sdk,"frame")
+        val action=MBridgePlaybackPolicy.EndCardAction()
+        var focused=sdk
+        var measuredCloseEntered=false
+        var reads=0
+        var inputs=0
+        var recorded:StalledAdRestart.WatchEvidence?=null
+        fun measuredSdk():StalledAdRestart.WatchSdk {
+            check(!action.entered&&!measuredCloseEntered)
+            reads++
+            return focused
+        }
+        fun request(loseFocus:Boolean)=action.dispatchProtected({true},{measuredSdk()==sdk},{
+            measuredCloseEntered=true
+            if(scene.sdk==sdk)recorded=scene
+        }){check,atEdge->
+            check()&&ExistingUiInput.send({true}){
+                if(loseFocus)focused=sdk.copy(window=30)
+                atEdge(check){
+                    assertTrue(action.entered&&measuredCloseEntered)
+                    assertSame(scene,recorded)
+                    inputs++
+                    true
+                }
+            }
+        }
+        assertEquals(MBridgePlaybackPolicy.CommonClose.REFUSED,request(true))
+        assertFalse(action.entered||measuredCloseEntered)
+        assertNull(recorded)
+        assertEquals(0,inputs)
+        assertEquals(2,reads)
+        focused=sdk
+        assertEquals(MBridgePlaybackPolicy.CommonClose.SENT,request(false))
+        assertEquals(MBridgePlaybackPolicy.CommonClose.REFUSED,request(false))
+        assertEquals(1,inputs)
+        assertEquals(4,reads)
+    }
 }

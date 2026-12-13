@@ -826,7 +826,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                         n.windowId==sdk.window&&protectedCloseActivity==sdk.activity&&DetailEvents.generation()==protectedCloseGeneration
                     return closeDriver.sendProtectedAdAction(n,ui,measuredQueue.owner,::exact){
                         measuredCloseEntered=true // true or physically entered/uncertain, never send the same live watch twice.
-                        if(scene?.sdk?.current(svc)==true)lastCloseEntered=EnteredClose(scene,n,android.os.SystemClock.elapsedRealtime())
+                        if(scene?.sdk==sdk)lastCloseEntered=EnteredClose(scene,n,android.os.SystemClock.elapsedRealtime())
                     }
                 }
                 when(val common=closeDriver.dispatchCommonMBridgeClose(n){
