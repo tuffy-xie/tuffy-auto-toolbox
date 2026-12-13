@@ -145,7 +145,7 @@ class StandaloneAdsOnlyTest {
         val one=StandaloneAdsOnly.CloseOnce()
         var owned=false
         var inputs=0
-        fun edge(reply:Boolean)=one.send({owned}){inputs++;reply}
+        fun edge(reply:Boolean)=one.send({owned}){entered->entered();inputs++;reply}
         assertFalse(edge(true));assertTrue(one.available());assertEquals(0,inputs)
         owned=true
         assertFalse(edge(false));assertFalse(one.available()) // unknown Android callback, not permission to retry.
@@ -193,8 +193,8 @@ class StandaloneAdsOnlyTest {
         var actualInput=0
         val action=StandaloneAdsOnly.CloseOnce()
         fun send(provider:ForegroundActivityEvent,foreground:ForegroundActivityEvent,foreignSerial:Long)=
-            action.send({foreignSerial==0L&&foreground==provider&&edge.ownsProvider(provider,sdk)}){
-                actualInput++;true
+            action.send({foreignSerial==0L&&foreground==provider&&edge.ownsProvider(provider,sdk)}){entered->
+                entered();actualInput++;true
             }
         val foreign=ForegroundActivityEvent("ForeignActivity","foreign.app",3,8,204)
         val later=qualified.copy(sequence=9,atUptime=210)

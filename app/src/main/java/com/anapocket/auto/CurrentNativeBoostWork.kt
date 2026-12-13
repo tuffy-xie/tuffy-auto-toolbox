@@ -200,11 +200,14 @@ internal class CurrentNativeBoostWork(
             }
             override suspend fun close():Boolean{
                 val c=close?:return false
-                if(!attempted.add(c.node.windowId to c.sdk.activity))return false
+                val key=c.node.windowId to c.sdk.activity
+                if(key in attempted)return false
+                val observed=scene(c.sdk)
                 return closeDriver.sendProtectedAdAction(c.node,ui,owner,{
                     !stopped()&&watchedSdk()==c.sdk&&c.sdk.current(svc)&&DetailEvents.generation()==c.gen
                 }){
-                    scene(c.sdk)?.let{priorEntered=Triple(it,c.node,SystemClock.elapsedRealtime())}
+                    attempted.add(key)
+                    observed?.let{priorEntered=Triple(it,c.node,SystemClock.elapsedRealtime())}
                 }
             }
             override suspend fun dismissReceipt()=Unit // MAX and the next native offer belong to the outer protocol.

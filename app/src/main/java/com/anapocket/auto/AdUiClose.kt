@@ -296,7 +296,9 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE->{
                 val r=controlBounds(node)?:return false
                 if(!node.refresh()||!node.isVisibleToUser||!node.isEnabled||!node.isClickable||controlBounds(node)!=r)return false
-                ui.clickExactSemanticOwned(node,owner){if(!mayAct())false else {before();true}}
+                ui.clickExactSemanticOwnedAtBoundary(node,owner,mayAct){allowed,emit->
+                    if(!allowed())false else {before();emit()}
+                }
             }
             MBridgePlaybackPolicy.CommonClose.SENT->{before();true}
             else->false

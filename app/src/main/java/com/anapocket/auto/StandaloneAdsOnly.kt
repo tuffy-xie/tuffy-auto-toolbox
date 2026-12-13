@@ -27,10 +27,10 @@ internal data class StandaloneAdsOnly(val day:String,val lease:UiOwnership.Token
     internal class CloseOnce {
         private var attempted=false
         fun available()=!attempted
-        fun send(live:()->Boolean,emit:()->Boolean):Boolean {
+        // A preflight refusal is not an input. Entering Android consumes the close, even on false/throw.
+        fun send(live:()->Boolean,dispatch:(entered:()->Unit)->Boolean):Boolean {
             if(attempted||!live())return false
-            attempted=true
-            return emit()
+            return dispatch { attempted=true }
         }
     }
 

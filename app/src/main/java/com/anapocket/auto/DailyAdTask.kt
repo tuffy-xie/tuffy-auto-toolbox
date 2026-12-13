@@ -925,7 +925,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     fun closeLive()=standaloneSdkFence?.invoke()==true&&!stopped()&&!entry()&&
                         DetailEvents.generation()==standaloneCloseEpoch&&closeDriver.controlBounds(n)==bounds
                     if(!closeLive()||closeDriver.observeProtectedClose(allowMBridgeWebEndCard=true)!=n)return false
-                    return standaloneClose.send(::closeLive){closeDriver.sendProtectedAdAction(n,ui,token,::closeLive)}
+                    return standaloneClose.send(::closeLive){entered->
+                        closeDriver.sendProtectedAdAction(n,ui,token,::closeLive){entered()}
+                    }
                 }
                 when(val common=closeDriver.dispatchCommonMBridgeClose(n){!stopped()&&!blocked()&&!entry()}){
                     MBridgePlaybackPolicy.CommonClose.NOT_THIS_TYPE->Unit
@@ -1367,8 +1369,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                         val sdkNow=sdk?:return false
                         fun exactClose()=ownedSdk()&&DetailEvents.generation()==closeGeneration&&
                             closeDriver.observeOwnedDailyClose(sdkNow.window,sdkNow.activity)==n
-                        return closeOnce.send(::exactClose){
-                            closeDriver.sendProtectedAdAction(n,ui,owner,::exactClose)
+                        return closeOnce.send(::exactClose){entered->
+                            closeDriver.sendProtectedAdAction(n,ui,owner,::exactClose,entered)
                         }
                     }
                 }
