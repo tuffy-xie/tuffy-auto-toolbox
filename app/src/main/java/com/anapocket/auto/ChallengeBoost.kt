@@ -46,10 +46,17 @@ object ChallengeStore {
         val a=if(readOnly)ReliableLedger.challengesForDisplay(ctx,date) else rows(ctx,date)
         return (0 until a.length()).map{a.getJSONObject(it)}.filter{it.optString("state") in setOf("AD_OPENING","UNCONFIRMED","JOINED","PILOT_JOIN_CONFIRMED","AD_BUDGET_REACHED")&&!ReserveDay.handedOver(it)}
     }
+    private fun unresolved(x:JSONObject)=!x.optBoolean("confirmed")&&!x.optBoolean("officialNoGain")&&
+        !InitialRejoinPolicy.resolved(x)&&!x.optBoolean("resumeAbandoned")
     fun unconfirmedAd(row:JSONObject):Boolean {
         val a=row.optJSONArray("ads")?:return false
         // 12/06 user rule: an attempt set aside after the resume tap limit no longer holds the other tasks.
-        return (0 until a.length()).any{val x=a.getJSONObject(it);!x.optBoolean("confirmed")&&!x.optBoolean("officialNoGain")&&!InitialRejoinPolicy.resolved(x)&&!x.optBoolean("resumeAbandoned")}
+        return (0 until a.length()).any{unresolved(a.getJSONObject(it))}
+    }
+    /** Only the present worker's still navigation-blocking effects, after the existing isolation rules. */
+    internal fun workerBlocked(blockers:List<JSONObject>,worker:String)=blockers.any{row->
+        val ads=row.getJSONArray("ads")
+        (0 until ads.length()).any{i->val ad=ads.getJSONObject(i);ad.optString("runId")==worker&&unresolved(ad)}
     }
     /**
      * ANA's own joined detail showed "ブースト5回" for this exact task (reconcileJoinedMax). The ad window is gone and the
@@ -2833,8 +2840,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(observed==null||observed.participationId!=null||slot==null||currentPending||seen){
                 val why=when{
                     observed==null->OrdinaryCardOpen.PanelBlock.IDENTITY_MISSING
-                    observed.participationId!=null->OrdinaryCardOpen.PanelBlock.ALREADY_JOINED
                     currentPending||seen->OrdinaryCardOpen.PanelBlock.JOIN_PENDING
+                    observed.participationId!=null->OrdinaryCardOpen.PanelBlock.ALREADY_JOINED
                     else->OrdinaryCardOpen.PanelBlock.SLOT_UNAVAILABLE
                 }
                 val close=TaskRecoveryJournal.ordinaryClose(svc,ordinaryPanel)?:return noJoin(why,"missing")
@@ -3808,6 +3815,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val listedPending=mutableSetOf<String>()
             val admittedOrder=queueHandoff?.let{listOf(it.cat)+categories.filter{cat->cat!=it.cat}}?:categories
             val late=RebasedColumnSweep.LateReturn<RebasedColumnSweep.Route<CurrentOfficialResume.ListReturn>>()
+            var isolatedColumn=false
+            fun clearWorker()=try{
+                !ChallengeStore.workerBlocked(ChallengeStore.navigationBlockers(svc,date,readOnly=true),runId)
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+             catch(_:RuntimeException){false}
             var nextColumns=admittedOrder
             var latePinned:RebasedColumnSweep.Route<CurrentOfficialResume.ListReturn>?=null
             while(true){
@@ -3965,6 +3977,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                             var examineSameTitle:JSONObject?=null
                             var enteredCardPath=false
                             var enteredLegacyTry=false
+                            val inputOwner=CheckinRuntime.ownership.owner()
+                            val foreign=svc.anaForeignWindowSequence.get()
+                            val risk=AccountSafetyStore.changeSerial
                             fun observedRow(key:String):JSONObject?=if(menuMode){
                                 runCatching{ReliableLedger.existingDayReviewRow(svc,date,key)}.getOrNull()
                             } else ChallengeStore.find(svc,date,key)
@@ -4036,14 +4051,36 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                     if(t.scopeStopped)return@process cardScopeStopped(true)
                                     // Do not navigate out of an unverified detail: only a fresh exact official list may carry on.
                                     val local=ordinaryList()
-                                    val list=if(local&&t.result.provesNoCardInput()&&t.focus?.awaitingList()==true)try{
-                                        t.focus.verifyList(t.result,{liveList()&&ordinaryList()},
+                                    val pinned=local&&t.result.provesNoCardInput()&&t.focus?.awaitingList()==true
+                                    var list=if(pinned)try{
+                                        checkNotNull(t.focus).verifyList(t.result,{liveList()&&ordinaryList()},
                                             {FocusedOwnedWindow.window(svc,StartupPolicy.ANA)}){owner->
                                             engine.observeSharedCategoryStamp(cat,date,owner,menu=true)?.window
                                         }
                                     }catch(e:kotlinx.coroutines.CancellationException){throw e}
                                     catch(_:RuntimeException){false}
                                     else reopenSafeList()
+                                    if(!list&&local&&menuMode){
+                                        fun current()=ordinaryList()&&liveList()&&ReserveDay.active==null&&
+                                            AutoAccessibilityService.nativeTodayScopeDay()==date&&
+                                            inputOwner!=null&&inputOwner.app=="ANA"&&inputOwner.run==AutoAccessibilityService.currentRunId&&
+                                            CheckinRuntime.ownership.valid(inputOwner,android.os.SystemClock.elapsedRealtime())&&
+                                            svc.anaForeignWindowSequence.get()==foreign&&AccountSafetyStore.changeSerial==risk&&
+                                            AccountSafetyStore.pending(svc)==null&&DailyAggregatePass.pending(svc,date)==null&&
+                                            CurrentOfficialResumeStore.pending(svc)?.optString("owner")!=inputOwner.run
+                                        // A spent initial-focus pin cannot be replaced by a different list window.
+                                        val route=OrdinaryCardOpen.recoverLocal(t.result,t.block,t.closeState=="accepted",
+                                            ::current,{!pinned&&reopenSafeList()},
+                                            {clearWorker()&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date)})
+                                        if(route==OrdinaryCardOpen.Return.INDEPENDENT){
+                                            isolatedColumn=true
+                                            record(card,"UNCERTAIN","column_isolated_no_join ${t.block?:t.result}",instanceUnbound=true)
+                                            // Discard this plan. The null verdict below records UNKNOWN for the
+                                            // column. Another category must go through its own normal preparation.
+                                            return@process todayCardOpenStep(t.result,false)
+                                        }
+                                        list=route==OrdinaryCardOpen.Return.SAME_LIST
+                                    }
                                     if(t.block!=null)record(card,"UNCERTAIN",
                                         "join_not_sent_${t.block} close=${t.closeState} verified_list=$list",instanceUnbound=true)
                                     return@process OrdinaryCardOpen.afterDeferred(t.result,list,local){todayOpenStop=it}
@@ -4276,6 +4313,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     TodayMenuProof.Scope(date,cat,cap),TodayMenuProof.State.UNKNOWN)}
                 val summary=effective.joinToString("; "){it.scope.category.name+" "+it.scope.cap+"m "+it.state.name}
                 val complete=sameHandbackAdmission()&&(categories.isEmpty()||effective.isNotEmpty())&&effective.all{it.proven&&it.state==TodayMenuProof.State.EMPTY}
+                if(isolatedColumn&&!complete&&queueHandoff==null&&currentTravelQueue==null){
+                    if(!live()||!sameHandbackAdmission()||active!=null||activeRow!=null||pendingAdapter!=null||
+                        DailyAggregatePass.pending(svc,date)!=null||!clearWorker())return OrdinaryCardOpen.detailStop()
+                    return OrdinaryCardOpen.isolatedMenu("Today joinable menu: "+summary)
+                }
                 return RoutineStepResult(if(complete)"DONE" else "BLOCKED","Today joinable menu: "+summary,continueRun=true)
             }
             val scopeComplete=categories.filter{TravelSelection.enabled(svc,it)}.all{ChallengeScanStore.sourceComplete(ChallengeScanStore.read(svc,date,it))}

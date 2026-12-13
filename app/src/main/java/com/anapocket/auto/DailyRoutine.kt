@@ -150,6 +150,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             override suspend fun challenges():RoutineStepResult{
                 if(currentAggregatePending())return RoutineStepResult("DEFERRED","current_daily_watch_outcome_unverified")
                 val menuRevision=Prefs.fixedRevision.get()
+                val menuOwner=CheckinRuntime.ownership.owner()
                 val latest=Prefs.loadBlocking(svc)
                 val menuMode=AutoAccessibilityService.nativeTodayScopeDay()==date
                 var witnessedEmpty=false
@@ -243,6 +244,15 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 }
                 if(OrdinaryCardOpen.stoppedAtList(result)||SharedChallengeContinuation.held(result)||NativeResumeEpisode.held(result))return result // a second CH entry after late login is equally scoped
                 if(menuMode&&witnessedEmpty&&result.state=="DONE")return verifiedMenuExit(result)
+                if(OrdinaryCardOpen.isolated(result)){
+                    // The column was abandoned, not completed. Check the current surface again
+                    // after the remaining columns and the challenge controller's finally block.
+                    fun current()=menuMode&&menuOwner!=null&&menuOwner.app=="ANA"&&menuOwner.run==run&&
+                        CheckinRuntime.ownership.valid(menuOwner,android.os.SystemClock.elapsedRealtime())&&
+                        Prefs.fixedLive(menuRevision)&&copyVeto.clear()&&!currentAggregatePending()&&
+                        AutoAccessibilityService.currentRunId==run&&sameDate()&&!stopped()
+                    return OrdinaryCardOpen.validateExit(result,::current){CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date)}
+                }
                 val verifiedExit=menuMode&&result.continueRun&&CurrentResumeUiConflict.stableTodayTravelAnchor(svc,date,::adsHandback)
                 val maxBoost=MaxBoostDialogPolicy.blocksRoutine(result.detail,MaxBoostCoordinator.visible(svc)||
                     !verifiedExit&&MaxBoostCoordinator.hasPending(svc,date))
@@ -265,7 +275,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(!ticked)return null
                 if(challengesOnly)return LimitedStepReport.deferredRescan()
                 // 12/03 review: ticked but not started is recorded (a later pass of this run may still start it), never left absent.
-                if(!LimitedStepGate.mayRun(travel?.state.orEmpty(),AutoAccessibilityService.stopRequested,TokyoDate.of()==date,true))
+                if(!LimitedStepGate.mayRun(travel,AutoAccessibilityService.stopRequested,TokyoDate.of()==date,true))
                     return LimitedStepReport.notStarted(travel?.state.orEmpty())
                 limitedTried=true
                 progress("LIMITED",RoutineStepResult("RUNNING",RoutinePolicy.stageLabel("LIMITED")))
@@ -494,6 +504,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     // The stage that stopped, not the last one run: travel can stop while ads still ran after it.
                     // Codex B18 gate (1): no restart loop over a limited video this run left unproven.
                     if(OrdinaryCardOpen.stoppedAtList(outcome.steps["CHALLENGES"])||
+                        OrdinaryCardOpen.isolated(outcome.steps["CHALLENGES"])||
                         aggregateBlockedThisRound||currentAggregatePending()||SharedChallengeContinuation.held(outcome)||NativeResumeEpisode.held(outcome)||DailyNativePosition.waiting(outcome)||
                         RewardClaimPolicy.waiting(outcome)||RewardClaimPolicy.nativeRetained(svc,date)||
                         LimitedVideoHold.byRun(svc,date,run))break

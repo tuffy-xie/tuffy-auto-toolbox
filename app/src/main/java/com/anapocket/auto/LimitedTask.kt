@@ -128,6 +128,9 @@ object LimitedVideoHold {
 
 /** When the limited step may start (R4h: right after travel): ticked, travel settled (not blocked), not stopping, same business day. */
 object LimitedStepGate {
+    internal fun mayRun(travel:RoutineStepResult?,stopRequested:Boolean,sameDay:Boolean,ticked:Boolean)=
+        if(OrdinaryCardOpen.isolated(travel))ticked&&!stopRequested&&sameDay
+        else mayRun(travel?.state.orEmpty(),stopRequested,sameDay,ticked)
     fun mayRun(travelState: String, stopRequested: Boolean, sameDay: Boolean, ticked: Boolean) =
         ticked && !stopRequested && sameDay && travelState in setOf("DONE", "PARTIALLY_COMPLETED", "ALREADY_DONE")
 }

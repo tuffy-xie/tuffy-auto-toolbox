@@ -8,6 +8,83 @@ class OrdinaryJoinHandoffTest {
     private val day="2026-12-13"
     private val walk=SharedChallengeContinuation.ListStamp(4,day,Cat.WALK,"joinable")
 
+    @Test fun previousColumnCannotPermitDepartureWithANewerUnsettledInputOrLostOwner()=runBlocking {
+        fun ad(run:String,confirmed:Boolean)=org.json.JSONObject().put("runId",run).put("confirmed",confirmed)
+        val ads=org.json.JSONArray().put(ad("CH-old",false)).put(ad("CH-current",true))
+        val rows=listOf(org.json.JSONObject().put("ads",ads))
+        assertFalse(ChallengeStore.workerBlocked(rows,"CH-current"))
+        ads.put(ad("CH-current",false))
+        assertTrue(ChallengeStore.workerBlocked(rows,"CH-current"))
+        assertFalse(ChallengeStore.workerBlocked(emptyList(),"CH-current"))
+        val partial=OrdinaryCardOpen.isolatedMenu("WALK UNKNOWN")
+        var live=true
+        assertEquals(partial,OrdinaryCardOpen.validateExit(partial,{live}){true})
+        assertEquals(OrdinaryCardOpen.detailStop(),OrdinaryCardOpen.validateExit(partial,{live}){live=false;true})
+        assertEquals(OrdinaryCardOpen.detailStop(),OrdinaryCardOpen.validateExit(partial,{live}){error("owner lost")})
+    }
+
+    @Test fun readOnlyRecoveryNeedsALiveOwnerAndNeverAcceptsAnUnknownInput()=runBlocking {
+        var reads=0
+        suspend fun recover(r:OrdinaryCardOpen.Result,reason:OrdinaryCardOpen.PanelBlock?=null,
+            closed:Boolean=false,stillHere:()->Boolean={true},same:Boolean=false,safe:Boolean=true)=
+            OrdinaryCardOpen.recoverLocal(r,reason,closed,stillHere,{reads++;same},{reads++;safe},{})
+        val bound=OrdinaryCardOpen.Result.BOUND
+        val missing=OrdinaryCardOpen.PanelBlock.IDENTITY_MISSING
+        val hold=OrdinaryCardOpen.Return.HOLD
+        assertEquals(hold,recover(OrdinaryCardOpen.Result.DISPATCH_RESULT_UNKNOWN))
+        assertEquals(hold,recover(OrdinaryCardOpen.Result.DISPATCHED_UNVERIFIED))
+        assertEquals(hold,recover(bound,missing,false))
+        assertEquals(hold,recover(bound,OrdinaryCardOpen.PanelBlock.JOIN_PENDING,true))
+        assertEquals(hold,recover(bound,missing,true,{false}))
+        assertEquals(0,reads)
+        assertEquals(OrdinaryCardOpen.Return.SAME_LIST,recover(bound,missing,true,same=true))
+        assertEquals(1,reads)
+        assertEquals(OrdinaryCardOpen.Return.INDEPENDENT,recover(bound,missing,true))
+        assertEquals(hold,recover(OrdinaryCardOpen.Result.FENCED_NO_INPUT,safe=false))
+        var live=true
+        assertEquals(hold,OrdinaryCardOpen.recoverLocal(bound,missing,true,{live},{false},{live=false;true},{}))
+        assertEquals(hold,OrdinaryCardOpen.recoverLocal(bound,missing,true,{true},{error("reader")},{true},{}))
+    }
+
+    @Test fun localExitAllowsIndependentStagesWhileKeepingTravelUnfinishedAndRetryBounded()=runBlocking {
+        val blocked=RoutineStepResult("BLOCKED","opaque",true)
+        assertFalse(LimitedStepGate.mayRun(blocked,false,true,true))
+        val isolated=OrdinaryCardOpen.isolatedMenu("WALK UNKNOWN")
+        assertFalse(LimitedStepGate.mayRun(isolated,true,true,true))
+        assertFalse(LimitedStepGate.mayRun(isolated,false,false,true))
+        assertFalse(LimitedStepGate.mayRun(isolated,false,true,false))
+        assertFalse(LimitedStepGate.mayRun(isolated.copy(continueRun=false),false,true,true))
+        val outcome=RoutineSequence(object:RoutinePort{
+            override fun stopped()=false
+            override fun sameDate()=true
+            override suspend fun progress(stage:String,result:RoutineStepResult){}
+            override suspend fun startup()=RoutineStepResult("UNCONFIRMED","login")
+            override suspend fun challenges():RoutineStepResult {
+                val route=OrdinaryCardOpen.recoverLocal(OrdinaryCardOpen.Result.REFUSED_BEFORE_INPUT,null,false,
+                    {true},{false},{true},{})
+                check(route==OrdinaryCardOpen.Return.INDEPENDENT)
+                return isolated
+            }
+            override suspend fun limited(travel:RoutineStepResult?):RoutineStepResult{
+                check(LimitedStepGate.mayRun(travel,false,true,true))
+                return RoutineStepResult("DONE","limited")
+            }
+            override suspend fun ads()=RoutineStepResult("LIMIT_REACHED","fixture")
+            override suspend fun rewards(blockedBefore:Boolean):RoutineStepResult{
+                check(blockedBefore)
+                return RoutineStepResult("DISABLED","")
+            }
+        }).run()
+        assertEquals(listOf("STARTUP","CHALLENGES","LIMITED","ADS","REWARDS"),outcome.steps.keys.toList())
+        assertEquals("BLOCKED",outcome.state)
+        assertEquals(isolated,outcome.steps["CHALLENGES"])
+        assertFalse(RoutineRetryPolicy.dayFinished(outcome.state,false))
+        assertEquals(10,RoutineRetryPolicy.nextDelay(outcome.state,outcome.detail,false,0,0,900,false,true))
+        assertNull(RoutineRetryPolicy.nextDelay(outcome.state,outcome.detail,false,2,4,900,false,true))
+        assertNull(RoutineRetryPolicy.nextDelay(outcome.state,outcome.detail,false,0,0,900,false,true,true))
+        assertTrue(RoutineRetryPolicy.crossedMidnight(day,"2026-12-14"))
+    }
+
     @Test fun canonicalAndAliasJoinsRequireTheSameUnjoinedMissionAtReservation() {
         val first=OfficialChallengeIdentity(101,null,null)
         assertTrue(OrdinaryCardOpen.sameJoinOffer(first.missionId,first))

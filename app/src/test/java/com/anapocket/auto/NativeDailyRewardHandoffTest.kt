@@ -179,6 +179,7 @@ class NativeDailyRewardHandoffTest {
         val body=loop.indexOf('{')
         assertTrue("missing restart loop body",body>0)
         val guard="if(OrdinaryCardOpen.stoppedAtList(outcome.steps[\"CHALLENGES\"])||"+
+            "OrdinaryCardOpen.isolated(outcome.steps[\"CHALLENGES\"])||"+
             "aggregateBlockedThisRound||currentAggregatePending()||SharedChallengeContinuation.held(outcome)||"+
             "NativeResumeEpisode.held(outcome)||DailyNativePosition.waiting(outcome)||"+
             "RewardClaimPolicy.waiting(outcome)||RewardClaimPolicy.nativeRetained(svc,date)||"+

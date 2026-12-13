@@ -79,6 +79,43 @@ internal object OrdinaryCardOpen {
         return todayCardOpenStep(result,verifiedList)
     }
 
+    enum class Return { SAME_LIST, INDEPENDENT, HOLD }
+
+    /** No retry of an input. Only an unsent open or a confirmed close of an unjoined detail
+     * can leave the old plan without a matching list. A neutral page never validates that plan. */
+    suspend fun recoverLocal(result:Result,block:PanelBlock?,closeAccepted:Boolean,
+        live:()->Boolean,readList:suspend()->Boolean,neutral:suspend()->Boolean,
+        pause:suspend()->Unit={delay(350L)}):Return {
+        if(!result.provesNoCardInput()&&!(result==Result.BOUND&&closeAccepted&&
+                block in setOf(PanelBlock.IDENTITY_MISSING,PanelBlock.ALREADY_JOINED,PanelBlock.SLOT_UNAVAILABLE)))
+            return Return.HOLD
+        return try{
+            withTimeoutOrNull(4_000L){
+                if(!live())return@withTimeoutOrNull Return.HOLD
+                pause()
+                if(!live())return@withTimeoutOrNull Return.HOLD
+                when{
+                    readList()->if(live())Return.SAME_LIST else Return.HOLD
+                    live()&&neutral()&&live()->Return.INDEPENDENT
+                    else->Return.HOLD
+                }
+            }?:Return.HOLD
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+         catch(_:RuntimeException){Return.HOLD}
+    }
+
+    // Keep the day's retryable result. PARTIALLY_COMPLETED would retire its retry ticket.
+    private const val ISOLATED="today_menu_incomplete_neutral_exit"
+    fun isolatedMenu(detail:String)=RoutineStepResult("BLOCKED",detail,true,ISOLATED)
+    fun isolated(step:RoutineStepResult?)=step?.state=="BLOCKED"&&step.continueRun&&step.blockedReason==ISOLATED
+    suspend fun validateExit(step:RoutineStepResult,current:()->Boolean,neutral:suspend()->Boolean):RoutineStepResult {
+        if(!isolated(step))return step
+        val safe=try{current()&&neutral()&&current()}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:RuntimeException){false}
+        return if(safe)step else detailStop()
+    }
+
     /** One ordinary open, including the seek. Only a first focus rejection can request a second read. */
     class InitialFocus(private val timeoutMs:Long=20_000L,
         private val now:()->Long={System.nanoTime()/1_000_000L}) {
