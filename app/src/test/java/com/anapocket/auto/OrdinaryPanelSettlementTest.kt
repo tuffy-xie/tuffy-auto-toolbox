@@ -23,6 +23,7 @@ class OrdinaryPanelSettlementTest {
         var rev=1
         var panel=48505
         var fieldFailure:Stop?=null
+        var inner:Focus?=null
         var failFinal=false
         var duringRead:()->Unit={}
         var afterPause:()->Unit={}
@@ -32,9 +33,11 @@ class OrdinaryPanelSettlementTest {
                 observeAndBind={_,_->
                     OrdinaryPanelSettlement.await(frames,{live},{
                         if(pauses<missing)Focus(null,failure,passiveSystem) else Focus(panel)
-                    },{!foreign},{rejected->
+                    },{!foreign},{rejected,opening->
                         reads++;duringRead()
-                        if(fieldFailure!=null){rejected(fieldFailure!!);null}else Detail(panel,rev)
+                        inner?.let{opening?.invoke(it)}
+                        if(fieldFailure!=null){rejected(fieldFailure!!);null}
+                        else if(inner!=null)null else Detail(panel,rev)
                     },{it.window},{d->binds++;if(failFinal&&binds==1)null else d},
                     {reason,_->stop=reason},{pauses++;afterPause()})
                 },audit={})
@@ -113,6 +116,30 @@ class OrdinaryPanelSettlementTest {
         val q=Probe().apply{missing=3;failure=Failure.NO_ROOT}
         q.afterPause={q.failure=Failure.SYSTEM_OVERLAP;q.passiveSystem=true}
         assertNull(q.run().binding);assertEquals(2,q.pauses);assertEquals(0,q.reads)
+    }
+    @Test fun coveredAtFirstSurfaceAndRecheckConsumesOnlyTheExistingGapBudget(){
+        fun probe(overlaps:Int)=Probe().apply{
+            duringRead={
+                inner=if(reads<=overlaps)Focus(null,Failure.SYSTEM_OVERLAP,true) else null
+                if(inner!=null){missing=pauses+1;failure=Failure.SYSTEM_OVERLAP;passiveSystem=true}
+            }
+        }
+        for(n in 1..2){
+            val p=probe(n)
+            assertNotNull(p.run().binding);assertEquals(1,p.sends);assertEquals(1,p.binds)
+            assertEquals(n+2,p.reads);assertEquals(n+1,p.pauses)
+        }
+        val mixed=probe(2).apply{missing=1;failure=Failure.NO_ROOT}
+        assertNull(mixed.run().binding);assertEquals(Stop.FOCUS,mixed.stop)
+        assertEquals(1,mixed.sends);assertEquals(2,mixed.pauses);assertEquals(0,mixed.binds)
+        val p=probe(3)
+        assertNull(p.run().binding);assertEquals(2,p.pauses);assertEquals(0,p.binds)
+        for(reason in listOf(Stop.TRANSITION,Stop.FIELDS,Stop.SURFACE)){
+            val q=probe(1).apply{fieldFailure=reason}
+            assertNull(q.run().binding);assertEquals(0,q.pauses);assertEquals(Stop.FOCUS,q.stop)
+        }
+        val r=probe(1).apply{foreign=true}
+        assertNull(r.run().binding);assertEquals(0,r.pauses);assertEquals(0,r.binds)
     }
     @Test fun openingGapDoesNotSurviveFirstReadOrTransferToAnotherOwner(){
         fun covered()=Probe().apply{missing=1;failure=Failure.SYSTEM_OVERLAP;passiveSystem=true}

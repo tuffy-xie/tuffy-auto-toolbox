@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 internal object OrdinaryPanelSettlement {
     enum class Stop { OWNER_OR_CLOCK, FOCUS, FOCUS_GAP, WINDOW_CHANGED, SURFACE, TRANSITION, FIELDS, UNSTABLE, FINAL_READ }
     data class Focus(val window:Int?,val failure:FocusedOwnedWindow.Failure?=null,val passiveSystemGap:Boolean=false)
+    private fun Focus.openingGap()=window==null&&passiveSystemGap&&failure==FocusedOwnedWindow.Failure.SYSTEM_OVERLAP
     fun transient(f:FocusedOwnedWindow.Failure?)=when(f){
         FocusedOwnedWindow.Failure.NO_ROOT,FocusedOwnedWindow.Failure.ROOT_NOT_VISIBLE,
         FocusedOwnedWindow.Failure.FOCUS_WINDOW_NOT_OWNED->true
@@ -14,7 +15,7 @@ internal object OrdinaryPanelSettlement {
 
     suspend fun <D:Any,P:Any> await(
         frames:Int, live:()->Boolean, focus:()->Focus, noForeignSurface:()->Boolean,
-        read:((Stop)->Unit)->D?, windowOf:(D)->Int, bind:suspend (D)->P?,
+        read:((Stop)->Unit,((Focus)->Unit)?)->D?, windowOf:(D)->Int, bind:suspend (D)->P?,
         stopped:(Stop,FocusedOwnedWindow.Failure?)->Unit, pause:suspend ()->Unit={delay(300L)}
     ):P? {
         var previous:D?=null
@@ -28,7 +29,7 @@ internal object OrdinaryPanelSettlement {
             lastFocus=f.failure
             if(f.window==null){
                 // Only before the first detail read. A covered frame is never evidence or input authority.
-                val openingGap=beforeRead&&f.passiveSystemGap&&f.failure==FocusedOwnedWindow.Failure.SYSTEM_OVERLAP
+                val openingGap=beforeRead&&f.openingGap()
                 if((!openingGap&&!transient(f.failure))||gaps>=2||!noForeignSurface())return Stop.FOCUS
                 previous=null
                 gaps++
@@ -41,9 +42,11 @@ internal object OrdinaryPanelSettlement {
             val f=focus()
             check(f)?.let{return end(it)}
             if(f.window!=null){
-                last=Stop.SURFACE
+                var early:Focus?=null
+                var rejection:Stop?=null
+                val detail=read({rejection=it},if(beforeRead){{early=it}}else null)
                 beforeRead=false
-                val detail=read{last=it}
+                last=rejection?:Stop.SURFACE
                 if(detail==null){
                     previous=null
                 }else if(windowOf(detail)!=f.window){
@@ -63,7 +66,10 @@ internal object OrdinaryPanelSettlement {
                 }
                 if(previous==null){
                     if(!live())return end(Stop.OWNER_OR_CLOCK)
-                    check(focus())?.let{return end(it)}
+                    val post=focus()
+                    // One gap, only when both the pre-field surface and its immediate recheck prove it.
+                    beforeRead=detail==null&&rejection==null&&early?.openingGap()==true&&post.openingGap()
+                    check(post)?.let{return end(it)}
                 }
             }
             if(i+1<frames)pause()

@@ -724,13 +724,15 @@ internal object TaskRecoveryJournal {
             TokyoDate.of()==scope.day&&ReserveDay.active===scope.pass&&
             (scope.pass==null||scope.pass.runDay==scope.day&&ReserveDay.live(scope.target))&&
             !AutoAccessibilityService.stopRequested&&NativeDailyLaunchRecovery.awakeUnlocked(svc)&&AccountSafetyStore.pending(svc)==null
-    private fun surface(svc:AutoAccessibilityService,scope:Owner):Surface? {
+    private fun surface(svc:AutoAccessibilityService,scope:Owner,
+        openingFocus:((OrdinaryPanelSettlement.Focus)->Unit)?=null):Surface? {
         if(!owned(svc,scope))return null
         val activity=AutoAccessibilityService.foregroundActivity
         val provider=AdSdkWindows.contains(activity)
         if(!provider&&!MaxBoostDialogPolicy.nativeHost(activity))return null
-        val w=FocusedOwnedWindow.window(svc,StartupPolicy.ANA)?:return null
-        return Surface(w,DetailEvents.generation(),activity,AccountSafetyStore.changeSerial,provider)
+        val w=if(openingFocus==null||provider)FocusedOwnedWindow.window(svc,StartupPolicy.ANA)
+            else FocusedOwnedWindow.panelFocus(svc,true).also(openingFocus).window
+        return Surface(w?:return null,DetailEvents.generation(),activity,AccountSafetyStore.changeSerial,provider)
     }
     private fun sameSurface(svc:AutoAccessibilityService,scope:Owner,pin:Surface)=
         owned(svc,scope)&&pin.activity==AutoAccessibilityService.foregroundActivity&&
@@ -934,7 +936,7 @@ internal object TaskRecoveryJournal {
                     active.size<=1&&active.all{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION&&
                         it.root?.packageName?.toString()==StartupPolicy.ANA}
             }==true
-        },read={rejected->ordinaryDetail(svc,ticket,edge,::current,rejected)},
+        },read={rejected,opening->ordinaryDetail(svc,ticket,edge,::current,rejected,if(initialRt)opening else null)},
             windowOf={it.surface.window},bind={observeOrdinaryOpened(svc,ticket,accepted,it,::current,initialRt)},
             stopped={why,focus->Logger.w("CARDOPEN","run=${ticket.worker} detail_stop=$why focus=${focus?:"NONE"}")})
     }
@@ -943,12 +945,13 @@ internal object TaskRecoveryJournal {
         val join:android.view.accessibility.AccessibilityNodeInfo?,val close:android.view.accessibility.AccessibilityNodeInfo)
 
     private fun ordinaryDetail(svc:AutoAccessibilityService,ticket:Opening,edge:OrdinaryCardOpen.Edge,
-        live:()->Boolean,rejected:(OrdinaryPanelSettlement.Stop)->Unit={}):OrdinaryDetail?=readSafely {
+        live:()->Boolean,rejected:(OrdinaryPanelSettlement.Stop)->Unit={},
+        openingFocus:((OrdinaryPanelSettlement.Focus)->Unit)?=null):OrdinaryDetail?=readSafely {
         val scope=ticket.scope
         if(ticket.ordinaryNonce==null||scope.pass!=null||scope.day!=scope.target||
             !ordinaryOwner(svc,ticket,edge,live))return@readSafely null
-        // surface performs the fresh focused-window read for this same observation.
-        val pin=surface(svc,scope)?.takeUnless{it.provider}?:return@readSafely null
+        // Only this existing window read precedes transition and field checks.
+        val pin=surface(svc,scope,openingFocus)?.takeUnless{it.provider}?:return@readSafely null
         if(!edge.permits(pin.window,pin.activity,pin.generation,svc.anaForeignWindowSequence.get(),pin.risk,
                 svc.activityEvent,SystemClock.uptimeMillis(),svc.resumeObservationSession)){
             rejected(OrdinaryPanelSettlement.Stop.TRANSITION);return@readSafely null
