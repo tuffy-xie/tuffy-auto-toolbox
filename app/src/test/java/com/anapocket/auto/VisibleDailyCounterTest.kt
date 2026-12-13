@@ -92,7 +92,10 @@ class VisibleDailyCounterTest {
             """val focus=windows\.singleOrNull\{([A-Za-z_][A-Za-z_0-9]*)->\s*"""+
                 """\(\1\.id==id&&\1\.isFocused&&\1\.isActive&&\1\.type==AccessibilityWindowInfo\.TYPE_APPLICATION\)\.also\{if\(it\)matched\+\+\}\s*\}\?:return no\("""
         )
-        val focusReader=focused.substringAfter("    fun window(","").substringBefore("\n    }","")
+        // The expression-bodied entry delegates to inspect. Other readers can sit between them.
+        val window=Regex("""(?ms)^    fun window\([^\r\n]*\):Int\?\s*=\s*(.*?)(?=^    (?:private |internal )?fun )""")
+        assertEquals("inspect(svc,pkg,null,null,onReject)",window.findAll(focused).single().groupValues[1].trim())
+        val focusReader=Regex("""(?ms)^    private fun inspect\(.*?^    \}\r?$""").findAll(focused).single().value
         assertEquals(1,exactFocusSelection.findAll(focusReader).count())
         for(source in listOf(a,native,focused))for(s in listOf("ui.tap","ui.click","launchApp","refreshOfficialEntry","DeviceReady.ensure","overlay.show",
             "OfficialAdStore.observe","OfficialAdStore.reserve","OfficialAdStore.finish","hasRecordedReceipt(","AccountSafety.authorize",
