@@ -906,17 +906,17 @@ internal object TaskRecoveryJournal {
         ordinaryOwner(svc,ticket,edge,live)&&FocusedOwnedWindow.window(svc,StartupPolicy.ANA)!=null
 
     suspend fun awaitOrdinaryPanel(svc:AutoAccessibilityService,ticket:Opening,
-        accepted:OrdinaryCardOpen.Accepted<OrdinaryCardOpen.Edge>,frames:Int,live:()->Boolean):OrdinaryOpenPanel? {
+        accepted:OrdinaryCardOpen.Accepted<OrdinaryCardOpen.Edge>,frames:Int,live:()->Boolean,ordinaryToday:Boolean=false):OrdinaryOpenPanel? {
         val edge=accepted.edge
         val context=currentCoroutineContext()
         fun current()=context.isActive&&ordinaryOwner(svc,ticket,edge,live)&&
             MaxBoostDialogPolicy.nativeHost(AutoAccessibilityService.foregroundActivity)&&
             !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
             context.isActive&&SystemClock.uptimeMillis()-edge.atUptime in 0..12_000L
+        val initialRt=ordinaryToday&&ticket.scope.token.run.startsWith("RT")&&ticket.scope.pass==null&&
+            ticket.scope.day==ticket.scope.target&&ticket.ordinaryNonce!=null
         return OrdinaryPanelSettlement.await(frames,::current,focus={
-            var why:FocusedOwnedWindow.Failure?=null
-            val id=FocusedOwnedWindow.window(svc,StartupPolicy.ANA){why=it}
-            OrdinaryPanelSettlement.Focus(id,why)
+            FocusedOwnedWindow.panelFocus(svc,initialRt)
         },noForeignSurface={
             readSafely {
                 val windows=svc.windows

@@ -5,7 +5,7 @@ import kotlinx.coroutines.delay
 /** Read-only interval following one accepted list action. No action or navigation port. */
 internal object OrdinaryPanelSettlement {
     enum class Stop { OWNER_OR_CLOCK, FOCUS, FOCUS_GAP, WINDOW_CHANGED, SURFACE, TRANSITION, FIELDS, UNSTABLE, FINAL_READ }
-    data class Focus(val window:Int?,val failure:FocusedOwnedWindow.Failure?=null)
+    data class Focus(val window:Int?,val failure:FocusedOwnedWindow.Failure?=null,val passiveSystemGap:Boolean=false)
     fun transient(f:FocusedOwnedWindow.Failure?)=when(f){
         FocusedOwnedWindow.Failure.NO_ROOT,FocusedOwnedWindow.Failure.ROOT_NOT_VISIBLE,
         FocusedOwnedWindow.Failure.FOCUS_WINDOW_NOT_OWNED->true
@@ -20,14 +20,16 @@ internal object OrdinaryPanelSettlement {
         var previous:D?=null
         var panel:Int?=null
         var gaps=0
+        var beforeRead=true
         var last=Stop.SURFACE
         var lastFocus:FocusedOwnedWindow.Failure?=null
         fun end(reason:Stop):P? {stopped(reason,lastFocus);return null}
         fun check(f:Focus):Stop? {
             lastFocus=f.failure
             if(f.window==null){
-                // A missing focus has no authority. Wait at most twice, inside the original budget.
-                if(!transient(f.failure)||gaps>=2||!noForeignSurface())return Stop.FOCUS
+                // Only before the first detail read. A covered frame is never evidence or input authority.
+                val openingGap=beforeRead&&f.passiveSystemGap&&f.failure==FocusedOwnedWindow.Failure.SYSTEM_OVERLAP
+                if((!openingGap&&!transient(f.failure))||gaps>=2||!noForeignSurface())return Stop.FOCUS
                 previous=null
                 gaps++
                 last=Stop.FOCUS_GAP
@@ -40,6 +42,7 @@ internal object OrdinaryPanelSettlement {
             check(f)?.let{return end(it)}
             if(f.window!=null){
                 last=Stop.SURFACE
+                beforeRead=false
                 val detail=read{last=it}
                 if(detail==null){
                     previous=null

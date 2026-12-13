@@ -27,8 +27,16 @@ internal object FocusedOwnedWindow {
                    blocked:(NativeSystemBars.Block)->Unit,onReject:(Failure)->Unit):Int? =
         inspect(svc,pkg,target,blocked,onReject)
 
+    fun panelFocus(svc:AutoAccessibilityService,initialRt:Boolean):OrdinaryPanelSettlement.Focus {
+        var why:Failure?=null
+        var gap=false
+        val id=inspect(svc,StartupPolicy.ANA,null,null,{why=it},if(initialRt){{gap=true}}else null)
+        return OrdinaryPanelSettlement.Focus(id,why,gap)
+    }
+
     private fun inspect(svc:AutoAccessibilityService,pkg:String,target:Rect?,
-                        blocked:((NativeSystemBars.Block)->Unit)?,onReject:((Failure)->Unit)?):Int? {
+                        blocked:((NativeSystemBars.Block)->Unit)?,onReject:((Failure)->Unit)?,
+                        passiveGap:(()->Unit)?=null):Int? {
         fun no(reason:Failure):Int? {onReject?.invoke(reason);return null}
         val root=svc.rootInActiveWindow?:return no(Failure.NO_ROOT)
         if(root.packageName?.toString()!=pkg)return no(Failure.OTHER_ROOT)
@@ -42,6 +50,7 @@ internal object FocusedOwnedWindow {
             (w.id==id&&w.isFocused&&w.isActive&&w.type==AccessibilityWindowInfo.TYPE_APPLICATION).also{if(it)matched++}
         }?:return no(if(matched>1)Failure.NON_UNIQUE_FOCUS_MATCH else Failure.FOCUS_WINDOW_NOT_OWNED)
         var bars:NativeSystemBars.Sample?=null
+        var covered=false
         for(w in windows){
             if(w.id==id)continue
             if(w.isFocused||w.isActive)return no(Failure.OTHER_ACTIVE_WINDOW)
@@ -56,11 +65,20 @@ internal object FocusedOwnedWindow {
                     }catch(e:kotlinx.coroutines.CancellationException){throw e}
                     catch(_:RuntimeException){NativeSystemBars.Block.NO_METRICS}
                     if(reason==null)continue
+                    // SYSTEM_BLOCKS_WORKSPACE also includes OTHER. Do not infer the owner from the reason.
+                    if(passiveGap!=null&&NativeSystemBars.systemLayer(w.type,w.isActive,w.isFocused,w.layer,
+                            focus.layer,w.displayId,focus.displayId)&&w.root?.let{
+                            it.windowId==w.id&&it.isVisibleToUser&&it.packageName?.toString()=="com.android.systemui"
+                        }==true){
+                        covered=true
+                        continue // Check all other layers for a hard rejection before reporting this gap.
+                    }
                     blocked?.invoke(reason)
                 }
                 if(why!=null)return no(obstructionFailure(why))
             }
         }
+        if(covered){passiveGap?.invoke();return no(Failure.SYSTEM_OVERLAP)}
         if(bars?.live()==false){blocked?.invoke(NativeSystemBars.Block.CHANGED);return no(Failure.OWNED_DIFFERENT_WINDOW)}
         return id
     }

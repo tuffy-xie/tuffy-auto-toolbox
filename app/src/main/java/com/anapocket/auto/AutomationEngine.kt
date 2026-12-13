@@ -271,7 +271,7 @@ class AutomationEngine(
                     }
                 },
                 observeAndBind={ticket,accepted->
-                    TaskRecoveryJournal.awaitOrdinaryPanel(svc,ticket,accepted,24,purpose.live)
+                    TaskRecoveryJournal.awaitOrdinaryPanel(svc,ticket,accepted,24,purpose.live,ordinaryToday=true)
                 },audit={Logger.i("CARDOPEN","run=${purpose.worker} observational_open=$it")})
             if(OrdinaryOpenRejectionDiagnostics.isPreInputRefusal(result.result)){
                 val reason=describe(OrdinaryOpenRejectionDiagnostics.Stage.FINAL_RECHECK,final)

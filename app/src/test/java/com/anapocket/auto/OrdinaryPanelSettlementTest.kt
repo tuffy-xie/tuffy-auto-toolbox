@@ -19,6 +19,7 @@ class OrdinaryPanelSettlementTest {
         var foreign=false
         var failure:Failure?=null
         var missing=0
+        var passiveSystem=false
         var rev=1
         var panel=48505
         var fieldFailure:Stop?=null
@@ -30,7 +31,7 @@ class OrdinaryPanelSettlementTest {
                 send={_,boundary->boundary({true},{sends++;true})},
                 observeAndBind={_,_->
                     OrdinaryPanelSettlement.await(frames,{live},{
-                        if(pauses<missing)Focus(null,failure) else Focus(panel)
+                        if(pauses<missing)Focus(null,failure,passiveSystem) else Focus(panel)
                     },{!foreign},{rejected->
                         reads++;duringRead()
                         if(fieldFailure!=null){rejected(fieldFailure!!);null}else Detail(panel,rev)
@@ -98,5 +99,36 @@ class OrdinaryPanelSettlementTest {
         }
         val p=Probe().apply{missing=9;failure=Failure.NO_ROOT}
         assertNull(p.run().binding);assertEquals(2,p.pauses);assertEquals(0,p.binds)
+    }
+
+    @Test fun passiveSystemCoverAtOpenRequiresTwoFreshFramesAndNeverRepeatsTheInput(){
+        for(n in 1..2){
+            val p=Probe().apply{missing=n;failure=Failure.SYSTEM_OVERLAP;passiveSystem=true}
+            assertEquals(Detail(48505),p.run().binding)
+            assertEquals(n+1,p.pauses);assertEquals(1,p.sends);assertEquals(2,p.reads);assertEquals(1,p.binds)
+        }
+        val p=Probe().apply{missing=3;failure=Failure.SYSTEM_OVERLAP;passiveSystem=true}
+        assertEquals(OrdinaryCardOpen.Result.DISPATCHED_UNVERIFIED,p.run().result)
+        assertEquals(2,p.pauses);assertEquals(0,p.reads);assertEquals(0,p.binds);assertEquals(1,p.sends)
+        val q=Probe().apply{missing=3;failure=Failure.NO_ROOT}
+        q.afterPause={q.failure=Failure.SYSTEM_OVERLAP;q.passiveSystem=true}
+        assertNull(q.run().binding);assertEquals(2,q.pauses);assertEquals(0,q.reads)
+    }
+    @Test fun openingGapDoesNotSurviveFirstReadOrTransferToAnotherOwner(){
+        fun covered()=Probe().apply{missing=1;failure=Failure.SYSTEM_OVERLAP;passiveSystem=true}
+        val p=covered().apply{foreign=true}
+        assertNull(p.run().binding);assertEquals(0,p.pauses);assertEquals(0,p.reads)
+        val q=covered()
+        q.afterPause={q.live=false}
+        assertNull(q.run().binding);assertEquals(Stop.OWNER_OR_CLOCK,q.stop);assertEquals(0,q.reads)
+        val r=covered().apply{missing=0;fieldFailure=Stop.FIELDS}
+        r.duringRead={r.missing=1}
+        assertNull(r.run().binding);assertEquals(Stop.FOCUS,r.stop);assertEquals(0,r.pauses)
+        val s=covered().apply{missing=0}
+        s.afterPause={s.missing=2}
+        assertNull(s.run().binding);assertEquals(Stop.FOCUS,s.stop);assertEquals(1,s.reads);assertEquals(0,s.binds)
+        val u=covered().apply{missing=0;failFinal=true}
+        u.afterPause={if(u.pauses==1)u.duringRead={u.missing=2}}
+        assertNull(u.run().binding);assertEquals(Stop.FOCUS,u.stop);assertEquals(1,u.binds);assertEquals(1,u.sends)
     }
 }
