@@ -83,6 +83,8 @@ internal object CurrentResumeUiConflict {
         delay(350L)
         return sample()==first
     }
+    fun unobstructedHome(svc:AutoAccessibilityService,day:String,window:Int)=
+        neutral(svc,day)?.let{it.shape=="NATIVE_HOME"&&it.window==window}==true
     fun unobstructedList(svc:AutoAccessibilityService,day:String,window:Int)=
         neutral(svc,day)?.let{it.shape=="NATIVE_LIST"&&it.window==window}==true
     fun witnessedNeutralList(svc:AutoAccessibilityService,day:String,window:Int):CurrentOfficialResume.Neutral? =

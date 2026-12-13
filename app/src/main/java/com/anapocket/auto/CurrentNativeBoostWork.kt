@@ -22,6 +22,40 @@ internal class CurrentNativeBoostWork(
     private var resumeBeforeEvent=0L
     private var resumeEdgeAt=Long.MAX_VALUE
     private var reviewedReopen:TaskRecoveryJournal.Ack?=null
+    class LatePrompt(val scene:NativeResumeHandler.Scene,val current:()->Boolean)
+    /** First read missed. Only this known, ended watch's verified Home may settle into its own native prompt. */
+    suspend fun latePrompt(native:NativeResumeHandler.Scope,allowed:()->Boolean):LatePrompt? {
+        val ack=reviewedReopen?:return null
+        if(inFlight||ticket.scope.rail!=CurrentOfficialResume.Rail.TODAY||ack.scope.token!=owner||
+            ack.scope.day!=ticket.scope.day||ack.scope.target!=ticket.scope.target)return null
+        val home=TaskRecoveryJournal.reopenedHomeAnchor(svc,ack)?:return null
+        val session=svc.resumeObservationSession
+        val since=SystemClock.uptimeMillis()
+        fun owned()=!inFlight&&reviewedReopen===ack&&svc.resumeObservationSession==session&&
+            TaskRecoveryJournal.reopenedHomeAnchor(svc,ack)===home
+        // Same read-only allowance as ordinary Boost: one initial read plus at most seven samples.
+        repeat(7){
+            if(!owned()||!allowed()||svc.activityEvent!==home||
+                !CurrentResumeUiConflict.unobstructedHome(svc,ticket.scope.day,home.window)||
+                svc.activityEvent!==home||SystemClock.uptimeMillis()-since !in 0L..4200L)return null
+            delay(600L)
+            if(!owned()||!allowed()||SystemClock.uptimeMillis()-since !in 0L..4800L)return null
+            ui.refreshCache()
+            val event=svc.activityEvent?:return null
+            val scene=NativeResumeHandler.read(svc,native)?:return@repeat
+            if(event.sequence!=home.sequence+1||event.component!=scene.activity||event.atUptime<=home.atUptime||
+                !NativeOverlayTransition.followsOwnedOpen(home.sequence,since,event,scene.window,SystemClock.uptimeMillis(),4800L))
+                return null
+            val active=CurrentOfficialResumeStore.pending(svc)?:return null
+            if(active.optString("token")!=ticket.token||active.optJSONObject("reopened")?.optString("incident")!=ack.key)return null
+            // The normal two reads and final control check still run; pin their actual host to this arrival.
+            fun current()=owned()&&svc.activityEvent===event&&DetailEvents.generation()==scene.generation&&
+                AutoAccessibilityService.foregroundActivity==scene.activity&&svc.rootInActiveWindow?.windowId==scene.window
+            return if(current())LatePrompt(scene,::current) else null
+        }
+        return null
+    }
+
     fun provenReissue(next:NativeResumeHandler.Scene):CurrentOfficialResume.Departure? {
         val rebuilt=reviewedReopen?:return null
         if(inFlight||!nativeLive()||!TaskRecoveryJournal.hasLiveNormalReopen(svc,rebuilt)||

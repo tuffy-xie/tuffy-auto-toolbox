@@ -68,7 +68,7 @@ internal object TaskRecoveryJournal {
     class OrdinaryOpenPanel internal constructor(val open:Opening,val surface:Surface,val card:CurrentOfficialResume.Card,
         internal val edge:OrdinaryCardOpen.Edge)
     data class OpenPurpose(val worker:String,val expected:Subject,val live:()->Boolean)
-    private data class LiveRecovery(val ack:Ack,val reopenedAt:Long,val nativeEvent:ForegroundActivityEvent,
+    private data class LiveRecovery(val ack:Ack,val reopenedAt:Long,val nativeEvent:ForegroundActivityEvent,val foreign:Long,
         val attached:String?=null,val returned:CurrentOfficialResume.Card?=null)
     @Volatile private var liveRecovery:LiveRecovery?=null
     private data class RuntimeOpened(val opened:Opening,val card:CurrentOfficialResume.Card)
@@ -239,6 +239,7 @@ internal object TaskRecoveryJournal {
     /** Called only by the managed executor after individually verified removal, actual launch and observed ANA.
      * Evidence prepared before Recents does not enter this state by itself. */
     fun normalReopenObserved(svc:AutoAccessibilityService,ack:Ack,launchEdgeUptime:Long):Boolean=readSafely{
+        val foreign=svc.anaForeignWindowSequence.get()
         val pin=surface(svc,ack.scope)?:return@readSafely false
         val event=svc.activityEvent?:return@readSafely false
         if(pin.provider||event.pkg!=StartupPolicy.ANA||event.component!=pin.activity||event.window!=pin.window||
@@ -253,7 +254,7 @@ internal object TaskRecoveryJournal {
         if(ReliableLedger.readForDisplay(svc,AREA,ack.scope.day,ack.key)!=updated.toString()||
             !sameSurface(svc,ack.scope,pin))return@readSafely false
         if(svc.activityEvent!=event)return@readSafely false
-        liveRecovery=LiveRecovery(ack,now,event)
+        liveRecovery=LiveRecovery(ack,now,event,foreign)
         Logger.i("RECOVERY","incident="+ack.key+" normal_reopen_observed; official_result_pending")
         true
     }==true
@@ -261,6 +262,13 @@ internal object TaskRecoveryJournal {
         val state=liveRecovery?:return false
         return state.ack===ack&&owned(svc,ack.scope)&&System.currentTimeMillis()-state.reopenedAt in 0..60_000L
     }
+    // The native event observed at the confirmed relaunch, not whichever event is now foreground.
+    fun reopenedHomeAnchor(svc:AutoAccessibilityService,ack:Ack)=liveRecovery?.takeIf{
+        it.ack===ack&&it.nativeEvent.component==MaxBoostDialogPolicy.ACTIVITY&&
+            it.foreign==svc.anaForeignWindowSequence.get()&&ack.original.risk==AccountSafetyStore.changeSerial&&
+            hasLiveNormalReopen(svc,ack)
+    }?.nativeEvent
+
     /** Derive only from the same currently owned terminal watch read at the pre-removal edge.
      * Its negative anti-replay fact has no dependency on future diagnostic incident attachment. */
     internal fun physicalWatchFrontier(owner:Owner,edge:ChallengeEdge,original:JSONObject,
@@ -927,7 +935,7 @@ internal object TaskRecoveryJournal {
                         it.root?.packageName?.toString()==StartupPolicy.ANA}
             }==true
         },read={rejected->ordinaryDetail(svc,ticket,edge,::current,rejected)},
-            windowOf={it.surface.window},bind={observeOrdinaryOpened(svc,ticket,accepted,it,::current)},
+            windowOf={it.surface.window},bind={observeOrdinaryOpened(svc,ticket,accepted,it,::current,initialRt)},
             stopped={why,focus->Logger.w("CARDOPEN","run=${ticket.worker} detail_stop=$why focus=${focus?:"NONE"}")})
     }
 
@@ -938,7 +946,8 @@ internal object TaskRecoveryJournal {
         live:()->Boolean,rejected:(OrdinaryPanelSettlement.Stop)->Unit={}):OrdinaryDetail?=readSafely {
         val scope=ticket.scope
         if(ticket.ordinaryNonce==null||scope.pass!=null||scope.day!=scope.target||
-            !ordinaryContinuity(svc,ticket,edge,live))return@readSafely null
+            !ordinaryOwner(svc,ticket,edge,live))return@readSafely null
+        // surface performs the fresh focused-window read for this same observation.
         val pin=surface(svc,scope)?.takeUnless{it.provider}?:return@readSafely null
         if(!edge.permits(pin.window,pin.activity,pin.generation,svc.anaForeignWindowSequence.get(),pin.risk,
                 svc.activityEvent,SystemClock.uptimeMillis(),svc.resumeObservationSession)){
@@ -985,22 +994,27 @@ internal object TaskRecoveryJournal {
         val points=field("current_point")?.let(ui::label)?.replace(",","")?.removeSuffix("pt")?.trim()?.toIntOrNull()
         val ordinal=counted?.let{if(MaxBoostDialogPolicy.hasCopy(listOf(it)))5 else ChallengeSignals.nextBoost(listOf(it))?.minus(1)}
         val actual=Subject(title,parsed.meters,category=parsed.category,count=ordinal,points=points)
+        val join=field("button_join_boost")?.takeIf{it.isEnabled}
         if(!sameSurface(svc,scope,pin)||!live())return@readSafely null
-        OrdinaryDetail(pin,actual,date,field("button_join_boost")?.takeIf{it.isEnabled},close)
+        OrdinaryDetail(pin,actual,date,join,close)
     }
 
 
 
     /** Only actual native evidence binds the current ephemeral panel. Attempt/business storage is separate. */
     suspend fun observeOrdinaryOpened(svc:AutoAccessibilityService,ticket:Opening,accepted:OrdinaryCardOpen.Accepted<OrdinaryCardOpen.Edge>,
-        detail:OrdinaryDetail,live:()->Boolean):OrdinaryOpenPanel? {
+        detail:OrdinaryDetail,live:()->Boolean,initialRt:Boolean):OrdinaryOpenPanel? {
         val edge=accepted.edge
-        if(ordinaryDetail(svc,ticket,edge,live)!=detail)return null
-        val item=detail.subject
+        val fresh=ordinaryDetail(svc,ticket,edge,live)?.takeIf{it==detail}?:return null
+        val item=fresh.subject
         val card=CurrentOfficialResume.Card(ticket.scope.target,item.category?:return null,item.title?:return null,
             item.meters?:return null)
-        val cap=OrdinaryOpenPanel(ticket,detail.surface,card,edge)
-        if(!sameOrdinaryPanel(svc,cap)||!live())return null
+        val cap=OrdinaryOpenPanel(ticket,fresh.surface,card,edge)
+        // This third full read is the binding frame only. Join always obtains a new basis at the input edge.
+        if(initialRt){
+            if(!sameSurface(svc,ticket.scope,fresh.surface)||DetailEvents.generation()!=fresh.surface.generation)return null
+        }else if(!sameOrdinaryPanel(svc,cap))return null
+        if(!live())return null
         liveOpen=RuntimeOpened(ticket,card)
         return cap
     }

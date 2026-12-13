@@ -3241,12 +3241,16 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val first=NativeResumeHandler.resumeCurrent(svc,ui,native,scope,worker,audit,beforeInput=::validInput,
             edgeProof=::inLedgerEdge,frontier=frontier)
         if(first!=CurrentOfficialResume.Outcome.HELD||!validInput())return first
-        val rebound=NativeResumeHandler.read(svc,native)?:return first
+        val immediate=NativeResumeHandler.read(svc,native)
+        val late=if(immediate==null&&!reserve)worker.latePrompt(native,::validInput) else null
+        val rebound=immediate?:late?.scene?:return first
         val reissue=worker.provenReissue(rebound)?:return first
         // One bounded, positively witnessed physical recovery. The new session still checks no-replay ordinal
         // proof and can perform no further recovery dispatch if the evidence did not materialize.
         val next=NativeResumeHandler.resumeCurrent(svc,ui,native,scope,
-            CurrentNativeBoostWork(svc,ui,engine,::canWatch),audit,reissue,::validInput,::inLedgerEdge,frontier)
+            CurrentNativeBoostWork(svc,ui,engine,::canWatch),audit,reissue,
+            {validInput()&&(late==null||late.current())},
+            {inLedgerEdge()&&(late==null||late.current())},frontier)
         return if(next==CurrentOfficialResume.Outcome.NOT_SENT)first else next
     }
 
