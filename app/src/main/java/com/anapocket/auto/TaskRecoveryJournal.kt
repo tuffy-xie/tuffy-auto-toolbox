@@ -952,17 +952,26 @@ internal object TaskRecoveryJournal {
             !ordinaryOwner(svc,ticket,edge,live))return@readSafely null
         // Only this existing window read precedes transition and field checks.
         val pin=surface(svc,scope,openingFocus)?.takeUnless{it.provider}?:return@readSafely null
-        if(!edge.permits(pin.window,pin.activity,pin.generation,svc.anaForeignWindowSequence.get(),pin.risk,
-                svc.activityEvent,SystemClock.uptimeMillis(),svc.resumeObservationSession)){
+        val permitted=edge.permits(pin.window,pin.activity,pin.generation,svc.anaForeignWindowSequence.get(),pin.risk,
+            svc.activityEvent,SystemClock.uptimeMillis(),svc.resumeObservationSession)
+        // An unchanged original list may only retain the read-only gap. Never construct a panel from it.
+        val original=openingFocus!=null&&pin.window==edge.window&&pin.activity==MaxBoostDialogPolicy.ACTIVITY
+        if(!permitted&&!(original&&pin.generation==edge.generation)){
             rejected(OrdinaryPanelSettlement.Stop.TRANSITION);return@readSafely null
         }
-        val detail=ordinaryPanelFields(svc,ticket,pin,live)
-        if(detail==null)rejected(OrdinaryPanelSettlement.Stop.FIELDS)
-        detail?.takeIf{svc.anaForeignWindowSequence.get()==edge.foreignSerial}
+        var pending:OrdinaryPanelSettlement.Stop?=null
+        val detail=ordinaryPanelFields(svc,ticket,pin,live,original,permitted,
+            if(openingFocus!=null){{pending=it}}else null)
+        if(!permitted||detail==null){
+            rejected(pending?:if(permitted)OrdinaryPanelSettlement.Stop.FIELDS else OrdinaryPanelSettlement.Stop.TRANSITION)
+            return@readSafely null
+        }
+        detail.takeIf{svc.anaForeignWindowSequence.get()==edge.foreignSerial}
     }
 
     /** Read actual identity even when the accessibility generation callback has not caught up. */
-    private fun ordinaryPanelFields(svc:AutoAccessibilityService,ticket:Opening,pin:Surface,live:()->Boolean):OrdinaryDetail?=readSafely {
+    private fun ordinaryPanelFields(svc:AutoAccessibilityService,ticket:Opening,pin:Surface,live:()->Boolean,
+        original:Boolean=false,permitted:Boolean=true,pending:((OrdinaryPanelSettlement.Stop)->Unit)?=null):OrdinaryDetail?=readSafely {
         val scope=ticket.scope
         if(!sameSurface(svc,scope,pin)||!live())return@readSafely null
         val pkg=StartupPolicy.ANA
@@ -970,11 +979,36 @@ internal object TaskRecoveryJournal {
         ui.refreshCache()
         val fresh=ui.root()?.takeIf{it.windowId==pin.window&&it.packageName?.toString()==pkg&&it.refresh()}?:return@readSafely null
         if(!fresh.isVisibleToUser||!sameSurface(svc,scope,pin))return@readSafely null
-        val visible=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==pin.window&&it.packageName?.toString()==pkg}
-        val sheet=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/design_bottom_sheet"}?:return@readSafely null
+        val frame=ui.foregroundNodes()
+        val visible=frame.filter{it.isVisibleToUser&&it.windowId==pin.window&&it.packageName?.toString()==pkg}
+        val sheets=visible.filter{it.viewIdResourceName=="$pkg:id/design_bottom_sheet"}
         fun native(n:android.view.accessibility.AccessibilityNodeInfo)=n.windowId==pin.window&&n.isVisibleToUser&&
             n.packageName?.toString()==pkg&&NativeDailyRewardHandoff.nativeViewClass(n.className)&&
             !ChallengeScanPolicy.adContainer(n.viewIdResourceName)
+        // No title or loading observation can stand in for the normal dated detail reads.
+        fun loadingSafe():Boolean {
+            val labels=visible.map(ui::label)
+            return frame.none{n->n.isVisibleToUser&&(!native(n)||n.viewIdResourceName=="android:id/message"||
+                n.viewIdResourceName=="$pkg:id/image_close"||n.viewIdResourceName=="$pkg:id/text_attended"||
+                n.viewIdResourceName=="$pkg:id/text_date"||
+                n.viewIdResourceName=="$pkg:id/text_period"&&!DailyCardDeadline.matches(ui.label(n),scope.target))}&&
+                !ChallengeSignals.dialog(labels)&&!AdSignals.receipt(labels)&&!AdSignals.error(labels)&&
+                sameSurface(svc,scope,pin)&&live()
+        }
+        val expectedTitle=ticket.planned.title?:return@readSafely null
+        if(original&&pending!=null&&sheets.isEmpty()){
+            val list=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/list"&&native(it)}?:return@readSafely null
+            val label=visible.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"&&native(it)&&
+                Cards.sameListTitle(ui.label(it),expectedTitle)}?:return@readSafely null
+            if(list.refresh()&&label.refresh()&&list.isEnabled&&label.isEnabled&&
+                list.viewIdResourceName=="$pkg:id/list"&&label.viewIdResourceName=="$pkg:id/text_name"&&
+                Cards.sameListTitle(ui.label(label),expectedTitle)&&CardOwnershipPolicy.belongsTo(label,list,{it.parent},::native)&&
+                loadingSafe())
+                pending(if(permitted)OrdinaryPanelSettlement.Stop.REPAINTED_LIST else OrdinaryPanelSettlement.Stop.ORIGINAL_LIST)
+            return@readSafely null
+        }
+        if(!permitted)return@readSafely null
+        val sheet=sheets.singleOrNull()?:return@readSafely null
         if(!sheet.refresh()||!native(sheet))return@readSafely null
         val children=visible.filter{CardOwnershipPolicy.belongsTo(it,sheet,{n->n.parent},::native)}
         fun field(id:String)=children.singleOrNull{it.viewIdResourceName=="$pkg:id/$id"}?.takeIf{
@@ -982,6 +1016,12 @@ internal object TaskRecoveryJournal {
                 CardOwnershipPolicy.belongsTo(it,sheet,{n->n.parent},::native)
         }
         val title=field("text_name")?.let(ui::label)?:return@readSafely null
+        if(pending!=null&&Cards.sameListTitle(title,expectedTitle)&&
+            visible.none{it.viewIdResourceName=="$pkg:id/text_date"||it.viewIdResourceName=="$pkg:id/list"}&&
+            visible.count{it.viewIdResourceName=="$pkg:id/text_name"}==1&&loadingSafe()){
+            pending(OrdinaryPanelSettlement.Stop.LOADING_SHEET)
+            return@readSafely null
+        }
         val date=field("text_date")?.let(ui::label)?:return@readSafely null
         val close=field("close")?:return@readSafely null
         if(children.any{it.viewIdResourceName=="$pkg:id/text_attended"})return@readSafely null
@@ -991,7 +1031,7 @@ internal object TaskRecoveryJournal {
         if(visible.any{it.viewIdResourceName=="android:id/message"}||"image_close" in ids||
             ChallengeSignals.dialog(labels)||AdSignals.receipt(labels)||AdSignals.error(labels))return@readSafely null
         val expected=OrdinaryCardOpen.Card(scope.target,ticket.planned.category?:return@readSafely null,
-            ticket.planned.title?:return@readSafely null,ticket.planned.meters?:return@readSafely null)
+            expectedTitle,ticket.planned.meters?:return@readSafely null)
         if(!OrdinaryCardOpen.matches(expected,parsed))return@readSafely null
         val counted=field("title_count")?.let(ui::label)
         val points=field("current_point")?.let(ui::label)?.replace(",","")?.removeSuffix("pt")?.trim()?.toIntOrNull()
@@ -1039,7 +1079,7 @@ internal object TaskRecoveryJournal {
     private fun readOrdinaryPanel(svc:AutoAccessibilityService,cap:OrdinaryOpenPanel):OrdinaryDetail? {
         val t=cap.open
         if(!ordinaryContinuity(svc,t,cap.edge){true}||!sameSurface(svc,t.scope,cap.surface))return null
-        return ordinaryPanelFields(svc,t,cap.surface){ordinaryContinuity(svc,t,cap.edge){true}}
+        return ordinaryPanelFields(svc,t,cap.surface,live={ordinaryContinuity(svc,t,cap.edge){true}})
     }
 
     class RejoinCall internal constructor(val cap:OrdinaryOpenPanel,val proof:OrdinaryCardOpen.Rejoin,

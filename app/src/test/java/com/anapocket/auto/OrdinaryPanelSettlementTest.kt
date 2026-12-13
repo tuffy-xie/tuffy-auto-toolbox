@@ -158,4 +158,54 @@ class OrdinaryPanelSettlementTest {
         u.afterPause={if(u.pauses==1)u.duringRead={u.missing=2}}
         assertNull(u.run().binding);assertEquals(Stop.FOCUS,u.stop);assertEquals(1,u.binds);assertEquals(1,u.sends)
     }
+
+    private fun loading(reason:Stop)=Probe().apply {
+        failure=Failure.SYSTEM_OVERLAP;passiveSystem=true
+        fieldFailure=reason;inner=Focus(panel)
+    }
+
+    @Test fun onlyProvenLoadingRetainsTheGapAtRecheckOrNextFrame(){
+        for(reason in listOf(Stop.ORIGINAL_LIST,Stop.REPAINTED_LIST,Stop.LOADING_SHEET)){
+            for(immediate in listOf(true,false)){
+                val p=loading(reason)
+                if(immediate)p.duringRead={if(p.reads==1)p.missing=1}
+                p.afterPause={
+                    if(!immediate&&p.pauses==1)p.missing=2
+                    p.inner=null;p.fieldFailure=null
+                    if(reason!=Stop.LOADING_SHEET)p.panel=48506
+                }
+                assertNotNull(p.run().binding)
+                assertEquals(3,p.reads);assertEquals(1,p.binds);assertEquals(1,p.sends)
+            }
+        }
+    }
+    @Test fun loadingNeverConfersOwnershipOrBindsAnotherSheet(){
+        for(conflict in listOf("inner","foreign","changed","otherOverlay","cancel")){
+            val p=loading(Stop.LOADING_SHEET)
+            if(conflict=="inner")p.inner=Focus(p.panel+1)
+            if(conflict=="foreign")p.foreign=true
+            if(conflict=="otherOverlay")p.passiveSystem=false
+            p.duringRead={if(p.reads==1)p.missing=1}
+            p.afterPause={
+                p.inner=null;p.fieldFailure=null
+                if(conflict=="changed")p.panel++
+                if(conflict=="cancel")p.live=false
+            }
+            assertNull(conflict,p.run().binding)
+            assertEquals(1,p.reads);assertEquals(0,p.binds);assertEquals(1,p.sends)
+        }
+    }
+    @Test fun loadingSharesGapBudgetAndCannotReopenItAfterAnyDetailOrRejection(){
+        val a=loading(Stop.ORIGINAL_LIST).apply{missing=1;failure=Failure.NO_ROOT}
+        a.afterPause={a.failure=Failure.SYSTEM_OVERLAP}
+        a.duringRead={a.missing=4}
+        assertNull(a.run().binding);assertEquals(2,a.pauses);assertEquals(1,a.sends)
+        for(prior in listOf(null,Stop.FIELDS,Stop.TRANSITION,Stop.SURFACE)){
+            val p=Probe().apply{failure=Failure.SYSTEM_OVERLAP;passiveSystem=true;fieldFailure=prior}
+            p.afterPause={p.fieldFailure=Stop.LOADING_SHEET;p.inner=Focus(p.panel)}
+            p.duringRead={if(p.reads==2)p.missing=2}
+            assertNull(p.run().binding);assertEquals(Stop.FOCUS,p.stop)
+            assertEquals(2,p.reads);assertEquals(0,p.binds);assertEquals(1,p.sends)
+        }
+    }
 }
