@@ -270,14 +270,28 @@ class AutomationEngine(
         error("category_visual_obscured_timeout")
     }
     /** Scroll the observed Compose strip itself; never accept a parent-pager gesture as progress. */
-    private suspend fun scrollCategoryStrip(forward:Boolean):Boolean {
+    private suspend fun scrollCategoryStrip(forward:Boolean,today:Boolean):Boolean {
         awaitClearCategoryFrame()
-        val strip=Rect();(categoryRow()?:return false).getBoundsInScreen(strip)
+        val row=categoryRow()?:return false
+        val strip=Rect().also(row::getBoundsInScreen)
         val before=categoryStripSignature()
         val direct=if(forward)AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id
         val generic=if(forward)AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        val nodes=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{n->val b=Rect();n.getBoundsInScreen(b);n.isVisibleToUser&&strip.contains(b)&&b.width()>=strip.width()/2&&(n.isScrollable||n.actionList.any{it.id==direct||it.id==generic})}
+        val frame=ui.activeNodes(pkg=pkg,foregroundOnly=true)
+        val nodes=frame.filter{n->val b=Rect();n.getBoundsInScreen(b);n.isVisibleToUser&&strip.contains(b)&&b.width()>=strip.width()/2&&(n.isScrollable||n.actionList.any{it.id==direct||it.id==generic})}
         Evidence.write(svc,"category_strip_actions_"+System.currentTimeMillis()+".txt",nodes.joinToString("\n"){n->val b=Rect();n.getBoundsInScreen(b);n.className.toString()+" bounds="+b+" scrollable="+n.isScrollable+" actions="+n.actionList.map{it.id}})
+        // A scrollable strip can already be at its forward edge. It can still return left.
+        // No positive-direction input there: leave promo handling and the one reverse scan to the caller.
+        if(today&&forward&&nodes.size==1){
+            val host=frame.singleOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/category_filter_compose_view"}
+            val n=nodes.single()
+            if(host!=null&&host.isEnabled&&host.windowId==row.windowId&&n.windowId==row.windowId&&
+                n.isEnabled&&n.isScrollable&&Rect().also(host::getBoundsInScreen)==strip&&Rect().also(n::getBoundsInScreen)==strip){
+                val actions=n.actionList.map{it.id}
+                if(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id in actions&&
+                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD in actions&&direct !in actions&&generic !in actions)return false
+            }
+        }
         for(n in nodes){
             val action=if(n.actionList.any{it.id==direct})direct else generic
             if(n.performAction(action)){delay(700);ui.refreshCache();if(categoryStripSignature()!=before&&categoryStripSignature()!="missing"){Logger.i("CHSTRIP","native action moved forward="+forward);return true}}
@@ -374,7 +388,7 @@ class AutomationEngine(
             val r=Rect();(categoryRow()?:error("category_strip_disappeared")).getBoundsInScreen(r)
             val allVisible=ui.activeNodes(pkg=pkg,foregroundOnly=true).any{n->val b=Rect();n.getBoundsInScreen(b);n.isVisibleToUser&&ui.label(n)=="すべて"&&r.contains(b)&&b.width()>0}
             if(allVisible)break
-            if(!scrollCategoryStrip(false))break
+            if(!scrollCategoryStrip(false,dayOffset==0))break
         }
         ui.refreshCache()
         val all = ui.activeNodes(pkg = pkg,foregroundOnly=true).firstOrNull { it.isVisibleToUser && ui.label(it) == "すべて" }
@@ -462,7 +476,7 @@ class AutomationEngine(
                 }
                 error("category_selection_not_verified_" + cat)
             }
-            if(!scrollCategoryStrip(true)){
+            if(!scrollCategoryStrip(true,dayOffset==0)){
                 // A promo can cover the target and leave other chips visible. Re-read after a verified close.
                 if(scan<7&&!lateOverlayDismissed&&!stop&&TokyoDate.of()==scanDate&&dismissCategoryOverlay()){
                     lateOverlayDismissed=true
@@ -471,9 +485,12 @@ class AutomationEngine(
                 }
                 check(!overlapTried){"category_strip_no_movement_"+cat};overlapTried=true
                 val r=Rect();(categoryRow()?:error("category_strip_missing")).getBoundsInScreen(r)
-                val before=categoryStripSignature();val plan=CategoryDragPlan.points(r.left,r.right,false)?:error("category_overlap_bounds")
+                val before=categoryStripSignature()
+                if(dayOffset==0)check(before.isNotBlank()&&before!="missing"){"category_overlap_did_not_move_"+cat}
+                val plan=CategoryDragPlan.points(r.left,r.right,false)?:error("category_overlap_bounds")
                 ui.swipeSlow(plan.first,r.centerY(),plan.second,r.centerY(),1400);delay(750);ui.refreshCache()
-                check(categoryStripSignature()!=before){"category_overlap_did_not_move_"+cat}
+                val after=categoryStripSignature()
+                check(after!=before&&(dayOffset!=0||after.isNotBlank()&&after!="missing")){"category_overlap_did_not_move_"+cat}
                 Logger.i("CHSTRIP","category="+cat+" bounded_overlap_scan=true;full_icon_required")
             }
         }
