@@ -129,68 +129,101 @@ object RoutineRetry {
             // Review I7 + R2: maintenance mark, fingerprint, stall count, no-fill mark and pending retry are ONE commit.
             // The retry that follows a maintenance stop does not take one of the day's attempts (see fire).
             val commit=RoutineRetryPolicy.afterRunCommit(run,maintenance,fp,stalls,delay,noFill!=null)
-            write(p,date,commit)
-            if(delay==null){Logger.i("RETRY","run=$run state=$state no_retry attempts=$attempts stalls=$stalls");return}
-            if(noFill!=null)Logger.i("RETRY","run=$run reward_no_fill retry="+(p.getInt("nofill_count_$date",0)+1))
-            // Codex X3 review b2: the day may have turned during the ledger I/O above; re-check on the same clock as `at`.
-            val now=System.currentTimeMillis()
-            if(RoutineRetryPolicy.crossedMidnight(runDay,TokyoDate.of(now))){write(p,date,RoutineRetryPolicy.withdrawn(commit))
-                Logger.i("RETRY","run=$run run_day=$runDay crossed_midnight_before_alarm pending_withdrawn");return}
-            val at=now+delay*60_000L
-            if(!Scheduler.scheduleRoutineRetry(c,at,date,run)){
-                write(p,date,RoutineRetryPolicy.withdrawn(commit))
-                Logger.w("RETRY","run=$run alarm_not_set pending_withdrawn no_retry");return
+            if(delay==null){
+                write(p,date,commit)
+                Logger.i("RETRY","run=$run state=$state no_retry attempts=$attempts stalls=$stalls");return
             }
+            val now=System.currentTimeMillis()
+            val at=now+delay*60_000L
+            if(RoutineRetryPolicy.crossedMidnight(runDay,TokyoDate.of(now))||TokyoDate.of(at)!=date){
+                write(p,date,RoutineRetryPolicy.withdrawn(commit))
+                Logger.i("RETRY","run=$run run_day=$runDay crossed_midnight_before_alarm pending_withdrawn");return
+            }
+            val ticket=RoutineRetryTicket(date,run,at)
+            if(!write(p,date,commit,ticket)||!arm(c,p,ticket))return
+            if(noFill!=null)Logger.i("RETRY","run=$run reward_no_fill retry="+(p.getInt("nofill_count_$date",0)+1))
             Logger.i("RETRY","run=$run state=$state next_in=${delay}min attempt=${attempts+1} stalls=$stalls")
         }catch(e:Exception){Logger.w("RETRY","schedule failed: "+e.javaClass.simpleName)}
     }
-    private fun write(p:android.content.SharedPreferences,date:String,w:RoutineRetryPolicy.AfterRunCommit){
-        check(p.edit().putBoolean("maint_$date",w.maintenance).putString("fp_$date",w.fingerprint).putInt("stall_$date",w.stalls)
-            .putBoolean("nofill_$date",w.noFillMark).apply{if(w.pendingRun==null)remove("pending_$date") else putString("pending_$date",w.pendingRun)}.commit())
+
+    private fun arm(c:Context,p:android.content.SharedPreferences,ticket:RoutineRetryTicket):Boolean {
+        if(RoutineRetryTicket.read(p,ticket.day)!=ticket)return false
+        if(Scheduler.scheduleRoutineRetry(c,ticket))return RoutineRetryTicket.read(p,ticket.day)==ticket
+        val withdrawn=ticket.withdraw(p)
+        Logger.w("RETRY","alarm_not_set withdrawn=$withdrawn")
+        return false
     }
 
-    /** H14 R5: a same-day retry (normal or reward no-fill) is still queued; the evening tomorrow pass waits for it. */
-    fun pendingToday(c:Context)=sp(c).getString("pending_"+TokyoDate.of(),null)!=null
+    private fun write(p:android.content.SharedPreferences,date:String,w:RoutineRetryPolicy.AfterRunCommit,
+                      ticket:RoutineRetryTicket?=null):Boolean {
+        val edit=p.edit().putBoolean("maint_$date",w.maintenance).putString("fp_$date",w.fingerprint)
+            .putInt("stall_$date",w.stalls).putBoolean("nofill_$date",w.noFillMark)
+        check(w.pendingRun==ticket?.source)
+        if(ticket==null){check(RoutineRetryTicket.clear(edit,date).commit());return true}
+        val saved=ticket.save(p,edit,null)
+        if(!saved)Logger.w("RETRY","registration not confirmed; no alarm issued")
+        return saved
+    }
 
-    /** Turning the schedule off withdraws today's queued retry at once, so turning it back on cannot revive it. */
+    /** Unversioned or malformed rows cannot hold tomorrow's pass. */
+    @Synchronized fun pendingToday(c:Context)=RoutineRetryTicket.read(sp(c),TokyoDate.of())!=null
+
     @Synchronized fun revoke(c:Context,reason:String){
-        val date=TokyoDate.of();val p=sp(c);val pending=p.getString("pending_$date",null)?:return
-        p.edit().remove("pending_$date").commit();Logger.i("RETRY","revoked: $reason sourceRun=$pending")
+        val p=sp(c)
+        val ticket=RoutineRetryTicket.read(p,TokyoDate.of())?:return
+        if(ticket.withdraw(p))Logger.i("RETRY","revoked: $reason sourceRun="+ticket.source)
     }
 
-    /** The retry alarm: start the same continue a person would, unless something else holds the phone. */
-    @Synchronized fun fire(c:Context,date:String?,sourceRun:String?) {
-        if(date==null||sourceRun==null||TokyoDate.of()!=date){
-            Logger.i("RETRY","alarm without matching business day")
+    private fun defer(c:Context,p:android.content.SharedPreferences,old:RoutineRetryTicket,minutes:Int):Boolean {
+        val at=System.currentTimeMillis()+minutes*60_000L
+        if(TokyoDate.of(at)!=old.day){old.withdraw(p);return false}
+        val ticket=RoutineRetryTicket(old.day,old.source,at)
+        if(!ticket.save(p,p.edit(),old)){
+            Logger.w("RETRY","deferral not confirmed; no alarm issued");return false
+        }
+        return arm(c,p,ticket)
+    }
+
+    /** A retry can only consume the current, due 1005 ticket. */
+    @Synchronized internal fun fire(c:Context,ticket:RoutineRetryTicket?,arrived:Long) {
+        val p=sp(c)
+        val date=TokyoDate.of()
+        if(ticket==null||ticket.day!=date||TokyoDate.of(arrived)!=date||ticket!=RoutineRetryTicket.read(p,date))return
+        val drop=RoutineRetryPolicy.dropReason(ticket.source,Prefs.loadBlocking(c).enabled,AnaProcessRecovery.userStoppedRun(c),
+            RoutineRetryPolicy.dayFinished(RoutineStore.read(c,date)?.optString("state"),p.getBoolean("nofill_$date",false)),nowMinute())
+        if(drop!=null){
+            if(ticket.withdraw(p))Logger.i("RETRY","dropped: $drop sourceRun="+ticket.source)
             return
         }
-        val p=sp(c);val pending=p.getString("pending_$date",null)
-        if(pending!=sourceRun){Logger.i("RETRY","alarm without matching pending retry for $date");return}
-        // A run is already active; it schedules its own follow-up.
-        // H14 R5 (review P1-2): today's retry always wins over the evening tomorrow pass; stop it and fire again shortly.
-        if(AutoAccessibilityService.isRunning&&AutoAccessibilityService.currentRunId.startsWith("TM")){
-            AutoAccessibilityService.instance?.requestStop("today_retry_wins")
-            if(Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+3*60_000L,date,sourceRun)){Logger.i("RETRY","tomorrow_pass_stopped retry_in=3min sourceRun=$pending");return}
-            check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit());Logger.w("RETRY","tomorrow_pass_stopped alarm_not_set pending_withdrawn sourceRun=$pending");return
+        when(ticket.delivery(RoutineRetryTicket.read(p,date),arrived,System.currentTimeMillis())){
+            RoutineRetryTicket.Delivery.IGNORE->return
+            RoutineRetryTicket.Delivery.REARM_SAME->{arm(c,p,ticket);return}
+            RoutineRetryTicket.Delivery.READY->Unit
         }
-        if(AutoAccessibilityService.isRunning){Logger.i("RETRY","alarm_during_active_run left_to_active_run sourceRun=$pending");return}
-        val drop=RoutineRetryPolicy.dropReason(pending,Prefs.loadBlocking(c).enabled,AnaProcessRecovery.userStoppedRun(c),
-            RoutineRetryPolicy.dayFinished(RoutineStore.read(c,date)?.optString("state"),p.getBoolean("nofill_$date",false)),nowMinute())
-        if(drop!=null){p.edit().remove("pending_$date").commit();Logger.i("RETRY","dropped: $drop sourceRun=$pending");return}
-        if(CheckinRuntime.activeApp!=null||!AutoAccessibilityService.isConnected()){
-            if(!Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+10*60_000L,date,sourceRun)){
-                // Review R2: no pending retry is left without an alarm to fire it.
-                check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit())
-                Logger.w("RETRY","deferral alarm_not_set pending_withdrawn sourceRun=$pending");return
-            }
-            Logger.i("RETRY","deferred 10min checkin="+CheckinRuntime.activeApp+" connected="+AutoAccessibilityService.isConnected());return
+        val service=AutoAccessibilityService.instance
+        if(AutoAccessibilityService.isRunning){
+            val owner=AutoAccessibilityService.currentRunId
+            if(owner.startsWith("TM")){
+                // Keep today's original priority, but do not interrupt anyone until
+                // this 3-minute successor is actually scheduled and the owner is unchanged.
+                if(defer(c,p,ticket,3)){
+                    if(service!=null && AutoAccessibilityService.instance===service &&
+                        AutoAccessibilityService.isRunning && AutoAccessibilityService.currentRunId==owner)
+                        service.requestStop("today_retry_wins")
+                    Logger.i("RETRY","retry_in=3min sourceRun="+ticket.source)
+                }
+            }else Logger.i("RETRY","alarm_during_active_run left_to_active_run sourceRun="+ticket.source)
+            return
         }
-        val waitingForService=p.getBoolean("maint_$date",false)
-        // A no-fill retry takes one of its own three, never one of the day's normal attempts.
+        if(CheckinRuntime.activeApp!=null||service==null){
+            if(defer(c,p,ticket,10))Logger.i("RETRY","deferred 10min checkin="+CheckinRuntime.activeApp+" connected="+AutoAccessibilityService.isConnected())
+            return
+        }
         val noFill=p.getBoolean("nofill_$date",false)
-        check(p.edit().remove("pending_$date").putInt("count_$date",p.getInt("count_$date",0)+if(waitingForService||noFill)0 else 1)
-            .putInt("nofill_count_$date",p.getInt("nofill_count_$date",0)+if(noFill)1 else 0).putBoolean("nofill_$date",false).commit())
+        if(!ticket.consume(p)){
+            Logger.w("RETRY","retry commit unconfirmed; no start");return
+        }
         Logger.i("RETRY","start attempt="+p.getInt("count_$date",0)+if(noFill)" reward_no_fill="+p.getInt("nofill_count_$date",0) else "")
-        AutoAccessibilityService.instance?.startDailyRoutine("auto_retry",runDay=date)
+        service.startDailyRoutine("auto_retry",runDay=date)
     }
 }

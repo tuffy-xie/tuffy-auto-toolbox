@@ -7,13 +7,18 @@ import kotlinx.coroutines.launch
 
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        // Timestamp the 1005 envelope before dispatching work. A delayed coroutine
+        // must not promote a premature callback into an on-time delivery.
+        val arrived = System.currentTimeMillis()
+        val retry = intent?.getBooleanExtra("routineRetry",false) == true
+        val ticket = if (retry && intent != null) RoutineRetryTicket.capture(intent) else null
         val pending = goAsync()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launchAlarm {
             try {
                 Logger.init(context)
-                if(intent?.getBooleanExtra("routineRetry",false)==true){
+                if(retry){
                     Logger.i("ALARM","routine retry fired")
-                    RoutineRetry.fire(context,intent.getStringExtra("retryDay"),intent.getStringExtra("retrySourceRun"))
+                    RoutineRetry.fire(context,ticket,arrived)
                 }else if(intent?.getBooleanExtra("tomorrowReserve",false)==true){
                     Logger.i("ALARM","tomorrow reserve fired")
                     Scheduler.dispatchTomorrow(context,"alarm")
