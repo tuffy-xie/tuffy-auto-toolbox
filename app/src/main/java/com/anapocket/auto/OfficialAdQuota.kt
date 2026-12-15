@@ -118,8 +118,10 @@ object OfficialAdStore {
         return (0 until a.length()).count{a.getJSONObject(it).optString("source")==OfficialLoadFailurePolicy.SOURCE_RECEIPT_UNCOUNTED}
     }
     /** Writes the review only from two fresh counters at the viewing's own baseline after ANA was restarted for it. */
-    @Synchronized fun reviewUncountedReceipt(c:Context,date:String,run:String,first:Int,second:Int,adClosed:Boolean):Boolean{
-        val rows=attempts(c,date);val a=rows.lastOrNull()?:return false;val keys=reviewKeys(c,date,rows)
+    @Synchronized fun reviewUncountedReceipt(c:Context,date:String,run:String,original:AdAttempt,first:Int,second:Int,adClosed:Boolean):Boolean{
+        val rows=attempts(c,date);val a=rows.lastOrNull()?:return false
+        if(original.date!=date||a.date!=date||OfficialLoadFailurePolicy.key(a)!=OfficialLoadFailurePolicy.key(original))return false
+        val keys=reviewKeys(c,date,rows)
         val relaunched=StalledAdRestart.uncountedRelaunched(c,date,a)
         if(!OfficialLoadFailurePolicy.mayReviewUncounted(rows,date,TokyoDate.of(),hasRecordedReceipt(c,date,a),relaunched,adClosed,
                 first,second,System.currentTimeMillis()-a.finishedAt,keys,uncountedReviews(c,date)))return false
@@ -129,7 +131,10 @@ object OfficialAdStore {
         check(sp(c).edit().putString("load_reviews_"+date,list.toString()).commit()){"load_review_write_failed"}
         return true
     }
-    @Synchronized fun reserve(c:Context,date:String,run:String,before:Int):AdAttempt?{
+    @Synchronized fun reserve(c:Context,date:String,run:String,before:Int):AdAttempt? =
+        reserve(c,date,run,before,null)
+
+    @Synchronized internal fun reserve(c:Context,date:String,run:String,before:Int,stillBound:(()->Boolean)?):AdAttempt?{
         val rows=attempts(c,date)
         if(!OfficialAdQuota.canReserve(before,counter(c,date),TokyoDate.of()==date,AutoAccessibilityService.stopRequested,rows)&&
             !OfficialLoadFailurePolicy.canReserve(before,counter(c,date),TokyoDate.of()==date,AutoAccessibilityService.stopRequested,rows,reviewKeys(c,date,rows)))return null
@@ -139,6 +144,10 @@ object OfficialAdStore {
         val binding=JSONObject().put("source","ANA_native_daily_counter_v1").put("date",date).put("runId",run).put("index",index)
             .put("startedAt",started).put("controllerRun",AutoAccessibilityService.currentRunId?:run).put("officialBefore",before).put("observedAt",started)
         val a=AdAttempt(run,date,index,started,officialBefore=before,startState="OFFICIAL_QUOTA_RESERVED",dispatchPhase="RESERVED",officialBinding=binding.toString())
+        if(stillBound!=null)return synchronized(ReliableLedger){
+            if(AutoAccessibilityService.stopRequested||TokyoDate.of()!=date||!stillBound())null
+            else {save(c,date,rows+a);a}
+        }
         save(c,date,rows+a);return a
     }
     @Synchronized fun transition(c:Context,date:String,run:String,index:Int,state:AdState){save(c,date,attempts(c,date).map{if(it.runId==run&&it.index==index&&!it.terminal)it.copy(state=state,adDepartureObserved=it.adDepartureObserved||state==AdState.AD_PLAYING) else it})}

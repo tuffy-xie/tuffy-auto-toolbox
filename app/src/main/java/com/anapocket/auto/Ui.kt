@@ -24,6 +24,13 @@ data class UiVisualCapture(val visual: DetailVisual, val png: ByteArray? = null)
  * Only while a run is active: a stop flag left from a run's safety latch must not block a later check-in.
  */
 object UiStopGate {
+    /** Android target resolution and initiation share the existing requestStop lock. */
+    internal fun <T:Any> sendSemantic(resolve:()->T?,stopped:()->Boolean,send:(T)->Boolean):Boolean =
+        synchronized(ReliableLedger){
+            if(stopped())false
+            else resolve()?.let { !stopped()&&send(it) }?:false
+        }
+
     fun refuses(running:Boolean,stopRequested:Boolean)=running&&stopRequested
 }
 
@@ -642,6 +649,14 @@ class Ui(private val svc: AutoAccessibilityService) {
         return synchronized(ReliableLedger){mayDispatch()&&svc.dispatchGesture(gd,null,null)}
     }
     /** [clickSemantic] with the same stop/dispatch serialization as [tapSent]. */
+    /** Fresh, already bound semantic target under the same stop lock as the existing send. No parent/tap fallback. */
+    internal fun clickSemanticSent(resolve:()->AccessibilityNodeInfo?):Boolean {
+        if(!actionAllowed())return false
+        return UiStopGate.sendSemantic(resolve,{AutoAccessibilityService.stopRequested}){
+            it.isClickable&&it.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+    }
+
     fun clickSemanticSent(n:AccessibilityNodeInfo,mayDispatch:()->Boolean):Boolean {
         if(!actionAllowed())return false
         var cur:AccessibilityNodeInfo?=n;var guard=0
