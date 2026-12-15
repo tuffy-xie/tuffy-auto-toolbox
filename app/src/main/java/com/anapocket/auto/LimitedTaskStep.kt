@@ -10,8 +10,12 @@ class EngineLimitedPort(private val e: AutomationEngine, private val ctx: androi
     override fun stopped() = AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected()
     override suspend fun prepare(cat: Cat) = runCatching { e.prepareFilteredCategory(cat, allowLoginSubmission = false) }
         .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; Logger.w("LIMITED", "prepare $cat failed: " + it.message); false }
-    override suspend fun scan(cat: Cat) = runCatching { e.scanLimitedCards(cat) }
-        .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; Logger.w("LIMITED", "scan $cat failed: " + it.message); emptyList() }
+    override suspend fun scan(cat: Cat) = runCatching { e.scanLimitedCardsForCoverage(cat) }
+        .getOrElse {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            Logger.w("LIMITED", "scan $cat failed: " + it.message)
+            LimitedPageScan.incomplete(it.message?.take(120) ?: "scan_exception")
+        }
     override suspend fun open(card: LimitedListCard) = e.openLimitedCard(card)
     override suspend fun detail() = e.limitedDetail()
     override suspend fun tapPlainJoin() = e.tapLimitedPlainJoin()
@@ -34,8 +38,12 @@ object LimitedTaskStep {
                 .put("modes", JSONArray(o.modes.map { it.name })).put("deadline", o.card.deadline.orEmpty()).put("title", o.card.title))
         }
         Evidence.write(svc, "limited_${run}_${System.currentTimeMillis()}.json", JSONObject().put("date", date).put("run", run)
-            .put("ran", summary.ran).put("joined", summary.joined).put("outcomes", rows).toString(2))
-        Logger.i("LIMITED", "run=$run ran=${summary.ran} joined=${summary.joined} listed=${summary.manual.size} total=${summary.outcomes.size}")
+            .put("ran", summary.ran).put("joined", summary.joined).put("outcomes", rows)
+            .put("pagesTried", summary.pagesTried).put("pagesPrepared", summary.pagesPrepared)
+            .put("pagesScanned", summary.pagesScanned).put("pagesExpected", summary.pagesExpected)
+            .put("coverage", summary.coverage.name)
+            .put("pageHolds", JSONObject(summary.pageHolds.mapKeys { it.key.name })).toString(2))
+        Logger.i("LIMITED", "run=$run ran=${summary.ran} joined=${summary.joined} listed=${summary.manual.size} total=${summary.outcomes.size} coverage=${summary.coverage} scanned=${summary.pagesScanned}/${summary.pagesExpected}")
         return summary
     }
 }

@@ -769,16 +769,25 @@ class AutomationEngine(
     @Volatile var limitedAbort=false;private set
     private fun cardPeriod(title:AccessibilityNodeInfo)=nativeCardFields(title).singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)}
     /** Every card on the prepared category page with its own native period text. Read-only. */
-    suspend fun scanLimitedCards(cat:Cat,strict:Boolean=false):List<LimitedListCard> {
-        // Codex review B8 (4): [strict] (tomorrow's reservation) never returns a partial read as the page's list: a lost list
-        // node, a stuck position that could still scroll, or the screen budget used up is a failed scan, not "these cards".
-        fun partial(why:String):List<LimitedListCard> {check(!strict){"tomorrow_list_scan_incomplete_"+why};return emptyList()}
+    suspend fun scanLimitedCards(cat:Cat,strict:Boolean=false):List<LimitedListCard> =
+        scanLimitedPage(cat,strict=strict,verifyCoverage=false).cards
+
+    suspend fun scanLimitedCardsForCoverage(cat:Cat):LimitedPageScan =
+        scanLimitedPage(cat,strict=false,verifyCoverage=true)
+
+    private suspend fun scanLimitedPage(cat:Cat,strict:Boolean,verifyCoverage:Boolean):LimitedPageScan {
+        // Strict tomorrow scanning keeps its existing fail-fast path. Today's LIMITED retains known cards and this reason.
+        val found=linkedMapOf<String,LimitedListCard>()
+        fun partial(why:String):LimitedPageScan {
+            check(!strict){"tomorrow_list_scan_incomplete_"+why}
+            return LimitedPageScan.incomplete(why,found.values.toList())
+        }
         check(activeFilteredCategory==cat&&ensureListPage()){"limited_category_context_lost"}
         val prepared=preparedTomorrowTop
         preparedTomorrowTop=null
         if(strict&&prepared!=null&&prepared==tomorrowTop(cat))Logger.i("TOPSHADOW","category=$cat reused_prepared_top=true")
         else check(scrollToTop()){"limited_top_not_verified"}
-        val found=linkedMapOf<String,LimitedListCard>();var previous="";var stable=0
+        var previous="";var stable=0
         repeat(40){
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"limited_scan_cancelled"}
             ui.refreshCache();val(_,h)=screen()
@@ -786,11 +795,22 @@ class AutomationEngine(
                 val title=ui.label(n).trim();if(title.isNotEmpty()){val p=cardPeriod(n);found.putIfAbsent(title+"|"+p,LimitedListCard(cat,title,p))}
             }
             val list=ui.activeNodes(pkg=pkg,foregroundOnly=true).firstOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}
-                ?:return partial("list_lost").ifEmpty{found.values.toList()}
+                ?:return partial("list_lost")
             val signature=dailyPositionSignature();stable=if(signature==previous)stable+1 else 0;previous=signature
             val canForward=list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}
-            if(stable>=3&&!canForward)return found.values.toList()
-            if(stable>=5)return partial("stuck_with_scroll_left").ifEmpty{found.values.toList()}
+            if(stable>=3&&!canForward){
+                if(!verifyCoverage)return LimitedPageScan.complete(found.values.toList())
+                val active=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser}
+                val loading=ChallengeScanPolicy.listLoading(active.map{n->
+                    val r=Rect(); n.getBoundsInScreen(r)
+                    ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)
+                })
+                val officialEmpty=active.any{ui.label(it)=="参加可能なチャレンジはありません"}
+                val end=LimitedPageScan.stableEnd(found.values.toList(),loading,officialEmpty)
+                if(end!=null)return end
+                delay(650);return@repeat
+            }
+            if(stable>=5)return partial("stuck_with_scroll_left")
             if(strict&&!canForward&&found.isNotEmpty()&&signature.isNotEmpty()&&
                 ui.activeNodes(pkg=pkg,foregroundOnly=true).none{it.isVisibleToUser&&it.className?.toString()=="android.widget.ProgressBar"}){
                 delay(650)
@@ -799,7 +819,7 @@ class AutomationEngine(
             val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(650)
             if(!moved||dailyPositionSignature()==signature){val(w,hh)=screen();swipeListWithFallback(w,hh,false)}
         }
-        return partial("screen_budget").ifEmpty{found.values.toList()}
+        return partial("screen_budget")
     }
     private fun limitedSheetNodes():List<AccessibilityNodeInfo> {
         ui.refreshCache()

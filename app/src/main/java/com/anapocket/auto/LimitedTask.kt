@@ -120,10 +120,23 @@ object LimitedStepGate {
         ticked && !stopRequested && sameDay && travelState in setOf("DONE", "PARTIALLY_COMPLETED", "ALREADY_DONE")
 }
 
+/** Explicit list-end evidence; partial reads keep any securely identified cards, never a completion marker. */
+data class LimitedPageScan(val cards: List<LimitedListCard>, val verifiedEnd: Boolean, val reason: String = "") {
+    companion object {
+        fun complete(cards: List<LimitedListCard>) = LimitedPageScan(cards, true)
+        fun incomplete(reason: String, cards: List<LimitedListCard> = emptyList()) =
+            LimitedPageScan(cards, false, reason)
+        /** Current verified category's stable end; null means do not decide while loading. */
+        fun stableEnd(cards:List<LimitedListCard>, loading:Boolean, officialEmpty:Boolean):LimitedPageScan? =
+            if(loading) null else if(cards.isNotEmpty()||officialEmpty) complete(cards)
+            else incomplete("empty_without_official_list_proof")
+    }
+}
+
 interface LimitedPort {
     fun stopped(): Boolean
     suspend fun prepare(cat: Cat): Boolean
-    suspend fun scan(cat: Cat): List<LimitedListCard>
+    suspend fun scan(cat: Cat): LimitedPageScan
     suspend fun open(card: LimitedListCard): Boolean
     suspend fun detail(): LimitedDetail
     /** ANA's ordinary join control only (never the video-boost join). True when the gesture completed. */
@@ -143,9 +156,10 @@ data class LimitedOutcome(val card: LimitedListCard, val identity: String, val r
  * 12/03 review: how much of the step was actually looked at. "Nothing joined" alone cannot tell a full check that found
  * nothing from a check that never started, opened no page, or stopped half way; each keeps its own step state.
  */
-enum class LimitedCoverage { NOTHING_TO_CHECK, NOT_STARTED, NONE_OPENED, PARTIAL, COMPLETE }
+enum class LimitedCoverage { NOTHING_TO_CHECK, NOT_STARTED, NONE_OPENED, NONE_SCANNED, PARTIAL, COMPLETE }
 data class LimitedSummary(val ran: Boolean, val outcomes: List<LimitedOutcome>, val pagesTried: Int = 0, val pagesPrepared: Int = 0,
-                          val pagesExpected: Int = pagesTried, val cardsUnvisited: Int = 0) {
+                          val pagesExpected: Int = pagesTried, val cardsUnvisited: Int = 0,
+                          val pagesScanned: Int = pagesPrepared, val pageHolds: Map<Cat, String> = emptyMap()) {
     /** 12/03 review: every page failed to open (12/03 03:13 a leftover popup) — nothing was looked at, so this is not "0 joined". */
     val noPageOpened get() = ran && pagesTried > 0 && pagesPrepared == 0
     val joined get() = outcomes.count { it.result == "JOINED" }
@@ -154,7 +168,8 @@ data class LimitedSummary(val ran: Boolean, val outcomes: List<LimitedOutcome>, 
         pagesExpected == 0 -> LimitedCoverage.NOTHING_TO_CHECK
         pagesTried == 0 -> LimitedCoverage.NOT_STARTED
         pagesPrepared == 0 -> LimitedCoverage.NONE_OPENED
-        pagesPrepared < pagesExpected || cardsUnvisited > 0 || outcomes.any { it.result in setOf("OPEN_FAILED", "DEFERRED") } -> LimitedCoverage.PARTIAL
+        pagesScanned == 0 -> LimitedCoverage.NONE_SCANNED
+        pagesScanned < pagesExpected || cardsUnvisited > 0 || outcomes.any { it.result in setOf("OPEN_FAILED", "DEFERRED") } -> LimitedCoverage.PARTIAL
         else -> LimitedCoverage.COMPLETE
     }
 }
@@ -163,11 +178,18 @@ data class LimitedSummary(val ran: Boolean, val outcomes: List<LimitedOutcome>, 
 object LimitedStepReport {
     fun step(s: LimitedSummary): RoutineStepResult {
         val rest = s.outcomes.size - s.joined
+        val pending = s.outcomes.count {
+            it.result=="UNCONFIRMED" || (it.result=="ALREADY_HANDLED" && it.reason!="state=JOINED")
+        }
+        if(s.coverage==LimitedCoverage.COMPLETE && pending>0)
+            return RoutineStepResult("PARTIAL", "限定任务已扫 " + s.pagesScanned + "/" + s.pagesExpected +
+                " 个分类，接取 " + s.joined + " 条，待核 " + pending + " 条")
         return when (s.coverage) {
             LimitedCoverage.NOTHING_TO_CHECK -> RoutineStepResult("UNCHANGED", "没有开启的出行分类，限定任务无需检查")
             LimitedCoverage.NOT_STARTED -> RoutineStepResult("NOT_STARTED", "限定任务未开始检查（已停止）")
             LimitedCoverage.NONE_OPENED -> RoutineStepResult("UNCONFIRMED", "限定任务页面未打开（" + s.pagesTried + " 个分类），本次未检查")
-            LimitedCoverage.PARTIAL -> RoutineStepResult("PARTIAL", "限定任务只查了 " + s.pagesPrepared + "/" + s.pagesExpected + " 个分类" +
+            LimitedCoverage.NONE_SCANNED -> RoutineStepResult("UNCONFIRMED", "限定任务扫描未确认完整；待核对；接取 " + s.joined + " 条")
+            LimitedCoverage.PARTIAL -> RoutineStepResult("PARTIAL", "限定任务只查了 " + s.pagesScanned + "/" + s.pagesExpected + " 个分类" +
                 (if (s.cardsUnvisited > 0) "，" + s.cardsUnvisited + " 张卡未处理" else "") + "：接取 " + s.joined + " · 其余 " + rest)
             LimitedCoverage.COMPLETE -> RoutineStepResult("DONE", if (s.outcomes.isEmpty()) "限定任务已查完 " + s.pagesExpected + " 个分类：没有限定卡"
                 else "限定任务已查完 " + s.pagesExpected + " 个分类：接取 " + s.joined + " · 其余 " + rest)
@@ -216,14 +238,24 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
         val enabled: (Cat) -> Boolean = { settings.catOn(it) }
         val limitKm: (Cat) -> Int = { settings.kmOf(it) }
         val seen = linkedMapOf<String, Pair<LimitedListCard, LimitedVerdict>>()
-        var tried = 0; var prepared = 0
+        var tried = 0; var prepared = 0; var scanned = 0
+        val pageHolds = linkedMapOf<Cat, String>()
         val pages = Cat.values().filter(enabled)
         for (cat in pages) {
             if (port.stopped()) break
             tried++
-            if (!port.prepare(cat)) { port.log("LIMITED page=$cat not_prepared"); continue }
+            if (!port.prepare(cat)) {
+                pageHolds[cat] = "not_prepared"
+                port.log("LIMITED page=$cat not_prepared")
+                continue
+            }
             prepared++
-            for (c in port.scan(cat)) {
+            val scan = port.scan(cat)
+            if (scan.verifiedEnd) scanned++ else {
+                pageHolds[cat] = scan.reason
+                port.log("LIMITED page=$cat scan_unconfirmed reason="+scan.reason+" listed="+scan.cards.size)
+            }
+            for (c in scan.cards) {
                 val v = LimitedTaskPolicy.list(c, today, limitKm)
                 if (v.kind == LimitedKind.NOT_LIMITED) continue
                 // 12/03 review: one card listed under several pages is judged by a page whose km setting admits it
@@ -289,6 +321,6 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
             }
             port.close()
         }
-        return LimitedSummary(true, out, tried, prepared, pages.size, seen.size - out.size)
+        return LimitedSummary(true, out, tried, prepared, pages.size, seen.size - out.size, scanned, pageHolds.toMap())
     }
 }

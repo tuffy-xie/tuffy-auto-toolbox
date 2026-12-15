@@ -21,7 +21,7 @@ class LimitedVideoJoinTest {
         override fun clearVideoHold(id: String) { hold = false }
         override fun stopped() = false
         override suspend fun prepare(cat: Cat) = true
-        override suspend fun scan(cat: Cat) = (0 until cards).map { LimitedListCard(Cat.WALK, "徒歩2㎞で達成！Oisixの「おせち」をお得にGETしよう！", "2026/12/2${5 - it}まで") }
+        override suspend fun scan(cat: Cat) = LimitedPageScan.complete((0 until cards).map { LimitedListCard(Cat.WALK, "徒歩2㎞で達成！Oisixの「おせち」をお得にGETしよう！", "2026/12/2${5 - it}まで") })
         override suspend fun open(card: LimitedListCard): Boolean { opens++; return true }
         override suspend fun detail(): LimitedDetail {
             val again = videoTaps > 0

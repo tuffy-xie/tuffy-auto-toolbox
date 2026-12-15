@@ -16,7 +16,7 @@ class R4hLimitedReviewTest {
         val taps = mutableListOf<Cat>(); var current: LimitedListCard? = null
         override fun stopped() = false
         override suspend fun prepare(cat: Cat) = prepareOk
-        override suspend fun scan(cat: Cat) = pages[cat].orEmpty()
+        override suspend fun scan(cat: Cat) = LimitedPageScan.complete(pages[cat].orEmpty())
         override suspend fun open(card: LimitedListCard): Boolean { current = card; return true }
         override suspend fun detail() = LimitedDetail(current!!.title, current!!.deadline, false, 1, true, "参加する", true, listOf("合計30km移動すると達成"))
         override suspend fun tapPlainJoin(): Boolean { taps.add(current!!.page); return true }
@@ -48,7 +48,7 @@ class R4hLimitedReviewTest {
         val p = object : LimitedPort {
             override fun stopped() = false
             override suspend fun prepare(cat: Cat) = true
-            override suspend fun scan(cat: Cat) = listOf(LimitedListCard(Cat.CAR, title, "2026/12/31まで"))
+            override suspend fun scan(cat: Cat) = LimitedPageScan.complete(listOf(LimitedListCard(Cat.CAR, title, "2026/12/31まで")))
             override suspend fun open(card: LimitedListCard) = false
             override suspend fun detail(): LimitedDetail = error("not opened")
             override suspend fun tapPlainJoin(): Boolean = error("never tapped")
@@ -130,6 +130,64 @@ class R4hLimitedReviewTest {
         val p = object : LimitedPort by base { override fun stopped() = n++ >= 2 }   // pages fine, stops before the second card
         val s = runBlocking { LimitedTaskRunner(p, LimitedTaskStore(FileSharedPreferences(File(tmp.root, "l.prefs"))), settings(mapOf(Cat.CAR to 150)), "2026-12-04", "RT_R").run() }
         assertEquals(1, s.cardsUnvisited); assertEquals(LimitedCoverage.PARTIAL, s.coverage)
+    }
+
+    @Test fun aStableEndWithNoNativeCardsRequiresOfficialEmptyEvidence() {
+        assertNull(LimitedPageScan.stableEnd(emptyList(),true,true))
+        assertFalse(LimitedPageScan.stableEnd(emptyList(),false,false)!!.verifiedEnd)
+        assertTrue(LimitedPageScan.stableEnd(emptyList(),false,true)!!.verifiedEnd)
+        val known=listOf(LimitedListCard(Cat.CAR,title,"2026/12/31\u307e\u3067"))
+        assertEquals(LimitedPageScan.complete(known),LimitedPageScan.stableEnd(known,false,false))
+    }
+
+    @Test fun fullyScannedPageDoesNotSettleAnUnverifiedOldCard() {
+        val card=LimitedListCard(Cat.CAR,title,"2026/12/31\u307e\u3067")
+        for(outcome in listOf("UNCONFIRMED" to "join_not_observed",
+            "ALREADY_HANDLED" to "state=UNCONFIRMED","ALREADY_HANDLED" to "state=RESERVED")) {
+            val s=LimitedSummary(true,listOf(LimitedOutcome(card,"key",outcome.first,outcome.second,setOf(Cat.CAR))),1,1,1)
+            assertEquals(LimitedCoverage.COMPLETE,s.coverage)
+            assertEquals("PARTIAL",LimitedStepReport.step(s).state)
+            assertTrue(LimitedStepReport.step(s).continueRun)
+        }
+    }
+
+    @Test fun preparedPagesDoNotTurnLostListsOrBudgetExhaustionIntoNoCards() {
+        val settings = settings(mapOf(Cat.WALK to 5, Cat.CAR to 150))
+        val none = object : LimitedPort by Port(emptyMap()) {
+            override suspend fun scan(cat: Cat) = LimitedPageScan.incomplete(if(cat==Cat.WALK) "list_lost" else "screen_budget")
+        }
+        fun forPort(p:LimitedPort, name:String) =
+            runBlocking { LimitedTaskRunner(p, LimitedTaskStore(FileSharedPreferences(File(tmp.root,"$name.prefs"))), settings, "2026-12-04", "RT_R").run() }
+        val failed=forPort(none,"failed")
+        assertEquals(2,failed.pagesPrepared);assertEquals(0,failed.pagesScanned)
+        assertEquals(LimitedCoverage.NONE_SCANNED,failed.coverage)
+        assertEquals(mapOf(Cat.WALK to "list_lost",Cat.CAR to "screen_budget"),failed.pageHolds)
+        assertEquals("UNCONFIRMED",LimitedStepReport.step(failed).state)
+        assertTrue(LimitedStepReport.step(failed).continueRun)
+        val one = object : LimitedPort by Port(emptyMap()) {
+            override suspend fun scan(cat: Cat) = if(cat==Cat.WALK) LimitedPageScan.incomplete("list_lost")
+                else LimitedPageScan.complete(emptyList())
+        }
+        val partial=forPort(one,"partial")
+        assertEquals(1,partial.pagesScanned);assertEquals(0,partial.joined)
+        assertEquals(LimitedCoverage.PARTIAL,partial.coverage)
+        assertTrue(LimitedStepReport.step(partial).detail.contains("1/2"))
+        val done=forPort(Port(emptyMap()),"empty")
+        assertEquals(2,done.pagesScanned);assertEquals(0,done.joined)
+        assertEquals("DONE",LimitedStepReport.step(done).state)
+    }
+
+    @Test fun incompletePageKeepsIdentifiedCandidateWithoutClaimingCoverage() {
+        val card=LimitedListCard(Cat.CAR,title,"2026/12/31\u307e\u3067")
+        val base=Port(mapOf(Cat.CAR to listOf(card)))
+        val p=object : LimitedPort by base {
+            override suspend fun scan(cat:Cat) = LimitedPageScan.incomplete("screen_budget",listOf(card))
+        }
+        val partial=runBlocking { LimitedTaskRunner(p,LimitedTaskStore(FileSharedPreferences(File(tmp.root,"kept.prefs"))),
+            settings(mapOf(Cat.CAR to 150)),"2026-12-04","RT_R").run() }
+        assertEquals(listOf(Cat.CAR),base.taps);assertEquals(1,partial.joined)
+        assertEquals(LimitedCoverage.NONE_SCANNED,partial.coverage)
+        assertEquals("UNCONFIRMED",LimitedStepReport.step(partial).state)
     }
 
     @Test fun noPageOpenedIsNotReportedAsZeroJoined() {

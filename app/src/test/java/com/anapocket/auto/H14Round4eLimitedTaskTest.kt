@@ -22,7 +22,7 @@ class H14Round4eLimitedTaskTest {
         val lines = mutableListOf<String>()
         override fun stopped() = false
         override suspend fun prepare(cat: Cat): Boolean { prepared.add(cat); return true }
-        override suspend fun scan(cat: Cat) = pages[cat].orEmpty()
+        override suspend fun scan(cat: Cat) = LimitedPageScan.complete(pages[cat].orEmpty())
         override suspend fun open(card: LimitedListCard): Boolean { current = card; opened.add(LimitedTaskPolicy.identity(card)); return details.containsKey(LimitedTaskPolicy.identity(card)) }
         override suspend fun detail() = details.getValue(LimitedTaskPolicy.identity(current!!))
         override suspend fun tapPlainJoin(): Boolean { taps.add(LimitedTaskPolicy.identity(current!!)); return tapOk }
