@@ -94,4 +94,36 @@ class Cmd028ExhaustedReviewReplay {
         assertTrue(DailyAdInlineReview.sameWindow(anchor,original.copy(count=15)))
         assertFalse(DailyAdInlineReview.sameWindow(anchor,original.copy(window=43,count=15)))
     }
+    @Test fun actualRefreshReadAndEvidenceHandoffCannotRebindEqualCountToAnotherWindow(){
+        val a=DailyAdInlineNavigation.Frame(DailyAdInlineNavigation.Page.ADS,42,14)
+        val b=a.copy(window=43)
+        var current:DailyAdInlineNavigation.Frame?=a
+        fun witness()=Cmd028ExactSettlement.RefreshWitness{current}
+        val atCompletion=witness()
+        repeat(4){atCompletion.sample(14)}
+        current=b
+        atCompletion.settled(14)
+        assertNull(atCompletion.afterEvidence())
+        current=a
+        val afterCapture=witness()
+        repeat(4){afterCapture.sample(14)}
+        afterCapture.settled(14)
+        current=b
+        assertNull(afterCapture.afterEvidence())
+        current=a
+        val mixed=witness()
+        mixed.sample(14)
+        current=b
+        mixed.sample(14)
+        current=a
+        repeat(3){mixed.sample(14)}
+        mixed.settled(14)
+        assertNull(mixed.afterEvidence())
+        val same=witness()
+        repeat(4){same.sample(14)}
+        same.settled(14)
+        assertSame(a,same.afterEvidence())
+        current=null
+        assertNull(same.afterEvidence())
+    }
 }
