@@ -165,26 +165,50 @@ object ChallengeRecoveryPolicy {
         if(date!=null&&last.optBoolean("initialJoin")&&PendingInitialJoinStore.isolated(row,date))return false
         return true
     }
+    /** The actual old terminal shape is allowed to ask for the same native session, not to start a new ad. */
+    fun untappedParked(row:org.json.JSONObject,date:String):Boolean {
+        val ads=row.optJSONArray("ads")?:return false
+        val ad=ads.optJSONObject(ads.length()-1)?:return false
+        return row.optString("date")==date&&!ReserveDay.handedOver(row,date)&&row.optBoolean("joined")&&
+            row.optString("state")=="AD_BUDGET_REACHED"&&ad.optInt("index")==ads.length()&&row.optInt("boost") in 0..4&&
+            ad.optBoolean("resumeAbandoned")&&ad.optString("resumeAbandonReason")=="prompt_may_belong_to_another_open_interruption"&&
+            ad.optString("previousFailure")=="ad_timeout_95s"&&
+            ad.optString("state")=="UNCONFIRMED"&&!ad.optBoolean("initialJoin")&&!ad.optBoolean("confirmed")&&
+            ad.optString("dispatchPhase")=="DISPATCHED"&&ad.optBoolean("adDepartureObserved")&&
+            !ad.optBoolean("officialNoGain")&&!ad.optBoolean("resumeCloseTapped")&&!ad.optBoolean("resumeCloseIntent")&&
+            !ResumeQuota.closeIntent(row)&&!ResumeQuota.ownershipUnclear(row)&&
+            ResumeQuota.counted(row)==0&&ResumeQuota.sent(row)==0&&ad.optInt("officialPromptResumeRequests")==0&&
+            ResumeQuota.attempt(row)==ResumeQuota.attemptOf(ad)
+    }
+
+    fun parkedOwnersAllowProbe(owners:List<org.json.JSONObject>,parked:org.json.JSONObject,date:String,
+        unassigned:(org.json.JSONObject)->Int):Boolean {
+        fun key(row:org.json.JSONObject)=row.optString("key") to ResumeQuota.attempt(row)
+        val attempt=ResumeQuota.anchor(parked)?:return false
+        val removed=attempt.optString("nativeRecoveryStage") in setOf("REMOVE_ONLY_OBSERVED_ANA_TASK","REMOVED_AND_RELAUNCHED_REVIEW_REQUIRED")&&
+            attempt.optString("nativeRecoveryRunId")==attempt.optString("runId")&&
+            removalWithin(attempt.optLong("nativeRecoveryStartedAt"),attempt.optLong("nativeRecoveryRemovedAt"))
+        return removed&&untappedParked(parked,date)&&unassigned(parked)==0&&
+            owners.count{key(it)==key(parked)}==1&&owners.map(::key).distinct().size==owners.size&&
+            owners.all{ row ->
+                val anchor=ResumeQuota.anchor(row)?:return@all false
+                // As in B196, account for every possible original attempt now; read the native participant after reopening.
+                row.optString("date")==date&&row.optString("key").isNotBlank()&&anchor.optString("runId").isNotBlank()&&
+                    anchor.optInt("index")>0&&anchor.optLong("startedAt")>0&&
+                    mayTapResume(ResumeQuota.counted(row)+unassigned(row))
+            }
+    }
+
     /** A parked, untouched receipt may be read again only from the exact advanced native panel. */
     fun deferredAdvancedOwner(rows:List<org.json.JSONObject>,date:String,
         shown:OfficialChallengeIdentity?):org.json.JSONObject? {
         if(shown?.boostCount==null)return null
         return rows.singleOrNull{row->
-            val ads=row.optJSONArray("ads")
-            val ad=ads?.optJSONObject(ads.length()-1)?:return@singleOrNull false
-            row.optString("date")==date&&!ReserveDay.handedOver(row,date)&&row.optBoolean("joined")&&
-                row.optString("state")=="AD_BUDGET_REACHED"&&ad.optInt("index")==ads.length()&&row.optInt("boost") in 0..4&&
-                shown.boostCount==row.optInt("boost")+1&&ad.optBoolean("resumeAbandoned")&&
-                ad.optString("resumeAbandonReason")=="prompt_may_belong_to_another_open_interruption"&&
-                ad.optString("previousFailure")=="ad_timeout_95s"&&
-                ad.optString("state")=="UNCONFIRMED"&&!ad.optBoolean("initialJoin")&&!ad.optBoolean("confirmed")&&
-                ad.optString("dispatchPhase")=="DISPATCHED"&&ad.optBoolean("adDepartureObserved")&&
-                !ad.optBoolean("officialNoGain")&&!ad.optBoolean("resumeCloseTapped")&&!ad.optBoolean("resumeCloseIntent")&&
-                !ResumeQuota.closeIntent(row)&&!ResumeQuota.ownershipUnclear(row)&&
-                ResumeQuota.counted(row)==0&&ResumeQuota.sent(row)==0&&ad.optInt("officialPromptResumeRequests")==0&&
-                ResumeQuota.attempt(row)==ResumeQuota.attemptOf(ad)&&OfficialChallengeBinding.matches(row,ad,shown)
+            val ad=ResumeQuota.anchor(row)?:return@singleOrNull false
+            untappedParked(row,date)&&shown.boostCount==row.optInt("boost")+1&&OfficialChallengeBinding.matches(row,ad,shown)
         }
     }
+
 
     fun otherOpen(rows:List<org.json.JSONObject>,key:String,date:String?=null,maxPhase:(org.json.JSONObject)->String? ={null})=
         rows.any{it.optString("key")!=key&&openInterruption(it,date,maxPhase)}

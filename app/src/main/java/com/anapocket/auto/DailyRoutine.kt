@@ -92,6 +92,10 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     ReserveHandover.checkinInFront(svc)
                 if(!checkinFirst&&(MaxBoostCoordinator.visible(svc)||MaxBoostCoordinator.hasPending(svc,date)))return RoutineStepResult("DEFERRED","先完成已升满挑战的确认和分类恢复，不重新观看广告")
                 val existingChallenge=TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date)
+                if(existingChallenge){
+                    val recovery=ChallengeTaskController(svc).recoverParkedAtStartup(run,date)
+                    ParkedResumeStartup.waitStep(recovery)?.let{return it}
+                }
                 if(RoutineRecoveryNavigation.reviewChallengeFirst(challengesOnly,existingChallenge))return RoutineStepResult("DEFERRED","先核对原出行观看及官方续接入口，未启动新的签到广告")
                 if(challengesOnly){val r=startupWithChallengeResume(false);return RoutineStepResult(if(r.ok)"REVIEW_ONLY" else "BLOCKED",if(r.ok)"仅重新核对出行任务；签到记录保留" else r.reason,r.ok)}
                 if(TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date))return RoutineStepResult("DEFERRED","先恢复已记录的出行任务，未启动新的签到广告")
@@ -285,7 +289,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 while(outcome.state=="BLOCKED"&&!AutoAccessibilityService.stopRequested&&restarts<StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
                     // The stage that stopped, not the last one run: travel can stop while ads still ran after it.
                     // Codex B18 gate (1): no restart loop over a limited video this run left unproven.
-                    if(LimitedVideoHold.byRun(svc,date,run))break
+                    if(LimitedVideoHold.byRun(svc,date,run)||outcome.detail==ParkedResumeStartup.WAIT_REASON)break
                     val stage=if(outcome.detail.contains("MAX_BOOST_"))"MAX_BOOST" else outcome.steps.entries.firstOrNull{it.value.state=="BLOCKED"}?.key?:outcome.steps.keys.lastOrNull()?:break
                     if(!StalledAdRestart.recoverBlankDaily(svc,date,run)&&!StalledAdRestart.recover(svc,date,run,stage))break
                     restarts++
