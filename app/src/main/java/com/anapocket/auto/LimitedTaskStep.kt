@@ -10,12 +10,15 @@ class EngineLimitedPort(private val e: AutomationEngine, private val ctx: androi
     override fun stopped() = AutoAccessibilityService.stopRequested || e.limitedAbort || !AutoAccessibilityService.isConnected()
     override suspend fun prepare(cat: Cat) = runCatching { e.prepareFilteredCategory(cat, allowLoginSubmission = false) }
         .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; Logger.w("LIMITED", "prepare $cat failed: " + it.message); false }
-    override suspend fun scan(cat: Cat) = runCatching { e.scanLimitedCardsForCoverage(cat) }
-        .getOrElse {
-            if (it is kotlinx.coroutines.CancellationException) throw it
-            Logger.w("LIMITED", "scan $cat failed: " + it.message)
-            LimitedPageScan.incomplete(it.message?.take(120) ?: "scan_exception")
-        }
+    override suspend fun scan(cat: Cat): LimitedPageScan = try {
+        e.scanLimitedCardsForCoverage(cat)
+    } catch (it: kotlinx.coroutines.CancellationException) {
+        throw it
+    } catch (it: Exception) {
+        // The collector preserves any prior cards itself. This fallback is for failures before capture.
+        Logger.w("LIMITED", "scan $cat failed: " + it.javaClass.simpleName)
+        LimitedPageScan.incomplete("scan_exception_before_capture")
+    }
     override suspend fun open(card: LimitedListCard) = e.openLimitedCard(card)
     override suspend fun detail() = e.limitedDetail()
     override suspend fun tapPlainJoin() = e.tapLimitedPlainJoin()

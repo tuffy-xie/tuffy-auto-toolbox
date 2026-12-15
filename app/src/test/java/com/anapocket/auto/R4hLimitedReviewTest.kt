@@ -132,12 +132,45 @@ class R4hLimitedReviewTest {
         assertEquals(1, s.cardsUnvisited); assertEquals(LimitedCoverage.PARTIAL, s.coverage)
     }
 
-    @Test fun aStableEndWithNoNativeCardsRequiresOfficialEmptyEvidence() {
-        assertNull(LimitedPageScan.stableEnd(emptyList(),true,true))
-        assertFalse(LimitedPageScan.stableEnd(emptyList(),false,false)!!.verifiedEnd)
-        assertTrue(LimitedPageScan.stableEnd(emptyList(),false,true)!!.verifiedEnd)
+    @Test fun aStableEndNeedsLiveScopeAndAnOfficialEmptyMarkerOrCurrentNativeLastRow() {
+        assertNull(LimitedPageScan.stableEnd(emptyList(),true,true,true,false))
+        assertFalse(LimitedPageScan.stableEnd(emptyList(),false,false,true,false)!!.verifiedEnd)
+        assertTrue(LimitedPageScan.stableEnd(emptyList(),false,true,true,false)!!.verifiedEnd)
+        assertFalse(LimitedPageScan.stableEnd(emptyList(),false,true,false,false)!!.verifiedEnd)
         val known=listOf(LimitedListCard(Cat.CAR,title,"2026/12/31\u307e\u3067"))
-        assertEquals(LimitedPageScan.complete(known),LimitedPageScan.stableEnd(known,false,false))
+        assertEquals(LimitedPageScan.complete(known),LimitedPageScan.stableEnd(known,false,false,true,true))
+        val stale=LimitedPageScan.stableEnd(known,false,false,false,true)!!
+        assertFalse(stale.verifiedEnd);assertEquals(known,stale.cards);assertTrue(stale.cardsForReopen.isEmpty())
+        val historyWithoutEdge=LimitedPageScan.stableEnd(known,false,false,true,false)!!
+        assertFalse(historyWithoutEdge.verifiedEnd);assertEquals(known,historyWithoutEdge.cardsForReopen)
+        val contradictory=LimitedPageScan.stableEnd(known,false,true,true,true)!!
+        assertFalse(contradictory.verifiedEnd);assertTrue(contradictory.cardsForReopen.isEmpty())
+    }
+
+    @Test fun exceptionalRecoveryKeepsCardEvidenceButReopensOnlyFromAnIndependentlyVerifiedScope() = runBlocking {
+        val known=listOf(LimitedListCard(Cat.CAR,title,"2026/12/31\u307e\u3067"))
+        val live=LimitedPageScan.recover("refresh_failed",known){true}
+        assertEquals(known,live.cardsForReopen);assertFalse(live.verifiedEnd)
+        val departed=LimitedPageScan.recover("list_departed",known){false}
+        assertEquals(known,departed.cards);assertTrue(departed.cardsForReopen.isEmpty());assertFalse(departed.verifiedEnd)
+        val unreadable=LimitedPageScan.recover("check_failed",known){error("recheck throws")}
+        assertEquals(known,unreadable.cards);assertTrue(unreadable.cardsForReopen.isEmpty())
+        val cancellation=kotlinx.coroutines.CancellationException("test-cancel")
+        try { LimitedPageScan.recover("unreadable",known){throw cancellation}; fail("cancellation swallowed") }
+        catch(e:kotlinx.coroutines.CancellationException) { assertSame(cancellation,e) }
+    }
+
+    @Test fun lostScopeObservationsCannotMakeTheRunnerReopenCards() {
+        val card=LimitedListCard(Cat.CAR,title,"2026/12/31\u307e\u3067")
+        val base=Port(mapOf(Cat.CAR to listOf(card)))
+        val p=object : LimitedPort by base {
+            override suspend fun scan(cat:Cat) = LimitedPageScan.incomplete("lost_scope",listOf(card))
+            override suspend fun open(card:LimitedListCard):Boolean = error("stale card opened")
+        }
+        val result=runBlocking { LimitedTaskRunner(p,LimitedTaskStore(FileSharedPreferences(File(tmp.root,"stale.prefs"))),
+            settings(mapOf(Cat.CAR to 150)),"2026-12-04","RT_R").run() }
+        assertEquals(0,result.joined);assertTrue(result.outcomes.isEmpty())
+        assertEquals("lost_scope",result.pageHolds[Cat.CAR]);assertFalse(result.coverage==LimitedCoverage.COMPLETE)
     }
 
     @Test fun fullyScannedPageDoesNotSettleAnUnverifiedOldCard() {
@@ -181,7 +214,7 @@ class R4hLimitedReviewTest {
         val card=LimitedListCard(Cat.CAR,title,"2026/12/31\u307e\u3067")
         val base=Port(mapOf(Cat.CAR to listOf(card)))
         val p=object : LimitedPort by base {
-            override suspend fun scan(cat:Cat) = LimitedPageScan.incomplete("screen_budget",listOf(card))
+            override suspend fun scan(cat:Cat) = LimitedPageScan.incomplete("screen_budget",listOf(card),sameScope=true)
         }
         val partial=runBlocking { LimitedTaskRunner(p,LimitedTaskStore(FileSharedPreferences(File(tmp.root,"kept.prefs"))),
             settings(mapOf(Cat.CAR to 150)),"2026-12-04","RT_R").run() }

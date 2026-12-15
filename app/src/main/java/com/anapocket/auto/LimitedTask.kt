@@ -121,15 +121,33 @@ object LimitedStepGate {
 }
 
 /** Explicit list-end evidence; partial reads keep any securely identified cards, never a completion marker. */
-data class LimitedPageScan(val cards: List<LimitedListCard>, val verifiedEnd: Boolean, val reason: String = "") {
+data class LimitedPageScan(
+    val cards: List<LimitedListCard>, val verifiedEnd: Boolean, val reason: String = "",
+    private val canReopenCards: Boolean = verifiedEnd
+) {
+    /** Cards retained after scope loss remain audit hints, not input to the join step. */
+    val cardsForReopen get() = if(canReopenCards) cards else emptyList()
     companion object {
         fun complete(cards: List<LimitedListCard>) = LimitedPageScan(cards, true)
-        fun incomplete(reason: String, cards: List<LimitedListCard> = emptyList()) =
-            LimitedPageScan(cards, false, reason)
-        /** Current verified category's stable end; null means do not decide while loading. */
-        fun stableEnd(cards:List<LimitedListCard>, loading:Boolean, officialEmpty:Boolean):LimitedPageScan? =
-            if(loading) null else if(cards.isNotEmpty()||officialEmpty) complete(cards)
-            else incomplete("empty_without_official_list_proof")
+        fun incomplete(reason: String, cards: List<LimitedListCard> = emptyList(), sameScope: Boolean = false) =
+            LimitedPageScan(cards, false, reason, sameScope)
+        /** Retryable scan faults preserve observations, never assume the UI can still be reopened. */
+        suspend fun recover(reason:String,cards:List<LimitedListCard>,checkCurrentScope:suspend ()->Boolean):LimitedPageScan {
+            val scope=try { checkCurrentScope() }
+            catch(e:kotlinx.coroutines.CancellationException) { throw e }
+            catch(_:Exception) { false }
+            return incomplete(reason,cards,sameScope=scope)
+        }
+        /** A historical card and missing scroll action do not prove the current last row. */
+        fun stableEnd(cards:List<LimitedListCard>, loading:Boolean, officialEmpty:Boolean,
+                      currentScope:Boolean, confirmedLastRow:Boolean):LimitedPageScan? = when {
+            !currentScope -> incomplete("limited_scope_lost_at_edge",cards)
+            loading -> null
+            officialEmpty && cards.isEmpty() -> complete(emptyList())
+            officialEmpty -> incomplete("limited_empty_conflicts_with_seen_cards",cards)
+            confirmedLastRow && cards.isNotEmpty() -> complete(cards)
+            else -> incomplete("limited_native_edge_unverified",cards,sameScope=true)
+        }
     }
 }
 
@@ -255,7 +273,7 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                 pageHolds[cat] = scan.reason
                 port.log("LIMITED page=$cat scan_unconfirmed reason="+scan.reason+" listed="+scan.cards.size)
             }
-            for (c in scan.cards) {
+            for (c in scan.cardsForReopen) {
                 val v = LimitedTaskPolicy.list(c, today, limitKm)
                 if (v.kind == LimitedKind.NOT_LIMITED) continue
                 // 12/03 review: one card listed under several pages is judged by a page whose km setting admits it
@@ -295,7 +313,7 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                     if (videoJoins >= maxVideoJoins) record("DEFERRED", "video_join_budget", d.modes)
                     else if (!store.reserve(id, run)) record("ALREADY_HANDLED", "reservation_refused")
                     else if (!port.armVideoHold(id)) {
-                        store.finish(id, run, "MANUAL", "video_hold_not_saved"); record("MANUAL", "video_hold_not_saved", d.modes)
+                        store.finish(id, run, "DEFERRED", "video_hold_not_saved"); record("DEFERRED", "video_hold_not_saved", d.modes)
                     }
                     else {
                         joins++; videoJoins++
@@ -309,8 +327,9 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                         val why = when { tap == VideoJoinTap.NOT_SENT -> "video_join_not_sent"; tap == VideoJoinTap.STUCK -> "video_not_returned"
                             joined -> "video_join_observed"; else -> "video_join_not_observed" }
                         // Nothing sent: free to try again next run. Anything sent and unproven is never tapped again.
-                        store.finish(id, run, if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why)
-                        record(if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why, d.modes)
+                        val state = if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "DEFERRED" else "UNCONFIRMED"
+                        store.finish(id, run, state, why)
+                        record(state, why, d.modes)
                         if (joined) port.closeConfirmedVideoBoostOffer()
                         if (joined || tap == VideoJoinTap.NOT_SENT) port.clearVideoHold(id)
                         // An unproven video ends the whole limited step here: nothing more is opened or tapped over it.

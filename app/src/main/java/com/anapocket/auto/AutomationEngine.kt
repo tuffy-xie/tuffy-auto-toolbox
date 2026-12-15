@@ -769,18 +769,12 @@ class AutomationEngine(
     @Volatile var limitedAbort=false;private set
     private fun cardPeriod(title:AccessibilityNodeInfo)=nativeCardFields(title).singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)}
     /** Every card on the prepared category page with its own native period text. Read-only. */
-    suspend fun scanLimitedCards(cat:Cat,strict:Boolean=false):List<LimitedListCard> =
-        scanLimitedPage(cat,strict=strict,verifyCoverage=false).cards
-
-    suspend fun scanLimitedCardsForCoverage(cat:Cat):LimitedPageScan =
-        scanLimitedPage(cat,strict=false,verifyCoverage=true)
-
-    private suspend fun scanLimitedPage(cat:Cat,strict:Boolean,verifyCoverage:Boolean):LimitedPageScan {
-        // Strict tomorrow scanning keeps its existing fail-fast path. Today's LIMITED retains known cards and this reason.
+    suspend fun scanLimitedCards(cat:Cat,strict:Boolean=false):List<LimitedListCard> {
+        // Strict tomorrow scanning keeps its existing fail-fast path.
         val found=linkedMapOf<String,LimitedListCard>()
-        fun partial(why:String):LimitedPageScan {
+        fun partial(why:String):List<LimitedListCard> {
             check(!strict){"tomorrow_list_scan_incomplete_"+why}
-            return LimitedPageScan.incomplete(why,found.values.toList())
+            return found.values.toList()
         }
         check(activeFilteredCategory==cat&&ensureListPage()){"limited_category_context_lost"}
         val prepared=preparedTomorrowTop
@@ -798,18 +792,7 @@ class AutomationEngine(
                 ?:return partial("list_lost")
             val signature=dailyPositionSignature();stable=if(signature==previous)stable+1 else 0;previous=signature
             val canForward=list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}
-            if(stable>=3&&!canForward){
-                if(!verifyCoverage)return LimitedPageScan.complete(found.values.toList())
-                val active=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser}
-                val loading=ChallengeScanPolicy.listLoading(active.map{n->
-                    val r=Rect(); n.getBoundsInScreen(r)
-                    ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)
-                })
-                val officialEmpty=active.any{ui.label(it)=="参加可能なチャレンジはありません"}
-                val end=LimitedPageScan.stableEnd(found.values.toList(),loading,officialEmpty)
-                if(end!=null)return end
-                delay(650);return@repeat
-            }
+            if(stable>=3&&!canForward)return found.values.toList()
             if(stable>=5)return partial("stuck_with_scroll_left")
             if(strict&&!canForward&&found.isNotEmpty()&&signature.isNotEmpty()&&
                 ui.activeNodes(pkg=pkg,foregroundOnly=true).none{it.isVisibleToUser&&it.className?.toString()=="android.widget.ProgressBar"}){
@@ -820,6 +803,123 @@ class AutomationEngine(
             if(!moved||dailyPositionSignature()==signature){val(w,hh)=screen();swipeListWithFallback(w,hh,false)}
         }
         return partial("screen_budget")
+    }
+    private data class LimitedVisibleList(val list:AccessibilityNodeInfo,val nodes:List<AccessibilityNodeInfo>,val todayMarked:Boolean)
+
+    private fun limitedVisibleList(cat:Cat,anchor:AccessibilityNodeInfo?=null):LimitedVisibleList? {
+        ui.refreshCache()
+        if(stop||limitedAbort||!AutoAccessibilityService.isConnected()||TokyoDate.of()!=scanDate||
+            activeFilteredCategory!=cat||ui.currentPackage()!=pkg||
+            AutoAccessibilityService.foregroundActivity!=MaxBoostDialogPolicy.ACTIVITY)return null
+        val root=ui.root()?.takeIf{it.packageName?.toString()==pkg&&it.windowId>=0}?:return null
+        val nodes=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.windowId==root.windowId}
+        if(nodes.any{it.viewIdResourceName=="$pkg:id/design_bottom_sheet"}||MaxBoostCoordinator.visible(svc))return null
+        val dateNodes=dateControls()
+        val date=dateNodes.singleOrNull()?.takeIf{it.windowId==root.windowId}?.let{ui.label(it)}
+        if(dateNodes.isNotEmpty()&&date!="\u4eca\u65e5")return null
+        val list=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/list"}?:return null
+        if((anchor!=null&&anchor!=list)||ui.root()?.windowId!=root.windowId)return null
+        return LimitedVisibleList(list,nodes,date=="\u4eca\u65e5")
+    }
+
+    private suspend fun limitedCurrentScope(cat:Cat,anchor:AccessibilityNodeInfo):Boolean {
+        if(limitedVisibleList(cat,anchor)?.todayMarked!=true||categoryRow()?.windowId!=anchor.windowId)return false
+        val marked=tomorrowTiles().second.filter{it.kind==TomorrowCategoryStart.Kind.SELECTED}
+        return marked.singleOrNull()?.cat==cat&&limitedVisibleList(cat,anchor)?.todayMarked==true
+    }
+
+    private fun isInsideLimitedList(node:AccessibilityNodeInfo,list:AccessibilityNodeInfo):Boolean {
+        var parent=node.parent
+        repeat(10) {
+            val current=parent?:return false
+            if(current==list)return true
+            parent=current.parent
+        }
+        return false
+    }
+
+    private fun limitedLastNativeRowVisible(list:AccessibilityNodeInfo):Boolean {
+        val rows=list.collectionInfo?.rowCount?.takeIf{it>0}?:return false
+        val bounds=Rect().also{list.getBoundsInScreen(it)}
+        if(bounds.isEmpty)return false
+        return (0 until list.childCount).any{i->
+            val child=list.getChild(i)?:return@any false
+            val row=child.collectionItemInfo?:return@any false
+            val rect=Rect().also{child.getBoundsInScreen(it)}
+            child.isVisibleToUser&&child.windowId==list.windowId&&row.rowSpan in 1..rows&&
+                row.rowIndex==rows-row.rowSpan&&!rect.isEmpty&&bounds.contains(rect)
+        }
+    }
+
+    suspend fun scanLimitedCardsForCoverage(cat:Cat):LimitedPageScan {
+        val found=linkedMapOf<String,LimitedListCard>()
+        var anchor:AccessibilityNodeInfo?=null
+        suspend fun incomplete(reason:String,canRecheck:Boolean):LimitedPageScan {
+            val list=anchor
+            return LimitedPageScan.recover(reason,found.values.toList()) {
+                canRecheck&&list!=null&&limitedCurrentScope(cat,list)
+            }
+        }
+        try {
+            if(activeFilteredCategory!=cat||!ensureListPage()||!scrollToTop())
+                return incomplete("limited_category_or_top_unverified",false)
+            val bound=limitedVisibleList(cat)?.list?:return incomplete("limited_list_scope_unverified",false)
+            anchor=bound
+            if(!limitedCurrentScope(cat,bound))return incomplete("limited_scope_unverified_at_start",false)
+            var signature:String?=null
+            var stable=0
+            repeat(40) {
+                val frame=limitedVisibleList(cat,bound)?:return incomplete("limited_list_or_scope_lost",false)
+                val titles=frame.nodes.filter{it.viewIdResourceName=="$pkg:id/text_name"&&isInsideLimitedList(it,bound)}
+                val observed=titles.mapNotNull{n->
+                    val label=ui.label(n).trim()
+                    if(label.isEmpty())null else LimitedListCard(cat,label,cardPeriod(n))
+                }
+                if(limitedVisibleList(cat,bound)==null)return incomplete("limited_list_or_scope_lost",false)
+                observed.forEach{card->found.putIfAbsent(card.title+"|"+card.deadline,card)}
+                val current=titles.joinToString("|"){ui.label(it)+"@"+topOf(it)}
+                stable=if(current==signature)stable+1 else 0
+                signature=current
+                val canForward=frame.list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD||
+                    it.id==AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id}
+                if(stable>=3&&!canForward) {
+                    val loading=ChallengeScanPolicy.listLoading(frame.nodes.map{n->
+                        val r=Rect();n.getBoundsInScreen(r)
+                        ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)
+                    })
+                    if(loading){delay(650);return@repeat}
+                    // Reconfirm the actual selected category/date, then use only this current native list as edge proof.
+                    if(!limitedCurrentScope(cat,bound))return incomplete("limited_scope_lost_at_edge",false)
+                    val edge=limitedVisibleList(cat,bound)?:return incomplete("limited_list_lost_at_edge",false)
+                    val edgeStill= edge.nodes.filter{it.viewIdResourceName=="$pkg:id/text_name"&&isInsideLimitedList(it,bound)}
+                        .joinToString("|"){ui.label(it)+"@"+topOf(it)}==current
+                    val forwardNow=edge.list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD||
+                        it.id==AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id}
+                    val edgeLoading=ChallengeScanPolicy.listLoading(edge.nodes.map{n->
+                        val r=Rect();n.getBoundsInScreen(r)
+                        ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)
+                    })
+                    if(!edgeStill||forwardNow||edgeLoading)return incomplete("limited_native_edge_changed",true)
+                    val officialEmpty=edge.nodes.any{ui.label(it)=="\u53c2\u52a0\u53ef\u80fd\u306a\u30c1\u30e3\u30ec\u30f3\u30b8\u306f\u3042\u308a\u307e\u305b\u3093"}
+                    return checkNotNull(LimitedPageScan.stableEnd(found.values.toList(),false,officialEmpty,
+                        edge.todayMarked,limitedLastNativeRowVisible(edge.list)))
+                }
+                if(stable>=5)return incomplete("limited_stuck_with_scroll_left",true)
+                val moved=frame.list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                delay(650)
+                val fresh=limitedVisibleList(cat,bound)?:return incomplete("limited_list_or_scope_lost",false)
+                val freshPosition=fresh.nodes.filter{it.viewIdResourceName=="$pkg:id/text_name"&&isInsideLimitedList(it,bound)}
+                    .joinToString("|"){ui.label(it)+"@"+topOf(it)}
+                if(!moved||freshPosition==current){val(w,h)=screen();swipeListWithFallback(w,h,false)}
+            }
+            return incomplete("limited_screen_budget",true)
+        } catch(e:kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch(e:Exception) {
+            // Preserve candidates already captured before the fault. Without a live same-category/date/list
+            // confirmation they remain diagnostic hints, never cards to reopen or a finished page.
+            return incomplete("limited_scan_exception_"+e.javaClass.simpleName,true)
+        }
     }
     private fun limitedSheetNodes():List<AccessibilityNodeInfo> {
         ui.refreshCache()

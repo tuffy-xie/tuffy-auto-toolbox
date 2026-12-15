@@ -66,8 +66,12 @@ class LimitedVideoJoinTest {
 
     @Test fun nothingSentMayBeTriedAgainButAStuckVideoNever() {
         val st = store()
-        assertEquals("MANUAL:video_join_not_sent", run(Port(VideoJoinTap.NOT_SENT, false), st).outcomes.single().let { it.result + ":" + it.reason })
-        assertFalse(st.blocks(id()))
+        val unsent=Port(VideoJoinTap.NOT_SENT, false)
+        val deferred=run(unsent,st)
+        assertEquals("DEFERRED:video_join_not_sent",deferred.outcomes.single().let { it.result + ":" + it.reason })
+        assertEquals("PARTIAL",LimitedStepReport.step(deferred).state)
+        assertEquals("DEFERRED",st.state(id())); assertFalse(st.blocks(id()))
+        assertFalse(unsent.hold)
         val again = Port(VideoJoinTap.STUCK, false)
         assertEquals("UNCONFIRMED:video_not_returned", run(again, st).outcomes.single().let { it.result + ":" + it.reason })
         assertEquals(1, again.videoTaps); assertTrue(st.blocks(id()))
@@ -81,8 +85,10 @@ class LimitedVideoJoinTest {
         assertTrue(stuck.hold); assertEquals(1, stuck.videoTaps)
         assertEquals(1, r.outcomes.size); assertEquals(1, r.cardsUnvisited); assertEquals(LimitedCoverage.PARTIAL, r.coverage)
         val noArm = Port(VideoJoinTap.RETURNED, shows = true, armOk = false); val st = store()
-        assertEquals("MANUAL:video_hold_not_saved", run(noArm, st).outcomes.single().let { it.result + ":" + it.reason })
-        assertEquals(0, noArm.videoTaps); assertFalse(st.blocks(id()))
+        val deferred=run(noArm,st)
+        assertEquals("DEFERRED:video_hold_not_saved",deferred.outcomes.single().let { it.result + ":" + it.reason })
+        assertEquals("PARTIAL",LimitedStepReport.step(deferred).state)
+        assertEquals(0,noArm.videoTaps);assertEquals("DEFERRED",st.state(id()));assertFalse(st.blocks(id()))
     }
 
     /** Codex B18b gate (3): a second card never writes over, nor clears, the first card's unproven hold. */
