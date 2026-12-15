@@ -150,6 +150,13 @@ object OfficialAdStore {
         }
         save(c,date,rows+a);return a
     }
+    @Synchronized internal fun finishInterruptedContinuation(c:Context,date:String,original:AdAttempt,cause:String){
+        val rows=attempts(c,date)
+        val head=rows.lastOrNull()?:return
+        val held=DailyAdInlineReview.interrupted(original,head,date,System.currentTimeMillis(),cause)?:return
+        save(c,date,rows.dropLast(1)+held)
+    }
+
     @Synchronized fun transition(c:Context,date:String,run:String,index:Int,state:AdState){save(c,date,attempts(c,date).map{if(it.runId==run&&it.index==index&&!it.terminal)it.copy(state=state,adDepartureObserved=it.adDepartureObserved||state==AdState.AD_PLAYING) else it})}
     @Synchronized fun finish(c:Context,date:String,run:String,index:Int,state:AdState,completed:Boolean,reward:Boolean,reason:String,before:Int,after:Int,evidence:String){
         val existing=attempts(c,date).singleOrNull{it.runId==run&&it.index==index}?:error("official_attempt_missing")

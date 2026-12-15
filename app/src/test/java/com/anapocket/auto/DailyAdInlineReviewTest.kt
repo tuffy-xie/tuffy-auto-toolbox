@@ -125,4 +125,25 @@ class DailyAdInlineReviewTest {
         assertFalse(UiStopGate.sendSemantic<Int>({null},{stopped}){sent++;true})
         assertEquals(1,sent)
     }
+    @Test fun knownUnsentAfterSuspendedEvidenceUsesExistingRecoveryButArmedOrTerminalDoesNot(){
+        val date="2026-12-16"
+        val reserved=AdAttempt("AD-next",date,10,1000,officialBefore=8,dispatchPhase="RESERVED")
+        for(cause in listOf("stop","locked","disconnected","cancelled","evidence_error","scope_lost")){
+            val released=DailyAdInlineReview.interrupted(reserved,reserved,date,2000,cause)!!
+            assertTrue(OfficialLoadFailurePolicy.undispatched(released))
+            assertEquals(8,released.officialBefore)
+            assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(listOf(released),date,date,8,true,false,59999,emptySet(),false))
+            assertTrue(OfficialLoadFailurePolicy.mayReviewBlank(listOf(released),date,date,8,true,false,60000,emptySet(),false))
+            assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(listOf(released),date,date,8,false,false,60000,emptySet(),false))
+        }
+        for(later in listOf(reserved.copy(dispatchPhase="ARMED",dispatchArmedAt=1200),
+            reserved.copy(dispatchPhase="DISPATCHED",dispatchArmedAt=1200,dispatchCompletedAt=1210),
+            reserved.copy(adDepartureObserved=true))){
+            assertFalse(OfficialLoadFailurePolicy.undispatched(
+                DailyAdInlineReview.interrupted(reserved,later,date,2000,"stopped")!!))
+        }
+        assertNull(DailyAdInlineReview.interrupted(reserved,reserved.copy(finishedAt=1500),date,2000,"stopped"))
+        assertNull(DailyAdInlineReview.interrupted(reserved,reserved.copy(index=11),date,2000,"stopped"))
+        assertNull(DailyAdInlineReview.interrupted(reserved,reserved,"2026-12-17",2000,"stopped"))
+    }
 }

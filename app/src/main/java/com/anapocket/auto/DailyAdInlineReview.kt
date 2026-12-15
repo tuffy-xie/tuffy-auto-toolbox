@@ -22,6 +22,19 @@ internal object DailyAdInlineReview {
         if(!live()||!stillSameAndSafe()||!review()||!live())return null
         return settled()
     }
+    /** Derive the exception result from the persisted row, never the initial RESERVED snapshot. */
+    fun interrupted(original:AdAttempt,persisted:AdAttempt,date:String,finished:Long,cause:String):AdAttempt? {
+        if(original.date!=date||persisted.date!=date||persisted.terminal||
+            OfficialLoadFailurePolicy.key(original)!=OfficialLoadFailurePolicy.key(persisted))return null
+        val neverArmed=persisted.dispatchPhase=="RESERVED"&&persisted.dispatchArmedAt==0L&&
+            persisted.dispatchCompletedAt==0L&&!persisted.adDepartureObserved&&!persisted.rewardConfirmed&&
+            !persisted.completed&&persisted.officialBefore in 0 until DAILY_AD_LIMIT&&
+            original.officialBefore==persisted.officialBefore
+        return persisted.copy(state=AdState.UNCONFIRMED,finishedAt=finished,completed=false,
+            failureReason=if(neverArmed)"process_interrupted" else cause,
+            evidence=if(neverArmed)"inline_continuation_not_armed" else "inline_continuation_interrupted")
+    }
+
     /** Same original daily policy, scoped to the exact durable attempt we reviewed here. */
     fun lateBeforeNext(original:AdAttempt,rows:List<AdAttempt>,reviewed:Set<String>,expected:Int?,
         native:Int,recordedReceipt:Boolean):Boolean {

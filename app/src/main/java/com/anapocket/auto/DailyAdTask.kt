@@ -719,12 +719,12 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         val controller=AutoAccessibilityService.currentRunId?:return false
         if(!live()||!StalledAdRestart.restartForUncountedDaily(svc,date,controller,a){
                 ui.refreshCache()
-                (!inlineReview || DailyAdInlineNativePort(svc,date,::live).read()?.count==a.officialBefore) &&
+                (!inlineReview || DailyAdInlineNativePort(svc,date,inlineLive?:return@restartForUncountedDaily false).read()?.count==a.officialBefore) &&
                     ui.currentPackage()==pkg && !closeDriver.isAdSurface() && entry() &&
                     AdSignals.watched(labels())==a.officialBefore
             })return false
         fun gained(fresh:Int):Boolean{
-            if(inlineReview&&(DailyAdInlineNativePort(svc,date,::live).read()?.count!=fresh||!live()))return false
+            if(inlineReview&&(DailyAdInlineNativePort(svc,date,inlineLive?:return false).read()?.count!=fresh||!live()))return false
             when(DailyAdReceiptReviewCount.fromStableOfficial(fresh,a.officialBefore)){
                 DailyAdReceiptReviewCount.QUOTA_ONLY->{
                     OfficialAdStore.observe(svc,date,fresh,runId,"official_limit_during_uncounted_review_original_unchanged")
@@ -739,7 +739,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             FaultStore.recoveryEvent(runId,FaultStore.recoveryId(a.runId,"daily_ads",a.index.toString()),"official_counter","watched=$fresh")
             Logger.i("ADUNCOUNTED","run=$runId index="+a.index+" counted_after_restart after="+fresh);return true
         }
-        val narrow=if(inlineReview)DailyAdInlineNativePort(svc,date,::live) else null
+        val narrow=inlineLive?.let{DailyAdInlineNativePort(svc,date,it)}
         suspend fun reopenAndRead():Int? {
             if(!live())return null
             if(narrow==null){
@@ -789,6 +789,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         var blockedReason = ""
         var limit = false
         var active: AdAttempt? = null
+        var activeInlineContinuation=false
         val pm = svc.getSystemService(Context.POWER_SERVICE) as PowerManager
         val wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ana:dailyads")
         try {
@@ -902,6 +903,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                             else OfficialAdStore.reserve(svc,date,runId,before)
                         if(attempt==null){blockedReason="official_reservation_blocked";break}
                         active = attempt
+                        activeInlineContinuation=proof!=null
                         RunForegroundService.start(svc,"每日广告 · 正在观看第"+(before+1)+"次")
                         runStarts++
                         closeDriver.beginFlow()
@@ -912,8 +914,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                         if(proof!=null&&proof.watching(before)!=dispatchFrame){
                             // This new reservation never reached ARMED. Keep the original untouched and allow the
                             // ordinary proven-undispatched recovery for this new row, not replay of the old ad.
-                            OfficialAdStore.finish(svc,date,attempt.runId,attempt.index,AdState.UNCONFIRMED,
-                                false,false,"process_interrupted",before,-1,"inline_continuation_not_armed")
+                            OfficialAdStore.finishInterruptedContinuation(svc,date,attempt,"inline_continuation_scope_lost")
                             active=null
                             blockedReason="inline_review_continuation_pending";break
                         }
@@ -1054,8 +1055,10 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             FaultStore.capture(svc,runId,"daily_ads",blockedReason)
         } finally {
             active?.let { a ->
-                OfficialAdStore.finish(svc, date, runId, a.index, AdState.UNCONFIRMED, false, false,
-                    "run_interrupted:" + detail + blockedReason, -1, -1, "ad_" + runId + "_exception.txt")
+                val cause="run_interrupted:"+detail+blockedReason
+                if(activeInlineContinuation)OfficialAdStore.finishInterruptedContinuation(svc,date,a,cause)
+                else OfficialAdStore.finish(svc, date, runId, a.index, AdState.UNCONFIRMED, false, false,
+                    cause, -1, -1, "ad_" + runId + "_exception.txt")
                 DailyAdStore.halt(svc, date, "interrupted_attempt")
             }
             overlay.hide()
