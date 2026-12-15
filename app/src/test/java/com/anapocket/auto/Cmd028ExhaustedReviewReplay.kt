@@ -66,4 +66,32 @@ class Cmd028ExhaustedReviewReplay {
         assertEquals(Cmd028ExactSettlement.Route.HOLD,Cmd028ExactSettlement.classify(14,13))
         assertEquals(AdState.UNCONFIRMED,last.state)
     }
+    @Test fun cappedExitAfterContinuationRequiresItsCurrentSameWindowAndNoInterleavedStop(){
+        val old=DailyAdInlineNavigation.Frame(DailyAdInlineNavigation.Page.ADS,42,15)
+        val cap=old.copy(count=25)
+        assertSame(cap,Cmd028ExactSettlement.quotaFrame(old,cap))
+        assertNull(Cmd028ExactSettlement.quotaFrame(old,old))
+        assertNull(Cmd028ExactSettlement.quotaFrame(old,cap.copy(window=43)))
+        var published=0
+        var stopped=false
+        fun finish(current:DailyAdInlineNavigation.Frame?)=Cmd028ExactSettlement.commit({stopped},
+            {Cmd028ExactSettlement.quotaFrame(old,current)!=null},{published++;true})
+        assertFalse(finish(cap.copy(window=43)))
+        stopped=true
+        assertFalse(finish(cap))
+        assertEquals(0,published)
+        stopped=false
+        assertTrue(finish(cap))
+        assertEquals(1,published)
+    }
+    @Test fun passiveSettlementCannotInventADifferentOrMissingFreshPage(){
+        val original=DailyAdInlineNavigation.Frame(DailyAdInlineNavigation.Page.ADS,42,14)
+        assertNull(Cmd028ExactSettlement.bindRefresh(null,original))
+        assertNull(Cmd028ExactSettlement.bindRefresh(14,null))
+        assertNull(Cmd028ExactSettlement.bindRefresh(15,original))
+        assertNull(Cmd028ExactSettlement.bindRefresh(14,original.copy(page=DailyAdInlineNavigation.Page.EARN)))
+        val anchor=Cmd028ExactSettlement.bindRefresh(14,original)!!
+        assertTrue(DailyAdInlineReview.sameWindow(anchor,original.copy(count=15)))
+        assertFalse(DailyAdInlineReview.sameWindow(anchor,original.copy(window=43,count=15)))
+    }
 }
