@@ -50,6 +50,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         var startupWaitingForAds=false
         var cappedHandoff:(()->Boolean)?=null
         var quotaHeld=false
+        val travelController=ChallengeTaskController(svc)
         // Snapshot before this run's STARTUP progress replaces the previous run's steps.
         var previous=RoutineStore.read(svc,date)
         val port=object:RoutinePort{
@@ -93,8 +94,9 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(!checkinFirst&&(MaxBoostCoordinator.visible(svc)||MaxBoostCoordinator.hasPending(svc,date)))return RoutineStepResult("DEFERRED","先完成已升满挑战的确认和分类恢复，不重新观看广告")
                 val existingChallenge=TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date)
                 if(existingChallenge){
-                    val recovery=ChallengeTaskController(svc).recoverParkedAtStartup(run,date)
+                    val recovery=travelController.recoverParkedAtStartup(run,date)
                     ParkedResumeStartup.waitStep(recovery)?.let{return it}
+                    if(travelController.parkedTravelPending())return RoutineStepResult("DEFERRED","verified_resume_handed_to_travel")
                 }
                 if(RoutineRecoveryNavigation.reviewChallengeFirst(challengesOnly,existingChallenge))return RoutineStepResult("DEFERRED","先核对原出行观看及官方续接入口，未启动新的签到广告")
                 if(challengesOnly){val r=startupWithChallengeResume(false);return RoutineStepResult(if(r.ok)"REVIEW_ONLY" else "BLOCKED",if(r.ok)"仅重新核对出行任务；签到记录保留" else r.reason,r.ok)}
@@ -122,7 +124,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     ReserveHandoverMax.needsOwnerRoute(it,date,MaxBoostCompletionStore.phase(svc,date,it.optString("key")))
                 }
                 val handoverReview=(handover+ownerReview).distinctBy{it.optString("key")}
-                if (handoverReview.isNotEmpty() && !ChallengeStore.blocksIndependentNavigation(svc, date)) {
+                if (!travelController.parkedTravelPending()&&handoverReview.isNotEmpty() && !ChallengeStore.blocksIndependentNavigation(svc, date)) {
                     try {
                         ChallengeTaskController(svc).reviewHandoverMax(run, date, handoverReview)
                     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -137,7 +139,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     else result.copy(state="PARTIALLY_COMPLETED",detail=result.detail+"；预约交接待核对 "+handoverLeft.size+" 张")
                 val completionPending=MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc)
                 val configured=TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,latest)
-                val pending=completionPending||ChallengeStore.blocksIndependentNavigation(svc,date)
+                val pending=travelController.parkedTravelPending()||completionPending||ChallengeStore.blocksIndependentNavigation(svc,date)
                 val proofs=configured.associateWith{ChallengeScanStore.resumeState(svc,date,it,latest.kmOf(it))}
                 val reused=configured.filter{cat->
                     RoutinePolicy.reuseChallenges(TokyoDate.of()==date,!challengesOnly&&latest.dayToday&&!latest.dayTomorrow,
@@ -155,7 +157,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     return includeHandover(RoutineStepResult(if(partialReuse)"PARTIALLY_COMPLETED" else "ALREADY_DONE",
                         if(partialReuse)"完整扫描已保存；隔离项仍UNKNOWN，未重复扫描或观看" else "已开启的交通任务范围已处理，未重复观看"))
                 }
-                var result=ChallengeTaskController(svc).run("CH"+java.util.UUID.randomUUID().toString(),selected,allCards=true,reuseCompleted=!challengesOnly,allowLogin=!challengesOnly,ordinaryDaily=!challengesOnly)
+                var result=travelController.run("CH"+java.util.UUID.randomUUID().toString(),selected,allCards=true,reuseCompleted=!challengesOnly,allowLogin=!challengesOnly,ordinaryDaily=!challengesOnly)
                 // 11/24 00:03: ANA stayed open across midnight, STARTUP saw no login offer for 23 s, then the offer appeared and
                 // blocked the travel scan. The ADS gate later handled the same offer; do that here once and scan again.
                 if(LateLoginPolicy.retry(result.detail,LoginBonusStore.read(svc,date)?.optString("state"),

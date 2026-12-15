@@ -68,6 +68,21 @@ class OfficialNoGainStartupTest {
         assertFalse(ChallengeRecoveryPolicy.visibleResumeHasRestartProof(0,1,false,0,0))
     }
 
+    @Test fun advanceAndFinalMaxRouteWithoutOrdinaryDetailControls() {
+        val row=parked().put("state","JOINED").put("boost",2).put("offeredReward",150)
+        val ad=ResumeQuota.anchor(row)!!
+        ad.put("confirmed",true).put("state","REWARD_CONFIRMED").put("resumeDeferredOutcomeObserved","ADVANCED")
+        val normal=labels.map{it.replace("5\u56de\u76ee","3\u56de\u76ee").replace("250pt","150pt")}
+        assertEquals(ChallengeRecoveryPolicy.ParkedTravelRoute.NEXT_BOOST,
+            ChallengeRecoveryPolicy.parkedTravelRoute(row,day,identity.copy(boostCount=2),normal))
+        assertNull(ChallengeRecoveryPolicy.parkedTravelRoute(row,day,identity.copy(boostCount=2,participationId=999),normal))
+        row.put("state","BOOST_MAX_CONFIRMED").put("boost",5).put("offeredReward",350).put("maxFinalPending",true)
+        val max=listOf("\u30c1\u30e3\u30ec\u30f3\u30b8\u9054\u6210\u5f8c\u306e\u5831\u916c\u304c\u6700\u5927\u5024\u306b\u5230\u9054\u3057\u307e\u3057\u305f\uff01")
+        assertEquals(ChallengeRecoveryPolicy.ParkedTravelRoute.FINAL_MAX,
+            ChallengeRecoveryPolicy.parkedTravelRoute(row,day,identity.copy(boostCount=5),max))
+        assertNull(ChallengeRecoveryPolicy.parkedTravelRoute(row,day,identity.copy(boostCount=5),emptyList()))
+    }
+
     @Test fun archivedDeviceProvesNoGainThenNewOrdinalThenNextCard() {
         val path=System.getProperty("b18j.nogain.fixture")
         assumeTrue(path!=null)

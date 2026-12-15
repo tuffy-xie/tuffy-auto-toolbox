@@ -223,6 +223,25 @@ object ChallengeRecoveryPolicy {
                 row.optInt("offeredReward"),steps,labels)
     }
 
+    enum class ParkedTravelRoute { NEXT_BOOST, FINAL_MAX }
+    fun parkedTravelRoute(row:org.json.JSONObject,date:String,shown:OfficialChallengeIdentity?,
+        labels:List<String>):ParkedTravelRoute? {
+        if(nextAfterOfficialNoGain(row,date,shown,labels))return ParkedTravelRoute.NEXT_BOOST
+        val ad=ResumeQuota.anchor(row)?:return null
+        val ads=row.optJSONArray("ads")?:return null
+        val boost=row.optInt("boost")
+        if(row.optString("date")!=date||!row.optBoolean("joined")||ad.optString("resumeDeferredOutcomeObserved")!="ADVANCED"||
+            ad.optString("state")!="REWARD_CONFIRMED"||!ad.optBoolean("confirmed")||ad.optInt("index")!=ads.length()||
+            shown?.boostCount!=boost||!OfficialChallengeBinding.matches(row,ad,shown))return null
+        if(boost==5&&row.optString("state")=="BOOST_MAX_CONFIRMED"&&row.optBoolean("maxFinalPending")&&
+            MaxBoostDialogPolicy.hasCopy(labels)&&row.optInt("offeredReward")>0)
+            return ParkedTravelRoute.FINAL_MAX
+        val table=ad.optJSONArray("boostSteps")?.takeIf{it.length()==5}?:return null
+        return if(row.optString("state")=="JOINED"&&JoinedChallengeResumePolicy.matches(true,ad.optInt("index"),
+            ads.length(),boost,row.optInt("offeredReward"),(0 until table.length()).map{table.optInt(it)},labels))
+            ParkedTravelRoute.NEXT_BOOST else null
+    }
+
     /** An unchanged ordinal is a candidate for stable NO_GAIN review only after an actual official resume. */
     fun deferredPanelOwner(rows:List<org.json.JSONObject>,date:String,shown:OfficialChallengeIdentity?,
         afterOfficialResume:Boolean):org.json.JSONObject? {

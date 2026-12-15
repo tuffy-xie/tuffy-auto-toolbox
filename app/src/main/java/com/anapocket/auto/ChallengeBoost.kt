@@ -108,6 +108,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private val pkg = "us.ana_pocket.ANAPocket"
     private var active: JSONObject? = null
     private var activeRow: JSONObject? = null
+    private data class ParkedTravel(val rt:String,val day:String,val key:String,val attempt:String,val window:Int)
+    private var parkedTravel:ParkedTravel?=null
+    internal fun parkedTravelPending()=parkedTravel!=null
     private var navigationEpoch = 0
     private fun nodes() = if (ui.currentPackage() == pkg) ui.foregroundNodes().filter { it.isVisibleToUser } else emptyList()
     private fun labels() = nodes().map { ui.label(it) }.filter { it.isNotBlank() }
@@ -1754,7 +1757,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 OpaqueRecoveryPolicy.outcome(row.getInt("boost"),ad.getInt("offeredBefore"),ad.getInt("expectedOfferedAfter"),steps,finalLabels)!=outcome)continue
             // Codex B18j round 2 (3): a reservation's resumed 5th is recorded only on ANA's own max copy in the stable frame,
             // the same evidence the normal reservation receipt needs.
-            if(outcome=="ADVANCED"&&(ReserveDay.reserving(date)||ReserveDay.handedOver(row,date))&&row.getInt("boost")==4&&!MaxBoostDialogPolicy.hasCopy(finalLabels))continue
+            if(outcome=="ADVANCED"&&(ReserveDay.reserving(date)||ReserveDay.handedOver(row,date)||deferredAdvance!=null)&&
+                row.getInt("boost")==4&&!MaxBoostDialogPolicy.hasCopy(finalLabels))continue
             val finalOffered=ChallengeSignals.offeredReward(finalLabels)
             if(deferredAdvance?.invoke()==false)return false
             if(!commitReviewedBoost(date,row,ad,eligible={ current ->
@@ -1772,7 +1776,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     .put("reason","official_resumed_session_confirms_boost_not_applied")
             }
             if(deferredAdvance!=null)latest.put("resumeAbandoned",false).put("resumeDeferredOutcomeObserved",outcome)
-            current.put("state","JOINED").remove("error")
+            val finalParked=deferredAdvance!=null&&outcome=="ADVANCED"&&current.optInt("boost")==5
+            current.put("state",if(finalParked)"BOOST_MAX_CONFIRMED" else "JOINED").remove("error")
+            if(finalParked)current.put("maxFinalPending",true)
             })return false
             evidence(runId,"bound_official_resume_outcome_after",row.toString());return true
         }
@@ -1925,18 +1931,20 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             return if(resumeCaptionPresent())ParkedResumeStartup.Outcome.SHARED_WAIT else ParkedResumeStartup.Outcome.UNCHANGED
         }
         val owner=CheckinRuntime.ownership.owner()
-        fun live()=ReserveDay.active==null&&AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date&&
+        fun liveOwner()=ReserveDay.active==null&&AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date&&
             !blocked()&&!AutoAccessibilityService.stopRequested&&owner!=null&&owner.app=="ANA"&&
             owner.run==runId&&AutoAccessibilityService.currentRunId==runId&&
             CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&
-            !LimitedVideoHold.active(svc,date)&&AccountSafetyStore.pending(svc)==null&&
-            !MaxBoostCoordinator.visible(svc)&&!MaxBoostCoordinator.hasPending(svc,date)
+            !LimitedVideoHold.active(svc,date)&&AccountSafetyStore.pending(svc)==null
+        fun live()=liveOwner()&&!MaxBoostCoordinator.visible(svc)&&!MaxBoostCoordinator.hasPending(svc,date)
+        if(live()&&ui.currentPackage()!=pkg)
+            StartupFlow(svc).prepare(runId,launch=true,allowLoginSubmission=false,recordLogin=false)
         fun keys(rows:List<JSONObject>)=rows.map{it.optString("key")+"|"+ResumeQuota.attempt(it)}.sorted()
         fun plan(rows:List<JSONObject>):Boolean = live()&&keys(rows)==keys(owners)&&
             ChallengeRecoveryPolicy.parkedOwnersAllowProbe(rows,parked,date){UnassignedResumeBudget.used(svc,date,it)}
         fun clean():Boolean {
             ui.refreshCache()
-            if(!live()||!cleanIsolationPage()||ui.currentPackage()!=pkg)return false
+            if(!liveOwner()||!cleanIsolationPage()||ui.currentPackage()!=pkg)return false
             val nodes=ui.foregroundNodes().filter{it.isVisibleToUser}
             return !resumeCaptionPresent()&&ReserveHandover.listOrHome(
                 nodes.mapNotNull{it.viewIdResourceName}.toSet(),nodes.map{ui.label(it)})
@@ -1963,20 +1971,16 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             override suspend fun leaveVerifiedDetail():Boolean {
                 ui.refreshCache()
                 if(clean())return true
-                if(!live()||resumeMessageWindow()!=null||closeDriver.isRecoverableSurface())return false
+                if(!liveOwner()||resumeCaptionPresent()||closeDriver.isRecoverableSurface())return false
                 val target=ResumeQuota.anchor(parked)?.let{OfficialChallengeBinding.participation(parked,it)}?:return false
-                val shown=ui.officialChallengeIdentity()?.takeIf{target.sameParticipation(it)&&it.boostCount in 1..4}?:return false
+                val shown=ui.officialChallengeIdentity()?.takeIf{target.sameParticipation(it)}?:return false
                 val id=ui.root()?.windowId?:return false
                 val nodes=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==id&&it.packageName?.toString()==pkg}
                 val current=ChallengeStore.find(svc,date,parked.optString("key"))?:return false
-                if(ChallengeRecoveryPolicy.nextAfterOfficialNoGain(current,date,shown,nodes.map(ui::label))){
-                    if(!live()||ui.officialChallengeIdentity()!=shown||ui.root()?.windowId!=id||resumeCaptionPresent())
-                        return false
-                    try {
-                        // Same original B196 business engine: it validates the live offer and reserves a fresh attempt.
-                        boost(runId,date,current,6,AutomationEngine(svc,Prefs.loadBlocking(svc)))
-                    } finally {active=null;activeRow=null}
-                    return clean()
+                if(ChallengeRecoveryPolicy.parkedTravelRoute(current,date,shown,nodes.map(ui::label))!=null){
+                    if(!liveOwner()||ui.officialChallengeIdentity()!=shown||ui.root()?.windowId!=id||resumeCaptionPresent())return false
+                    parkedTravel=ParkedTravel(runId,date,current.getString("key"),ResumeQuota.attempt(current),id)
+                    return true // The ordinary travel controller owns the next action and MAX/cross-category route.
                 }
                 if(!HomeNavigationPolicy.nativeDetail(ui.currentPackage(),nodes.map{ui.label(it)},
                         nodes.mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet()))return false
@@ -2195,7 +2199,30 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             check(readiness.ready){readiness.reason}
             check(AccountSafety.authorize(svc,"challenge_start")){"account_safety_human_required"}
             check(!blocked()) { "accessibility_or_keyguard" }
-            try{MaxBoostCoordinator.recover(svc,engine,runId,date,allowLogin)}catch(t:MaxBoostCompletionFailure){
+            val recovered=parkedTravel
+            parkedTravel=null
+            if(recovered!=null){
+                ui.refreshCache()
+                val row=ChallengeStore.find(svc,date,recovered.key)
+                if(row!=null&&recovered.day==date&&recovered.rt==AutoAccessibilityService.currentRunId&&
+                    live()&&!resumeCaptionPresent()&&!closeDriver.isRecoverableSurface()&&
+                    !LimitedVideoHold.active(svc,date)&&AccountSafetyStore.pending(svc)==null&&ui.root()?.windowId==recovered.window&&
+                    ResumeQuota.attempt(row)==recovered.attempt){
+                    val shown=ui.officialChallengeIdentity()
+                    val route=ChallengeRecoveryPolicy.parkedTravelRoute(row,date,shown,labels())
+                    if(route!=null&&live()&&ui.root()?.windowId==recovered.window&&!resumeCaptionPresent()){
+                        when(route){
+                            ChallengeRecoveryPolicy.ParkedTravelRoute.NEXT_BOOST->{
+                                val category=Cat.ofName(row.optString("cat"))
+                                if(category!=null&&category in categories&&TravelSelection.enabled(svc,category))
+                                    boost(runId,date,row,adBudget,engine)
+                            }
+                            ChallengeRecoveryPolicy.ParkedTravelRoute.FINAL_MAX->MaxBoostCoordinator.finish(svc,engine,runId,row)
+                        }
+                    }
+                }
+            }
+            if(deferredColumns.isEmpty())try{MaxBoostCoordinator.recover(svc,engine,runId,date,allowLogin)}catch(t:MaxBoostCompletionFailure){
                 // Codex review A5: Max refused the final 「再開する」 by quota or ownership (never a sixth tap, never another
                 // card's prompt). The official recovery below, which restarts between taps and closes at the limit, takes
                 // the prompt only when it is in front and exactly one open interruption owns it; anything else stays a halt.
