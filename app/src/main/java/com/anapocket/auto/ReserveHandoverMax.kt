@@ -34,6 +34,41 @@ object ReserveHandoverMax {
             .put("reward", reward).put("observedAt", at)
     }
 
+    /** Record a positively re-acquired ordinary ANA page for this same observed task and RT. */
+    fun recordReturned(row:JSONObject,date:String,run:String,at:Long):Boolean {
+        val proof=verified(row,date)?:return false
+        if(run.isBlank()||proof.optString("runId")!=run||at<proof.optLong("observedAt")||
+            CheckinClock.date(at)!=date)return false
+        proof.put("routedAt",at).put("routedRun",run)
+        return true
+    }
+
+    /** MAX business completion and clearing its old recovery vote are separate proofs. */
+    fun needsOwnerRoute(row:JSONObject,date:String,phase:String?):Boolean =
+        verified(row,date)!=null&&ResumeQuota.anchor(row)?.let {
+            !it.optBoolean("confirmed")&&!it.optBoolean("officialNoGain")
+        }==true&&!oldPromptRuledOut(row,date,phase)
+
+    /** Retire only old ownership votes; leave the underlying viewing and tap account exactly as stored. */
+    fun oldPromptRuledOut(row:JSONObject,date:String,phase:String?):Boolean {
+        val proof=verified(row,date)?:return false
+        val observedAt=proof.optLong("observedAt")
+        val routedAt=proof.optLong("routedAt")
+        val explicitRoute=proof.optString("runId").isNotBlank()&&proof.optString("routedRun")==proof.optString("runId")&&
+            routedAt>=observedAt&&CheckinClock.date(routedAt)==date
+        if(CheckinClock.date(observedAt)!=date||!explicitRoute||
+            phase!=null&&phase!="ROUTED"||row.optBoolean("maxFinalPending")&&phase!="ROUTED")return false
+        val ads=row.optJSONArray("ads")?:return false
+        val actionFields=listOf("startedAt","finishedAt","dispatchArmedAt","dispatchCompletedAt",
+            "nativeRecoveryStartedAt","resumeAbandonedAt","resumeCloseIntentAt")
+        if((0 until ads.length()).any { i ->
+            val attempt=ads.optJSONObject(i)?:return@any true
+            attempt.optLong("startedAt")<=0||actionFields.any { attempt.optLong(it)>observedAt }
+        })return false
+        val account=row.optJSONObject(ResumeQuota.FIELD)
+        return account==null||account.optLong("countedAt")<=observedAt
+    }
+
     fun verified(row: JSONObject, date: String): JSONObject? {
         val proof = row.optJSONObject(FIELD) ?: return null
         return proof.takeIf { it.optString("source") == SOURCE && it.optString("date") == date &&

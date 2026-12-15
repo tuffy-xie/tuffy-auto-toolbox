@@ -113,9 +113,14 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     return HomeStatusPolicy.handoverOpen((0 until rows.length()).map { rows.getJSONObject(it) }, date)
                 }
                 val handover = openHandover()
-                if (handover.isNotEmpty() && !ChallengeStore.blocksIndependentNavigation(svc, date)) {
+                val routineRows = ChallengeStore.rows(svc,date)
+                val ownerReview = (0 until routineRows.length()).map{routineRows.getJSONObject(it)}.filter {
+                    ReserveHandoverMax.needsOwnerRoute(it,date,MaxBoostCompletionStore.phase(svc,date,it.optString("key")))
+                }
+                val handoverReview=(handover+ownerReview).distinctBy{it.optString("key")}
+                if (handoverReview.isNotEmpty() && !ChallengeStore.blocksIndependentNavigation(svc, date)) {
                     try {
-                        ChallengeTaskController(svc).reviewHandoverMax(run, date, handover)
+                        ChallengeTaskController(svc).reviewHandoverMax(run, date, handoverReview)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {

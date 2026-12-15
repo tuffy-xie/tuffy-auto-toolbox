@@ -275,6 +275,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
 
     suspend fun reviewHandoverMax(run: String, date: String, pending: List<JSONObject>) {
         val keys = pending.map { it.getString("key") }.toMutableSet()
+        val maxReadThisRun=linkedSetOf<String>()
         fun live() = !AutoAccessibilityService.stopRequested && !blocked() && TokyoDate.of() == date &&
             AutoAccessibilityService.currentRunId == run && ReserveDay.active == null &&
             AccountSafetyStore.pending(svc) == null && !LimitedVideoHold.active(svc, date)
@@ -308,13 +309,30 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val recorded = synchronized(ReliableLedger) {
                 if (!live()) return@synchronized false
                 val row = ReliableLedger.challenge(svc, date, card.key) ?: return@synchronized false
-                if (HomeStatusPolicy.handoverSettled(row, date)) return@synchronized false
+                if (HomeStatusPolicy.handoverSettled(row,date)&&
+                    !ReserveHandoverMax.needsOwnerRoute(row,date,MaxBoostCompletionStore.phase(svc,date,card.key)))
+                    return@synchronized false
                 val proof = ReserveHandoverMax.observation(row,date,identity,first.second,System.currentTimeMillis()) ?: return@synchronized false
                 ReliableLedger.saveChallenge(svc, date, row.put(ReserveHandoverMax.FIELD, proof.put("runId", run)))
                 true
             }
-            if (recorded) Logger.i("RESERVE","run=$run handover_official_max date=$date key=${card.key} mission=${identity.missionId} reward=${first.second}")
+            if (recorded) {
+                maxReadThisRun.add(card.key)
+                Logger.i("RESERVE","run=$run handover_official_max date=$date key=${card.key} mission=${identity.missionId} reward=${first.second}")
+            }
             return recorded
+        }
+        fun recordOwnerRoute() {
+            ui.refreshCache()
+            val returned=ui.foregroundNodes().filter{it.isVisibleToUser}
+            if(live()&&cleanIsolationPage()&&ReserveHandover.listOrHome(returned.mapNotNull{it.viewIdResourceName}.toSet(),
+                    returned.map{ui.label(it)})){
+                for(key in maxReadThisRun){
+                    ReliableLedger.updateChallenge(svc,date,key){row->
+                        row.takeIf{live()&&ReserveHandoverMax.recordReturned(it,date,run,System.currentTimeMillis())}
+                    }
+                }
+            }
         }
         ui.refreshCache()
         if (keys.isEmpty() || !live() || ui.currentPackage() != pkg) return
@@ -327,12 +345,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             Logger.i("RESERVE","run=$run handover_detail_already_open key=${opened.key}")
             if (!review(opened)) return
             keys.remove(opened.key)
-            if (keys.isEmpty() || !live() || !ReserveHandover.leaveReservationDetail(svc, date, null)) return
+            if (!live() || !ReserveHandover.leaveReservationDetail(svc, date, null)) return
+            recordOwnerRoute()
+            if(keys.isEmpty())return
         }
         val visible = nodes().filter { it.isVisibleToUser }
         if (!live() || !cleanIsolationPage() ||
             !ReserveHandover.listOrHome(visible.mapNotNull { it.viewIdResourceName }.toSet(), visible.map { ui.label(it) })) return
         AutomationEngine(svc, Prefs.loadBlocking(svc)).auditParticipating(run + "_handover", keys) { review(it) }
+        recordOwnerRoute()
     }
 
     private fun observedJoinedMax(row: JSONObject): Int? {
@@ -1279,7 +1300,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(!watched&&ReserveDay.reserving(date)&&row.getJSONArray("ads").length()==adsBefore&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))break
             if(!watched&&!TravelSelection.enabled(svc,selectedCat)){TravelSelection.audit(svc,date,runId,selectedCat);return}
             // 12/06 user rule: after the resume tap limit the card is set aside and the next task continues.
-            if(!watched&&heldAside(row)){Logger.w("CHBOOST","run=$runId resume_abandoned_card_set_aside key="+row.getString("key"));break}
+            if(!watched&&heldAside(row)){
+                val surface=if(officialResumePrompt()!=null)"resume_prompt_still_visible" else "not_proven_clean"
+                Logger.w("CHBOOST","run=$runId resume_abandoned_card_set_aside surface=$surface key="+row.getString("key"))
+                break
+            }
             check(watched) { "boost_not_confirmed_${row.getString("cat")}_$next" }
         }
         row.put("state", if (row.getInt("boost") == 5) "BOOST_MAX_CONFIRMED" else "AD_BUDGET_REACHED")
@@ -1464,7 +1489,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         evidence(runId,"recorded_initial_receipt_after",row.toString());return true
     }
 
-    private fun commitReviewedBoost(date:String,row:JSONObject,ad:JSONObject,change:(JSONObject,JSONObject)->Unit):Boolean {
+    private fun commitReviewedBoost(date:String,row:JSONObject,ad:JSONObject,eligible:(JSONObject)->Boolean={true},change:(JSONObject,JSONObject)->Unit):Boolean {
         val expected=PendingInitialJoinStore.binding(row)?:return false
         if(expected.runId!=ad.optString("runId")||expected.index!=ad.optInt("index")||expected.startedAt!=ad.optLong("startedAt"))return false
         val saved=ReliableLedger.updateChallenge(svc,date,row.getString("key")){current->
@@ -1472,6 +1497,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val latest=current.getJSONArray("ads").getJSONObject(expected.index-1)
             if(current.optInt("offeredReward")!=row.optInt("offeredReward")||latest.optInt("offeredBefore")!=ad.optInt("offeredBefore")||
                 latest.optInt("expectedOfferedAfter")!=ad.optInt("expectedOfferedAfter")||latest.optJSONArray("boostSteps")?.toString()!=ad.optJSONArray("boostSteps")?.toString())return@updateChallenge null
+            if(!eligible(current))return@updateChallenge null
             change(current,latest)
             // Codex review A7 (P0): a trusted result of this same bound attempt (late receipt, read-only panel) ends its
             // interruption in the same transaction; its resume account is settled with it, never left open.
@@ -1614,13 +1640,38 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return true
     }
 
+    /** The existing panel can prove a late advance; an anonymous prompt is never used to do this. */
+    private suspend fun reviewDeferredAdvancedPanel(runId:String,date:String) {
+        val owner=CheckinRuntime.ownership.owner()?:return
+        fun sameOwner()=owner.app=="ANA"&&owner.run==AutoAccessibilityService.currentRunId&&
+            CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())&&
+            TokyoDate.of()==date&&ReserveDay.active==null&&!blocked()&&!AutoAccessibilityService.stopRequested&&
+            !LimitedVideoHold.active(svc,date)&&AccountSafetyStore.pending(svc)==null&&
+            ui.currentPackage()==pkg&&!closeDriver.isRecoverableSurface()&&officialResumePrompt()==null
+        if(!sameOwner())return
+        val rows=todayRows(date)
+        if(rows.none{resumeAbandoned(it)})return
+        val shown=ui.officialChallengeIdentity()?:return
+        val row=ChallengeRecoveryPolicy.deferredAdvancedOwner(rows,date,shown)?:return
+        val ad=ResumeQuota.anchor(row)?:return
+        val args=ad.optJSONArray("boostSteps")?.takeIf{it.length()==5}?:return
+        if(UnassignedResumeBudget.used(svc,date,row)>0||!sameOwner())return
+        val stepValues=(0 until args.length()).map{args.getInt(it)}
+        if(OpaqueRecoveryPolicy.outcome(row.optInt("boost"),ad.optInt("offeredBefore"),
+                ad.optInt("expectedOfferedAfter"),stepValues,labels())!="ADVANCED")return
+        if(awaitResumedBoost(runId,date,row,ad,stepValues,readOnly=true,deferredAdvance=::sameOwner))
+            Logger.i("CHBOOST","run=$runId deferred_resume_reconciled_without_tap")
+    }
+
     /** One outcome loop for both cold rebuild and an observed official resume; never dispatches a replacement ad. */
-    private suspend fun awaitResumedBoost(runId:String,date:String,row:JSONObject,ad:JSONObject,steps:List<Int>,readOnly:Boolean=false):Boolean {
-        fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&AccountSafety.authorize(svc,"official_boost_resume")
+    private suspend fun awaitResumedBoost(runId:String,date:String,row:JSONObject,ad:JSONObject,steps:List<Int>,
+        readOnly:Boolean=false,deferredAdvance:(()->Boolean)?=null):Boolean {
+        fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&
+            (deferredAdvance?.invoke()?:true)&&AccountSafety.authorize(svc,"official_boost_resume")
         val resumeDispatchedAt=android.os.SystemClock.elapsedRealtime()
         val until=android.os.SystemClock.elapsedRealtime()+45_000
         while(android.os.SystemClock.elapsedRealtime()<until){
-            check(safe()){"official_resume_stopped"};delay(600);ui.refreshCache()
+            if(deferredAdvance?.invoke()==false)return false;check(safe()){"official_resume_stopped"};delay(600);ui.refreshCache()
             if(readOnly&&closeDriver.isRecoverableSurface()){
                 // Codex review 12/06 round 2: a late panel read never closes, backs out of or watches an ad surface.
                 evidence(runId,"official_panel_settle_ad_surface_left_untouched",row.toString());return false
@@ -1634,11 +1685,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val official=if(ad.has("officialBinding"))ui.officialChallengeIdentity() else null
             val identityBound=if(ad.has("officialBinding"))OfficialChallengeBinding.matches(row,ad,official) else boundNativeIdentity(row)
             val outcome=if(identityBound)OpaqueRecoveryPolicy.outcome(row.getInt("boost"),ad.getInt("offeredBefore"),ad.getInt("expectedOfferedAfter"),steps,labels()) else null
-            if(outcome==null)continue
+            if(outcome==null||deferredAdvance!=null&&outcome!="ADVANCED")continue
             val loading=nodes().any{n->val b=Rect();n.getBoundsInScreen(b);ChallengeRecoveryPolicy.blockingOfficialLoading(n.viewIdResourceName,n.className.toString(),b.contains(svc.resources.displayMetrics.widthPixels/2,svc.resources.displayMetrics.heightPixels/2))}
             if(outcome=="NO_GAIN"&&ad.has("officialBinding")&&official?.boostCount!=ad.getJSONObject("officialBinding").optInt("boostBefore"))continue
             if(outcome=="NO_GAIN"&&!ChallengeRecoveryPolicy.officialNoGainReady(android.os.SystemClock.elapsedRealtime()-resumeDispatchedAt,loading))continue
-            delay(1500);check(safe()){"official_resume_stopped"};ui.refreshCache()
+            delay(1500);if(deferredAdvance?.invoke()==false)return false;check(safe()){"official_resume_stopped"};ui.refreshCache()
             val stableOfficial=if(ad.has("officialBinding"))ui.officialChallengeIdentity() else null
             val stableIdentity=if(ad.has("officialBinding"))OfficialChallengeBinding.matches(row,ad,stableOfficial)&&
                 (outcome!="NO_GAIN"||stableOfficial?.boostCount==ad.getJSONObject("officialBinding").optInt("boostBefore")) else boundNativeIdentity(row)
@@ -1652,7 +1703,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             // the same evidence the normal reservation receipt needs.
             if(outcome=="ADVANCED"&&(ReserveDay.reserving(date)||ReserveDay.handedOver(row,date))&&row.getInt("boost")==4&&!MaxBoostDialogPolicy.hasCopy(finalLabels))continue
             val finalOffered=ChallengeSignals.offeredReward(finalLabels)
-            if(!commitReviewedBoost(date,row,ad){current,latest->
+            if(deferredAdvance?.invoke()==false)return false
+            if(!commitReviewedBoost(date,row,ad,eligible={ current ->
+                deferredAdvance==null||ChallengeRecoveryPolicy.deferredAdvancedOwner(listOf(current),date,stableOfficial)!=null
+            }){current,latest->
                 latest.put("previousFailure",latest.optString("reason")).put("finishedAt",System.currentTimeMillis()).put("officialPromptOutcome",outcome)
                 .put("offeredAfter",finalOffered)
             if(outcome=="ADVANCED"){
@@ -1663,6 +1717,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 latest.put("state",AdState.FAILED.name).put("confirmed",false).put("officialNoGain",true)
                     .put("reason","official_resumed_session_confirms_boost_not_applied")
             }
+            if(deferredAdvance!=null)latest.put("resumeAbandoned",false).put("resumeDeferredAdvanceObserved",true)
             current.put("state","JOINED").remove("error")
             })return false
             evidence(runId,"bound_official_resume_outcome_after",row.toString());return true
@@ -2026,6 +2081,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     AutoAccessibilityService.stopRequested)throw t
                 evidence(runId,"max_final_resume_held_handed_to_official_recovery","owner=$owner")
             }
+            reviewDeferredAdvancedPanel(runId,date)
             // A pending ad from a killed process cannot be repeated or inferred successful.
             var prior = ChallengeStore.rows(svc, date)
             val unresolved=(0 until prior.length()).map{prior.getJSONObject(it)}.filter{

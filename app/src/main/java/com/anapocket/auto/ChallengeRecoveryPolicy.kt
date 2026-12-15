@@ -132,6 +132,8 @@ object ChallengeRecoveryPolicy {
      * - a handed-over reservation or a today 5/5 whose final max dialog was never verified closed ([maxPhase] not ROUTED).
      */
     fun openInterruption(row:org.json.JSONObject,date:String?=null,maxPhase:(org.json.JSONObject)->String? ={null}):Boolean {
+        val journalPhase by lazy { maxPhase(row) }
+        if(date!=null&&ReserveDay.handedOver(row,date)&&ReserveHandoverMax.oldPromptRuledOut(row,date,journalPhase))return false
         // An account that counted a tap and was neither settled nor closed at its limit (any entry, the Max one included).
         // Codex review B8/A8 (3): a closed account no longer returns early; a today 5/5 whose max is not routed still owns.
         if(ResumeQuota.stored(row)&&ResumeQuota.counted(row)>0&&!ResumeQuota.closedAtLimit(row))return true
@@ -140,12 +142,12 @@ object ChallengeRecoveryPolicy {
         // Older builds: a joined card is open from its first counted tap until its own bound panel was seen settled.
         if(!ownEnded&&row.optString("state")=="JOINED"&&row.optInt("joinedPromptResumeRequests")>row.optInt("joinedPromptResumeSettled"))return true
         if(date!=null){
-            val phase=maxPhase(row)
-            if(ReserveDay.handedOver(row,date)&&ReserveDay.mayOwnAnonymousResume(row,date,phase=="ROUTED"))return true
+            // Reuse the MAX phase read for this ownership classification.
+            if(ReserveDay.handedOver(row,date)&&ReserveDay.mayOwnAnonymousResume(row,date,journalPhase=="ROUTED"))return true
             // Codex review A6 (6): a today 5/5 whose final max dialog was never verified closed, its journal possibly not
             // created yet (a crash before it): open until ROUTED, unless the row itself already records the max as settled.
-            if(!ReserveDay.handedOver(row,date)&&row.optBoolean("joined")&&row.optInt("boost")>=5&&!MaxBoostDialogPolicy.closedToday(phase)&&
-                (phase!=null||row.optBoolean("maxFinalPending")||row.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")))return true
+            if(!ReserveDay.handedOver(row,date)&&row.optBoolean("joined")&&row.optInt("boost")>=5&&!MaxBoostDialogPolicy.closedToday(journalPhase)&&
+                (journalPhase!=null||row.optBoolean("maxFinalPending")||row.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")))return true
         }
         // Codex review B8/A8 (2): the attempt that may own the prompt is the account's anchor (a newer attempt only reserved,
         // never dispatched, hides nothing behind it), the same one every entry counts, sends and settles on.
@@ -163,6 +165,27 @@ object ChallengeRecoveryPolicy {
         if(date!=null&&last.optBoolean("initialJoin")&&PendingInitialJoinStore.isolated(row,date))return false
         return true
     }
+    /** A parked, untouched receipt may be read again only from the exact advanced native panel. */
+    fun deferredAdvancedOwner(rows:List<org.json.JSONObject>,date:String,
+        shown:OfficialChallengeIdentity?):org.json.JSONObject? {
+        if(shown?.boostCount==null)return null
+        return rows.singleOrNull{row->
+            val ads=row.optJSONArray("ads")
+            val ad=ads?.optJSONObject(ads.length()-1)?:return@singleOrNull false
+            row.optString("date")==date&&!ReserveDay.handedOver(row,date)&&row.optBoolean("joined")&&
+                row.optString("state")=="AD_BUDGET_REACHED"&&ad.optInt("index")==ads.length()&&row.optInt("boost") in 0..4&&
+                shown.boostCount==row.optInt("boost")+1&&ad.optBoolean("resumeAbandoned")&&
+                ad.optString("resumeAbandonReason")=="prompt_may_belong_to_another_open_interruption"&&
+                ad.optString("previousFailure")=="ad_timeout_95s"&&
+                ad.optString("state")=="UNCONFIRMED"&&!ad.optBoolean("initialJoin")&&!ad.optBoolean("confirmed")&&
+                ad.optString("dispatchPhase")=="DISPATCHED"&&ad.optBoolean("adDepartureObserved")&&
+                !ad.optBoolean("officialNoGain")&&!ad.optBoolean("resumeCloseTapped")&&!ad.optBoolean("resumeCloseIntent")&&
+                !ResumeQuota.closeIntent(row)&&!ResumeQuota.ownershipUnclear(row)&&
+                ResumeQuota.counted(row)==0&&ResumeQuota.sent(row)==0&&ad.optInt("officialPromptResumeRequests")==0&&
+                ResumeQuota.attempt(row)==ResumeQuota.attemptOf(ad)&&OfficialChallengeBinding.matches(row,ad,shown)
+        }
+    }
+
     fun otherOpen(rows:List<org.json.JSONObject>,key:String,date:String?=null,maxPhase:(org.json.JSONObject)->String? ={null})=
         rows.any{it.optString("key")!=key&&openInterruption(it,date,maxPhase)}
     /**
