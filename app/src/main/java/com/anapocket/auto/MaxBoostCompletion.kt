@@ -104,6 +104,7 @@ interface MaxBoostCompletionPort {
     suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean
     /** Not a successful route: only the live today sweep can defer a verified closed LIST. */
     suspend fun deferClosedList(window:Int):Boolean = false
+    suspend fun deferClosedHome(window:Int):Boolean = false
     suspend fun routed()
     suspend fun failure(code:String,detail:String)
     suspend fun pause(ms:Long)
@@ -150,7 +151,11 @@ class MaxBoostCompletionFlow(private val binding:MaxBoostBinding,private val por
                         if(resumed&&f.page!=MaxBoostPage.DETAIL)fail("MAX_BOOST_DIALOG_DISMISS_FAILED","resumed_task_detail_identity_not_verified")
                         port.dismissed(f.page)
                         if(!port.restoreCategory(binding.cat,f.page)){
-                            if(f.page==MaxBoostPage.LIST&&f.windowId>=0&&port.allowed()&&port.deferClosedList(f.windowId))
+                            if(f.windowId>=0&&port.allowed()&&when(f.page){
+                                MaxBoostPage.LIST->port.deferClosedList(f.windowId)
+                                MaxBoostPage.HOME->port.deferClosedHome(f.windowId)
+                                else->false
+                            })
                                 return MaxBoostCompletionResult(f.page,attempts,categoryVerified=false)
                             fail("MAX_BOOST_CATEGORY_RESTORE_FAILED","native_category_or_today_not_verified")
                         }

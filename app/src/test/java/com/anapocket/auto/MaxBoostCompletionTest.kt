@@ -37,6 +37,13 @@ class MaxBoostCompletionTest {
         override suspend fun actionResult(number:Int,result:MaxBoostClick){j.events.add("result_$number")}
         override suspend fun dismissed(page:MaxBoostPage){assertTrue(MaxBoostDialogPolicy.safePost(page));j.phase="DISMISSED";j.events.add("post_verified")}
         override suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean {assertEquals("DISMISSED",j.phase);routeCat=cat;if(routeOk)currentCategory=cat;if(stopAfterRoute)allowedNow=false;return routeOk}
+        var deferHome=false
+        override suspend fun deferClosedHome(window:Int):Boolean {
+            if(!deferHome)return false
+            assertEquals("DISMISSED",j.phase)
+            j.phase="CLOSED_UNROUTED";j.events.add("home_deferred")
+            return true
+        }
         override suspend fun routed(){j.phase="ROUTED";j.events.add("category_today_verified")}
         override suspend fun failure(code:String,detail:String){j.phase="FAILED";failures.add("$code:$detail")}
         override suspend fun pause(ms:Long){time+=ms}
@@ -66,6 +73,13 @@ class MaxBoostCompletionTest {
         assertEquals(1,result.attempts);assertEquals("ROUTED",p.j.phase);assertEquals("BIKE",p.routeCat)
         assertTrue(p.j.events.indexOf("binding_committed")<p.j.events.indexOf("intent_1"))
         assertTrue(p.j.events.indexOf("post_verified")<p.j.events.indexOf("category_today_verified"))
+    }
+    @Test fun verifiedHomeCanKeepClosureEvenWhenOriginalCategoryDoesNotRestore()=runBlocking {
+        val p=Port().apply{post=MaxBoostPage.HOME;routeOk=false;deferHome=true}
+        val result=MaxBoostCompletionFlow(binding,p).run()
+        assertFalse(result.categoryVerified)
+        assertEquals("CLOSED_UNROUTED",p.j.phase)
+        assertEquals(1,p.actions.size)
     }
     @Test fun nonClickableOkUsesItsNativeClickableContainerFirst()=runBlocking {
         val p=Port();p.textClickable=false;p.containerClickable=true;MaxBoostCompletionFlow(binding,p).run()

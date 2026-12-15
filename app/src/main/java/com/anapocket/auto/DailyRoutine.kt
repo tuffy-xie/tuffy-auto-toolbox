@@ -166,6 +166,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     Logger.i("ROUTINE","run=$run late_login_offer ok="+gate.ok+" login="+gate.loginState+" "+gate.reason)
                     if(gate.ok)result=ChallengeTaskController(svc).run("CH"+java.util.UUID.randomUUID().toString(),selected,allCards=true,reuseCompleted=true,allowLogin=!challengesOnly,ordinaryDaily=!challengesOnly)
                 }
+                if(result.detail.contains(ParkedResumeStartup.WAIT_REASON))
+                    return RoutineStepResult("BLOCKED",ParkedResumeStartup.WAIT_REASON,false)
                 val maxBoost=MaxBoostDialogPolicy.blocksRoutine(result.detail,MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc))
                 val independent=ChallengeStore.blocksIndependentNavigation(svc,date)
                 if(!result.continueRun||independent||maxBoost)

@@ -39,7 +39,7 @@ object MaxBoostCompletionStore {
             val raw=ReliableLedger.read(c,AREA,date,row.getString("key")){null}?:continue
             val j=JSONObject(raw);val phase=j.optString("phase")
             if(phase==MaxBoostDialogPolicy.CLOSED_UNROUTED){
-                check(j.optString("verifiedPage")=="LIST"&&row.optString("reserveSource")!=ReserveDay.SOURCE&&
+                check(j.optString("verifiedPage") in setOf("LIST","HOME")&&row.optString("reserveSource")!=ReserveDay.SOURCE&&
                     fromRow(row,date)==decode(j.getJSONObject("binding"))){"MAX_BOOST_DIALOG_DISMISS_FAILED:closed_binding_changed"}
             }
             if(!MaxBoostDialogPolicy.closedToday(phase))found.add(decode(j.getJSONObject("binding")))
@@ -58,7 +58,7 @@ object MaxBoostCompletionStore {
         // Expected contention is a no-write result, not a durable transaction failure.
         return ReliableLedger.mutate(c,AREA,v.date,v.key){j->
             if(j==null||decode(j.getJSONObject("binding"))!=v||TokyoDate.of()!=v.date||ReserveDay.active!=null||
-                AutoAccessibilityService.stopRequested||j.optString("phase")!="DISMISSED"||j.optString("verifiedPage")!="LIST")return@mutate null
+                AutoAccessibilityService.stopRequested||j.optString("phase")!="DISMISSED"||j.optString("verifiedPage") !in setOf("LIST","HOME"))return@mutate null
             val saved=ReliableLedger.challenges(c,v.date)
             val rows=(0 until saved.length()).map{saved.getJSONObject(it)}
             val row=rows.singleOrNull{it.optString("key")==v.key}?:return@mutate null
@@ -66,7 +66,7 @@ object MaxBoostCompletionStore {
                 row.optString("reserveSource")==ReserveDay.SOURCE||ReserveDay.handedOver(row,v.date)||
                 LimitedVideoHold.active(c,v.date)||OfficialAdStore.attemptsInLedger(c,v.date).any{!it.terminal}||
                 ChallengeRecoveryPolicy.otherOpen(rows,v.key,v.date){phase(c,v.date,it.getString("key"))}||
-                rows.any{ChallengeStore.navigationBlockingAd(it)||it.optString("state") in setOf("UNCONFIRMED","AD_OPENING")})return@mutate null
+                rows.any{ChallengeRecoveryPolicy.closedListBlockedByRow(it,v.date,phase(c,v.date,it.getString("key")))})return@mutate null
             j.put("phase",MaxBoostDialogPolicy.CLOSED_UNROUTED).put("updatedAt",System.currentTimeMillis())
         }!=null
     }
@@ -421,19 +421,24 @@ object MaxBoostCoordinator {
                     }
                 }
             }
-            override suspend fun deferClosedList(window:Int):Boolean {
+            override suspend fun deferClosedList(window:Int)=deferClosedNative(window,MaxBoostPage.LIST)
+            override suspend fun deferClosedHome(window:Int)=deferClosedNative(window,MaxBoostPage.HOME)
+            private suspend fun deferClosedNative(window:Int,page:MaxBoostPage):Boolean {
                 val hold=engine.holdUnverifiedColumn?:return false
                 val cat=Cat.ofName(binding.cat)?:return false
-                fun safe():Boolean {
+                fun safe(expectedWindow:Int?):Boolean {
                     if(!allowed()||TokyoDate.of()!=binding.date||ReserveDay.active!=null||visible(svc))return false
                     val fresh=screen.capture(binding).frame
-                    return fresh.page==MaxBoostPage.LIST&&fresh.trusted&&fresh.windowId==window&&engine.cleanTodayAfterMax(window)
+                    return fresh.page in setOf(MaxBoostPage.LIST,MaxBoostPage.HOME)&&fresh.trusted&&
+                        (expectedWindow==null||fresh.windowId==expectedWindow&&fresh.page==page)&&engine.cleanTodayAfterMax(fresh.windowId,home=fresh.page==MaxBoostPage.HOME)
                 }
-                if(stalled!=MaxBoostDialogPolicy.CATEGORY_RESTORE_ATTEMPTS||!safe())return false
+                if(page==MaxBoostPage.LIST&&stalled!=MaxBoostDialogPolicy.CATEGORY_RESTORE_ATTEMPTS||!safe(window))return false
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                if(!hold(cat)||!safe())return false
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                return MaxBoostCompletionStore.deferClosed(svc,binding)
+                if(!hold(cat))return false
+                val review=engine.reviewLegacyOwnerAfterClosedMax
+                val recheck:(suspend ()->Boolean)?=if(review==null)null else {{review(binding.key)}}
+                return ChallengeRecoveryPolicy.persistClosedListWithReview({safe(window)},
+                    {MaxBoostCompletionStore.deferClosed(svc,binding)},recheck,{safe(null)})
             }
             override suspend fun routed(){
                 MaxBoostCompletionStore.update(svc,binding){it.put("phase","ROUTED")}

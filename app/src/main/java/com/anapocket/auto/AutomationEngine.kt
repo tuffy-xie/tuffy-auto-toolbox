@@ -352,7 +352,9 @@ class AutomationEngine(
 
     /** Only the ordinary full-day owner can mark a column for a later scan. Never selects a tab. */
     internal var holdUnverifiedColumn:((Cat)->Boolean)?=null
-    internal fun cleanTodayAfterMax(window:Int):Boolean {
+    internal var reviewLegacyOwnerAfterClosedMax:(suspend (String)->Boolean)?=null
+    internal var resumeOnCategoryPopup:(suspend ()->Boolean)?=null
+    internal fun cleanTodayAfterMax(window:Int,home:Boolean=false):Boolean {
         ui.refreshCache()
         if(stop||TokyoDate.of()!=scanDate||window<0||ui.root()?.windowId!=window||
             AutoAccessibilityService.foregroundActivity!=MaxBoostDialogPolicy.ACTIVITY)return false
@@ -362,6 +364,21 @@ class AutomationEngine(
         if(nodes.any{it.windowId!=window||it.packageName?.toString()!=pkg})return false
         val ids=nodes.mapNotNull{it.viewIdResourceName}.toSet()
         val labels=nodes.map{ui.label(it)}
+        if(home){
+            if(!HomeNavigationPolicy.nativeHome(ui.currentPackage(),labels)||
+                !SubmittedUnknownIsolationPolicy.cleanNativePage(ui.currentPackage(),AutoAccessibilityService.foregroundActivity,
+                    ids,labels,AdUiClose(svc).isRecoverableSurface())||
+                ids.any{it.startsWith("android:id/button")||it.substringAfterLast('/') in
+                    setOf("message","design_bottom_sheet","image_close","button_no","ok_button","close")}||
+                cornerCloseNode(nodes)!=null||AdSignals.receipt(labels))return false
+            val homeBounds=Rect()
+            val anchors=nodes.filter{ui.label(it) in setOf("\u30db\u30fc\u30e0","\u305f\u3081\u308b")}
+            if(anchors.none{ui.label(it)=="\u30db\u30fc\u30e0"}||anchors.none{ui.label(it)=="\u305f\u3081\u308b"})return false
+            anchors.forEach{n->homeBounds.union(Rect().also(n::getBoundsInScreen))}
+            return !homeBounds.isEmpty&&windows.none{w->w.id!=window&&(w.isFocused||w.isActive||
+                w.layer>=own.layer&&Rect.intersects(homeBounds,Rect().also{w.getBoundsInScreen(it)}))}&&
+                ui.root()?.windowId==window&&!stop&&TokyoDate.of()==scanDate
+        }
         if(!SubmittedUnknownIsolationPolicy.cleanNativePage(ui.currentPackage(),AutoAccessibilityService.foregroundActivity,
                 ids,labels,AdUiClose(svc).isRecoverableSurface())||"参加可能" !in labels||
             dateControls().singleOrNull()?.let{it.windowId==window&&ui.label(it)=="今日"}!=true||
@@ -401,11 +418,21 @@ class AutomationEngine(
         // H14 R5: the evening pass (dayOffset 1) only navigates; it never writes today's login record.
         wakeScreen(); ensureForeground()
         if(MaxBoostCoordinator.visible(svc))MaxBoostCoordinator.refuseGenericNavigation(svc)
-        check(StartupFlow(svc).prepare("NAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok) { "startup_popup_blocks_category_navigation" }
+        suspend fun prepareHere(tag:String):Boolean {
+            val flow=StartupFlow(svc)
+            val first=flow.prepare(tag+System.currentTimeMillis(),launch=false,
+                allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin)
+            if(first.ok)return true
+            val resume=resumeOnCategoryPopup
+            return dayOffset==0&&first.reason==StartupAdSequence.CHALLENGE_RESUME&&resume!=null&&resume()&&
+                flow.prepare(tag+System.currentTimeMillis(),launch=false,
+                    allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok
+        }
+        check(prepareHere("NAV")) { "startup_popup_blocks_category_navigation" }
         clearCategoryOverlays()
         check(ensureListPage() && ensureChallengeTab()) { "filtered_list_unreachable" }
         clearCategoryOverlays()
-        check(StartupFlow(svc).prepare("CATNAV"+System.currentTimeMillis(),launch=false,allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok){"category_popup_blocks_navigation"}
+        check(prepareHere("CATNAV")){"category_popup_blocks_navigation"}
         // A selected joinable tab does not expand its collapsed header when tapped again.
         check(scrollToTop()) { "filtered_navigation_top_not_verified" }
         if(categoryRow()==null){

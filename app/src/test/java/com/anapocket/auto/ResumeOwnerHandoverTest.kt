@@ -41,6 +41,36 @@ class ResumeOwnerHandoverTest {
         assertTrue("Work after the proof must still count",ChallengeRecoveryPolicy.openInterruption(row,day))
     }
 
+    @Test fun closedCurrentMaxRechecksOldOwnerAndRetainsDurableUnknownWithoutReopeningMax()=kotlinx.coroutines.runBlocking {
+        val row=older().put("state","UNCONFIRMED")
+        row.put(ReserveHandoverMax.FIELD,requireNotNull(ReserveHandoverMax.observation(row,day,
+            OfficialChallengeIdentity(3959,1840273380,5),350,observed)).put("runId","RT-main"))
+        val oldAds=row.getJSONArray("ads").toString()
+        val current=JSONObject().put("key","WALK|4km").put("date",day).put("state","BOOST_MAX_CONFIRMED")
+        val rows=listOf(row,current)
+        val events=mutableListOf<String>()
+        assertTrue(ChallengeRecoveryPolicy.otherOpen(rows,"WALK|4km",day))
+        assertTrue(ChallengeRecoveryPolicy.closedListBlockedByRow(row,day,null))
+        suspend fun transition(cleanAfter:Boolean)=ChallengeRecoveryPolicy.persistClosedListWithReview(
+            {true},{events.add("commit");!ChallengeRecoveryPolicy.otherOpen(rows,"WALK|4km",day)&&
+                !ChallengeRecoveryPolicy.closedListBlockedByRow(row,day,null)},
+            {events.add("review");assertEquals(listOf(row),ChallengeRecoveryPolicy.legacyOwnerReviewAfterClosedMax(rows,"WALK|4km",day){null});
+                ReserveHandoverMax.recordReturned(row,day,"RT-main",observed+1000)},
+            {events.add("fresh");cleanAfter})
+        assertFalse(transition(false))
+        assertEquals(listOf("commit","review","fresh"),events)
+        row.getJSONObject(ReserveHandoverMax.FIELD).remove("routedAt")
+        events.clear()
+        assertTrue(transition(true))
+        assertEquals(listOf("commit","review","fresh","commit"),events)
+        assertEquals(oldAds,row.getJSONArray("ads").toString())
+        row.getJSONArray("ads").getJSONObject(0).put("nativeRecoveryStartedAt",observed+2000)
+        assertTrue(ChallengeRecoveryPolicy.otherOpen(rows,"WALK|4km",day))
+        assertTrue(ChallengeRecoveryPolicy.closedListBlockedByRow(row,day,null))
+        val active=JSONObject().put("key","BIKE|1km").put("date",day).put("state","AD_OPENING")
+        assertTrue(ChallengeRecoveryPolicy.legacyOwnerReviewAfterClosedMax(rows+active,"WALK|4km",day){null}.isEmpty())
+    }
+
     @Test fun parkedZeroTapLegacyAttemptNeedsItsOwnAdvancedPanel() {
         val keyCurrent="WALK|4km"
         val current=JSONObject().put("key",keyCurrent).put("date",day).put("joined",true).put("boost",1)

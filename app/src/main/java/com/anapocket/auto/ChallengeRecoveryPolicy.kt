@@ -255,6 +255,29 @@ object ChallengeRecoveryPolicy {
     }
 
 
+    /** Only a proved dated completion AND return retires the redundant legacy row-state blocker. */
+    fun closedListBlockedByRow(row:org.json.JSONObject,date:String,phase:String?):Boolean =
+        (ChallengeStore.navigationBlockingAd(row)||row.optString("state") in setOf("UNCONFIRMED","AD_OPENING"))&&
+            !ReserveHandoverMax.oldPromptRuledOut(row,date,phase)
+
+    /** Reviewed after a verified clean LIST, never in place of an unknown current interruption. */
+    fun legacyOwnerReviewAfterClosedMax(rows:List<org.json.JSONObject>,closed:String,date:String,
+        phase:(org.json.JSONObject)->String?):List<org.json.JSONObject> {
+        val possible=rows.filter { it.optString("key")!=closed &&
+            (openInterruption(it,date,phase)||closedListBlockedByRow(it,date,phase(it))) }
+        return possible.takeIf { it.isNotEmpty()&&it.all{row->
+            ReserveHandoverMax.needsOwnerRoute(row,date,phase(row))
+        }}.orEmpty()
+    }
+
+    suspend fun persistClosedListWithReview(initialClean:()->Boolean,commit:()->Boolean,
+        review:(suspend ()->Boolean)?,reprovedClean:()->Boolean):Boolean {
+        if(!initialClean())return false
+        if(commit())return true
+        if(review==null||!initialClean()||!review()||!reprovedClean())return false
+        return commit()
+    }
+
     fun otherOpen(rows:List<org.json.JSONObject>,key:String,date:String?=null,maxPhase:(org.json.JSONObject)->String? ={null})=
         rows.any{it.optString("key")!=key&&openInterruption(it,date,maxPhase)}
     /**

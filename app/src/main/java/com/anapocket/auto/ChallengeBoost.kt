@@ -2150,6 +2150,16 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             ChallengeStore.setCoverage(svc,date,cat,0)
             deferredColumns.add(cat)
         }
+        if(engine.holdUnverifiedColumn!=null)engine.reviewLegacyOwnerAfterClosedMax=review@{closed->
+            if(OfficialAdStore.attemptsInLedger(svc,date).any{!it.terminal}||LimitedVideoHold.active(svc,date))return@review false
+            val candidates=ChallengeRecoveryPolicy.legacyOwnerReviewAfterClosedMax(todayRows(date),closed,date){
+                MaxBoostCompletionStore.phase(svc,date,it.getString("key"))
+            }
+            if(candidates.isEmpty())return@review false
+            val rt=AutoAccessibilityService.currentRunId?:return@review false
+            reviewHandoverMax(rt,date,candidates)
+            true // The MAX coordinator must reprove Home/List and rerun the existing locked journal guard.
+        }
         val overlay = OverlayKeeper(svc)
         val attemptedKeys=mutableSetOf<String>()
         val previousJournal=ReliableLedger.read(svc,"acquisition",date,"last_run"){null}?.let{JSONObject(it)}
@@ -2199,6 +2209,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             check(readiness.ready){readiness.reason}
             check(AccountSafety.authorize(svc,"challenge_start")){"account_safety_human_required"}
             check(!blocked()) { "accessibility_or_keyguard" }
+            suspend fun consumeVerifiedTravel(){
             val recovered=parkedTravel
             parkedTravel=null
             if(recovered!=null){
@@ -2222,6 +2233,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     }
                 }
             }
+            }
+            consumeVerifiedTravel()
             if(deferredColumns.isEmpty())try{MaxBoostCoordinator.recover(svc,engine,runId,date,allowLogin)}catch(t:MaxBoostCompletionFailure){
                 // Codex review A5: Max refused the final 「再開する」 by quota or ownership (never a sixth tap, never another
                 // card's prompt). The official recovery below, which restarts between taps and closes at the limit, takes
@@ -2419,6 +2432,16 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val pendingLines=mutableListOf<String>()
             /** Keys already listed as 待核实 by this run's column re-checks (never listed twice). */
             val listedPending=mutableSetOf<String>()
+            var checkedLatePrompt=false
+            if(ordinaryDaily&&allCards&&!pilot&&settingsOverride==null)engine.resumeOnCategoryPopup=late@{
+                if(checkedLatePrompt)error(ParkedResumeStartup.WAIT_REASON)
+                checkedLatePrompt=true
+                val rt=AutoAccessibilityService.currentRunId?:return@late false
+                val result=recoverParkedAtStartup(rt,date)
+                if(result!=ParkedResumeStartup.Outcome.PAGE_READY)error(ParkedResumeStartup.WAIT_REASON)
+                consumeVerifiedTravel()
+                true
+            }
             for(cat in categories){
                 if(!TravelSelection.enabled(svc,cat)){TravelSelection.audit(svc,date,runId,cat);continue}
                 if(!live())break
@@ -2614,7 +2637,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     partial=partial||joinIssues||boostPending||!committed
                 }catch(t:Exception){
                     if(t is kotlinx.coroutines.CancellationException)throw t
-                    if(t is MaxBoostCompletionFailure||t.message.orEmpty().contains("durable_ledger")||t.message.orEmpty().contains("identity")||!independentPage())throw t
+                    if(t is MaxBoostCompletionFailure||t.message==ParkedResumeStartup.WAIT_REASON||t.message.orEmpty().contains("durable_ledger")||t.message.orEmpty().contains("identity")||!independentPage())throw t
                     partial=true
                     // Codex review B5 (4): a failed column never keeps a coverage written before the failure.
                     ChallengeStore.setCoverage(svc,date,cat,0)
@@ -2636,7 +2659,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val journalOpen=ChallengeScanStore.journalOpen(svc,date,categories.filter{TravelSelection.enabled(svc,it)}.map{Triple(it,true,settings.kmOf(it)*1000)})
             return RoutineStepResult(if(partial||!scopeComplete||journalOpen||TravelSelection.hasUnresolvedAd(svc,date))"PARTIALLY_COMPLETED" else "DONE",summary)
         } catch (t: Exception) {
-            for(cat in TravelSelectionPolicy.queue(categories,Prefs.loadBlocking(svc))){
+            if(t.message!=ParkedResumeStartup.WAIT_REASON)for(cat in TravelSelectionPolicy.queue(categories,Prefs.loadBlocking(svc))){
                 if(!ChallengeScanStore.complete(svc,date,cat,settings.kmOf(cat))){
                     ChallengeStore.setCoverage(svc,date,cat,0)
                     ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,if(TravelSelection.hasUnresolvedAd(svc,date))ChallengeScanStatus.BLOCKED else ChallengeScanStatus.SCAN_FAILED,reason=t.message.orEmpty())
