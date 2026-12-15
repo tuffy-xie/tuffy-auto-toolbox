@@ -126,6 +126,49 @@ class ParkedResumeStartupTest {
         assertEquals(0,s.opens)
     }
 
+    @Test fun latePromptAtInventoryDecisionUsesSameHandlerAndDiscardsOldOwners()=runBlocking {
+        val s=Scene().apply{frame=Surface.ABSENT;returnsHome=true}
+        assertEquals(Surface.ABSENT,s.surface()) // Earlier startup observation saw nothing.
+        s.frame=Surface.NATIVE_READY             // The prompt arrives during MAX/old-task review.
+        var reads=0
+        val owners=ParkedResumeStartup.inventoryForArbitration({
+            reads++
+            ParkedResumeStartup.Inventory(if(s.frame==Surface.ABSENT)emptyList() else s.owners,
+                s.frame!=Surface.ABSENT,true)
+        },{
+            val accepted=ParkedResumeStartup.run(s)==Outcome.PAGE_READY
+            if(accepted)s.frame=Surface.ABSENT
+            accepted
+        })
+        assertEquals(emptyList<JSONObject>(),owners)
+        assertEquals(1,s.opens)
+        assertEquals(2,reads)
+        assertEquals(listOf("WALK|2km","WALK|4km"),s.touched)
+    }
+
+    @Test fun persistentCaptionAfterOneHandlerNeverFallsBackToOldArbitration()=runBlocking {
+        var calls=0
+        var reads=0
+        try {
+            ParkedResumeStartup.inventoryForArbitration({
+                reads++
+                ParkedResumeStartup.Inventory(listOf("unproven-older","parked-worker"),true,true)
+            },{calls++;true})
+            fail("persistent caption must be reported as shared wait")
+        }catch(e:IllegalStateException){assertEquals(ParkedResumeStartup.WAIT_REASON,e.message)}
+        assertEquals(1,calls)
+        assertEquals(2,reads)
+        var navigations=0
+        try {
+            ParkedResumeStartup.recheckNavigationOnce{
+                navigations++
+                StartupResult(false,"UNCONFIRMED",0,StartupAdSequence.CHALLENGE_RESUME)
+            }
+            fail("second native gate must report shared wait")
+        }catch(e:IllegalStateException){assertEquals(ParkedResumeStartup.WAIT_REASON,e.message)}
+        assertEquals(1,navigations)
+    }
+
     @Test fun exactNativeResultIsNotPageReleaseAndAbsentSurfaceLeavesNormalOrder()=runBlocking {
         val exact=OfficialChallengeIdentity(3957,1840424881,2)
         val s=Scene().apply{nativePanel=exact}

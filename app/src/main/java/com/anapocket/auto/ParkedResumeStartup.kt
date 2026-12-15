@@ -6,6 +6,24 @@ internal object ParkedResumeStartup {
     fun waitStep(result:Outcome):RoutineStepResult? =
         if(result==Outcome.SHARED_WAIT)RoutineStepResult("BLOCKED",WAIT_REASON,false)else null
 
+    suspend fun recheckNavigationOnce(prepare:suspend ()->StartupResult):Boolean {
+        val result=prepare()
+        if(!result.ok&&result.reason==StartupAdSequence.CHALLENGE_RESUME)error(WAIT_REASON)
+        return result.ok
+    }
+
+    data class Inventory<T>(val rows:T,val nativeCaption:Boolean,val managedParked:Boolean)
+
+    /** Called where legacy arbitration is about to use these rows, not as a separate earlier UI poll. */
+    suspend fun <T> inventoryForArbitration(read:()->Inventory<T>,resume:(suspend ()->Boolean)?):T {
+        val before=read()
+        if(!before.nativeCaption||!before.managedParked||resume==null)return before.rows
+        if(!resume())error(WAIT_REASON)
+        val fresh=read()
+        if(fresh.nativeCaption)error(WAIT_REASON)
+        return fresh.rows
+    }
+
     enum class Surface { ABSENT, NATIVE_DISABLED_OR_OCCLUDED, NATIVE_READY }
     enum class Outcome { UNCHANGED, PAGE_READY, SHARED_WAIT }
     fun nativeSurface(seenCaption:Boolean,ready:Boolean):Surface =

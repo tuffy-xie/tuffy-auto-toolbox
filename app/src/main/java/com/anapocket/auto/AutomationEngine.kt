@@ -475,8 +475,10 @@ class AutomationEngine(
             if(first.ok)return true
             val resume=resumeOnCategoryPopup
             return dayOffset==0&&first.reason==StartupAdSequence.CHALLENGE_RESUME&&resume!=null&&resume()&&deferredAfterResume?.invoke(cat)!=true&&
-                flow.prepare(tag+System.currentTimeMillis(),launch=false,
-                    allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok
+                ParkedResumeStartup.recheckNavigationOnce {
+                    flow.prepare(tag+System.currentTimeMillis(),launch=false,
+                        allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin)
+                }
         }
         val navReady=prepareHere("NAV")
         if(deferredAfterResume?.invoke(cat)==true)return false

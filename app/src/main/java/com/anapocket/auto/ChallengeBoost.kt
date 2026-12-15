@@ -2246,9 +2246,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 consumeVerifiedTravel()
                 true
             }
-            if(!MaxBoostCoordinator.hasPending(svc,date)&&resumeCaptionPresent()&&
-                todayRows(date).any { ChallengeRecoveryPolicy.untappedParked(it,date) })
-                engine.resumeOnCategoryPopup?.invoke()
+
             if(deferredColumns.isEmpty())try{MaxBoostCoordinator.recover(svc,engine,runId,date,allowLogin)}catch(t:MaxBoostCompletionFailure){
                 // Codex review A5: Max refused the final 「再開する」 by quota or ownership (never a sixth tap, never another
                 // card's prompt). The official recovery below, which restarts between taps and closes at the limit, takes
@@ -2274,16 +2272,23 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 val pageUntil=android.os.SystemClock.elapsedRealtime()+8_000
                 while(!cleanIsolationPage()&&live()&&android.os.SystemClock.elapsedRealtime()<pageUntil){delay(250);ui.refreshCache()}
                 isolateSubmittedUnknowns(engine,runId,date,unresolved.filter{ChallengeStore.navigationBlockingAd(it)})
-                prior=ChallengeStore.rows(svc,date)
             }
+            val (rowsAtDecision,openToday)=ParkedResumeStartup.inventoryForArbitration({
+                ui.refreshCache()
+                val caption=resumeCaptionPresent()
+                val rows=ChallengeStore.rows(svc,date)
+                val managed=caption&&engine.resumeOnCategoryPopup!=null&&!MaxBoostCoordinator.hasPending(svc,date)&&
+                    (0 until rows.length()).any{ChallengeRecoveryPolicy.untappedParked(rows.getJSONObject(it),date)}
+                val owners=if(caption&&!managed&&officialResumePrompt()!=null)openResumeRows(date) else emptyList()
+                ParkedResumeStartup.Inventory(rows to owners,caption,managed)
+            },engine.resumeOnCategoryPopup)
+            prior=rowsAtDecision
             val pending = (0 until prior.length()).map { prior.getJSONObject(it) }
                 .filter { it.optString("state") in setOf("AD_OPENING", "UNCONFIRMED", "JOINED")||ChallengeStore.navigationBlockingAd(it) }
                 .filterNot{PendingInitialJoinStore.isolated(it,date)||ReserveDay.handedOver(it)}.filter { row->TravelSelection.enabled(svc,Cat.ofName(row.optString("cat"))!!) || row.optString("state") in setOf("AD_OPENING","UNCONFIRMED") }
             // Codex review A5: a card held aside in this process holds only itself; it is never re-entered here today.
             val recoverablePending=pending.filter{ChallengeStore.navigationBlockingAd(it)||!cleanIsolationPage()}
                 .filterNot{ResumeSetAsideMemory.has(date,it.optString("key"))}
-            ui.refreshCache()
-            val openToday = if (officialResumePrompt() == null) emptyList() else openResumeRows(date)
             val shouldResolveOwner = openToday.size > 1 ||
                 (openToday.size == 1 && UnassignedResumeBudget.used(svc,date,openToday.single()) > 0)
             if (shouldResolveOwner) {
