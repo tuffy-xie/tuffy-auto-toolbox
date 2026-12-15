@@ -822,10 +822,22 @@ class AutomationEngine(
         return LimitedVisibleList(list,nodes,date=="\u4eca\u65e5")
     }
 
-    private suspend fun limitedCurrentScope(cat:Cat,anchor:AccessibilityNodeInfo):Boolean {
-        if(limitedVisibleList(cat,anchor)?.todayMarked!=true||categoryRow()?.windowId!=anchor.windowId)return false
-        val marked=tomorrowTiles().second.filter{it.kind==TomorrowCategoryStart.Kind.SELECTED}
-        return marked.singleOrNull()?.cat==cat&&limitedVisibleList(cat,anchor)?.todayMarked==true
+    private fun limitedFrameTitles(frame:LimitedVisibleList,anchor:AccessibilityNodeInfo) =
+        frame.nodes.filter{it.viewIdResourceName=="$pkg:id/text_name"&&isInsideLimitedList(it,anchor)}
+
+    private suspend fun limitedConfirmedFrame(cat:Cat,anchor:AccessibilityNodeInfo):LimitedVisibleList? {
+        val before=limitedVisibleList(cat,anchor)?.takeIf{it.todayMarked}?:return null
+        if(categoryRow()?.windowId!=anchor.windowId)return null
+        fun stamp(frame:LimitedVisibleList)=limitedFrameTitles(frame,anchor).map{
+            Triple(it,ui.label(it),Rect().also{r->it.getBoundsInScreen(r)})
+        }
+        val beforeStamp=stamp(before)
+        val selected=tomorrowTiles().second.filter{it.kind==TomorrowCategoryStart.Kind.SELECTED}
+        if(selected.singleOrNull()?.cat!=cat)return null
+        val after=limitedVisibleList(cat,anchor)?.takeIf{it.todayMarked}?:return null
+        // Same native rows bracket the live selected-icon read. Cached category and unchanged window/list
+        // identities alone cannot bind a frame, including when the category returns before the final edge.
+        return after.takeIf{beforeStamp==stamp(it)}
     }
 
     private fun isInsideLimitedList(node:AccessibilityNodeInfo,list:AccessibilityNodeInfo):Boolean {
@@ -852,12 +864,12 @@ class AutomationEngine(
     }
 
     suspend fun scanLimitedCardsForCoverage(cat:Cat):LimitedPageScan {
-        val found=linkedMapOf<String,LimitedListCard>()
+        val found=LimitedFrameCards()
         var anchor:AccessibilityNodeInfo?=null
         suspend fun incomplete(reason:String,canRecheck:Boolean):LimitedPageScan {
             val list=anchor
-            return LimitedPageScan.recover(reason,found.values.toList()) {
-                canRecheck&&list!=null&&limitedCurrentScope(cat,list)
+            return LimitedPageScan.recover(reason,found.snapshot()) {
+                canRecheck&&list!=null&&limitedConfirmedFrame(cat,list)!=null
             }
         }
         try {
@@ -865,18 +877,18 @@ class AutomationEngine(
                 return incomplete("limited_category_or_top_unverified",false)
             val bound=limitedVisibleList(cat)?.list?:return incomplete("limited_list_scope_unverified",false)
             anchor=bound
-            if(!limitedCurrentScope(cat,bound))return incomplete("limited_scope_unverified_at_start",false)
             var signature:String?=null
             var stable=0
             repeat(40) {
-                val frame=limitedVisibleList(cat,bound)?:return incomplete("limited_list_or_scope_lost",false)
-                val titles=frame.nodes.filter{it.viewIdResourceName=="$pkg:id/text_name"&&isInsideLimitedList(it,bound)}
-                val observed=titles.mapNotNull{n->
+                val confirmed=limitedConfirmedFrame(cat,bound)
+                val titles=confirmed?.let{limitedFrameTitles(it,bound)}.orEmpty()
+                if(!found.readFrame(confirmed!=null,titles){n->
                     val label=ui.label(n).trim()
                     if(label.isEmpty())null else LimitedListCard(cat,label,cardPeriod(n))
-                }
-                if(limitedVisibleList(cat,bound)==null)return incomplete("limited_list_or_scope_lost",false)
-                observed.forEach{card->found.putIfAbsent(card.title+"|"+card.deadline,card)}
+                })return incomplete("limited_list_or_scope_lost",false)
+                val frame=checkNotNull(confirmed)
+                if(limitedVisibleList(cat,bound)?.todayMarked!=true)
+                    return incomplete("limited_list_or_scope_lost",false)
                 val current=titles.joinToString("|"){ui.label(it)+"@"+topOf(it)}
                 stable=if(current==signature)stable+1 else 0
                 signature=current
@@ -889,8 +901,7 @@ class AutomationEngine(
                     })
                     if(loading){delay(650);return@repeat}
                     // Reconfirm the actual selected category/date, then use only this current native list as edge proof.
-                    if(!limitedCurrentScope(cat,bound))return incomplete("limited_scope_lost_at_edge",false)
-                    val edge=limitedVisibleList(cat,bound)?:return incomplete("limited_list_lost_at_edge",false)
+                    val edge=limitedConfirmedFrame(cat,bound)?:return incomplete("limited_scope_lost_at_edge",false)
                     val edgeStill= edge.nodes.filter{it.viewIdResourceName=="$pkg:id/text_name"&&isInsideLimitedList(it,bound)}
                         .joinToString("|"){ui.label(it)+"@"+topOf(it)}==current
                     val forwardNow=edge.list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD||
@@ -901,7 +912,7 @@ class AutomationEngine(
                     })
                     if(!edgeStill||forwardNow||edgeLoading)return incomplete("limited_native_edge_changed",true)
                     val officialEmpty=edge.nodes.any{ui.label(it)=="\u53c2\u52a0\u53ef\u80fd\u306a\u30c1\u30e3\u30ec\u30f3\u30b8\u306f\u3042\u308a\u307e\u305b\u3093"}
-                    return checkNotNull(LimitedPageScan.stableEnd(found.values.toList(),false,officialEmpty,
+                    return checkNotNull(LimitedPageScan.stableEnd(found.snapshot(),false,officialEmpty,
                         edge.todayMarked,limitedLastNativeRowVisible(edge.list)))
                 }
                 if(stable>=5)return incomplete("limited_stuck_with_scroll_left",true)

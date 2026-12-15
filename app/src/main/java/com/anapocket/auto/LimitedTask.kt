@@ -151,6 +151,20 @@ data class LimitedPageScan(
     }
 }
 
+/** One continuous confirmed category/day/list scan. A failed frame ends it; a later matching frame
+ * cannot fill the unknown gap. A recoverable decoder exception keeps the already-decoded prefix. */
+internal class LimitedFrameCards {
+    private val cards=linkedMapOf<Pair<String,String?>,LimitedListCard>()
+    private var broken=false
+    fun <N> readFrame(scopeVerified:Boolean,nodes:Iterable<N>,decode:(N)->LimitedListCard?):Boolean {
+        if(!scopeVerified)broken=true
+        if(broken)return false
+        for(node in nodes)decode(node)?.let{card->cards.putIfAbsent(card.title to card.deadline,card)}
+        return true
+    }
+    fun snapshot():List<LimitedListCard> = cards.values.toList()
+}
+
 interface LimitedPort {
     fun stopped(): Boolean
     suspend fun prepare(cat: Cat): Boolean

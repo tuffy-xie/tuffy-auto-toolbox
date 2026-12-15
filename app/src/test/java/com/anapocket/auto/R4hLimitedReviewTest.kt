@@ -147,6 +147,36 @@ class R4hLimitedReviewTest {
         assertFalse(contradictory.verifiedEnd);assertTrue(contradictory.cardsForReopen.isEmpty())
     }
 
+    @Test fun sameWindowAndListCannotBlendAThenBThenAOrAMissingTodayMarker() {
+        for(hiddenToday in listOf(false,true)) {
+            val cards=LimitedFrameCards()
+            val a=LimitedListCard(Cat.CAR,"A-first","2026/12/31")
+            val unproved=LimitedListCard(Cat.CAR,if(hiddenToday) "A-unproved-date" else "B-foreign","2026/12/31")
+            val returned=LimitedListCard(Cat.CAR,"A-final","2026/12/31")
+            assertTrue(cards.readFrame(true,listOf(a)){it})
+            assertFalse(cards.readFrame(false,listOf(unproved)){error("unverified frame decoded")})
+            assertFalse(cards.readFrame(true,listOf(returned)){error("after scope gap this scan cannot resume")})
+            assertEquals(listOf(a),cards.snapshot())
+        }
+    }
+
+    @Test fun secondNodeFaultOnFirstConfirmedFramePreservesFirstCandidate() = runBlocking {
+        val found=LimitedFrameCards()
+        val first=LimitedListCard(Cat.CAR,"A-first","2026/12/31")
+        val fault=IllegalStateException("injected cardPeriod fault")
+        try {
+            found.readFrame(true,listOf(1,2)){if(it==1) first else throw fault}
+            fail("fault not injected")
+        } catch(e:IllegalStateException){assertSame(fault,e)}
+        assertEquals(listOf(first),found.snapshot())
+        val live=LimitedPageScan.recover("scan_exception",found.snapshot()){true}
+        assertEquals(listOf(first),live.cardsForReopen)
+        assertFalse(live.verifiedEnd)
+        val lost=LimitedPageScan.recover("scan_exception",found.snapshot()){false}
+        assertEquals(listOf(first),lost.cards)
+        assertTrue(lost.cardsForReopen.isEmpty())
+    }
+
     @Test fun exceptionalRecoveryKeepsCardEvidenceButReopensOnlyFromAnIndependentlyVerifiedScope() = runBlocking {
         val known=listOf(LimitedListCard(Cat.CAR,title,"2026/12/31\u307e\u3067"))
         val live=LimitedPageScan.recover("refresh_failed",known){true}
