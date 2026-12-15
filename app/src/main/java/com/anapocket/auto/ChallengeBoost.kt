@@ -2150,6 +2150,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             ChallengeStore.setCoverage(svc,date,cat,0)
             deferredColumns.add(cat)
         }
+        if(engine.holdUnverifiedColumn!=null)engine.deferredAfterResume={it in deferredColumns}
         if(engine.holdUnverifiedColumn!=null)engine.reviewLegacyOwnerAfterClosedMax=review@{closed->
             if(OfficialAdStore.attemptsInLedger(svc,date).any{!it.terminal}||LimitedVideoHold.active(svc,date))return@review false
             val candidates=ChallengeRecoveryPolicy.legacyOwnerReviewAfterClosedMax(todayRows(date),closed,date){
@@ -2158,7 +2159,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(candidates.isEmpty())return@review false
             val rt=AutoAccessibilityService.currentRunId?:return@review false
             reviewHandoverMax(rt,date,candidates)
-            true // The MAX coordinator must reprove Home/List and rerun the existing locked journal guard.
+            engine.returnFromLegacyOwnerAudit() // MAX still reproves the final page and repeats the locked guard.
         }
         val overlay = OverlayKeeper(svc)
         val attemptedKeys=mutableSetOf<String>()
@@ -2235,6 +2236,19 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             }
             }
             consumeVerifiedTravel()
+            var checkedLatePrompt=false
+            if(ordinaryDaily&&allCards&&!pilot&&settingsOverride==null)engine.resumeOnCategoryPopup=late@{
+                if(checkedLatePrompt)error(ParkedResumeStartup.WAIT_REASON)
+                checkedLatePrompt=true
+                val rt=AutoAccessibilityService.currentRunId?:return@late false
+                val result=recoverParkedAtStartup(rt,date)
+                if(result!=ParkedResumeStartup.Outcome.PAGE_READY)error(ParkedResumeStartup.WAIT_REASON)
+                consumeVerifiedTravel()
+                true
+            }
+            if(!MaxBoostCoordinator.hasPending(svc,date)&&resumeCaptionPresent()&&
+                todayRows(date).any { ChallengeRecoveryPolicy.untappedParked(it,date) })
+                engine.resumeOnCategoryPopup?.invoke()
             if(deferredColumns.isEmpty())try{MaxBoostCoordinator.recover(svc,engine,runId,date,allowLogin)}catch(t:MaxBoostCompletionFailure){
                 // Codex review A5: Max refused the final 「再開する」 by quota or ownership (never a sixth tap, never another
                 // card's prompt). The official recovery below, which restarts between taps and closes at the limit, takes
@@ -2432,16 +2446,6 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val pendingLines=mutableListOf<String>()
             /** Keys already listed as 待核实 by this run's column re-checks (never listed twice). */
             val listedPending=mutableSetOf<String>()
-            var checkedLatePrompt=false
-            if(ordinaryDaily&&allCards&&!pilot&&settingsOverride==null)engine.resumeOnCategoryPopup=late@{
-                if(checkedLatePrompt)error(ParkedResumeStartup.WAIT_REASON)
-                checkedLatePrompt=true
-                val rt=AutoAccessibilityService.currentRunId?:return@late false
-                val result=recoverParkedAtStartup(rt,date)
-                if(result!=ParkedResumeStartup.Outcome.PAGE_READY)error(ParkedResumeStartup.WAIT_REASON)
-                consumeVerifiedTravel()
-                true
-            }
             for(cat in categories){
                 if(!TravelSelection.enabled(svc,cat)){TravelSelection.audit(svc,date,runId,cat);continue}
                 if(!live())break
@@ -2463,7 +2467,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 try{
                     ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,ChallengeScanStatus.SCANNING)
                     ChallengeStore.setCoverage(svc,date,cat,0)
-                    check(engine.prepareFilteredCategory(cat,allowLoginSubmission=false)){"category_filter_unreachable_"+cat}
+                    val prepared=engine.prepareFilteredCategory(cat,allowLoginSubmission=false)
+                    if(cat in deferredColumns)continue // Late official resume can finish MAX inside prepare.
+                    check(prepared){"category_filter_unreachable_"+cat}
                     var categoryEpoch=navigationEpoch
                     // 12/06 user acceptance + Codex review D: the shared ColumnSweepRunner (the acceptance tests run the same one):
                     // complete joinable snapshot → process → complete re-scan until nothing actionable remains. Local records

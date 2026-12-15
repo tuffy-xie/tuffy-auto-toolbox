@@ -71,6 +71,29 @@ class ResumeOwnerHandoverTest {
         assertTrue(ChallengeRecoveryPolicy.legacyOwnerReviewAfterClosedMax(rows+active,"WALK|4km",day){null}.isEmpty())
     }
 
+    @Test fun participantAuditMustExplicitlyLeaveParticipatingBeforeClosureCanBeRetried()=kotlinx.coroutines.runBlocking {
+        var current=ChallengeRecoveryPolicy.PostOwnerAuditPage.READY
+        var persisted=false
+        val events=mutableListOf<String>()
+        val passed=ChallengeRecoveryPolicy.persistClosedListWithReview(
+            {current==ChallengeRecoveryPolicy.PostOwnerAuditPage.READY},
+            { events.add("commit"); persisted },
+            {
+                current=ChallengeRecoveryPolicy.PostOwnerAuditPage.PARTICIPATING
+                events.add("audit")
+                ChallengeRecoveryPolicy.returnFromOwnerAudit({current},
+                    {events.add("joinable");current=ChallengeRecoveryPolicy.PostOwnerAuditPage.JOINABLE_OTHER_DAY;true},
+                    {events.add("today");current=ChallengeRecoveryPolicy.PostOwnerAuditPage.READY;persisted=true;true})
+            },{events.add("reproved");current==ChallengeRecoveryPolicy.PostOwnerAuditPage.READY})
+        assertTrue(passed)
+        assertEquals(listOf("commit","audit","joinable","today","reproved","commit"),events)
+
+        current=ChallengeRecoveryPolicy.PostOwnerAuditPage.PARTICIPATING
+        assertFalse(ChallengeRecoveryPolicy.returnFromOwnerAudit({current},{true},{error("today must not be touched")}))
+        current=ChallengeRecoveryPolicy.PostOwnerAuditPage.UNKNOWN
+        assertFalse(ChallengeRecoveryPolicy.returnFromOwnerAudit({current},{error("no tab click")},{error("no date click")}))
+    }
+
     @Test fun parkedZeroTapLegacyAttemptNeedsItsOwnAdvancedPanel() {
         val keyCurrent="WALK|4km"
         val current=JSONObject().put("key",keyCurrent).put("date",day).put("joined",true).put("boost",1)

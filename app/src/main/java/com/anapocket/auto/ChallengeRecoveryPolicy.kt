@@ -270,6 +270,22 @@ object ChallengeRecoveryPolicy {
         }}.orEmpty()
     }
 
+    enum class PostOwnerAuditPage { READY, PARTICIPATING, JOINABLE_OTHER_DAY, UNKNOWN }
+    /** Only neutral ANA tabs/date controls: neither a category choice nor a business action. */
+    suspend fun returnFromOwnerAudit(page:()->PostOwnerAuditPage,joinable:suspend ()->Boolean,
+        today:suspend ()->Boolean):Boolean {
+        var current=page()
+        if(current==PostOwnerAuditPage.PARTICIPATING){
+            if(!joinable())return false
+            current=page()
+        }
+        if(current==PostOwnerAuditPage.JOINABLE_OTHER_DAY){
+            if(!today())return false
+            current=page()
+        }
+        return current==PostOwnerAuditPage.READY
+    }
+
     suspend fun persistClosedListWithReview(initialClean:()->Boolean,commit:()->Boolean,
         review:(suspend ()->Boolean)?,reprovedClean:()->Boolean):Boolean {
         if(!initialClean())return false

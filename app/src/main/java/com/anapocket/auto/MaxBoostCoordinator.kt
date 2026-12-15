@@ -426,19 +426,20 @@ object MaxBoostCoordinator {
             private suspend fun deferClosedNative(window:Int,page:MaxBoostPage):Boolean {
                 val hold=engine.holdUnverifiedColumn?:return false
                 val cat=Cat.ofName(binding.cat)?:return false
-                fun safe(expectedWindow:Int?):Boolean {
+                fun safe():Boolean {
                     if(!allowed()||TokyoDate.of()!=binding.date||ReserveDay.active!=null||visible(svc))return false
                     val fresh=screen.capture(binding).frame
                     return fresh.page in setOf(MaxBoostPage.LIST,MaxBoostPage.HOME)&&fresh.trusted&&
-                        (expectedWindow==null||fresh.windowId==expectedWindow&&fresh.page==page)&&engine.cleanTodayAfterMax(fresh.windowId,home=fresh.page==MaxBoostPage.HOME)
+                        engine.cleanTodayAfterMax(fresh.windowId,home=fresh.page==MaxBoostPage.HOME)
                 }
-                if(page==MaxBoostPage.LIST&&stalled!=MaxBoostDialogPolicy.CATEGORY_RESTORE_ATTEMPTS||!safe(window))return false
+                // The dismissed journal retains the original page. Restoring the category may have since switched surfaces.
+                if(window<0||!MaxBoostDialogPolicy.canDeferFromCurrentPage(page,screen.capture(binding).frame.page,stalled)||!safe())return false
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if(!hold(cat))return false
                 val review=engine.reviewLegacyOwnerAfterClosedMax
                 val recheck:(suspend ()->Boolean)?=if(review==null)null else {{review(binding.key)}}
-                return ChallengeRecoveryPolicy.persistClosedListWithReview({safe(window)},
-                    {MaxBoostCompletionStore.deferClosed(svc,binding)},recheck,{safe(null)})
+                return ChallengeRecoveryPolicy.persistClosedListWithReview(::safe,
+                    {MaxBoostCompletionStore.deferClosed(svc,binding)},recheck,::safe)
             }
             override suspend fun routed(){
                 MaxBoostCompletionStore.update(svc,binding){it.put("phase","ROUTED")}

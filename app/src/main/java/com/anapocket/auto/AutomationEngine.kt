@@ -354,6 +354,7 @@ class AutomationEngine(
     internal var holdUnverifiedColumn:((Cat)->Boolean)?=null
     internal var reviewLegacyOwnerAfterClosedMax:(suspend (String)->Boolean)?=null
     internal var resumeOnCategoryPopup:(suspend ()->Boolean)?=null
+    internal var deferredAfterResume:((Cat)->Boolean)?=null
     internal fun cleanTodayAfterMax(window:Int,home:Boolean=false):Boolean {
         ui.refreshCache()
         if(stop||TokyoDate.of()!=scanDate||window<0||ui.root()?.windowId!=window||
@@ -397,6 +398,55 @@ class AutomationEngine(
             ui.root()?.windowId==window&&!stop&&TokyoDate.of()==scanDate
     }
 
+    /** The owner detail audit exits on ANA's participating list. Return using native tabs, never an old category. */
+    internal suspend fun returnFromLegacyOwnerAudit():Boolean {
+        val joinable="\u53c2\u52a0\u53ef\u80fd"
+        val participating="\u53c2\u52a0\u4e2d"
+        val all="\u3059\u3079\u3066"
+        val tomorrow="\u660e\u65e5"
+        fun page():ChallengeRecoveryPolicy.PostOwnerAuditPage {
+            val unknown=ChallengeRecoveryPolicy.PostOwnerAuditPage.UNKNOWN
+            ui.refreshCache()
+            val root=ui.root()?.takeIf{it.packageName?.toString()==pkg}?:return unknown
+            val id=root.windowId
+            val windows=svc.windows
+            val own=windows.singleOrNull{it.id==id&&it.isFocused&&it.isActive}?:return unknown
+            if(stop||TokyoDate.of()!=scanDate||!AutoAccessibilityService.isConnected()||
+                AutoAccessibilityService.foregroundActivity!=MaxBoostDialogPolicy.ACTIVITY)return unknown
+            if(cleanTodayAfterMax(id))return ChallengeRecoveryPolicy.PostOwnerAuditPage.READY
+            val nodes=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==id&&it.packageName?.toString()==pkg}
+            val ids=nodes.mapNotNull{it.viewIdResourceName}.toSet()
+            val labels=nodes.map(ui::label)
+            // A participating list also contains the bottom Home label. Do not classify it as Home.
+            if("$pkg:id/list" !in ids&&cleanTodayAfterMax(id,home=true))
+                return ChallengeRecoveryPolicy.PostOwnerAuditPage.READY
+            if(!SubmittedUnknownIsolationPolicy.cleanNativePage(ui.currentPackage(),AutoAccessibilityService.foregroundActivity,
+                    ids,labels,AdUiClose(svc).isRecoverableSurface())||
+                ids.any{it.startsWith("android:id/button")||it.substringAfterLast('/') in
+                    setOf("message","design_bottom_sheet","image_close","button_no","ok_button","close")}||
+                cornerCloseNode(nodes)!=null||"$pkg:id/list" !in ids)return unknown
+            val tab=nodes.singleOrNull{ui.label(it)==joinable&&it.isEnabled}?:return unknown
+            val date=dateControls().singleOrNull{it.windowId==id}
+            val next=when{
+                date!=null&&ui.label(date)==tomorrow&&"$pkg:id/category_filter_compose_view" in ids->
+                    ChallengeRecoveryPolicy.PostOwnerAuditPage.JOINABLE_OTHER_DAY
+                date==null&&participating in labels&&all in labels->ChallengeRecoveryPolicy.PostOwnerAuditPage.PARTICIPATING
+                else->unknown
+            }
+            val target=if(next==ChallengeRecoveryPolicy.PostOwnerAuditPage.JOINABLE_OTHER_DAY)date?:return unknown else tab
+            val bounds=Rect().also(target::getBoundsInScreen)
+            if(bounds.isEmpty||windows.any{w->w.id!=id&&(w.isActive||w.isFocused||
+                    w.layer>=own.layer&&Rect.intersects(bounds,Rect().also{w.getBoundsInScreen(it)}))})return unknown
+            return next
+        }
+        return ChallengeRecoveryPolicy.returnFromOwnerAudit(::page,
+            {page()==ChallengeRecoveryPolicy.PostOwnerAuditPage.PARTICIPATING&&selectNativeChallengeTab(joinable){
+                val now=page();now==ChallengeRecoveryPolicy.PostOwnerAuditPage.READY||
+                    now==ChallengeRecoveryPolicy.PostOwnerAuditPage.JOINABLE_OTHER_DAY
+            }},
+            {page()==ChallengeRecoveryPolicy.PostOwnerAuditPage.JOINABLE_OTHER_DAY&&switchControlToToday()})
+    }
+
     /** Keep a proven native joinable list in place after closing the task's final Boost dialog. */
     suspend fun keepTodayCategory(cat:Cat):Boolean {
         val position=todayList(cat)?:return false
@@ -424,15 +474,19 @@ class AutomationEngine(
                 allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin)
             if(first.ok)return true
             val resume=resumeOnCategoryPopup
-            return dayOffset==0&&first.reason==StartupAdSequence.CHALLENGE_RESUME&&resume!=null&&resume()&&
+            return dayOffset==0&&first.reason==StartupAdSequence.CHALLENGE_RESUME&&resume!=null&&resume()&&deferredAfterResume?.invoke(cat)!=true&&
                 flow.prepare(tag+System.currentTimeMillis(),launch=false,
                     allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin).ok
         }
-        check(prepareHere("NAV")) { "startup_popup_blocks_category_navigation" }
+        val navReady=prepareHere("NAV")
+        if(deferredAfterResume?.invoke(cat)==true)return false
+        check(navReady) { "startup_popup_blocks_category_navigation" }
         clearCategoryOverlays()
         check(ensureListPage() && ensureChallengeTab()) { "filtered_list_unreachable" }
         clearCategoryOverlays()
-        check(prepareHere("CATNAV")){"category_popup_blocks_navigation"}
+        val catNavReady=prepareHere("CATNAV")
+        if(deferredAfterResume?.invoke(cat)==true)return false
+        check(catNavReady){"category_popup_blocks_navigation"}
         // A selected joinable tab does not expand its collapsed header when tapped again.
         check(scrollToTop()) { "filtered_navigation_top_not_verified" }
         if(categoryRow()==null){

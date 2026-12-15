@@ -81,6 +81,12 @@ class MaxBoostCompletionTest {
         assertEquals("CLOSED_UNROUTED",p.j.phase)
         assertEquals(1,p.actions.size)
     }
+    @Test fun closureAllowsEitherCurrentNativeSurfaceAfterCategoryNavigation() {
+        assertTrue(MaxBoostDialogPolicy.canDeferFromCurrentPage(MaxBoostPage.HOME,MaxBoostPage.LIST,0))
+        assertTrue(MaxBoostDialogPolicy.canDeferFromCurrentPage(MaxBoostPage.LIST,MaxBoostPage.HOME,0))
+        assertFalse(MaxBoostDialogPolicy.canDeferFromCurrentPage(MaxBoostPage.HOME,MaxBoostPage.RESUME_PROMPT,0))
+        assertFalse(MaxBoostDialogPolicy.canDeferFromCurrentPage(MaxBoostPage.LIST,MaxBoostPage.LIST,0))
+    }
     @Test fun nonClickableOkUsesItsNativeClickableContainerFirst()=runBlocking {
         val p=Port();p.textClickable=false;p.containerClickable=true;MaxBoostCompletionFlow(binding,p).run()
         assertEquals(listOf("NATIVE_CONTAINER"),p.actions.map{it.first})

@@ -85,6 +85,9 @@ object MaxBoostDialogPolicy {
     }
     fun blocksRoutine(result:String,pending:Boolean)=pending||result.contains("MAX_BOOST_")
     fun safePost(page:MaxBoostPage)=page in setOf(MaxBoostPage.DETAIL,MaxBoostPage.LIST,MaxBoostPage.HOME)
+    fun canDeferFromCurrentPage(dismissed:MaxBoostPage,current:MaxBoostPage,stalled:Int):Boolean =
+        dismissed in setOf(MaxBoostPage.HOME,MaxBoostPage.LIST)&&current in setOf(MaxBoostPage.HOME,MaxBoostPage.LIST)&&
+            (dismissed!=MaxBoostPage.LIST||current!=MaxBoostPage.LIST||stalled==CATEGORY_RESTORE_ATTEMPTS)
     fun minimalFits(existing:Long,bytes:Int)=existing>=0&&bytes in 1..8192&&existing+bytes<=64L*1024
 }
 interface MaxBoostCompletionPort {
