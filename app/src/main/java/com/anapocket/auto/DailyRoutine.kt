@@ -48,6 +48,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         var limitedTried=false
         var limitedPageUnopened=false
         var startupWaitingForAds=false
+        var cappedHandoff:(()->Boolean)?=null
+        var quotaHeld=false
         // Snapshot before this run's STARTUP progress replaces the previous run's steps.
         var previous=RoutineStore.read(svc,date)
         val port=object:RoutinePort{
@@ -76,6 +78,10 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 return flow.prepare(run+"_after_challenge_resume",launch=false,allowLoginSubmission=allowLogin)
             }
             override suspend fun startup():RoutineStepResult{
+                cappedHandoff=null;quotaHeld=false
+                return startupStep()
+            }
+            private suspend fun startupStep():RoutineStepResult{
                 if(!challengesOnly)try{
                     TomorrowReserveStep.resumeBeforeDaily(svc,settings,date,run)
                 }catch(t:kotlinx.coroutines.CancellationException){throw t}
@@ -89,7 +95,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(RoutineRecoveryNavigation.reviewChallengeFirst(challengesOnly,existingChallenge))return RoutineStepResult("DEFERRED","先核对原出行观看及官方续接入口，未启动新的签到广告")
                 if(challengesOnly){val r=startupWithChallengeResume(false);return RoutineStepResult(if(r.ok)"REVIEW_ONLY" else "BLOCKED",if(r.ok)"仅重新核对出行任务；签到记录保留" else r.reason,r.ok)}
                 if(TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date))return RoutineStepResult("DEFERRED","先恢复已记录的出行任务，未启动新的签到广告")
-                startupWaitingForAds=!OfficialAdStore.allResolved(svc,date)
+                startupWaitingForAds=!OfficialAdStore.allResolved(svc,date)&&cappedHandoff?.invoke()!=true
                 if(startupWaitingForAds)
                     return RoutineStepResult("DEFERRED","先核对已预留的每日广告，未重新打开观看")
                 val checked=startupWithChallengeResume(true)
@@ -198,23 +204,37 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     if(!gate.ok)return RoutineStepResult("BLOCKED",gate.reason,false)
                 }
                 val child="AD"+java.util.UUID.randomUUID().toString()
-                val r=DailyAdTaskController(svc).run(child,if(manual)"routine-manual" else "routine-schedule",manualNew=manual)
+                val controller=DailyAdTaskController(svc)
+                val r=controller.run(child,if(manual)"routine-manual" else "routine-schedule",manualNew=manual)
                 DailyAdStore.saveResult(svc,r)
                 val own=DailyAdStore.allAttempts(svc,date).filter{it.runId==child}
-                val ok=OfficialLoadFailurePolicy.routineAllowed(r.limitReached,r.blockedReason,own,OfficialAdStore.reviewedKeys(svc,date))
-                return RoutineStepResult(if(!ok)"BLOCKED" else if(r.limitReached)"LIMIT_REACHED" else "DONE" ,
+                val safe=OfficialLoadFailurePolicy.routineAllowed(r.limitReached,r.blockedReason,own,OfficialAdStore.reviewedKeys(svc,date))
+                val state=DailyAdRoutineStage.state(r.limitReached,r.stopped,r.blockedReason,r.detail,safe)
+                val ok=state!="BLOCKED"
+                quotaHeld=r.limitReached&&!ok
+                if(state=="LIMIT_REACHED")cappedHandoff={controller.mayLeaveQuota(child)}
+                return RoutineStepResult(state,
                     "官方 "+(OfficialAdStore.counter(svc,date)?.toString()?:"未核对")+"/25 · 本机确认 "+r.completed+" · 待核对 "+r.unconfirmed+(if(ok)"" else "；"+TelegramText.reason(r.blockedReason.ifBlank{r.detail})),ok)
             }
             override suspend fun afterAds(travel:RoutineStepResult?):Map<String,RoutineStepResult>{
-                if(challengesOnly||!settings.adEnabled||(!startupWaitingForAds&&!limitedPageUnopened)||
-                    OfficialAdStore.counter(svc,date)!=25||!OfficialAdStore.allResolved(svc,date))return emptyMap()
+                if(challengesOnly||!settings.adEnabled||(!startupWaitingForAds&&!limitedPageUnopened))return emptyMap()
                 fun live()=connected()&&!stopped()&&sameDate()&&!LimitedVideoHold.active(svc,date)
                 val settled=linkedMapOf<String,RoutineStepResult>()
+                if(OfficialAdStore.counter(svc,date)!=DAILY_AD_LIMIT)return emptyMap()
+                if(!live()||!(cappedHandoff?.invoke()?:OfficialAdStore.allResolved(svc,date))){
+                    quotaHeld=true
+                    val stage=if(startupWaitingForAds)"STARTUP" else "LIMITED"
+                    val held=RoutineStepResult("BLOCKED","official_limit_handoff_unverified",false)
+                    progress(stage,held)
+                    return mapOf(stage to held)
+                }
                 if(startupWaitingForAds&&live()){
                     // The original daily receipt is safe to leave. Re-enter startup once so a retained
                     // review row cannot postpone this day's sign-in until the next scheduled run.
                     progress("STARTUP",RoutineStepResult("RUNNING",RoutinePolicy.stageLabel("STARTUP")))
-                    val result=startup()
+                    val step=startupStep()
+                    val result=if(step.state=="DEFERRED")step.copy(state="BLOCKED",continueRun=false) else step
+                    if(!result.continueRun)quotaHeld=true
                     settled["STARTUP"]=result
                     progress("STARTUP",result)
                 }
@@ -231,6 +251,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             }
             override suspend fun rewards(blockedBefore:Boolean):RoutineStepResult{
                 val latest=Prefs.loadBlocking(svc)
+                if(latest.rewardEnabled&&quotaHeld)return RoutineStepResult("DEFERRED","official_limit_handoff_unverified")
                 if(!latest.rewardEnabled)return RoutineStepResult("DISABLED","领取报酬未开启")
                 if(challengesOnly)return RoutineStepResult("UNCHANGED","本次仅处理出行；领取报酬留到下次")
                 if(LimitedVideoHold.byRun(svc,date,run))return RoutineStepResult("DEFERRED","限定任务的广告参加未确认收尾，领取报酬留到之后继续")

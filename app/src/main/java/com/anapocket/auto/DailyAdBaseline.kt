@@ -12,6 +12,49 @@ class DailyAdBaseline {
     }
 }
 
+/** Temporary evidence for leaving a capped page, never a receipt or permission to start another viewing. */
+internal class DailyQuotaProof {
+    private var window:Int?=null
+    private var verified=false
+    fun clear(){window=null;verified=false}
+    fun sample(id:Int?):Boolean {
+        if(id==null||id<0||(window!=null&&window!=id)){clear();return false}
+        window=id
+        return true
+    }
+    fun settled(counter:Int){verified=counter==DAILY_AD_LIMIT&&window!=null}
+    fun matches(id:Int?)=verified&&id==window
+    fun mayLeave(id:Int?,run:String,date:String,rows:List<AdAttempt>,reviewed:Set<String>):Boolean =
+        matches(id)&&rows.all{a->a.date==date&&a.terminal&&
+            (OfficialLoadFailurePolicy.resolved(a,reviewed)||
+                a.runId!=run&&when(a.dispatchPhase){
+                    ""->true
+                    "RESERVED"->!a.adDepartureObserved
+                    "DISPATCHED"->a.adDepartureObserved
+                    else->false
+                })}
+}
+
+internal enum class DailyAdReceiptReviewCount { QUOTA_ONLY, EXACT_ONE, UNRESOLVED;
+    companion object {
+        fun fromStableOfficial(fresh:Int,prior:Int):DailyAdReceiptReviewCount=when{
+            fresh==DAILY_AD_LIMIT->QUOTA_ONLY
+            fresh in 1 until DAILY_AD_LIMIT&&fresh==prior+1->EXACT_ONE
+            else->UNRESOLVED
+        }
+    }
+}
+
+internal object DailyAdRoutineStage {
+    // The configured batch ending normally is not quota completion or a retryable failure.
+    fun state(limitReached:Boolean,stopped:Boolean,blockedReason:String,detail:String,receiptStateSafe:Boolean):String=when{
+        stopped||blockedReason.isNotBlank()||!receiptStateSafe->"BLOCKED"
+        limitReached->"LIMIT_REACHED"
+        detail=="controlled_run_finished"->"PARTIALLY_COMPLETED"
+        else->"BLOCKED"
+    }
+}
+
 /** Only a deliberate NEW run, after a verified fresh official page; never resolve old ambiguous ads. */
 object DailyAdCounterRefreshPolicy {
     fun candidate(rows: List<AdAttempt>, runId: String, halt: String): Boolean =
