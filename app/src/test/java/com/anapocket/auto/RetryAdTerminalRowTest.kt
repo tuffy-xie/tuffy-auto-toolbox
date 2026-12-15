@@ -13,7 +13,7 @@ class RetryAdTerminalRowTest {
     private val receipt = RetryAdEvidence.PendingReceipt(day, "AD-original", 15, t - 1000)
     private val evidence = RetryAdEvidence.ChildFinish(invocation, t + 80,
         RetryFlowPolicy.AdHold.RECORDED_RECEIPT_UNCONFIRMED_NO_REPLAY,
-        RetryAdEvidence.OfficialRead(invocation, 14, t + 50), receipt)
+        RetryAdEvidence.OfficialRead(invocation, 14, t + 50, 10050), receipt)
     private val source = RetryAdEvidence.CommittedFinish(day, "RT-source", invocation, evidence, t + 90, "today")
     private fun row() = JSONObject().put("runId", "RT-source").put("date", day.toString())
         .put("state", "BLOCKED").put("summary", "unchanged report").put("finishedAt", t + 90)
@@ -39,6 +39,7 @@ class RetryAdTerminalRowTest {
         assertNull(RetryAdTerminalRow.read(row, day, "RT-source"))
         for (wrong in listOf(
             source.copy(adFinish = evidence.copy(official = null)),
+            source.copy(adFinish = evidence.copy(official = evidence.official!!.copy(observedElapsedMs = null))),
             source.copy(adFinish = evidence.copy(unknownReceipt = null)),
             source.copy(adInvocation = invocation.copy(childAd = "AD-other")),
             source.copy(enabledScopeKey = null)
@@ -49,6 +50,40 @@ class RetryAdTerminalRowTest {
         val stopped = row.put("state", "STOPPED")
         RetryAdTerminalRow.decorate(stopped, source)
         assertNull(RetryAdTerminalRow.read(stopped, day, "RT-source"))
+    }
+
+    @Test fun freshlyReopenedStableChildOnlyKeepsSameUnknownWithoutGrantingPlayback() {
+        val capture=RetryAdHoldCapture(invocation,receipt){ w,c ->
+            RetryAdHoldCapture.VerifiedPage(invocation,w,c)
+        }
+        val seen=RetryAdHoldCapture.Clock(t+3_500,20_500)
+        val finish=RetryAdHoldCapture.Clock(t+4_000,21_000)
+        assertNull(capture.originalStillHeld(finish,receipt,true,42))
+        val unqualified=RetryAdHoldCapture(invocation,receipt)
+        unqualified.observed(15,42,seen)
+        assertEquals(15,unqualified.diagnostic!!.count)
+        assertNull(unqualified.originalStillHeld(finish,receipt,true,42))
+        val wrongAd=RetryAdHoldCapture(invocation,receipt){w,c->
+            RetryAdHoldCapture.VerifiedPage(invocation.copy(childAd="AD-manual"),w,c)
+        }
+        wrongAd.observed(15,42,seen)
+        assertNull(wrongAd.originalStillHeld(finish,receipt,true,42))
+        capture.observed(15,42,seen)
+        val proof=capture.originalStillHeld(finish,receipt,true,42)!!
+        assertEquals(15,proof.official!!.count)
+        assertEquals(seen.wallMs,proof.official!!.observedAtMs)
+        assertEquals(seen.elapsedMs,proof.official!!.observedElapsedMs)
+        assertEquals(receipt,proof.unknownReceipt)
+        assertNull(capture.originalStillHeld(finish,receipt.copy(index=16),true,42))
+        assertNull(capture.originalStillHeld(finish,receipt,false,42))
+        assertNull(capture.originalStillHeld(finish,receipt,true,43))
+        assertNull(capture.originalStillHeld(finish.copy(wallMs=t+6_000),receipt,true,42))
+        assertNull(capture.originalStillHeld(finish.copy(elapsedMs=40_000),receipt,true,42))
+        capture.clear()
+        capture.observed(25,42,seen)
+        assertNull(capture.originalStillHeld(finish,receipt,true,42))
+        capture.observed(14,42,seen.copy(wallMs=t+14L*60*60*1000))
+        assertNull(capture.originalStillHeld(finish,receipt,true,42))
     }
 
     @Test fun handoffIsAnExplicitInProcessResultNotAnOldResultJsonOrWrongChild() {

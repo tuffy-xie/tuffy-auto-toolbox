@@ -20,13 +20,13 @@ internal object RetryAdTerminalRow {
         if (call.day != source.routineDay || call.parentRt != source.routineRt || call.childAd.isBlank() ||
             call != end.invocation || end.invocation != read.invocation || receipt.day != call.day ||
             read.observedAtMs !in call.startedAtMs..end.finishedAtMs || end.finishedAtMs > source.finishedAtMs ||
-            read.count !in 0..24 || end.reason != RetryFlowPolicy.AdHold.RECORDED_RECEIPT_UNCONFIRMED_NO_REPLAY ||
+            read.count !in 0..24 || (read.observedElapsedMs?:0L)<=0L || end.reason != RetryFlowPolicy.AdHold.RECORDED_RECEIPT_UNCONFIRMED_NO_REPLAY ||
             receipt.originalAd.isBlank() || receipt.index <= 0 || receipt.startedAtMs !in 1..read.observedAtMs
         ) return
         row.put(KEY, JSONObject()
             .put("parentRt", call.parentRt).put("ad", call.childAd).put("adStartedAt", call.startedAtMs)
             .put("adFinishedAt", end.finishedAtMs).put("reason", end.reason.name)
-            .put("count", read.count).put("readAt", read.observedAtMs)
+            .put("count", read.count).put("readAt", read.observedAtMs).put("readElapsed",read.observedElapsedMs)
             .put("receiptAd", receipt.originalAd).put("receiptIndex", receipt.index)
             .put("receiptStartedAt", receipt.startedAtMs).put("scope", scope))
     }
@@ -39,7 +39,9 @@ internal object RetryAdTerminalRow {
             val payload = row.optJSONObject(KEY) ?: return null
             if (payload.getString("parentRt") != rt) return null
             val call = RetryAdEvidence.Invocation(day, rt, payload.getString("ad"), payload.getLong("adStartedAt"))
-            val read = RetryAdEvidence.OfficialRead(call, payload.getInt("count"), payload.getLong("readAt"))
+            val elapsed=payload.getLong("readElapsed")
+            if(elapsed<=0)return null
+            val read = RetryAdEvidence.OfficialRead(call, payload.getInt("count"), payload.getLong("readAt"),elapsed)
             val pending = RetryAdEvidence.PendingReceipt(day, payload.getString("receiptAd"),
                 payload.getInt("receiptIndex"), payload.getLong("receiptStartedAt"))
             RetryAdEvidence.CommittedFinish(day, rt, call, RetryAdEvidence.ChildFinish(call,

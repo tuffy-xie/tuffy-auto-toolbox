@@ -216,13 +216,15 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     if(!gate.ok)return RoutineStepResult("BLOCKED",gate.reason,false)
                 }
                 val child="AD"+java.util.UUID.randomUUID().toString()
-                val adStartedAt=System.currentTimeMillis()
+                val day=java.time.LocalDate.parse(date)
+                val call=RetryAdEvidence.Invocation(day,run,child,System.currentTimeMillis())
                 val controller=DailyAdTaskController(svc)
-                val r=controller.run(child,if(manual)"routine-manual" else "routine-schedule",manualNew=manual)
+                // The current app exposes no authenticated account/business-day proof on this page.
+                // Native-only samples are diagnostic; they cannot enable a retry route.
+                val r=if(manual)controller.run(child,"routine-manual",manualNew=true)
+                    else controller.runRoutine(call,"routine-schedule",manualNew=false)
                 r.retryAdFinish?.let { evidence ->
-                    val day=java.time.LocalDate.parse(date)
                     val scope=adsScope(settings)
-                    val call=RetryAdEvidence.Invocation(day,run,child,adStartedAt)
                     if(evidence.invocation==call && settings.dayToday && !settings.dayTomorrow && settings.adEnabled &&
                         scope==adsScope(Prefs.loadBlocking(svc))){
                         retryAdPending=RetryAdEvidence.CommittedFinish(day,run,call,evidence,0L,scope)

@@ -18,7 +18,8 @@ internal object RetryAdEvidence {
     data class OfficialRead(
         val invocation: Invocation,
         val count: Int,
-        val observedAtMs: Long
+        val observedAtMs: Long,
+        val observedElapsedMs: Long? = null
     ) // Only the native official counter read made by this child; not the latest counter for the day.
 
     // Same identity tuple as the durable daily receipt. The original playback may be from an older AD.

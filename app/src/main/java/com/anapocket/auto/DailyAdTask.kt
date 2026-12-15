@@ -456,7 +456,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
     private val quota=DailyQuotaProof()
     private var quotaDay=""
     // Only the official daily counter in the same clean, focused ANA entry can end a quota review.
-    private fun fullWindow():Int? {
+    private fun fullWindow(expected:Int=DAILY_AD_LIMIT):Int? {
         val t=CheckinRuntime.ownership.owner()?:return null
         if(t.app!="ANA"||t.run!=AutoAccessibilityService.currentRunId||
             !CheckinRuntime.ownership.valid(t,android.os.SystemClock.elapsedRealtime())||
@@ -470,7 +470,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         if(nodes.any{it.windowId!=id||it.packageName?.toString()!=pkg||it.viewIdResourceName?.substringAfterLast('/') in
                 setOf("message","button1","title_join","title_count","button_see_ad","design_bottom_sheet","image_close")})return null
         val ls=nodes.map{ui.label(it)}
-        if(AdSignals.watched(ls)!=DAILY_AD_LIMIT||AdSignals.error(ls)||AdSignals.receipt(ls)||ChallengeSignals.dialog(ls))return null
+        if(AdSignals.watched(ls)!=expected||AdSignals.error(ls)||AdSignals.receipt(ls)||ChallengeSignals.dialog(ls))return null
+        // The optional provenance path must not bless a repeated native counter label.
+        if(expected!=DAILY_AD_LIMIT && ls.count { it.contains("\u4eca\u65e5\u306e\u8996\u8074\u6e08\u307f\u56de\u6570") }!=1)return null
         val counter=nodes.firstOrNull{ui.label(it).contains("今日の視聴済み回数")}?:return null
         val r=android.graphics.Rect().also{counter.getBoundsInScreen(it)}
         return id.takeIf{!r.isEmpty&&windows.none{w->w.id!=id&&(w.isActive||w.isFocused||
@@ -484,9 +486,11 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         ui.refreshCache()
         return quota.mayLeave(fullWindow(),run,quotaDay,DailyAdStore.allAttempts(svc,quotaDay),OfficialAdStore.reviewedKeys(svc,quotaDay))
     }
-    private suspend fun stableCounter(): Int? {
+    private suspend fun stableCounter(proof:RetryAdHoldCapture?=null): Int? {
         quota.clear()
         val stable = DailyAdBaseline()
+        val provenance = if(proof==null)null else DailyAdBaseline()
+        var provenanceWindow:Int?=null
         val until = android.os.SystemClock.elapsedRealtime() + 15_000L
         while (android.os.SystemClock.elapsedRealtime() < until) {
             if (blocked() || AutoAccessibilityService.stopRequested) return null
@@ -497,12 +501,28 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             if(n==DAILY_AD_LIMIT){
                 if(!quota.sample(fullWindow()))return null
             }else quota.clear()
-            stable.observe(android.os.SystemClock.elapsedRealtime(), n, entry())?.let { quota.settled(it);return it }
+            val ready=entry()
+            if(proof!=null&&n!=null&&n<DAILY_AD_LIMIT&&ready){
+                val window=try { fullWindow(n) } catch(cancelled:kotlinx.coroutines.CancellationException){
+                    throw cancelled
+                } catch(_:RuntimeException){ null }
+                val now=retryClock()
+                val same=window!=null&&window==provenanceWindow
+                if(!same)provenance?.observe(now.elapsedMs,null,false)
+                provenanceWindow=window
+                if(provenance?.observe(now.elapsedMs,n,window!=null)==n)
+                    proof.observed(n,window!!,now)
+            }else if(proof!=null){
+                provenance?.observe(android.os.SystemClock.elapsedRealtime(),null,false)
+                provenanceWindow=null
+            }
+            stable.observe(android.os.SystemClock.elapsedRealtime(), n, ready)?.let { quota.settled(it);return it }
             delay(750L)
         }
         return null
     }
-    private suspend fun refreshOfficialEntry(runId: String): Int? {
+    private suspend fun refreshOfficialEntry(runId: String,proof:RetryAdHoldCapture?=null): Int? {
+        proof?.clear()
         val old = AdSignals.watched(labels())
         evidence(runId, "counter_before_refresh", "officialBeforeRefresh=$old")
         // Recreate the ad tab's page, not merely read the retained WebView again.
@@ -515,7 +535,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         val tab = ui.foregroundNodes().firstOrNull { it.isVisibleToUser && it.isEnabled && ui.label(it) == "広告視聴" } ?: return null
         if (!ui.click(tab)) return null
         delay(1500L)
-        val current = stableCounter() ?: return null
+        val current = stableCounter(proof) ?: return null
         evidence(runId, "counter_after_refresh", "officialBeforeRefresh=$old;officialAfterRefresh=$current;old_records_preserved")
         Logger.i("ADBASELINE", "run=$runId refreshed=$old->$current")
         return current
@@ -712,7 +732,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
      * fresh counter, wait, read it again. A counter that moved by exactly one commits the original receipt; two unchanged
      * reads record the viewing as not counted (UNCONFIRMED kept) and free the next official slot. Nothing is replayed here.
      */
-    private suspend fun reviewUncountedReceipt(runId:String,date:String,a:AdAttempt,onQuota:()->Unit):Boolean {
+    private suspend fun reviewUncountedReceipt(runId:String,date:String,a:AdAttempt,proof:RetryAdHoldCapture?=null,onQuota:()->Unit):Boolean {
         fun live()=TokyoDate.of()==date&&!blocked()&&!AutoAccessibilityService.stopRequested&&AccountSafety.authorize(svc,"daily_uncounted_review")
         if(!OfficialLoadFailurePolicy.mayStartUncounted(OfficialAdStore.attempts(svc,date),date,TokyoDate.of(),OfficialAdStore.hasRecordedReceipt(svc,date,a),
                 System.currentTimeMillis()-a.finishedAt,OfficialAdStore.reviewedKeys(svc,date),OfficialAdStore.uncountedReviews(svc,date)))return false
@@ -737,11 +757,11 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             Logger.i("ADUNCOUNTED","run=$runId index="+a.index+" counted_after_restart after="+fresh);return true
         }
         if(!live()||!navigate(runId,reviewOnly=true))return false
-        val first=refreshOfficialEntry(runId)?:return false
+        val first=refreshOfficialEntry(runId,proof)?:return false
         if(first!=a.officialBefore)return gained(first)
         repeat(150){if(!live())return false;delay(800L)}   // two minutes between the reads
         if(!live()||!navigate(runId,reviewOnly=true))return false
-        val second=refreshOfficialEntry(runId)?:return false
+        val second=refreshOfficialEntry(runId,proof)?:return false
         if(second!=a.officialBefore)return gained(second)
         val adClosed=!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)
         if(!live()||!OfficialAdStore.reviewUncountedReceipt(svc,date,runId,first,second,adClosed)){
@@ -752,7 +772,18 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         Logger.i("ADUNCOUNTED","run=$runId index="+a.index+" not_counted unchanged=$second originalUnconfirmedKept=true")
         return true
     }
-    suspend fun run(runId: String, reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): DailyAdResult {
+    suspend fun run(runId: String, reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): DailyAdResult =
+        runInternal(runId,reason,maxAttempts,manualNew,null)
+
+    internal suspend fun runRoutine(invocation:RetryAdEvidence.Invocation,reason:String,manualNew:Boolean,
+        verifiedPage:((Int,RetryAdHoldCapture.Clock)->RetryAdHoldCapture.VerifiedPage?)?=null):DailyAdResult =
+        runInternal(invocation.childAd,reason,DAILY_AD_LIMIT,manualNew,invocation,verifiedPage)
+
+    private fun retryClock()=RetryAdHoldCapture.Clock(System.currentTimeMillis(),android.os.SystemClock.elapsedRealtime())
+
+    private suspend fun runInternal(runId:String,reason:String,maxAttempts:Int,manualNew:Boolean,
+        invocation:RetryAdEvidence.Invocation?,
+        verifiedPage:((Int,RetryAdHoldCapture.Clock)->RetryAdHoldCapture.VerifiedPage?)?=null):DailyAdResult {
         val date = AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
         if(TokyoDate.of()!=date)return DailyAdResult(runId,date,0,0,0,0,0,false,false,"date_changed","手机日期已变化")
         // Codex B18b gate (1): every daily-ad entry (routine or manual): a leftover ad window of an unproven limited video
@@ -802,8 +833,40 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     val original=old.lastOrNull()?.takeIf{OfficialLoadFailurePolicy.key(it) !in OfficialAdStore.reviewedKeys(svc,date)}
                     if(original!=null&&OfficialAdStore.hasRecordedReceipt(svc,date,original)){
                         if(!navigate(runId,reviewOnly=true))return blockedResult(runId,date,"recorded_daily_receipt_page_unavailable")
-                        val fresh=refreshOfficialEntry(runId)
+                        val call=invocation?.takeIf { it.day.toString()==date && it.childAd==runId &&
+                            it.parentRt==AutoAccessibilityService.currentRunId && it.parentRt!=runId }
+                        val pending=RetryAdEvidence.PendingReceipt(java.time.LocalDate.parse(date),original.runId,original.index,original.startedAt)
+                        val owner=CheckinRuntime.ownership.owner()
+                        val proof=call?.takeIf { owner?.app=="ANA"&&owner.run==it.parentRt }?.let {
+                            RetryAdHoldCapture(it,pending,verifiedPage)
+                        }
+                        val fresh=refreshOfficialEntry(runId,proof)
                         if(fresh==null)return blockedResult(runId,date,"recorded_daily_receipt_counter_unconfirmed_no_replay")
+                        fun held():DailyAdResult {
+                            val result=blockedResult(runId,date,"recorded_daily_receipt_counter_unconfirmed_no_replay")
+                            if(proof==null||call==null||call.parentRt!=AutoAccessibilityService.currentRunId||
+                                owner!=CheckinRuntime.ownership.owner()||TokyoDate.of()!=date||
+                                result.stopped||blocked()||AccountSafetyStore.pending(svc)!=null)return result
+                            try {
+                                val latest=OfficialAdStore.attempts(svc,date,readOnly=true).lastOrNull()?:return result
+                                val latestIdentity=RetryAdEvidence.PendingReceipt(java.time.LocalDate.parse(latest.date),
+                                    latest.runId,latest.index,latest.startedAt)
+                                val currentWindow=proof.count?.let { fullWindow(it) }
+                                val finish=proof.originalStillHeld(retryClock(),latestIdentity,
+                                    !latest.completed&&latest.state==AdState.UNCONFIRMED,currentWindow)
+                                if(finish==null)proof.diagnostic?.let {
+                                    Logger.i("ADCOUNTER_ONLY","parent="+call.parentRt+" child=$runId count="+it.count+
+                                        " observedWall="+it.observedAtMs+" observedElapsed="+it.observedElapsedMs+
+                                        " source=current_native_only no_terminal_receipt_evidence=true")
+                                }
+                                return if(finish==null)result else result.withRetryAdFinish(finish)
+                            } catch(cancelled:kotlinx.coroutines.CancellationException){
+                                throw cancelled
+                            } catch(_:RuntimeException) {
+                                Logger.w("ADCOUNTER_ONLY","child=$runId nativeObservationUnavailable=READ_FAILED")
+                                return result
+                            }
+                        }
                         val savedCounter=OfficialAdStore.counter(svc,date)
                         if(savedCounter!=null&&fresh<savedCounter)return blockedResult(runId,date,"official_counter_regressed")
                         // Quota completion never depends on changing a historical viewing row.
@@ -821,8 +884,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                         else if(!reconciled){
                             // 11/25 (user): restart ANA, read twice; still unchanged, it is recorded as not counted and the ads go on.
                             var full=false
-                            if(fresh!=original.officialBefore||!reviewUncountedReceipt(runId,date,original){full=true})
-                                return blockedResult(runId,date,"recorded_daily_receipt_counter_unconfirmed_no_replay")
+                            if(fresh!=original.officialBefore||!reviewUncountedReceipt(runId,date,original,proof){full=true})
+                                return held()
                             if(full)return capped()
                         }else Logger.i("ADRECOVER","run=$runId originalRun="+original.runId+" index="+original.index+" recorded_receipt_committed no_new_start=true")
                     }else if(original!=null&&(OfficialAdRecoveryPolicy.mayBind(old,date,TokyoDate.of(),OfficialAdStore.counter(svc,date),true)||
