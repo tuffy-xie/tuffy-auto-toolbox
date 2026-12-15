@@ -5,6 +5,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class Cmd028ExhaustedReviewReplay {
+    @Test fun aSingleTwentyFiveAfterCommittedFifteenIsARequestToStabilizeNotAQuotaResult(){
+        val before=DailyAdInlineNavigation.Frame(DailyAdInlineNavigation.Page.ADS,42,15)
+        assertEquals(Cmd028ExactSettlement.Handoff.CONFIRMED,Cmd028ExactSettlement.handoff(before,before))
+        assertEquals(Cmd028ExactSettlement.Handoff.HOLD,Cmd028ExactSettlement.handoff(before,before.copy(count=16)))
+        assertEquals(Cmd028ExactSettlement.Handoff.HOLD,Cmd028ExactSettlement.handoff(before,before.copy(window=43,count=25)))
+        assertEquals(Cmd028ExactSettlement.Handoff.CHECK_STABLE_QUOTA,
+            Cmd028ExactSettlement.handoff(before,before.copy(count=25)))
+    }
+
+    @Test fun stopBetweenNativeProofAndDurableWritePreventsAnySettlement(){
+        var stopped=false
+        var writes=0
+        assertFalse(Cmd028ExactSettlement.commit({stopped},{
+            assertTrue(Thread.holdsLock(ReliableLedger));stopped=true;true
+        }){writes++;true})
+        assertEquals(0,writes)
+        assertFalse(Cmd028ExactSettlement.commit({stopped},{error("stopped before resolver")}){writes++;true})
+        stopped=false
+        assertFalse(Cmd028ExactSettlement.commit({stopped},{false}){writes++;true})
+        assertTrue(Cmd028ExactSettlement.commit({stopped},{true}){
+            assertTrue(Thread.holdsLock(ReliableLedger));writes++;true
+        })
+        assertEquals(1,writes)
+    }
+
     @Test fun genuineTwoReviewsAndThirdPendingStaySeparateFromNativeRecovery() {
         val d=File(System.getProperty("b18j.ads.archive"),"live-451-retry4-041101-1797361686")
         val log=d.resolve("app.log").readLines()

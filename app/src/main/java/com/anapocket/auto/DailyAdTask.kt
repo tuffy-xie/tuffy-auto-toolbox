@@ -783,27 +783,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             n=stableCounter(native,first.window)?:return null
         }
         val fresh=native.read()?.takeIf{DailyAdInlineReview.sameWindow(first,it)&&it.count==n}?:return null
-        val saved=OfficialAdStore.counter(svc,date)
-        if(saved!=null&&n<saved)return null
-        if(!live())return null
-        when(Cmd028ExactSettlement.classify(original.officialBefore,n)){
-            Cmd028ExactSettlement.Route.HOLD -> return null
-            Cmd028ExactSettlement.Route.QUOTA -> {
-                if(!live()||native.read()!=fresh)return null
-                OfficialAdStore.observe(svc,date,n,runId,"official_limit_passive_late_original_unchanged")
-            }
-            Cmd028ExactSettlement.Route.ORIGINAL_EXACT -> {
-                var resolved=false
-                CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false){
-                    if(live()&&native.read()==fresh&&
-                        OfficialAdStore.reconcileRecordedReceipt(svc,date,original,n)){
-                        OfficialAdStore.observe(svc,date,n,runId,"exact_late_original_receipt_no_new_start")
-                        resolved=true
-                    }
-                }
-                if(!resolved)return null
-            }
-        }
+        if(!native.commitPassive(fresh,runId,original))return null
         return DailyAdInlineReview.Continuation(native,fresh)
     }
 
@@ -900,8 +880,22 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 if(old.lastOrNull()?.state==AdState.FAILED)reviewKnownLoadFailure(runId,date)
                 if (passiveContinuation==null&&!navigate(runId)) blockedReason = "ads_page_unreachable"
                 else {
-                    val initialCounter = if(passiveContinuation==null)refreshOfficialEntry(runId)
-                        else passiveContinuation.fresh()?.count
+                    val initialCounter=if(passiveContinuation==null)refreshOfficialEntry(runId) else {
+                        val proof=passiveContinuation
+                        when(Cmd028ExactSettlement.handoff(proof.frame,proof.fresh())){
+                            Cmd028ExactSettlement.Handoff.CONFIRMED->proof.frame.count
+                            Cmd028ExactSettlement.Handoff.CHECK_STABLE_QUOTA->{
+                                val more=stableCounter(proof.port,proof.frame.window)
+                                if(more==DAILY_AD_LIMIT){
+                                    val cap=proof.fresh()
+                                    if(cap?.count==DAILY_AD_LIMIT&&proof.port.commitPassive(cap,runId,null))
+                                        return capped()
+                                }
+                                null
+                            }
+                            Cmd028ExactSettlement.Handoff.HOLD->null
+                        }
+                    }
                     if (initialCounter == null) return blockedResult(runId, date, "fresh_official_counter_unavailable")
                     val previous=OfficialAdStore.counter(svc,date)
                     if(previous!=null && initialCounter<previous)return blockedResult(runId,date,"official_counter_regressed")

@@ -122,6 +122,19 @@ internal class DailyAdInlineNativePort(
         return result
     }
 
+    fun commitPassive(expected:Frame,adRun:String,original:AdAttempt?):Boolean{
+        val held=owner?:return false
+        val n=expected.count?:return false
+        var saved=false
+        CheckinRuntime.ownership.action(held,SystemClock.elapsedRealtime(),false){
+            if(read()!=expected)return@action
+            saved=OfficialAdStore.commitPassiveOfficial(svc,date,adRun,original,n){
+                native(checkStores=false)?.frame==expected
+            }
+        }
+        return saved
+    }
+
     override fun send(expected:Frame,control:Control):Boolean{
         val held=owner?:return false
         var sent=false

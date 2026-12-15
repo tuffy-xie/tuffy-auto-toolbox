@@ -183,6 +183,27 @@ object OfficialAdStore {
                 (saved.finishedAt==0L||receipt.getLong("observedAt")<=saved.finishedAt)
         }.getOrDefault(false)
     }
+    @Synchronized internal fun commitPassiveOfficial(c:Context,date:String,run:String,original:AdAttempt?,
+        n:Int,stillBound:()->Boolean):Boolean {
+        val route=if(original==null&&n==DAILY_AD_LIMIT)Cmd028ExactSettlement.Route.QUOTA
+            else Cmd028ExactSettlement.classify(original?.officialBefore?:-1,n)
+        if(route==Cmd028ExactSettlement.Route.HOLD)return false
+        return Cmd028ExactSettlement.commit(
+            stopped={AutoAccessibilityService.stopRequested||TokyoDate.of()!=date},
+            stillBound=stillBound
+        ){
+            val saved=counter(c,date)
+            if(saved!=null&&n<saved)false
+            else if(route==Cmd028ExactSettlement.Route.ORIGINAL_EXACT&&
+                (original==null||!reconcileRecordedReceipt(c,date,original,n)))false
+            else{
+                observe(c,date,n,run,if(route==Cmd028ExactSettlement.Route.QUOTA)
+                    "official_limit_passive_late_original_unchanged" else "exact_late_original_receipt_no_new_start")
+                true
+            }
+        }
+    }
+
     @Synchronized fun reconcileRecordedReceipt(c:Context,date:String,a:AdAttempt,fresh:Int):Boolean {
         val rows=attempts(c,date);val last=rows.lastOrNull()?:return false
         if(!hasRecordedReceipt(c,date,a)||TokyoDate.of()!=date)return false
