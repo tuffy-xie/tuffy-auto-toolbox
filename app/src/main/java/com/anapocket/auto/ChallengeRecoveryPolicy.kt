@@ -195,17 +195,43 @@ object ChallengeRecoveryPolicy {
                 // As in B196, account for every possible original attempt now; read the native participant after reopening.
                 row.optString("date")==date&&row.optString("key").isNotBlank()&&anchor.optString("runId").isNotBlank()&&
                     anchor.optInt("index")>0&&anchor.optLong("startedAt")>0&&
-                    mayTapResume(ResumeQuota.counted(row)+unassigned(row))
+                    mayTapResume(ResumeQuota.counted(row)+unassigned(row))&&
+                    visibleResumeHasRestartProof(ResumeQuota.counted(row),unassigned(row),ResumeQuota.needsRestart(row),
+                        ResumeQuota.view(row).optLong("countedAt"),attempt.optLong("nativeRecoveryRemovedAt"))
             }
     }
 
-    /** A parked, untouched receipt may be read again only from the exact advanced native panel. */
+    /** No Recents fallback for a visible dialog. An earlier unassigned count has no time proof. */
+    fun visibleResumeHasRestartProof(counted:Int,unassigned:Int,restartStillNeeded:Boolean,
+        countedAt:Long,removedAt:Long):Boolean =
+        unassigned==0&&(counted==0||!restartStillNeeded||countedAt>0&&removedAt>countedAt)
+
     fun deferredAdvancedOwner(rows:List<org.json.JSONObject>,date:String,
-        shown:OfficialChallengeIdentity?):org.json.JSONObject? {
+        shown:OfficialChallengeIdentity?)=deferredPanelOwner(rows,date,shown,afterOfficialResume=false)
+
+    /** Let the existing Boost engine run only the next independently offered action after proved NO_GAIN. */
+    fun nextAfterOfficialNoGain(row:org.json.JSONObject,date:String,shown:OfficialChallengeIdentity?,labels:List<String>):Boolean {
+        val ad=ResumeQuota.anchor(row)?:return false
+        val ads=row.optJSONArray("ads")?:return false
+        val table=ad.optJSONArray("boostSteps")?.takeIf{it.length()==5}?:return false
+        val steps=(0 until table.length()).map{table.optInt(it)}
+        return row.optString("date")==date&&row.optString("state")=="JOINED"&&
+            ad.optBoolean("officialNoGain")&&ad.optString("state")=="FAILED"&&
+            ad.optString("resumeDeferredOutcomeObserved")=="NO_GAIN"&&
+            shown?.boostCount==row.optInt("boost")&&OfficialChallengeBinding.matches(row,ad,shown)&&
+            JoinedChallengeResumePolicy.matches(true,ad.optInt("index"),ads.length(),row.optInt("boost"),
+                row.optInt("offeredReward"),steps,labels)
+    }
+
+    /** An unchanged ordinal is a candidate for stable NO_GAIN review only after an actual official resume. */
+    fun deferredPanelOwner(rows:List<org.json.JSONObject>,date:String,shown:OfficialChallengeIdentity?,
+        afterOfficialResume:Boolean):org.json.JSONObject? {
         if(shown?.boostCount==null)return null
         return rows.singleOrNull{row->
             val ad=ResumeQuota.anchor(row)?:return@singleOrNull false
-            untappedParked(row,date)&&shown.boostCount==row.optInt("boost")+1&&OfficialChallengeBinding.matches(row,ad,shown)
+            val n=row.optInt("boost")
+            untappedParked(row,date)&&(shown.boostCount==n+1||afterOfficialResume&&shown.boostCount==n)&&
+                OfficialChallengeBinding.matches(row,ad,shown)
         }
     }
 

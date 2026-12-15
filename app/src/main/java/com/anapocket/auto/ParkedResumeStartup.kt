@@ -8,6 +8,11 @@ internal object ParkedResumeStartup {
 
     enum class Surface { ABSENT, NATIVE_DISABLED_OR_OCCLUDED, NATIVE_READY }
     enum class Outcome { UNCHANGED, PAGE_READY, SHARED_WAIT }
+    fun nativeSurface(seenCaption:Boolean,ready:Boolean):Surface =
+        if(ready)Surface.NATIVE_READY else if(seenCaption)Surface.NATIVE_DISABLED_OR_OCCLUDED else Surface.ABSENT
+    data class Target(val window:Int,val left:Int,val top:Int,val right:Int,val bottom:Int)
+    fun targetStillMatches(old:Target,current:Target?,sameNode:Boolean,clearAtActualPoint:Boolean):Boolean =
+        sameNode&&clearAtActualPoint&&old==current
     interface Port {
         fun surface(): Surface
         suspend fun readExistingPanel(): Boolean

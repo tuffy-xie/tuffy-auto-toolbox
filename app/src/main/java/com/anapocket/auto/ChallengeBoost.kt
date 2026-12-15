@@ -934,7 +934,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     /** ANA decides which session to reopen. Only the stable native panel can select the row to continue. */
     private suspend fun openUnassignedResume(
         runId: String, date: String, candidates: List<JSONObject>, restartedAfterAd: Boolean = false,
-        parkedOnly:Boolean=false, probeReady:((Int)->Boolean)?=null,
+        parkedOnly:Boolean=false, probeReady:((AccessibilityNodeInfo,Rect)->Boolean)?=null,
         possibleOwners: () -> List<JSONObject>
     ): JSONObject? {
         val day = TokyoDate.of()
@@ -958,7 +958,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if (candidates.isEmpty() || !safe() || !AccountSafety.authorize(svc, "official_boost_resume")) return null
         val before = possibleOwners()
         if(parkedOnly&&before.isEmpty())return null
-        if (!restartedAfterAd && before.any { ResumeQuota.counted(it) > 0 || UnassignedResumeBudget.used(svc, day, it) > 0 }) {
+        if (!parkedOnly && !restartedAfterAd && before.any { ResumeQuota.counted(it) > 0 || UnassignedResumeBudget.used(svc, day, it) > 0 }) {
             if (!restartAnaForResume(runId, date)) return null
         }
         // An ANA window appears before its server-backed resume question, including after a verified Recents restart.
@@ -966,10 +966,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             Logger.i("CHBOOST", "run=$runId unassigned_resume_prompt_wait_expired")
             return null
         }
-        val sent = tapSent(button) {
-            safe() && officialResumePrompt()?.windowId == button.windowId &&
-                (probeReady?.invoke(button.windowId)?:true) &&
-                UnassignedResumeBudget.charge(svc, day, possibleOwners()) { safe() } && safe()
+        val originalWindow=button.windowId
+        val sent = tapSentWithBounds(button) { actualBounds ->
+            val sameSurface=if(parkedOnly)probeReady?.invoke(button,actualBounds)==true
+                else officialResumePrompt()?.windowId==originalWindow
+            safe()&&sameSurface&&UnassignedResumeBudget.charge(svc,day,possibleOwners()){safe()}&&safe()
         }
         if (!sent) return null
         Logger.i("CHBOOST", "run=$runId relaxed_resume_tap unassigned=true")
@@ -987,9 +988,11 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val steps = (0 until table.length()).map { table.getInt(it) }
             if (confirmed == null) {
                 if (ad.optBoolean("confirmed") || ad.optBoolean("initialJoin") || ad.optBoolean("officialNoGain")) return null
-                if(parkedOnly&&ChallengeRecoveryPolicy.deferredAdvancedOwner(listOf(row),date,shown)==null)return null
-                val guard:(()->Boolean)?=if(parkedOnly){{safe()&&resumeMessageWindow()==null}}else null
-                return row.takeIf { awaitResumedBoost(runId,date,row,ad,steps,readOnly=true,deferredAdvance=guard) }
+                if(parkedOnly&&ChallengeRecoveryPolicy.deferredPanelOwner(listOf(row),date,shown,afterOfficialResume=true)==null)
+                    return null
+                val guard:(()->Boolean)?=if(parkedOnly){{safe()&&!resumeCaptionPresent()}}else null
+                return row.takeIf { awaitResumedBoost(runId,date,row,ad,steps,readOnly=true,deferredAdvance=guard,
+                    afterOfficialResume=parkedOnly) }
             }
             fun stableOffer() = JoinedChallengeResumePolicy.matches(true, ad.getInt("index"), ads.length(),
                 row.getInt("boost"), row.getInt("offeredReward"), steps, labels())
@@ -1135,10 +1138,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return ChallengeRecoveryPolicy.otherOpen((0 until a.length()).map{a.getJSONObject(it)},key,date){MaxBoostCompletionStore.phase(svc,date,it.optString("key"))}
     }
     /** Codex review A5: a tap whose last stop check and dispatch share the requestStop lock; true once Android accepted it. */
-    private fun tapSent(n:AccessibilityNodeInfo,extra:()->Boolean={true}):Boolean {
+    private fun tapSent(n:AccessibilityNodeInfo,extra:()->Boolean={true}):Boolean =
+        tapSentWithBounds(n){extra()}
+
+    private fun tapSentWithBounds(n:AccessibilityNodeInfo,extra:(Rect)->Boolean):Boolean {
         if(!n.refresh()||!n.isVisibleToUser||!n.isEnabled)return false
         val r=Rect();n.getBoundsInScreen(r)
-        return r.width()>0&&r.height()>0&&ui.tapSent(r.centerX(),r.centerY()){!AutoAccessibilityService.stopRequested&&extra()}
+        return r.width()>0&&r.height()>0&&ui.tapSent(r.centerX(),r.centerY()){!AutoAccessibilityService.stopRequested&&extra(r)}
     }
     /** The account's restart after its last counted tap, written in the ledger transaction (refused after a stop). */
     private fun markResumeRestarted(date:String,row:JSONObject,covers:Int):Boolean=
@@ -1389,14 +1395,36 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             .singleOrNull()?.windowId
     }
 
-    private fun singleUnobscuredResumeWindow(id:Int):Boolean {
+    /** Detect an ANA caption even if system focus or a duplicate message makes it unsafe to press. */
+    private fun resumeCaptionPresent():Boolean {
+        val active=ui.root()
+        if(active?.packageName?.toString()==pkg&&ui.foregroundNodes().any{
+                it.isVisibleToUser&&it.viewIdResourceName=="android:id/message"&&ui.label(it)==OFFICIAL_INTERRUPTED_BOOST_MESSAGE})
+            return true
+        return svc.windows.any { w->
+            val root=w.root?.takeIf{it.packageName?.toString()==pkg}?:return@any false
+            val q=ArrayDeque(listOf(root));var n=0
+            while(q.isNotEmpty()&&n++<300){
+                val node=q.removeFirst()
+                if(node.viewIdResourceName=="android:id/message"&&ui.label(node)==OFFICIAL_INTERRUPTED_BOOST_MESSAGE)
+                    return@any true
+                for(i in 0 until node.childCount)if(q.size<300)node.getChild(i)?.let(q::addLast)
+            }
+            false
+        }
+    }
+
+    private fun singleUnobscuredResumeWindow(id:Int,expected:AccessibilityNodeInfo?=null,actual:Rect?=null):Boolean {
         if(ui.root()?.windowId!=id||resumeMessageWindow()!=id||closeDriver.isRecoverableSurface())return false
         val button=officialResumePrompt()?.takeIf{it.windowId==id&&it.isVisibleToUser}?:return false
         val bounds=Rect().also(button::getBoundsInScreen)
         val windows=svc.windows
         val active=windows.singleOrNull{it.id==id&&it.isActive&&it.isFocused}?:return false
-        return !bounds.isEmpty&&windows.none{w->w.id!=id&&(w.isActive||w.isFocused||
+        val clear=!bounds.isEmpty&&windows.none{w->w.id!=id&&(w.isActive||w.isFocused||
             w.layer>=active.layer&&Rect.intersects(bounds,Rect().also(w::getBoundsInScreen)))}
+        if(expected==null||actual==null)return clear
+        fun target(window:Int,r:Rect)=ParkedResumeStartup.Target(window,r.left,r.top,r.right,r.bottom)
+        return ParkedResumeStartup.targetStillMatches(target(expected.windowId,actual),target(id,bounds),expected==button,clear)
     }
 
     private fun officialResumePrompt():AccessibilityNodeInfo? {
@@ -1690,7 +1718,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
 
     /** One outcome loop for both cold rebuild and an observed official resume; never dispatches a replacement ad. */
     private suspend fun awaitResumedBoost(runId:String,date:String,row:JSONObject,ad:JSONObject,steps:List<Int>,
-        readOnly:Boolean=false,deferredAdvance:(()->Boolean)?=null):Boolean {
+        readOnly:Boolean=false,deferredAdvance:(()->Boolean)?=null,afterOfficialResume:Boolean=false):Boolean {
         fun safe()=!AutoAccessibilityService.stopRequested&&!blocked()&&ReserveDay.live(date)&&
             (deferredAdvance?.invoke()?:true)&&AccountSafety.authorize(svc,"official_boost_resume")
         val resumeDispatchedAt=android.os.SystemClock.elapsedRealtime()
@@ -1710,7 +1738,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             val official=if(ad.has("officialBinding"))ui.officialChallengeIdentity() else null
             val identityBound=if(ad.has("officialBinding"))OfficialChallengeBinding.matches(row,ad,official) else boundNativeIdentity(row)
             val outcome=if(identityBound)OpaqueRecoveryPolicy.outcome(row.getInt("boost"),ad.getInt("offeredBefore"),ad.getInt("expectedOfferedAfter"),steps,labels()) else null
-            if(outcome==null||deferredAdvance!=null&&outcome!="ADVANCED")continue
+            if(outcome==null||deferredAdvance!=null&&outcome!="ADVANCED"&&!afterOfficialResume)continue
             val loading=nodes().any{n->val b=Rect();n.getBoundsInScreen(b);ChallengeRecoveryPolicy.blockingOfficialLoading(n.viewIdResourceName,n.className.toString(),b.contains(svc.resources.displayMetrics.widthPixels/2,svc.resources.displayMetrics.heightPixels/2))}
             if(outcome=="NO_GAIN"&&ad.has("officialBinding")&&official?.boostCount!=ad.getJSONObject("officialBinding").optInt("boostBefore"))continue
             if(outcome=="NO_GAIN"&&!ChallengeRecoveryPolicy.officialNoGainReady(android.os.SystemClock.elapsedRealtime()-resumeDispatchedAt,loading))continue
@@ -1731,7 +1759,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(deferredAdvance?.invoke()==false)return false
             if(!commitReviewedBoost(date,row,ad,eligible={ current ->
                 deferredAdvance==null||(!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date&&
-                    ChallengeRecoveryPolicy.deferredAdvancedOwner(listOf(current),date,stableOfficial)!=null)
+                    ChallengeRecoveryPolicy.deferredPanelOwner(listOf(current),date,stableOfficial,afterOfficialResume)!=null)
             }){current,latest->
                 latest.put("previousFailure",latest.optString("reason")).put("finishedAt",System.currentTimeMillis()).put("officialPromptOutcome",outcome)
                 .put("offeredAfter",finalOffered)
@@ -1743,7 +1771,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 latest.put("state",AdState.FAILED.name).put("confirmed",false).put("officialNoGain",true)
                     .put("reason","official_resumed_session_confirms_boost_not_applied")
             }
-            if(deferredAdvance!=null)latest.put("resumeAbandoned",false).put("resumeDeferredAdvanceObserved",true)
+            if(deferredAdvance!=null)latest.put("resumeAbandoned",false).put("resumeDeferredOutcomeObserved",outcome)
             current.put("state","JOINED").remove("error")
             })return false
             evidence(runId,"bound_official_resume_outcome_after",row.toString());return true
@@ -1894,7 +1922,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(parkedRows.isEmpty())return ParkedResumeStartup.Outcome.UNCHANGED
         val parked=parkedRows.singleOrNull()?:run {
             ui.refreshCache()
-            return if(resumeMessageWindow()!=null)ParkedResumeStartup.Outcome.SHARED_WAIT else ParkedResumeStartup.Outcome.UNCHANGED
+            return if(resumeCaptionPresent())ParkedResumeStartup.Outcome.SHARED_WAIT else ParkedResumeStartup.Outcome.UNCHANGED
         }
         val owner=CheckinRuntime.ownership.owner()
         fun live()=ReserveDay.active==null&&AutoAccessibilityService.activeRoutineDay()==date&&TokyoDate.of()==date&&
@@ -1910,16 +1938,15 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             ui.refreshCache()
             if(!live()||!cleanIsolationPage()||ui.currentPackage()!=pkg)return false
             val nodes=ui.foregroundNodes().filter{it.isVisibleToUser}
-            return resumeMessageWindow()==null&&ReserveHandover.listOrHome(
+            return !resumeCaptionPresent()&&ReserveHandover.listOrHome(
                 nodes.mapNotNull{it.viewIdResourceName}.toSet(),nodes.map{ui.label(it)})
         }
         return ParkedResumeStartup.run(object:ParkedResumeStartup.Port {
             override fun surface():ParkedResumeStartup.Surface {
                 ui.refreshCache()
-                val id=resumeMessageWindow()?:return ParkedResumeStartup.Surface.ABSENT
-                val button=officialResumePrompt()
-                return if(live()&&button?.windowId==id&&singleUnobscuredResumeWindow(id))
-                    ParkedResumeStartup.Surface.NATIVE_READY else ParkedResumeStartup.Surface.NATIVE_DISABLED_OR_OCCLUDED
+                val id=resumeMessageWindow()
+                return ParkedResumeStartup.nativeSurface(id!=null||resumeCaptionPresent(),
+                    id!=null&&live()&&singleUnobscuredResumeWindow(id))
             }
             override suspend fun readExistingPanel():Boolean = live()&&reviewDeferredAdvancedPanel(runId,date)
             override fun canUseOriginalQuota()=plan(openResumeRows(date))
@@ -1927,7 +1954,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 val exact=ChallengeStore.find(svc,date,parked.optString("key"))?:return false
                 if(ResumeQuota.attempt(exact)!=ResumeQuota.attempt(parked)||!plan(openResumeRows(date)))return false
                 val row=openUnassignedResume(runId,date,listOf(exact),parkedOnly=true,
-                    probeReady={id->live()&&singleUnobscuredResumeWindow(id)}) {
+                    probeReady={node,r->live()&&singleUnobscuredResumeWindow(node.windowId,node,r)}) {
                     openResumeRows(date).takeIf(::plan).orEmpty()
                 }?:return false
                 Logger.i("CHBOOST","run=$runId parked_resume_native_result_verified key="+row.optString("key"))
@@ -1941,6 +1968,16 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 val shown=ui.officialChallengeIdentity()?.takeIf{target.sameParticipation(it)&&it.boostCount in 1..4}?:return false
                 val id=ui.root()?.windowId?:return false
                 val nodes=ui.foregroundNodes().filter{it.isVisibleToUser&&it.windowId==id&&it.packageName?.toString()==pkg}
+                val current=ChallengeStore.find(svc,date,parked.optString("key"))?:return false
+                if(ChallengeRecoveryPolicy.nextAfterOfficialNoGain(current,date,shown,nodes.map(ui::label))){
+                    if(!live()||ui.officialChallengeIdentity()!=shown||ui.root()?.windowId!=id||resumeCaptionPresent())
+                        return false
+                    try {
+                        // Same original B196 business engine: it validates the live offer and reserves a fresh attempt.
+                        boost(runId,date,current,6,AutomationEngine(svc,Prefs.loadBlocking(svc)))
+                    } finally {active=null;activeRow=null}
+                    return clean()
+                }
                 if(!HomeNavigationPolicy.nativeDetail(ui.currentPackage(),nodes.map{ui.label(it)},
                         nodes.mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet()))return false
                 val close=nodes.singleOrNull{it.isEnabled&&it.viewIdResourceName==(pkg+":id/close")}?:return false
