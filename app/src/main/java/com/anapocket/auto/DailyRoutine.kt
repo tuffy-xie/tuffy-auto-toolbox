@@ -22,10 +22,15 @@ object RoutineStore {
         row.getJSONObject("steps").put(stage,JSONObject().put("state",state).put("detail",detail))
         return row
     }
-    @Synchronized fun finish(c:Context,date:String,runId:String,outcome:RoutineOutcome,summary:String,evidenceComplete:Boolean=false){
+    @Synchronized fun finish(c:Context,date:String,runId:String,outcome:RoutineOutcome,summary:String,evidenceComplete:Boolean=false)=
+        finishWithAdEvidence(c,date,runId,outcome,summary,evidenceComplete,null)
+
+    @Synchronized internal fun finishWithAdEvidence(c:Context,date:String,runId:String,outcome:RoutineOutcome,
+        summary:String,evidenceComplete:Boolean,source:RetryAdEvidence.CommittedFinish?){
         val now=System.currentTimeMillis()
         val row=merged(read(c,date),date,runId,outcome.state,outcome.state,outcome.detail,now,final=true)
             .put("summary",summary).put("finishedAt",now).put("evidenceComplete",evidenceComplete)
+        RetryAdTerminalRow.decorate(row,source?.takeIf { TokyoDate.of()==date }?.copy(finishedAtMs=now))
         val a=JSONArray(sp(c).getString("history","[]"));a.put(row)
         val keep=JSONArray();for(i in (a.length()-20).coerceAtLeast(0) until a.length())keep.put(a.getJSONObject(i))
         check(sp(c).edit().putString("day_"+date,row.toString()).putString("history",keep.toString()).commit())
@@ -50,6 +55,12 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         var startupWaitingForAds=false
         var cappedHandoff:(()->Boolean)?=null
         var quotaHeld=false
+        fun adsScope(s:AppSettings):String=buildString{
+            append("today=${s.dayToday};tomorrow=${s.dayTomorrow};mode=${s.mode.name};")
+            append("ads=${s.adEnabled};limited=${s.limitedEnabled};")
+            Cat.values().forEach{append("${it.name}:${s.catOn(it)}:${s.kmOf(it)};")}
+        }
+        var retryAdPending:RetryAdEvidence.CommittedFinish?=null
         // Snapshot before this run's STARTUP progress replaces the previous run's steps.
         var previous=RoutineStore.read(svc,date)
         val port=object:RoutinePort{
@@ -187,6 +198,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 catch(e:Exception){Logger.w("LIMITED","run=$run step_failed "+e.javaClass.simpleName+" "+e.message.orEmpty().take(120));RoutineStepResult("UNCONFIRMED","限定任务未完成："+e.javaClass.simpleName)}
             }
             override suspend fun ads():RoutineStepResult{
+                retryAdPending=null
                 if(challengesOnly)return RoutineStepResult("UNCHANGED","本次仅处理出行；每日广告记录保持，官方 "+(OfficialAdStore.counter(svc,date)?.toString()?:"未核对")+"/25")
                 if(!settings.adEnabled)return RoutineStepResult("DISABLED","每日广告已在设置中关闭")
                 // Codex B18 gate (1): this run left a limited video join unproven: no daily ad may take over what it left.
@@ -204,8 +216,18 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     if(!gate.ok)return RoutineStepResult("BLOCKED",gate.reason,false)
                 }
                 val child="AD"+java.util.UUID.randomUUID().toString()
+                val adStartedAt=System.currentTimeMillis()
                 val controller=DailyAdTaskController(svc)
                 val r=controller.run(child,if(manual)"routine-manual" else "routine-schedule",manualNew=manual)
+                r.retryAdFinish?.let { evidence ->
+                    val day=java.time.LocalDate.parse(date)
+                    val scope=adsScope(settings)
+                    val call=RetryAdEvidence.Invocation(day,run,child,adStartedAt)
+                    if(evidence.invocation==call && settings.dayToday && !settings.dayTomorrow && settings.adEnabled &&
+                        scope==adsScope(Prefs.loadBlocking(svc))){
+                        retryAdPending=RetryAdEvidence.CommittedFinish(day,run,call,evidence,0L,scope)
+                    }
+                }
                 DailyAdStore.saveResult(svc,r)
                 val own=DailyAdStore.allAttempts(svc,date).filter{it.runId==child}
                 val safe=OfficialLoadFailurePolicy.routineAllowed(r.limitReached,r.blockedReason,own,OfficialAdStore.reviewedKeys(svc,date))
@@ -286,6 +308,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     restarts++
                     // Re-evaluate persisted tasks. Unknown rows and official resume proofs retain their original identity.
                     previous=RoutineStore.read(svc,date)
+                    retryAdPending=null
                     outcome=RoutineSequence(port).run()
                 }
                 // A day resumed by retries defers the startup step, so the badge video gets its one chance here, after everything else.
@@ -320,7 +343,9 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
         synchronized(ReliableLedger){
             saved=RoutineFinalPolicy.settle(settled,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
             summary=if(saved.state==settled.state)built else RoutineFinalPolicy.changedSummary(saved)
-            RoutineStore.finish(svc,date,run,saved,summary,evidenceComplete=!challengesOnly&&verdict.complete)
+            val retained=retryAdPending?.takeIf { saved.steps["ADS"]?.state=="BLOCKED" &&
+                it.enabledScopeKey==adsScope(Prefs.loadBlocking(svc)) }
+            RoutineStore.finishWithAdEvidence(svc,date,run,saved,summary,!challengesOnly&&verdict.complete,retained)
         }
         Evidence.write(svc,"routine_"+run+"_result.json",RoutineStore.read(svc,date).toString())
         return saved to summary

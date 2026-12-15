@@ -131,6 +131,18 @@ data class DailyAdResult(
     val blockedReason: String,
     val detail: String
 ) {
+    /** Only an explicitly bound native AD child invocation may supply this non-serialised return value. */
+    internal var retryAdFinish: RetryAdEvidence.ChildFinish? = null
+        private set
+
+    internal fun withRetryAdFinish(evidence: RetryAdEvidence.ChildFinish): DailyAdResult = apply {
+        val call = evidence.invocation
+        if (retryAdFinish == null && call.childAd == runId && call.day.toString() == date &&
+            !stopped && !limitReached && blockedReason == "recorded_daily_receipt_counter_unconfirmed_no_replay" &&
+            evidence.reason == RetryFlowPolicy.AdHold.RECORDED_RECEIPT_UNCONFIRMED_NO_REPLAY
+        ) retryAdFinish = evidence
+    }
+
     fun line(): String =
         "started=$started completed=$completed reward=$rewardConfirmed failed=$failed unconfirmed=$unconfirmed " +
             "limit=$limitReached stopped=$stopped" + (if (blockedReason.isNotEmpty()) " blocked=$blockedReason" else "")
