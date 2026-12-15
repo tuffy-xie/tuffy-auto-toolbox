@@ -4,6 +4,7 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import java.security.MessageDigest
 
@@ -36,7 +37,12 @@ object MaxBoostCompletionStore {
             // R5b: a finished evening pass's journal is history; the target day's own run is not held by it.
             if(ReserveDay.handedOver(row))continue
             val raw=ReliableLedger.read(c,AREA,date,row.getString("key")){null}?:continue
-            val j=JSONObject(raw);if(j.optString("phase")!="ROUTED")found.add(decode(j.getJSONObject("binding")))
+            val j=JSONObject(raw);val phase=j.optString("phase")
+            if(phase==MaxBoostDialogPolicy.CLOSED_UNROUTED){
+                check(j.optString("verifiedPage")=="LIST"&&row.optString("reserveSource")!=ReserveDay.SOURCE&&
+                    fromRow(row,date)==decode(j.getJSONObject("binding"))){"MAX_BOOST_DIALOG_DISMISS_FAILED:closed_binding_changed"}
+            }
+            if(!MaxBoostDialogPolicy.closedToday(phase))found.add(decode(j.getJSONObject("binding")))
         }
         check(found.size<=1){"MAX_BOOST_DIALOG_DISMISS_FAILED:multiple_pending_completions"}
         return found.singleOrNull()
@@ -46,13 +52,34 @@ object MaxBoostCompletionStore {
         for(i in 0 until rows.length())ReliableLedger.read(c,AREA,date,rows.getJSONObject(i).getString("key")){null}?.let{out.put(JSONObject(it))}
     }
     fun valid(c:android.content.Context,v:MaxBoostBinding)=ChallengeStore.find(c,v.date,v.key)?.let{fromRow(it,ReserveDay.ledgerDay())}==v
+    /** Atomically bind the already-confirmed close to THIS max row. Do not mutate its business receipts. */
+    @Synchronized fun deferClosed(c:android.content.Context,v:MaxBoostBinding):Boolean {
+        if(pending(c,v.date)!=v)return false
+        // Expected contention is a no-write result, not a durable transaction failure.
+        return ReliableLedger.mutate(c,AREA,v.date,v.key){j->
+            if(j==null||decode(j.getJSONObject("binding"))!=v||TokyoDate.of()!=v.date||ReserveDay.active!=null||
+                AutoAccessibilityService.stopRequested||j.optString("phase")!="DISMISSED"||j.optString("verifiedPage")!="LIST")return@mutate null
+            val saved=ReliableLedger.challenges(c,v.date)
+            val rows=(0 until saved.length()).map{saved.getJSONObject(it)}
+            val row=rows.singleOrNull{it.optString("key")==v.key}?:return@mutate null
+            if(fromRow(row,v.date)!=v||row.optString("state")!="BOOST_MAX_CONFIRMED"||
+                row.optString("reserveSource")==ReserveDay.SOURCE||ReserveDay.handedOver(row,v.date)||
+                LimitedVideoHold.active(c,v.date)||OfficialAdStore.attemptsInLedger(c,v.date).any{!it.terminal}||
+                ChallengeRecoveryPolicy.otherOpen(rows,v.key,v.date){phase(c,v.date,it.getString("key"))}||
+                rows.any{ChallengeStore.navigationBlockingAd(it)||it.optString("state") in setOf("UNCONFIRMED","AD_OPENING")})return@mutate null
+            j.put("phase",MaxBoostDialogPolicy.CLOSED_UNROUTED).put("updatedAt",System.currentTimeMillis())
+        }!=null
+    }
     @Synchronized fun begin(c:android.content.Context,v:MaxBoostBinding){
         check(valid(c,v)){"MAX_BOOST_DIALOG_DISMISS_FAILED:saved_task_binding_changed"}
         val previous=pending(c,v.date);check(previous==null||previous==v){"MAX_BOOST_DIALOG_DISMISS_FAILED:another_completion_pending"}
-        ReliableLedger.mutate(c,AREA,v.date,v.key){old->
-            if(old!=null){check(decode(old.getJSONObject("binding"))==v){"MAX_BOOST_DIALOG_DISMISS_FAILED:journal_binding_changed"};old}
+        val started=ReliableLedger.mutate(c,AREA,v.date,v.key){old->
+            if(old?.optString("phase")==MaxBoostDialogPolicy.CLOSED_UNROUTED)return@mutate null
+            if(old!=null){
+                check(decode(old.getJSONObject("binding"))==v){"MAX_BOOST_DIALOG_DISMISS_FAILED:journal_binding_changed"};old}
             else JSONObject().put("binding",json(v)).put("attempts",0).put("phase","PENDING").put("createdAt",System.currentTimeMillis())
         }
+        check(started!=null){"MAX_BOOST_DIALOG_DISMISS_FAILED:already_closed"}
     }
     @Synchronized fun update(c:android.content.Context,v:MaxBoostBinding,change:(JSONObject)->Unit){
         ReliableLedger.mutate(c,AREA,v.date,v.key){old->
@@ -361,6 +388,7 @@ object MaxBoostCoordinator {
                 runCatching{ReliableLedger.updateChallenge(svc,binding.date,binding.key){cur->ResumeQuota.settle(cur);cur}}
                 Logger.i("MAXBOOST","run=$run key=${binding.key} closed_verified=true page=$page")
             }
+            private var stalled=0
             override suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean {
                 val c=Cat.ofName(cat)?:return false
                 var attempt=0
@@ -385,11 +413,27 @@ object MaxBoostCoordinator {
                     }
                     catch(t:MaxBoostCompletionFailure){throw t}
                     catch(t:Exception){
+                        if(t is kotlinx.coroutines.CancellationException)throw t
+                        if(t.message=="category_strip_no_movement_"+cat)stalled++
                         Logger.w("MAXBOOST","category restore failed: "+t.message+" attempt=$attempt")
                         if(!MaxBoostDialogPolicy.retryCategoryRestore(attempt,t.message))return false
                         delay(1500)
                     }
                 }
+            }
+            override suspend fun deferClosedList(window:Int):Boolean {
+                val hold=engine.holdUnverifiedColumn?:return false
+                val cat=Cat.ofName(binding.cat)?:return false
+                fun safe():Boolean {
+                    if(!allowed()||TokyoDate.of()!=binding.date||ReserveDay.active!=null||visible(svc))return false
+                    val fresh=screen.capture(binding).frame
+                    return fresh.page==MaxBoostPage.LIST&&fresh.trusted&&fresh.windowId==window&&engine.cleanTodayAfterMax(window)
+                }
+                if(stalled!=MaxBoostDialogPolicy.CATEGORY_RESTORE_ATTEMPTS||!safe())return false
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if(!hold(cat)||!safe())return false
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                return MaxBoostCompletionStore.deferClosed(svc,binding)
             }
             override suspend fun routed(){
                 MaxBoostCompletionStore.update(svc,binding){it.put("phase","ROUTED")}
@@ -404,6 +448,7 @@ object MaxBoostCoordinator {
         try{MaxBoostCompletionFlow(binding,port).run()}
         catch(t:MaxBoostCompletionFailure){throw t}
         catch(t:Exception){
+            if(t is kotlinx.coroutines.CancellationException)throw t
             FaultStore.maxBoostFailure(svc,run,"MAX_BOOST_DIALOG_DISMISS_FAILED:"+t.javaClass.simpleName,screen.capture(binding).trace)
             throw MaxBoostCompletionFailure("MAX_BOOST_DIALOG_DISMISS_FAILED",t.message?:t.javaClass.simpleName)
         }

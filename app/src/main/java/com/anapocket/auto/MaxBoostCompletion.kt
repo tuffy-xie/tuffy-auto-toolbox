@@ -7,13 +7,15 @@ data class MaxBoostBinding(val date:String,val key:String,val cat:String,val tit
 data class MaxBoostFrame(val page:MaxBoostPage,val windowId:Int,val signature:String,val trusted:Boolean=true,
     val controls:Int=1,val ready:Boolean=true,val reward:Int?=null)
 data class MaxBoostClick(val method:String,val dispatched:Boolean,val completed:Boolean?,val detail:String="")
-data class MaxBoostCompletionResult(val page:MaxBoostPage,val attempts:Int)
+data class MaxBoostCompletionResult(val page:MaxBoostPage,val attempts:Int,val categoryVerified:Boolean=true)
 class MaxBoostCompletionFailure(val code:String,detail:String):IllegalStateException("$code:$detail")
 
 object MaxBoostDialogPolicy {
     const val PACKAGE="us.ana_pocket.ANAPocket"
     const val ACTIVITY="us.ana_pocket.ANAPocket.views.home.HomeActivity"
     const val MAX_ATTEMPTS=3
+    const val CLOSED_UNROUTED="CLOSED_ROUTE_UNVERIFIED"
+    fun closedToday(phase:String?)=phase=="ROUTED"||phase==CLOSED_UNROUTED
     /** Restoring the category filter only re-selects a native filter chip; nothing is submitted, so one fresh try is safe. */
     const val CATEGORY_RESTORE_ATTEMPTS=2
     private val retryableCategory=Regex("^(category_selection_not_verified_|category_icon_not_found_|category_strip_|category_all_reset_not_observed|native_category_strip_not_observed)")
@@ -100,6 +102,8 @@ interface MaxBoostCompletionPort {
     fun resumeHeldByQuota():Boolean = false
     suspend fun dismissed(page:MaxBoostPage)
     suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean
+    /** Not a successful route: only the live today sweep can defer a verified closed LIST. */
+    suspend fun deferClosedList(window:Int):Boolean = false
     suspend fun routed()
     suspend fun failure(code:String,detail:String)
     suspend fun pause(ms:Long)
@@ -145,7 +149,11 @@ class MaxBoostCompletionFlow(private val binding:MaxBoostBinding,private val por
                     if(port.now()-stableSince>=300){
                         if(resumed&&f.page!=MaxBoostPage.DETAIL)fail("MAX_BOOST_DIALOG_DISMISS_FAILED","resumed_task_detail_identity_not_verified")
                         port.dismissed(f.page)
-                        if(!port.restoreCategory(binding.cat,f.page))fail("MAX_BOOST_CATEGORY_RESTORE_FAILED","native_category_or_today_not_verified")
+                        if(!port.restoreCategory(binding.cat,f.page)){
+                            if(f.page==MaxBoostPage.LIST&&f.windowId>=0&&port.allowed()&&port.deferClosedList(f.windowId))
+                                return MaxBoostCompletionResult(f.page,attempts,categoryVerified=false)
+                            fail("MAX_BOOST_CATEGORY_RESTORE_FAILED","native_category_or_today_not_verified")
+                        }
                         if(!port.allowed())fail("MAX_BOOST_CATEGORY_RESTORE_FAILED","stopped_date_permission_or_safety_changed_before_continuation")
                         port.routed();return MaxBoostCompletionResult(f.page,attempts)
                     }

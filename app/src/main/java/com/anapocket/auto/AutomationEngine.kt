@@ -350,6 +350,36 @@ class AutomationEngine(
         return dailyPositionSignature().takeIf{it.isNotEmpty()}
     }
 
+    /** Only the ordinary full-day owner can mark a column for a later scan. Never selects a tab. */
+    internal var holdUnverifiedColumn:((Cat)->Boolean)?=null
+    internal fun cleanTodayAfterMax(window:Int):Boolean {
+        ui.refreshCache()
+        if(stop||TokyoDate.of()!=scanDate||window<0||ui.root()?.windowId!=window||
+            AutoAccessibilityService.foregroundActivity!=MaxBoostDialogPolicy.ACTIVITY)return false
+        val windows=svc.windows
+        val own=windows.singleOrNull{it.id==window&&it.isActive&&it.isFocused}?:return false
+        val nodes=ui.foregroundNodes().filter{it.isVisibleToUser}
+        if(nodes.any{it.windowId!=window||it.packageName?.toString()!=pkg})return false
+        val ids=nodes.mapNotNull{it.viewIdResourceName}.toSet()
+        val labels=nodes.map{ui.label(it)}
+        if(!SubmittedUnknownIsolationPolicy.cleanNativePage(ui.currentPackage(),AutoAccessibilityService.foregroundActivity,
+                ids,labels,AdUiClose(svc).isRecoverableSurface())||"参加可能" !in labels||
+            dateControls().singleOrNull()?.let{it.windowId==window&&ui.label(it)=="今日"}!=true||
+            ids.any{it.startsWith("android:id/button")||it.substringAfterLast('/') in
+                setOf("message","design_bottom_sheet","image_close","button_no","ok_button","close")}||
+            cornerCloseNode(nodes)!=null||AdSignals.receipt(labels))return false
+        val bounds=Rect()
+        for(id in listOf("list","category_filter_compose_view")){
+            val n=nodes.singleOrNull{it.viewIdResourceName=="$pkg:id/$id"}?:return false
+            val r=Rect();n.getBoundsInScreen(r)
+            if(r.isEmpty)return false
+            bounds.union(r)
+        }
+        return windows.none{w->w.id!=window&&(w.isFocused||w.isActive||
+            w.layer>=own.layer&&Rect.intersects(bounds,Rect().also{w.getBoundsInScreen(it)}))}&&
+            ui.root()?.windowId==window&&!stop&&TokyoDate.of()==scanDate
+    }
+
     /** Keep a proven native joinable list in place after closing the task's final Boost dialog. */
     suspend fun keepTodayCategory(cat:Cat):Boolean {
         val position=todayList(cat)?:return false

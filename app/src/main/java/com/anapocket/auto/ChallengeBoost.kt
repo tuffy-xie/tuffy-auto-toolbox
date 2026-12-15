@@ -1949,11 +1949,19 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
 
     suspend fun run(runId: String, categories: List<Cat>, allCards: Boolean = false, adBudget: Int = 6, pilot: Boolean = false, settingsOverride:AppSettings?=null, reuseCompleted:Boolean=false,
             /** R5b review 9: only the full daily routine may submit a check-in found in front of a pending max journal. */
-            allowLogin:Boolean=false): RoutineStepResult {
+            allowLogin:Boolean=false,ordinaryDaily:Boolean=false): RoutineStepResult {
         val date = AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
         if(TokyoDate.of()!=date)return RoutineStepResult("BLOCKED","手机日期已变化",false)
         val settings = settingsOverride ?: Prefs.loadBlocking(svc)
         val engine = AutomationEngine(svc, settings)
+        val deferredColumns=mutableSetOf<Cat>()
+        if(ordinaryDaily&&allCards&&!pilot&&settingsOverride==null&&ReserveDay.active==null)engine.holdUnverifiedColumn=hold@{cat->
+            if(cat !in categories||!TravelSelection.enabled(svc,cat))return@hold false
+            ChallengeScanStore.record(svc,date,cat,settings.kmOf(cat),runId,ChallengeScanStatus.SCAN_FAILED,
+                reason="closed_category_unverified")
+            ChallengeStore.setCoverage(svc,date,cat,0)
+            deferredColumns.add(cat)
+        }
         val overlay = OverlayKeeper(svc)
         val attemptedKeys=mutableSetOf<String>()
         val previousJournal=ReliableLedger.read(svc,"acquisition",date,"last_run"){null}?.let{JSONObject(it)}
@@ -2202,6 +2210,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             for(cat in categories){
                 if(!TravelSelection.enabled(svc,cat)){TravelSelection.audit(svc,date,runId,cat);continue}
                 if(!live())break
+                if(cat in deferredColumns){
+                    check(independentPage()){"challenge_exit_not_safe"}
+                    continue
+                }
                 // Re-evaluate after existing pending recovery; no fresh-list claim for a reused scope.
                 val reusedState=if(reuseCompleted)ChallengeScanStore.resumeState(svc,date,cat,settings.kmOf(cat)) else null
                 if(reuseCompleted&&RoutinePolicy.reuseChallenges(TokyoDate.of()==date,settings.dayToday&&!settings.dayTomorrow,reusedState!=null,
@@ -2272,6 +2284,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                                 val saved=ChallengeStore.find(svc,date,card.key)
                                 record(card,if(saved?.optBoolean("joined")==true)"JOINED" else "SKIPPED",
                                     if(saved==null)"selection_changed_no_dispatch" else "",observedRow=saved)
+                                if(cat in deferredColumns)return@process CardStep.STOP_COLUMN
                             }catch(t:Exception){
                                 if(t is kotlinx.coroutines.CancellationException)throw t
                                 val row=ChallengeStore.find(svc,date,card.key)
@@ -2325,6 +2338,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     // Codex review B6 (1): the pilot's early return still lists every open card of today's journal.
                     pilotResult?.let{p->val open=runCatching{ChallengeScanStore.journalOpenTitles(svc,date)}.getOrElse{listOf("接取记录无法读取，状态待核实")}
                         return RoutineStepResult(p.state,p.detail+(if(open.isEmpty())"" else "\n未完成/待核实：\n"+open.distinct().joinToString("\n")),p.continueRun)}
+                    if(cat in deferredColumns){
+                        check(independentPage()){"challenge_exit_not_safe"}
+                        continue
+                    }
                     val result=sweep!!
                     eligible=result.firstAttempts
                     val known=ChallengeStore.rows(svc,date)
@@ -2396,6 +2413,10 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             }
             check(live()){"stopped_or_date_changed"}
             check(independentPage()){"challenge_exit_not_safe"}
+            if(deferredColumns.isNotEmpty()){
+                partial=true
+                deferredColumns.forEach{pendingLines.add(it.name+"：满档弹窗已关闭，原栏待复核")}
+            }
             val scopeComplete=categories.filter{TravelSelection.enabled(svc,it)}.all{ChallengeScanStore.sourceComplete(ChallengeScanStore.read(svc,date,it))}
             val summary=(if(scopeComplete)"可接取列表扫描结束；接取回执与Boost分别保存\n" else "部分接取扫描未完成，保留局部结果\n")+
                 (if(pendingLines.isEmpty())"" else "未完成/待核实：\n"+pendingLines.distinct().joinToString("\n")+"\n")+ChallengeStore.summary(svc,date)

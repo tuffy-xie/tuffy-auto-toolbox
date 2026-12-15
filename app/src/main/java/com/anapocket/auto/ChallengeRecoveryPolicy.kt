@@ -144,7 +144,7 @@ object ChallengeRecoveryPolicy {
             if(ReserveDay.handedOver(row,date)&&ReserveDay.mayOwnAnonymousResume(row,date,phase=="ROUTED"))return true
             // Codex review A6 (6): a today 5/5 whose final max dialog was never verified closed, its journal possibly not
             // created yet (a crash before it): open until ROUTED, unless the row itself already records the max as settled.
-            if(!ReserveDay.handedOver(row,date)&&row.optBoolean("joined")&&row.optInt("boost")>=5&&phase!="ROUTED"&&
+            if(!ReserveDay.handedOver(row,date)&&row.optBoolean("joined")&&row.optInt("boost")>=5&&!MaxBoostDialogPolicy.closedToday(phase)&&
                 (phase!=null||row.optBoolean("maxFinalPending")||row.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")))return true
         }
         // Codex review B8/A8 (2): the attempt that may own the prompt is the account's anchor (a newer attempt only reserved,
