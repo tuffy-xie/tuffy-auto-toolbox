@@ -614,16 +614,18 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                         val proof=continuity.prove(day,id,stamp,returned)
                         if(proof!=null){
                             pageProof=proof
+                            val from=continuity.returnedFrom(day,id,stamp,returned)
                             returned=null
-                            return DailyViewing.Page(id,null,watchAvailable=true,source=proof.id)
+                            return DailyViewing.Page(id,null,watchAvailable=true,source=proof.id,returnedFrom=from)
                         }
                     }
                 }else parser.observe(now,sample,true)?.let{
                     val proof=continuity.prove(day,id,stamp,returned)
                     if(proof!=null){
                         pageProof=proof
+                        val from=continuity.returnedFrom(day,id,stamp,returned)
                         returned=null
-                        return DailyViewing.Page(id,it,watchAvailable=watch(id)!=null,source=proof.id)
+                        return DailyViewing.Page(id,it,watchAvailable=watch(id)!=null,source=proof.id,returnedFrom=from)
                     }
                 }
                 delay(750)
@@ -652,6 +654,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         }
         override suspend fun await(before:DailyViewing.Page):DailyViewing.Playback{
             closeDriver.beginFlow()
+            var nativeDestination:Int?=null
             val port=object:AdInteractionPort{
                 override fun now()=this@ViewingPort.now
                 override fun stopped()=!live()
@@ -664,7 +667,10 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     val ours=ui.currentPackage()==pkg
                     if(ours&&AdSignals.receipt(ls))return AdFrame(true,false,receipt=true,blocked=blocked())
                     val id=window()
-                    if(id!=null&&cleanDaily(id))return AdFrame(true,true,count(id),blocked=blocked())
+                    if(id!=null&&cleanDaily(id)){
+                        nativeDestination=id
+                        return AdFrame(true,true,count(id),blocked=blocked())
+                    }
                     if(ours&&AdSignals.error(ls))return AdFrame(true,false,error=true,dailyLoadRejected=rejectedAnchors().isNotEmpty())
                     observedClose=identifyClose()
                     if(observedClose==null&&closeDriver.revealIfNeeded())observedClose=identifyClose()
@@ -694,7 +700,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 }
                 return outcome
             }finally{
-                returned=continuity.finish(issued,outcome==DailyViewing.Playback.NORMAL_RETURN)
+                returned=continuity.finish(issued,outcome==DailyViewing.Playback.NORMAL_RETURN,nativeDestination)
                 if(outcome==DailyViewing.Playback.NORMAL_RETURN){returning=false;issuedBoundary=null}
                 issued=null;observedClose=null;closeDriver.releaseVisualCache()
             }

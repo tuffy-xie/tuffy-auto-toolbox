@@ -129,8 +129,8 @@ class AutoAccessibilityService : AccessibilityService() {
             val clicked=labels.singleOrNull()?.trim()?:event.contentDescription?.toString()?.trim()
             val change=when(event.eventType){
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED->when{
+                    AdSdkWindows.contains(cls)&&(ana||rootInActiveWindow?.packageName?.toString()==StartupPolicy.ANA)->DailyViewingContinuity.Change.SDK
                     !ana->DailyViewingContinuity.Change.HARD
-                    AdSdkWindows.contains(cls)->DailyViewingContinuity.Change.SDK
                     cls==MaxBoostDialogPolicy.ACTIVITY->DailyViewingContinuity.Change.ORIGINAL
                     cls.endsWith("AlertDialog")->DailyViewingContinuity.Change.DIALOG
                     cls.contains("Activity")||cls.endsWith("Dialog")->DailyViewingContinuity.Change.HARD
@@ -140,7 +140,9 @@ class AutoAccessibilityService : AccessibilityService() {
                     if(ana||pkg==null)DailyViewingContinuity.Change.WINDOW_LIST else DailyViewingContinuity.Change.HARD
                 AccessibilityEvent.TYPE_VIEW_CLICKED->
                     if(ana)DailyViewingContinuity.Change.CLICK else DailyViewingContinuity.Change.HARD
-                AccessibilityEvent.TYPE_VIEW_SCROLLED,AccessibilityEvent.TYPE_VIEW_FOCUSED->
+                AccessibilityEvent.TYPE_VIEW_FOCUSED->
+                    if(ana)DailyViewingContinuity.Change.FOCUS else DailyViewingContinuity.Change.HARD
+                AccessibilityEvent.TYPE_VIEW_SCROLLED->
                     if(ana)DailyViewingContinuity.Change.OTHER_INPUT else DailyViewingContinuity.Change.HARD
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED->
                     if(!ana)DailyViewingContinuity.Change.HARD

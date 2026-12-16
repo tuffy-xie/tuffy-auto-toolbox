@@ -11,7 +11,7 @@ internal object DailyViewing {
                    val done:Boolean=false,val inFlight:Boolean=false,val reopenPending:Boolean=false,
                    val observed:Int?=null,val source:String?=null,val dispatchAt:Long=0,val progress:Int=0)
     data class Page(val window:Int,val count:Int?,val limit:Boolean=false,val watchAvailable:Boolean=true,
-                    val source:String?=null)
+                    val source:String?=null,val returnedFrom:String?=null)
     enum class Send { SENT, NOT_SENT, UNKNOWN }
     enum class Reopen { REOPENED, NOT_SENT, UNKNOWN }
     enum class Playback { NORMAL_RETURN, LOAD_REJECTED, OFFICIAL_LIMIT, UNPROVEN }
@@ -129,7 +129,7 @@ internal object DailyViewing {
                         else settled.copy(flat=0)
                     if(next!=settled&&!p.save(settled,next))return no("daily_state_unavailable")
                     if(after==null||after.source==null)return no("daily_official_count_unknown")
-                    if(!sameNative)return no("daily_official_source_changed")
+                    if(!sameNative&&after.returnedFrom!=page.source)return no("daily_official_source_changed")
                     // Keep this fresh official observation rather than sample it a second time.
                     // send() still resolves the actual target under the existing stop/owner lock.
                     returnedPage=after
@@ -144,10 +144,10 @@ internal object DailyViewing {
  * only event transitions admitted during this particular WATCH; hard changes revoke it. */
 internal class DailyViewingContinuity {
     data class Witness(val day:String,val window:Int,val id:String,internal val lifetime:String)
-    class Returned internal constructor(internal val witness:Witness,internal val boundary:Long)
-    enum class Change { ORIGINAL, SDK, DIALOG, WINDOW_LIST, CONTENT, CLICK, OTHER_INPUT, HARD }
+    class Returned internal constructor(internal val witness:Witness,internal val boundary:Long,internal val destination:Int)
+    enum class Change { ORIGINAL, SDK, DIALOG, WINDOW_LIST, CONTENT, CLICK, FOCUS, OTHER_INPUT, HARD }
     private data class Transit(val source:Witness,var sent:Boolean=false,var watchClick:Boolean=false,
-        var sdk:Int?=null,var dialog:Int?=null,var receipt:Pair<Int,String>?=null)
+        var sdk:Int?=null,var dialog:Int?=null,var returningHome:Int?=null,var receipt:Pair<Int,String>?=null)
     private var revision=0L
     private var boundary=0L
     private var lifetime=java.util.UUID.randomUUID().toString()
@@ -172,12 +172,16 @@ internal class DailyViewingContinuity {
     }
     @Synchronized fun event(change:Change,window:Int,watchLabel:Boolean=false,label:String?=null){
         val trip=transit
-        val known=trip!=null&&window>=0&&window in setOf(trip.source.window,trip.sdk,trip.dialog)
+        val known=trip!=null&&window>=0&&window in setOf(trip.source.window,trip.sdk,trip.dialog,trip.returningHome)
         val soft=trip!=null&&window>=0&&when(change){
-            Change.ORIGINAL->window==trip.source.window
+            Change.ORIGINAL->window==trip.source.window||
+                if(trip.sdk!=null&&(trip.returningHome==null||trip.returningHome==window)){
+                    trip.returningHome=window;true
+                }else false
             Change.SDK->{trip.sdk=window;true}
             Change.DIALOG->if(trip.dialog==null||trip.dialog==window){trip.dialog=window;true}else false
-            Change.WINDOW_LIST,Change.CONTENT->known
+            Change.WINDOW_LIST,Change.CONTENT->known||trip.sdk!=null
+            Change.FOCUS->known
             Change.CLICK->when {
                 watchLabel&&!trip.watchClick&&window==trip.source.window->{trip.watchClick=true;true}
                 trip.receipt==(window to label)->{trip.receipt=null;true}
@@ -199,17 +203,24 @@ internal class DailyViewingContinuity {
     }
     @Synchronized fun expectReceipt(window:Int,label:String) {
         val trip=transit?.takeIf{it.sent}?:return
-        if(window==trip.source.window||window==trip.dialog)trip.receipt=window to label
+        if(window==trip.source.window||window==trip.dialog||window==trip.returningHome)trip.receipt=window to label
     }
-    @Synchronized fun finish(old:Witness?,normalReturn:Boolean):Returned?{
+    @Synchronized fun finish(old:Witness?,normalReturn:Boolean,nativeDestination:Int?=old?.window):Returned?{
         val trip=transit
         transit=null
-        return trip?.takeIf{it.sent&&it.source==old&&normalReturn}?.let{Returned(it.source,boundary)}
+        val dest=nativeDestination?.takeIf{it>=0}?:return null
+        return trip?.takeIf{it.sent&&it.source==old&&normalReturn&&
+            (dest==it.source.window||it.sdk!=null&&it.returningHome==dest)}
+            ?.let{Returned(it.source,boundary,dest)}
     }
+    /** Receipt + native daily return authorizes only this proved destination, not its counter. */
+    @Synchronized fun returnedFrom(day:String,window:Int,sample:Long,r:Returned?):String? =
+        r?.takeIf{sample==revision&&it.boundary==boundary&&it.destination==window&&
+            it.witness.day==day&&it.witness.lifetime==lifetime}?.witness?.id
     @Synchronized fun prove(day:String,window:Int,sample:Long,returned:Returned?=null):Witness?{
         if(sample!=revision||window<0)return null
         fun eligible(old:Witness?)=old?.takeIf{it.day==day&&it.window==window&&it.lifetime==lifetime}
-        val carry=returned?.takeIf{it.boundary==boundary}?.witness
+        val carry=returned?.takeIf{it.boundary==boundary&&it.destination==window}?.witness
         val proved=eligible(witness)?:eligible(carry)?:Witness(day,window,java.util.UUID.randomUUID().toString(),lifetime)
         witness=proved
         return proved

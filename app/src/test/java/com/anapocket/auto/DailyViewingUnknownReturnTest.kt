@@ -102,6 +102,63 @@ class DailyViewingUnknownReturnTest {
         }
     }
 
+    @Test fun provedGoogleReturnCanUseRecreatedHomeButCannotCompareItsCounter()=runBlocking {
+        val tracker=DailyViewingContinuity()
+        val day="2026-12-16"
+        val old=tracker.prove(day,11,tracker.stamp())!!
+        assertTrue(tracker.prepare(old))
+        tracker.acknowledge(old,true)
+        tracker.event(DailyViewingContinuity.Change.SDK,40)
+        tracker.event(DailyViewingContinuity.Change.WINDOW_LIST,22)
+        tracker.event(DailyViewingContinuity.Change.ORIGINAL,22)
+        tracker.event(DailyViewingContinuity.Change.FOCUS,22)
+        val returned=tracker.finish(old,true,22)
+        val stamp=tracker.stamp()
+        val proof=tracker.prove(day,22,stamp,returned)!!
+        val voucher=tracker.returnedFrom(day,22,stamp,returned)
+        assertEquals(old.id,voucher)
+        assertNotEquals(old.id,proof.id)
+        assertNull(tracker.returnedFrom(day,23,stamp,returned))
+        val rebound=View.Page(22,null,watchAvailable=true,source=proof.id,returnedFrom=voucher)
+        val s=Scene(View.Day(flat=2,observed=14,source=old.id),page(14,source=old.id),rebound,
+            View.Page(22,14,source=proof.id),View.Page(22,14,source=proof.id))
+        val result=View.run(s,maxStarts=3)
+        assertEquals(listOf(14,null,14),s.sent.map{it.count})
+        assertEquals(1,s.stored.flat)
+        assertEquals(0,s.reopened)
+        assertFalse(result.completed)
+    }
+
+    @Test fun auditedReturnDoesNotSurviveHardInteractionOrUnverifiedPlayback() {
+        val day="2026-12-16"
+        for(hard in listOf(DailyViewingContinuity.Change.HARD,DailyViewingContinuity.Change.CLICK,
+            DailyViewingContinuity.Change.OTHER_INPUT)){
+            val tracker=DailyViewingContinuity()
+            val old=tracker.prove(day,11,tracker.stamp())!!
+            assertTrue(tracker.prepare(old))
+            tracker.acknowledge(old,true)
+            tracker.event(DailyViewingContinuity.Change.SDK,40)
+            tracker.event(hard,41)
+            tracker.event(DailyViewingContinuity.Change.ORIGINAL,22)
+            assertNull(tracker.finish(old,true,22))
+        }
+        val noReturn=DailyViewingContinuity()
+        val old=noReturn.prove(day,11,noReturn.stamp())!!
+        assertTrue(noReturn.prepare(old))
+        noReturn.acknowledge(old,true)
+        noReturn.event(DailyViewingContinuity.Change.SDK,40)
+        noReturn.event(DailyViewingContinuity.Change.ORIGINAL,22)
+        assertNull(noReturn.finish(old,false,22))
+    }
+
+    @Test fun matchingReturnVoucherStillNeedsPresentOfficialWatch()=runBlocking {
+        val rebound=View.Page(22,null,watchAvailable=false,source="new-window",returnedFrom="official")
+        val absent=Scene(View.Day(),page(14),rebound)
+        assertEquals(1,View.run(absent).started)
+        val wrong=Scene(View.Day(),page(14),rebound.copy(watchAvailable=true,returnedFrom="other-viewing"))
+        assertEquals("daily_official_source_changed",View.run(wrong).why)
+        assertEquals(1,wrong.sent.size)
+    }
     @Test fun preciseOfficialLimitStillWinsOnTheReturn()=runBlocking {
         val cap=View.Page(-1,null,limit=true)
         val s=Scene(View.Day(),page(25),cap)
