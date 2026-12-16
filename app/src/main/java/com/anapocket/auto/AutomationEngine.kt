@@ -969,7 +969,8 @@ class AutomationEngine(
         return ns.filter{n->val r=Rect();n.getBoundsInScreen(r);sr.contains(r)}
     }
     /** Opens exactly the card with this title AND this period; two identical cards open nothing. */
-    suspend fun openLimitedCard(card:LimitedListCard):Boolean {
+    suspend fun openLimitedCard(card:LimitedListCard):Boolean = openListedCard(card,requireTodayFrame=true)
+    private suspend fun openListedCard(card:LimitedListCard,requireTodayFrame:Boolean):Boolean {
         if(activeFilteredCategory!=card.page||!ensureListPage()||!scrollToTop())return false
         delay(1200);val(w,h)=screen()
         repeat(40){
@@ -978,12 +979,15 @@ class AutomationEngine(
             val hits=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.isEnabled&&it.viewIdResourceName=="$pkg:id/text_name"&&
                 ui.label(it).trim()==card.title.trim()&&cardPeriod(it)==card.deadline}
             if(hits.size>1){Logger.w("LIMITED","open_refused identical_cards=${hits.size}");return false}
-            if(hits.singleOrNull()!=null){
-                val list=limitedVisibleList(card.page)?.list?:return false
-                val confirmed=limitedConfirmedFrame(card.page,list)?:return false
-                val n=limitedFrameTitles(confirmed,list).singleOrNull{
-                    it.isEnabled&&ui.label(it).trim()==card.title.trim()&&cardPeriod(it)==card.deadline
-                }?:return false
+            val hit=hits.singleOrNull()
+            if(hit!=null){
+                val n=if(requireTodayFrame){
+                    val list=limitedVisibleList(card.page)?.list?:return false
+                    val confirmed=limitedConfirmedFrame(card.page,list)?:return false
+                    limitedFrameTitles(confirmed,list).singleOrNull{
+                        it.isEnabled&&ui.label(it).trim()==card.title.trim()&&cardPeriod(it)==card.deadline
+                    }?:return false
+                }else hit // Tomorrow already established its own strict next-day scope.
                 val r=Rect();n.getBoundsInScreen(r)
                 if(r.width()>0&&r.centerY() in 300..(h*0.74).toInt()){
                     if(!ui.tap(r.centerX(),r.centerY()))return false
@@ -1234,7 +1238,7 @@ class AutomationEngine(
         return ok
     }
     suspend fun scanTomorrowCards(cat:Cat):List<TomorrowCard> = scanLimitedCards(cat,strict=true).map{TomorrowCard(cat,it.title,it.deadline)}
-    suspend fun openTomorrowCard(card:TomorrowCard)=openLimitedCard(LimitedListCard(card.page,card.title,card.period))
+    suspend fun openTomorrowCard(card:TomorrowCard)=openListedCard(LimitedListCard(card.page,card.title,card.period),requireTodayFrame=false)
 
     // ------------------------------------------------------------ 基础能力
 
