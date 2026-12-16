@@ -110,7 +110,8 @@ internal object DailyViewing {
                 Send.SENT->starts++
             }
             when(p.await()){
-                Playback.OFFICIAL_LIMIT->return finish(armed)
+                // The tap met ANA's limit message and no ad played: it is not one of the viewings (12/16: 9 taps, 8 ads).
+                Playback.OFFICIAL_LIMIT->{starts--;return finish(armed)}
                 Playback.ENDED->{
                     returns++
                     misses=0

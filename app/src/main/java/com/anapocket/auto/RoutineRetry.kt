@@ -198,9 +198,15 @@ object RoutineRetry {
         val waitingForService=p.getBoolean("maint_$date",false)
         // A no-fill retry takes one of its own three, never one of the day's normal attempts.
         val noFill=p.getBoolean("nofill_$date",false)
+        // 12/17: started first, counted after (afterRun waits for this lock): a retry that could not start uses no attempt.
+        if(AutoAccessibilityService.instance?.startDailyRoutine("auto_retry",runDay=date)!=true){
+            Logger.w("RETRY","not_started attempt_kept sourceRun=$pending")
+            if(!Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+10*60_000L,date,sourceRun))
+                check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit())
+            return
+        }
         check(p.edit().remove("pending_$date").putInt("count_$date",p.getInt("count_$date",0)+if(waitingForService||noFill)0 else 1)
             .putInt("nofill_count_$date",p.getInt("nofill_count_$date",0)+if(noFill)1 else 0).putBoolean("nofill_$date",false).commit())
         Logger.i("RETRY","start attempt="+p.getInt("count_$date",0)+if(noFill)" reward_no_fill="+p.getInt("nofill_count_$date",0) else "")
-        AutoAccessibilityService.instance?.startDailyRoutine("auto_retry",runDay=date)
     }
 }

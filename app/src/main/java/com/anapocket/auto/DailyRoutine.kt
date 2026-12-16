@@ -19,7 +19,7 @@ object RoutineStore {
     fun merged(prev:JSONObject?,date:String,runId:String,stage:String,state:String,detail:String,now:Long,final:Boolean=false):JSONObject{
         val row=prev?.takeIf{it.optString("runId")==runId}?:JSONObject().put("date",date).put("runId",runId).put("startedAt",now).put("steps",JSONObject())
         row.put("stage",stage).put("state",if(final)state else "RUNNING").put("stageState",state).put("detail",detail).put("updatedAt",now)
-        row.getJSONObject("steps").put(stage,JSONObject().put("state",state).put("detail",detail))
+        row.getJSONObject("steps").put(stage,JSONObject().put("state",state).put("detail",detail).put("at",now))
         return row
     }
     @Synchronized fun finish(c:Context,date:String,runId:String,outcome:RoutineOutcome,summary:String,evidenceComplete:Boolean=false){
@@ -191,6 +191,13 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 // 12/03 review: ticked but not started is recorded (a later pass of this run may still start it), never left absent.
                 if(!LimitedStepGate.mayRun(travel?.state.orEmpty(),AutoAccessibilityService.stopRequested,TokyoDate.of()==date,true))
                     return LimitedStepReport.notStarted(travel?.state.orEmpty())
+                // 12/17: a quick retry does not repeat a full check (about 3.5 min) made within the last hour; a later one scans
+                // again, so a task ANA adds during the day is still found.
+                if(!manual&&LimitedStepReport.checkedRecently(LimitedStepReport.rowsNewestFirst(previous,RoutineStore.history(svc)),date,System.currentTimeMillis())){
+                    limitedTried=true
+                    Logger.i("LIMITED","run=$run checked_within_the_hour no_rescan")
+                    return LimitedStepReport.alreadyChecked()
+                }
                 limitedTried=true
                 progress("LIMITED",RoutineStepResult("RUNNING",RoutinePolicy.stageLabel("LIMITED")))
                 return try{

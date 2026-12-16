@@ -38,6 +38,13 @@ class DailyViewingTest {
         assertEquals(3,p.sent)
     }
 
+    @Test fun theTapThatMeetsTheLimitMessageIsNotCountedAsAViewing() {
+        val p=Phone(View.Day(),listOf(page(24),page(25)),listOf(View.Playback.ENDED,View.Playback.OFFICIAL_LIMIT))
+        val r=run(p)
+        assertTrue(r.completed);assertTrue(p.saved.done)
+        assertEquals(2,p.sent);assertEquals(1,r.started);assertEquals(1,r.returned)
+    }
+
     @Test fun threeThenReopenThenThreeThenStop() {
         val p=Phone(View.Day(),List(8){page(14)})
         val r=run(p)

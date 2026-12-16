@@ -177,6 +177,16 @@ object LimitedStepReport {
     fun notStarted(travelState: String) = RoutineStepResult("NOT_STARTED", "出行步骤为 " + travelState.ifBlank { "未执行" } + "，限定任务本次未开始")
     /** A travel-only rescan does not run the limited step; it stays for the next full run. */
     fun deferredRescan() = RoutineStepResult("DEFERRED", "本次仅处理出行；限定任务留到下次")
+    const val RECHECK_AFTER_MS = 60 * 60_000L
+    /** Its own state, never "DONE": a skipped pass is not a new check and cannot extend the hour. */
+    fun alreadyChecked() = RoutineStepResult("ALREADY_DONE", "限定任务 1 小时内已查完，本次不重查")
+    /** The latest real check of [date] covered every category less than an hour ago. Unknown time = check again. */
+    fun checkedRecently(rowsNewestFirst: List<org.json.JSONObject>, date: String, now: Long): Boolean {
+        val last = rowsNewestFirst.filter { it.optString("date") == date }
+            .mapNotNull { it.optJSONObject("steps")?.optJSONObject("LIMITED") }
+            .firstOrNull { it.optString("state") !in setOf("NOT_STARTED", "DEFERRED", "ALREADY_DONE") } ?: return false
+        return last.optString("state") == "DONE" && now - last.optLong("at") in 0 until RECHECK_AFTER_MS
+    }
     /** This run's persisted LIMITED step state from the day row; a row of another run says nothing about this one. */
     fun persistedState(row: org.json.JSONObject?, runId: String): String? =
         row?.takeIf { it.optString("runId") == runId }?.optJSONObject("steps")?.optJSONObject("LIMITED")?.optString("state")
@@ -199,7 +209,7 @@ object LimitedStepReport {
     enum class Bucket { DONE, PENDING, UNKNOWN, DISABLED }
     /** The daily report's line, from the persisted step only; null when the switch is off. */
     fun line(ticked: Boolean, state: String?): Pair<Bucket, String>? = if (!ticked) null else when (state) {
-        "DONE" -> Bucket.DONE to "限定任务"
+        "DONE", "ALREADY_DONE" -> Bucket.DONE to "限定任务"
         "UNCHANGED" -> Bucket.DISABLED to "限定任务（无开启分类）"
         "PARTIAL" -> Bucket.PENDING to "限定任务（部分检查）"
         "LIMIT_REACHED" -> Bucket.PENDING to "限定任务（时间上限）"

@@ -315,9 +315,9 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     @Synchronized
-    fun startDailyRoutine(reason:String="manual",originalMode:RoutineRunMode?=null,runDay:String=TokyoDate.of()){
-        if(isRunning)return
-        if(TokyoDate.of()!=runDay)return
+    fun startDailyRoutine(reason:String="manual",originalMode:RoutineRunMode?=null,runDay:String=TokyoDate.of()):Boolean{
+        if(isRunning)return false
+        if(TokyoDate.of()!=runDay)return false
         val mode=RoutineRunModes.choose(reason,originalMode)
         val run="RT"+java.util.UUID.randomUUID().toString()
         // H14 X3 (Codex X1 review a4): the run's own JST day, carried to its finish so a run that ends after midnight never
@@ -378,6 +378,7 @@ class AutoAccessibilityService : AccessibilityService() {
             kotlinx.coroutines.delay(10*60_000L)
             if(isRunning&&currentRunId==run){Logger.w("ROUTINE","watchdog run=$run still active after stop; cancelling");main.cancel()}
         }
+        return true
     }
 
     /**

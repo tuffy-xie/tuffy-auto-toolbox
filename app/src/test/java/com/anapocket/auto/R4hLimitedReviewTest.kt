@@ -124,6 +124,21 @@ class R4hLimitedReviewTest {
         assertEquals(LimitedStepReport.Bucket.DISABLED, LimitedStepReport.line(true, LimitedStepReport.step(run(Port(emptyMap()), settings(emptyMap()), "k")).state)!!.first)
     }
 
+    @Test fun onlyAFullCheckWithinTheHourIsNotRepeatedSoLaterTasksAreStillFound() {
+        val day = "2026-12-16"; val t = 1_000_000_000L; val hour = LimitedStepReport.RECHECK_AFTER_MS
+        fun row(run: String, state: String, at: Long) = RoutineStore.merged(null, day, run, "LIMITED", state, "x", at)
+        fun recent(now: Long, vararg newestFirst: org.json.JSONObject, date: String = day) = LimitedStepReport.checkedRecently(newestFirst.toList(), date, now)
+        val full = row("RT_1", "DONE", t)
+        assertTrue(recent(t + hour - 1, full)); assertFalse(recent(t + hour, full))
+        assertFalse(recent(t + 1, full, date = "2026-12-17"))                              // a new day always scans
+        // Skipped passes in between never extend the hour.
+        val skipped = row("RT_2", LimitedStepReport.alreadyChecked().state, t + hour - 5)
+        assertTrue(recent(t + hour - 1, skipped, full)); assertFalse(recent(t + hour, skipped, full))
+        // A newer incomplete check, no check, or a row without a time: scan.
+        assertFalse(recent(t + 9, row("RT_3", "PARTIAL", t + 5), full)); assertFalse(recent(t))
+        full.getJSONObject("steps").getJSONObject("LIMITED").remove("at"); assertFalse(recent(t + 1, full))
+        assertEquals(LimitedStepReport.Bucket.DONE, LimitedStepReport.line(true, LimitedStepReport.dayState(listOf(skipped), day))!!.first)
+    }
     @Test fun cardsLeftByAStopMakeThePassPartial() {
         var n = 0
         val base = Port(mapOf(Cat.CAR to listOf(LimitedListCard(Cat.CAR, title, "2026/12/31まで"), LimitedListCard(Cat.CAR, "冬の移動2", "2026/12/31まで"))))
