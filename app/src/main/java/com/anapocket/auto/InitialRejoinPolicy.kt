@@ -26,11 +26,20 @@ object InitialRejoinPolicy {
             first.optBoolean("confirmed"),first.optBoolean("officialNoGain"),absent,inFreshJoinableList,row.has("rejoin"))
     }
 
+    /**
+     * Last evening's reservation of this card stays history unless the same two official proofs show it was never made
+     * (12/17: two reserve ads hung 95 s; today neither card was in 参加中 and both were joinable, yet both were skipped).
+     */
+    fun heldReservation(row:JSONObject,today:String)=ReserveDay.handedOver(row,today)&&!mayRejoin(row,today,true)
+
     /** Marks the old attempt with the official evidence and opens the single re-join. Returns the row to continue with. */
     fun prepare(row:JSONObject,runId:String,now:Long):JSONObject {
         val first=row.getJSONArray("ads").getJSONObject(0)
         first.put("officialNotJoined",true).put("officialNotJoinedEvidence","absent_from_participating_scan_and_present_in_fresh_joinable_list")
             .put("officialNotJoinedAt",now)
+        // A failed reservation joined again today is today's own card from here on.
+        if(row.has("reserveSource"))row.put("failedReserveRunDay",row.optString("reserveRunDay"))
+        for(field in listOf("reserveSource","reserveRunDay","reserveRun"))row.remove(field)
         return row.put("rejoin",JSONObject().put("runId",runId).put("at",now).put("previousRunId",first.optString("runId")).put("count",1))
             .put("state","READY").put("runId",runId)
     }

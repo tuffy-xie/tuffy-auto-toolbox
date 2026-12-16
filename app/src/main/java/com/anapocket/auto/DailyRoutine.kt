@@ -131,14 +131,14 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if (!travelController.parkedTravelPending()&&handoverReview.isNotEmpty() && !ChallengeStore.blocksIndependentNavigation(svc, date)) {
                     try {
                         ChallengeTaskController(svc).reviewHandoverMax(run, date, handoverReview)
+                        ChallengeTaskController(svc).auditUnconfirmedReservations(run, date)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         Logger.w("ROUTINE","run=$run handover_detail_review_incomplete "+e.message.orEmpty().take(120))
                     }
                 }
-                val handoverLeft = openHandover()
-                fun includeHandover(result: RoutineStepResult): RoutineStepResult =
+                fun includeHandover(result: RoutineStepResult, handoverLeft: List<JSONObject> = openHandover()): RoutineStepResult =
                     if(handoverLeft.isEmpty() || result.state !in setOf("DONE","ALREADY_DONE","PARTIALLY_COMPLETED")) result
                     else result.copy(state="PARTIALLY_COMPLETED",detail=result.detail+"；预约交接待核对 "+handoverLeft.size+" 张")
                 val completionPending=MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc)

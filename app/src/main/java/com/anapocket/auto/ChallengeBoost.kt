@@ -228,6 +228,16 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         Logger.i("CHBOOST","run=$runId stale_detail_isolation key=${row.optString("key")} isolated=$done")
         return done
     }
+    /** Last evening's reservations without a receipt: the same read-only 参加中 audit decides whether ANA has them. */
+    suspend fun auditUnconfirmedReservations(run:String,date:String) {
+        fun open():List<JSONObject>{val a=ChallengeStore.rows(svc,date);return (0 until a.length()).map{a.getJSONObject(it)}.filter{
+            ReserveDay.handedOver(it,date)&&!it.optBoolean("joined")&&ReserveHandoverMax.verified(it,date)==null&&
+                !PendingInitialJoinStore.isolated(it,date)&&
+                TravelSelection.enabled(svc,Cat.ofName(it.optString("cat"))?:return@filter false)}}
+        val rows=open();if(rows.isEmpty())return
+        isolateSubmittedUnknowns(AutomationEngine(svc,Prefs.loadBlocking(svc)),run,date,rows)
+        Logger.i("RESERVE","run=$run unconfirmed_reservations=${rows.size} still_unknown=${open().size}")
+    }
     /** Read-only participation audit + existing metadata isolation; never joins or starts a Boost. */
     suspend fun isolateForIndependentDaily(run:String,date:String):Boolean {
         if(TokyoDate.of()!=date||blocked()||AutoAccessibilityService.stopRequested||
@@ -2495,14 +2505,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     sweep=ColumnSweepRunner<ChallengeCard>{it.key}.run(allCards,attemptedKeys,
                         scan={engine.scanFilteredColumn(cat,settings.kmOf(cat)*1000).also{s->scanned=true;lastPlan=s.cards;seenInPlans.addAll(s.cards.map{it.key})}},
                         mayRetry={c->ChallengeStore.find(svc,date,c.key).let{r->r==null||(r.optJSONArray("ads")?.length()?:0)==0||InitialRejoinPolicy.mayRejoin(r,date,true)}},
-                        exempt={c->ChallengeStore.find(svc,date,c.key)?.let{ReserveDay.handedOver(it)}==true},
+                        exempt={c->ChallengeStore.find(svc,date,c.key)?.let{InitialRejoinPolicy.heldReservation(it,date)}==true},
                         live={live()},
                         process=process@{card->
                             if(!TravelSelection.enabled(svc,cat))return@process CardStep.STOP_COLUMN
                             val existing=ChallengeStore.find(svc,date,card.key)
                             var rejoinRow:JSONObject?=null
-                            // R5b review 2: last evening's reservation of this same card is history: never re-joined, never a category issue.
-                            if(existing!=null&&ReserveDay.handedOver(existing)){record(card,"SKIPPED","reserved_last_evening_no_dispatch");return@process CardStep.NEXT}
+                            // R5b review 2: last evening's reservation of this same card is history, unless ANA proved it was never made.
+                            if(existing!=null&&InitialRejoinPolicy.heldReservation(existing,date)){record(card,"SKIPPED","reserved_last_evening_no_dispatch");return@process CardStep.NEXT}
                             if(existing?.optJSONArray("ads")?.length()?.let{it>0}==true){
                                 // The card is in this fresh 参加可能 list; the user allows one re-join when 参加中 also proved it absent.
                                 if(InitialRejoinPolicy.mayRejoin(existing,date,true)){

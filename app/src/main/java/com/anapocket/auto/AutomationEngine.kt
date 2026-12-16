@@ -654,7 +654,8 @@ class AutomationEngine(
         val found=linkedMapOf<String,ChallengeCard>();var previous="";var stable=0
         participatingAmbiguous.clear();participatingExhausted=false
         val reviewed = mutableSetOf<String>()
-        repeat(40){page->
+        // 12/17: 82 cards (oldest first, unclaimed ones stay for days) did not fit in 40 pages, so the read never reached today's end.
+        repeat(120){page->
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"participating_scan_cancelled"}
             ui.refreshCache()
             val ns=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser}
@@ -2594,7 +2595,7 @@ class AutomationEngine(
             var prev = ""
             var sameStreak = 0
             // 挑战列表很长（实测 40+ 屏），16 次上滑远不够回到顶部
-            repeat(50) {
+            repeat(120) {
                 val labels = ui.activeLabels(pkg = pkg)
                 if (labels.isEmpty()) { delay(500); return@repeat }
                 val sig = labels.joinToString("|")

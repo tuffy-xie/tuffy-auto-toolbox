@@ -478,6 +478,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             val held=currentOwner?:return false
             var done=false
             CheckinRuntime.ownership.action(held,now,false){done=DailyViewingStore.save(svc,day,old,next,valid)}
+            if(done&&(next.observed!=old.observed||next.flat!=old.flat||next.stopped!=old.stopped))
+                Logger.i("ADTASK","run=$runId daily_count=${next.observed} before=${old.observed} no_growth=${next.flat} stopped=${next.stopped}")
             return done
         }
         private fun window():Int?{
@@ -616,6 +618,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     val n=observedClose?:return false
                     if(stopped()||!n.refresh()||!n.isVisibleToUser||!n.isEnabled||entry()||AdSignals.receipt(labels())||limitVisible())return false
                     val r=closeDriver.controlBounds(n)?:return false
+                    Logger.i("ADTASK","run=$runId daily_close id="+n.viewIdResourceName+" label="+ui.label(n).take(40)+" at="+r.toShortString()+
+                        " activity="+AutoAccessibilityService.foregroundActivity.substringAfterLast('.')+" shown="+labels().take(8).joinToString("/"){it.take(30)})
                     return if(closeDriver.observedTapOnly&&!r.isEmpty)ui.tap(r.centerX(),r.centerY()) else ui.click(n)
                 }
                 override suspend fun dismissReceipt(){if(!stopped())dismissKnownReceipt()}
@@ -630,6 +634,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     else->DailyViewing.Playback.NOT_BACK
                 }
                 Logger.i("ADTASK","run=$runId daily_ad="+outcome.name+" "+receipt.reason)
+                // No receipt although the ad ended: keep what ANA showed then (12/17: six in a row, count unchanged, cause unknown).
+                if(receipt.reason=="daily_playback_end_unverified")
+                    Evidence.write(svc,"daily_no_receipt_"+runId+"_"+System.currentTimeMillis()+".txt",labels().joinToString("\n"))
                 if(outcome==DailyViewing.Playback.ENDED)returning=false
                 return outcome
             }finally{observedClose=null;closeDriver.releaseVisualCache()}
