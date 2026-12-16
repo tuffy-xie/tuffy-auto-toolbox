@@ -42,6 +42,8 @@ object RoutineStore {
 
 class DailyRoutineController(private val svc:AutoAccessibilityService){
     private var pendingDailyExit:(()->Boolean)?=null
+    internal var adsStoppedForDay=false
+        private set
     internal fun adAllowsCleanup()=pendingDailyExit?.invoke()!=true
     /** H14 X5: [date] is the routine's frozen run day (the caller's); `sameDate()` still stops the run at midnight. */
     suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false,date:String=TokyoDate.of()):Pair<RoutineOutcome,String>{
@@ -220,6 +222,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 val r=controller.run(child,if(manual)"routine-manual" else "routine-schedule",manualNew=manual)
                 DailyAdStore.saveResult(svc,r)
                 val facts=DailyViewingStore.read(svc,date)
+                adsStoppedForDay=r.detail==DailyViewing.STOP_REASON&&facts.stopped
                 if(r.limitReached){
                     cappedHandoff={controller.mayLeaveQuota(child)}
                     pendingDailyExit={controller.viewingLimitStillVisible()&&!controller.mayLeaveQuota(child)}
@@ -273,7 +276,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 // An open ad, a viewing still in flight or a safety check is never walked away from. A settled stop (11/24: a daily
                 // UNKNOWN kept without replay) no longer defers the rewards: they expire, and that stop lasts the whole day.
                 if(!RewardClaimPolicy.mayRun(MaxBoostCoordinator.visible(svc),AccountSafetyStore.pending(svc)!=null,
-                        OfficialAdStore.attempts(svc,date).any{!it.terminal},TravelSelection.hasUnresolvedAd(svc,date),
+                        DailyViewingStore.couldBeInFlight(svc,date),TravelSelection.hasUnresolvedAd(svc,date),
                         AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)))
                     return RoutineStepResult("DEFERRED","前面的任务还没处理完，领取报酬留到之后继续")
                 if(blockedBefore)Logger.i("ROUTINE","run=$run rewards after a settled stop; no open ad or viewing")

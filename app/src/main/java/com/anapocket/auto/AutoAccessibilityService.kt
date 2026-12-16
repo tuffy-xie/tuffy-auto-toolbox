@@ -72,7 +72,10 @@ class AutoAccessibilityService : AccessibilityService() {
     @Volatile
     var lastSummary: String = ""
 
+    internal val dailyViewingContinuity=DailyViewingContinuity()
+
     override fun onServiceConnected() {
+        dailyViewingContinuity.breakConnection()
         super.onServiceConnected()
         instance = this
         isRunning = false
@@ -113,6 +116,40 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Classify the delivered event before changing foregroundStamp. A transition
+        // outside this dispatched ANA playback revokes even its potential return witness.
+        if(event!=null&&event.packageName?.toString()==packageName){
+            if(event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+                dailyViewingContinuity.ownAppWindowState(event.className?.toString()?.endsWith("Activity")==true)
+        }else if(event!=null){
+            val pkg=event.packageName?.toString()
+            val ana=pkg==StartupPolicy.ANA
+            val cls=event.className?.toString().orEmpty()
+            val labels=event.text.map{it.toString()}
+            val clicked=labels.singleOrNull()?.trim()?:event.contentDescription?.toString()?.trim()
+            val change=when(event.eventType){
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED->when{
+                    !ana->DailyViewingContinuity.Change.HARD
+                    AdSdkWindows.contains(cls)->DailyViewingContinuity.Change.SDK
+                    cls==MaxBoostDialogPolicy.ACTIVITY->DailyViewingContinuity.Change.ORIGINAL
+                    cls.endsWith("AlertDialog")->DailyViewingContinuity.Change.DIALOG
+                    cls.contains("Activity")||cls.endsWith("Dialog")->DailyViewingContinuity.Change.HARD
+                    else->DailyViewingContinuity.Change.WINDOW_LIST
+                }
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED->
+                    if(ana||pkg==null)DailyViewingContinuity.Change.WINDOW_LIST else DailyViewingContinuity.Change.HARD
+                AccessibilityEvent.TYPE_VIEW_CLICKED->
+                    if(ana)DailyViewingContinuity.Change.CLICK else DailyViewingContinuity.Change.HARD
+                AccessibilityEvent.TYPE_VIEW_SCROLLED,AccessibilityEvent.TYPE_VIEW_FOCUSED->
+                    if(ana)DailyViewingContinuity.Change.OTHER_INPUT else DailyViewingContinuity.Change.HARD
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED->
+                    if(!ana)DailyViewingContinuity.Change.HARD
+                    else if(foregroundStamp.third==event.windowId&&labels.size==1&&AdSignals.watched(labels)!=null)null
+                    else DailyViewingContinuity.Change.CONTENT
+                else->null
+            }
+            if(change!=null)dailyViewingContinuity.event(change,event.windowId,clicked!=null&&clicked in Sel.WATCH_AD,clicked)
+        }
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CheckinRuntime.windowEvent(event.packageName?.toString().orEmpty())
             val component = event.className?.toString().orEmpty()
@@ -135,10 +172,12 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        dailyViewingContinuity.breakConnection()
         Logger.w("A11Y", "onInterrupt")
     }
 
     override fun onDestroy() {
+        dailyViewingContinuity.breakConnection()
         CheckinRuntime.serviceLost()
         requestStop("service_destroyed")
         scope.cancel()
@@ -324,7 +363,7 @@ class AutoAccessibilityService : AccessibilityService() {
         // writes the next day's retry state or cancels the next day's recovery.
         currentRun=ActiveRun(run,runDay);stopRequested=false;stopReason="";isRunning=true
         val main=scope.launch{
-            var endState="BLOCKED";var endDetail="";var cancelled=false
+            var endState="BLOCKED";var endDetail="";var cancelled=false;var adsStoppedForDay=false
             var completedSummary:String?=null
             try{
                 AnaProcessRecovery.controllerStarting(this@AutoAccessibilityService,run,mode,runDay)
@@ -338,7 +377,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 scope.launch{while(isRunning&&currentRunId==run){MemoryTrace.record(this@AutoAccessibilityService,"routine_active");kotlinx.coroutines.delay(60_000)}}
                 val routine=DailyRoutineController(this@AutoAccessibilityService)
                 val (outcome,summary)=routine.run(run,mode.manual,mode.challengesOnly,runDay)
-                endState=outcome.state;endDetail=outcome.detail
+                endState=outcome.state;endDetail=outcome.detail;adsStoppedForDay=routine.adsStoppedForDay
                 AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,outcome.state,runDay)
                 completedSummary=summary
                 Logger.i("ROUTINE","END run=$run state="+outcome.state)
@@ -365,7 +404,7 @@ class AutoAccessibilityService : AccessibilityService() {
                     Notifier.routineSummary(this@AutoAccessibilityService,run,message)
                 }.onFailure{Logger.w("ROUTINE","run=$run summary_publish_failed "+it.javaClass.simpleName)}}
                 Logger.i("ROUTINE","run=$run terminal=$finalState reported=$endState cancelled=$cancelled")
-                RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)
+                RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay,adsStoppedForDay=adsStoppedForDay)
                 DailyDigest.evaluate(this@AutoAccessibilityService)
             }
         }

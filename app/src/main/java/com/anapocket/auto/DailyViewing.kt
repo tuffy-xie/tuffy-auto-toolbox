@@ -22,7 +22,7 @@ internal object DailyViewing {
         val value=page.count?:return day
         val source=page.source?:return day
         if(source!=day.source||day.observed==null)
-            return day.copy(observed=value,source=source)
+            return day.copy(flat=0,observed=value,source=source)
         return if(value>day.observed)day.copy(flat=0,observed=value,progress=day.progress+1) else day
     }
 
@@ -129,5 +129,87 @@ internal object DailyViewing {
             }
         }
         return no("daily_stopped")
+    }
+}
+
+/** A live service owns this UI witness, not the ANA account. A proved return may bridge
+ * only event transitions admitted during this particular WATCH; hard changes revoke it. */
+internal class DailyViewingContinuity {
+    data class Witness(val day:String,val window:Int,val id:String,internal val lifetime:String)
+    class Returned internal constructor(internal val witness:Witness,internal val boundary:Long)
+    enum class Change { ORIGINAL, SDK, DIALOG, WINDOW_LIST, CONTENT, CLICK, OTHER_INPUT, HARD }
+    private data class Transit(val source:Witness,var sent:Boolean=false,var watchClick:Boolean=false,
+        var sdk:Int?=null,var dialog:Int?=null,var receipt:Pair<Int,String>?=null)
+    private var revision=0L
+    private var boundary=0L
+    private var lifetime=java.util.UUID.randomUUID().toString()
+    private var witness:Witness?=null
+    private var transit:Transit?=null
+
+    @Synchronized fun stamp()=revision
+    @Synchronized fun hardStamp()=boundary
+    @Synchronized fun sameHardStamp(old:Long?)=old!=null&&old==boundary
+    private fun invalidatePage(){revision++;witness=null}
+    @Synchronized fun observeChange(){
+        invalidatePage()
+        boundary++
+        transit=null
+    }
+    @Synchronized fun ownAppWindowState(isActivity:Boolean) {
+        if(isActivity)observeChange()
+    }
+    @Synchronized fun breakConnection(){
+        observeChange()
+        lifetime=java.util.UUID.randomUUID().toString()
+    }
+    @Synchronized fun event(change:Change,window:Int,watchLabel:Boolean=false,label:String?=null){
+        val trip=transit
+        val known=trip!=null&&window>=0&&window in setOf(trip.source.window,trip.sdk,trip.dialog)
+        val soft=trip!=null&&window>=0&&when(change){
+            Change.ORIGINAL->window==trip.source.window
+            Change.SDK->{trip.sdk=window;true}
+            Change.DIALOG->if(trip.dialog==null||trip.dialog==window){trip.dialog=window;true}else false
+            Change.WINDOW_LIST,Change.CONTENT->known
+            Change.CLICK->when {
+                watchLabel&&!trip.watchClick&&window==trip.source.window->{trip.watchClick=true;true}
+                trip.receipt==(window to label)->{trip.receipt=null;true}
+                else->trip.sdk==window
+            }
+            Change.OTHER_INPUT->trip.sdk==window
+            Change.HARD->false
+        }
+        if(soft)invalidatePage() else observeChange()
+    }
+    @Synchronized fun prepare(old:Witness):Boolean {
+        if(!current(old))return false
+        transit=Transit(old)
+        return true
+    }
+    @Synchronized fun acknowledge(old:Witness,sent:Boolean) {
+        val trip=transit?.takeIf{it.source==old}?:return
+        if(sent)trip.sent=true else transit=null
+    }
+    @Synchronized fun expectReceipt(window:Int,label:String) {
+        val trip=transit?.takeIf{it.sent}?:return
+        if(window==trip.source.window||window==trip.dialog)trip.receipt=window to label
+    }
+    @Synchronized fun finish(old:Witness?,normalReturn:Boolean):Returned?{
+        val trip=transit
+        transit=null
+        return trip?.takeIf{it.sent&&it.source==old&&normalReturn}?.let{Returned(it.source,boundary)}
+    }
+    @Synchronized fun prove(day:String,window:Int,sample:Long,returned:Returned?=null):Witness?{
+        if(sample!=revision||window<0)return null
+        fun eligible(old:Witness?)=old?.takeIf{it.day==day&&it.window==window&&it.lifetime==lifetime}
+        val carry=returned?.takeIf{it.boundary==boundary}?.witness
+        val proved=eligible(witness)?:eligible(carry)?:Witness(day,window,java.util.UUID.randomUUID().toString(),lifetime)
+        witness=proved
+        return proved
+    }
+    @Synchronized fun current(old:Witness?)=old!=null&&old==witness
+    @Synchronized fun withCurrent(old:Witness,send:()->Unit):Boolean {
+        if(!current(old))return false
+        send()
+        return true
     }
 }

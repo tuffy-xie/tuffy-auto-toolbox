@@ -108,11 +108,21 @@ object RoutineRetry {
     }
 
     /** Called when a routine run ends; schedules the next retry or records why there is none. */
-    @Synchronized fun afterRun(c:Context,run:String,state:String,detail:String,runDay:String=TokyoDate.of()) {
+    @Synchronized fun afterRun(c:Context,run:String,state:String,detail:String,runDay:String=TokyoDate.of(),adsStoppedForDay:Boolean=false) {
         try {
             // H14 X3 (Codex X1 review a4): the run's own day; a run that ended after midnight closes its own day's keys and
             // never queues a retry, which would fire as the next day's run (RoutineRetryPolicy.crossedMidnight).
             val date=runDay;val p=sp(c);val crossed=RoutineRetryPolicy.crossedMidnight(runDay,TokyoDate.of())
+            if(!crossed&&state=="BLOCKED"&&adsStoppedForDay&&DailyViewingStore.read(c,date).stopped){
+                val noOtherWork=runCatching{
+                    val v=DayCompletion.judge(DayCompletion.facts(c,date,Prefs.loadBlocking(c)))
+                    v.checkin&&v.travel&&v.reward&&v.limited&&v.safety
+                }.getOrDefault(false)
+                if(noOtherWork){
+                    Logger.i("RETRY","run=$run daily_ads_stopped_no_other_work; existing tickets unchanged")
+                    return
+                }
+            }
             val fp=progress(c,date);val last=p.getString("fp_$date",null)
             val maintenance=RoutineRetryPolicy.maintenance(detail)
             val attempts=p.getInt("count_$date",0)
