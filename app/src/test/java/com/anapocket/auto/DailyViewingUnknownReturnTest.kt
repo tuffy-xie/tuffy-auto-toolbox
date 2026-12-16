@@ -113,6 +113,9 @@ class DailyViewingUnknownReturnTest {
         tracker.event(DailyViewingContinuity.Change.ORIGINAL,22)
         tracker.event(DailyViewingContinuity.Change.FOCUS,22)
         val returned=tracker.finish(old,true,22)
+        tracker.event(DailyViewingContinuity.Change.WINDOW_LIST,22)
+        tracker.event(DailyViewingContinuity.Change.CONTENT,22)
+        tracker.event(DailyViewingContinuity.Change.FOCUS,22)
         val stamp=tracker.stamp()
         val proof=tracker.prove(day,22,stamp,returned)!!
         val voucher=tracker.returnedFrom(day,22,stamp,returned)
@@ -151,6 +154,22 @@ class DailyViewingUnknownReturnTest {
         assertNull(noReturn.finish(old,false,22))
     }
 
+    @Test fun realInteractionAfterReturnRevokesVoucherBeforeTheNextTap() {
+        for(hard in listOf(DailyViewingContinuity.Change.CLICK,DailyViewingContinuity.Change.OTHER_INPUT,
+            DailyViewingContinuity.Change.HARD)){
+            val day="2026-12-16"
+            val tracker=DailyViewingContinuity()
+            val old=tracker.prove(day,11,tracker.stamp())!!
+            assertTrue(tracker.prepare(old))
+            tracker.acknowledge(old,true)
+            tracker.event(DailyViewingContinuity.Change.SDK,40)
+            tracker.event(DailyViewingContinuity.Change.ORIGINAL,22)
+            val returned=tracker.finish(old,true,22)
+            assertEquals(old.id,tracker.returnedFrom(day,22,tracker.stamp(),returned))
+            tracker.event(hard,22)
+            assertNull(tracker.returnedFrom(day,22,tracker.stamp(),returned))
+        }
+    }
     @Test fun matchingReturnVoucherStillNeedsPresentOfficialWatch()=runBlocking {
         val rebound=View.Page(22,null,watchAvailable=false,source="new-window",returnedFrom="official")
         val absent=Scene(View.Day(),page(14),rebound)

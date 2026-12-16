@@ -153,6 +153,7 @@ internal class DailyViewingContinuity {
     private var lifetime=java.util.UUID.randomUUID().toString()
     private var witness:Witness?=null
     private var transit:Transit?=null
+    private var arrived:Returned?=null
 
     @Synchronized fun stamp()=revision
     @Synchronized fun hardStamp()=boundary
@@ -161,6 +162,7 @@ internal class DailyViewingContinuity {
     @Synchronized fun observeChange(){
         invalidatePage()
         boundary++
+        arrived=null
         transit=null
     }
     @Synchronized fun ownAppWindowState(isActivity:Boolean) {
@@ -171,6 +173,8 @@ internal class DailyViewingContinuity {
         lifetime=java.util.UUID.randomUUID().toString()
     }
     @Synchronized fun event(change:Change,window:Int,watchLabel:Boolean=false,label:String?=null){
+        // Ordinary rendering in the exact proved native destination is not another navigation.
+        if(arrived?.destination==window&&change in setOf(Change.ORIGINAL,Change.WINDOW_LIST,Change.CONTENT,Change.FOCUS))return
         val trip=transit
         val known=trip!=null&&window>=0&&window in setOf(trip.source.window,trip.sdk,trip.dialog,trip.returningHome)
         val soft=trip!=null&&window>=0&&when(change){
@@ -194,6 +198,7 @@ internal class DailyViewingContinuity {
     }
     @Synchronized fun prepare(old:Witness):Boolean {
         if(!current(old))return false
+        arrived=null
         transit=Transit(old)
         return true
     }
@@ -211,11 +216,11 @@ internal class DailyViewingContinuity {
         val dest=nativeDestination?.takeIf{it>=0}?:return null
         return trip?.takeIf{it.sent&&it.source==old&&normalReturn&&
             (dest==it.source.window||it.sdk!=null&&it.returningHome==dest)}
-            ?.let{Returned(it.source,boundary,dest)}
+            ?.let{Returned(it.source,boundary,dest)}.also{arrived=it}
     }
     /** Receipt + native daily return authorizes only this proved destination, not its counter. */
     @Synchronized fun returnedFrom(day:String,window:Int,sample:Long,r:Returned?):String? =
-        r?.takeIf{sample==revision&&it.boundary==boundary&&it.destination==window&&
+        r?.takeIf{it===arrived&&sample==revision&&it.boundary==boundary&&it.destination==window&&
             it.witness.day==day&&it.witness.lifetime==lifetime}?.witness?.id
     @Synchronized fun prove(day:String,window:Int,sample:Long,returned:Returned?=null):Witness?{
         if(sample!=revision||window<0)return null
