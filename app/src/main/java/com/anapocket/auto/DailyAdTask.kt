@@ -656,7 +656,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     val r=closeDriver.controlBounds(n)?:return false
                     return if(closeDriver.observedTapOnly&&!r.isEmpty)ui.tap(r.centerX(),r.centerY()) else ui.click(n)
                 }
-                override suspend fun dismissReceipt(){if(!stopped())dismissKnownReceipt(continuity::expectReceiptDismiss)}
+                override suspend fun dismissReceipt(){if(!stopped())dismissKnownReceipt(continuity::expectReceipt)}
                 override suspend fun state(state:AdState){}
             }
             var outcome=DailyViewing.Playback.UNPROVEN
