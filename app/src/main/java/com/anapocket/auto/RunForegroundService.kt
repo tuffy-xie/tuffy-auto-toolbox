@@ -28,6 +28,7 @@ class RunForegroundService : Service() {
                 val i = Intent(ctx, RunForegroundService::class.java).putExtra("text", text)
                 ContextCompat.startForegroundService(ctx, i)
                 Logger.i("FGS", "foreground service start requested")
+                CloudStatus.check(ctx)
                 true
             } catch (t: Throwable) {
                 Logger.w("FGS", "start failed: ${t.message}")
@@ -39,6 +40,7 @@ class RunForegroundService : Service() {
             try {
                 ctx.stopService(Intent(ctx, RunForegroundService::class.java))
                 Logger.i("FGS", "foreground service stopped")
+                CloudStatus.check(ctx)
             } catch (t: Throwable) {
                 Logger.w("FGS", "stop failed: ${t.message}")
             }

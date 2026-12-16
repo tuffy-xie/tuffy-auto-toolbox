@@ -128,7 +128,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     ReserveHandoverMax.needsOwnerRoute(it,date,MaxBoostCompletionStore.phase(svc,date,it.optString("key")))
                 }
                 val handoverReview=(handover+ownerReview).distinctBy{it.optString("key")}
-                if (!travelController.parkedTravelPending()&&handoverReview.isNotEmpty() && !ChallengeStore.blocksIndependentNavigation(svc, date)) {
+                if (Cat.values().any{latest.catOn(it)}&&!travelController.parkedTravelPending()&&handoverReview.isNotEmpty() && !ChallengeStore.blocksIndependentNavigation(svc, date)) {
                     try {
                         ChallengeTaskController(svc).reviewHandoverMax(run, date, handoverReview)
                         ChallengeTaskController(svc).auditUnconfirmedReservations(run, date)
@@ -191,11 +191,10 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 // 12/03 review: ticked but not started is recorded (a later pass of this run may still start it), never left absent.
                 if(!LimitedStepGate.mayRun(travel?.state.orEmpty(),AutoAccessibilityService.stopRequested,TokyoDate.of()==date,true))
                     return LimitedStepReport.notStarted(travel?.state.orEmpty())
-                // 12/17: a quick retry does not repeat a full check (about 3.5 min) made within the last hour; a later one scans
-                // again, so a task ANA adds during the day is still found.
-                if(!manual&&LimitedStepReport.checkedRecently(LimitedStepReport.rowsNewestFirst(previous,RoutineStore.history(svc)),date,System.currentTimeMillis())){
+                // 12/17: one full check a day, as on a day without retries; a run the user starts always checks.
+                if(!manual&&LimitedStepReport.checkedToday(LimitedStepReport.rowsNewestFirst(previous,RoutineStore.history(svc)),date)){
                     limitedTried=true
-                    Logger.i("LIMITED","run=$run checked_within_the_hour no_rescan")
+                    Logger.i("LIMITED","run=$run checked_today no_rescan")
                     return LimitedStepReport.alreadyChecked()
                 }
                 limitedTried=true

@@ -301,6 +301,9 @@ object PreviousPendingPolicy {
             val r=journal!!.optJSONObject(i)?:continue
             val o=r.optString("outcome")
             val titleKey=r.optString("key")
+            // 12/17: "still joinable" is only what a list showed (nothing was submitted); joining the card answers it. The
+            // column's final re-scan writes it again if the list still shows one.
+            if(o=="JOINED")observations.values.removeAll{it.optString("key")==titleKey&&stillJoinable(it)}
             val observationKey=when{
                 hasOfficialIdentity(r)->"official:"+r.optString("date")+":"+r.optLong("missionId")+":"+r.optLong("participationId")
                 requiresInstance(r)&&r.optString(OBSERVATION_ID).isNotBlank()->"observation:"+r.optString(OBSERVATION_ID)
@@ -326,6 +329,8 @@ object PreviousPendingPolicy {
         }
         return observations.values+last.values
     }
+    private fun stillJoinable(r:org.json.JSONObject)=r.optString("outcome")=="UNCERTAIN"&&
+        Regex("^column_recheck_(reserved_last_evening_)?still_joinable_").containsMatchIn(r.optString("reason"))
     /** The open rows of an earlier journal, copied into a new run's journal so a stopped or partial run never drops them. */
     fun open(journal:org.json.JSONArray?):List<org.json.JSONObject> = lastByKey(journal).filter{it.optString("outcome") in OPEN}
     /** The key's last outcome row (same reading as [open]), or null. */

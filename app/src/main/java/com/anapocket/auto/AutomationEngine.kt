@@ -639,6 +639,7 @@ class AutomationEngine(
     suspend fun auditParticipating(run:String, requiredKeys:Set<String> = emptySet(),
         maxDetail: (suspend (ChallengeCard) -> Unit)? = null):List<ChallengeCard> {
         check(ensureListPage() && ensureChallengeTab()) { "participating_list_unreachable" }
+        if(nativeListAtTop()==false)scrollToTop()
         val filters={ui.activeLabels(pkg=pkg).contains("進行中")}
         // 11/27 00:36–01:18: a second audit in the same run found 参加中 already selected but scrolled down by the
         // first audit, so its すべて/進行中 filter row was off screen and re-selecting the tab does not scroll back.
@@ -698,6 +699,8 @@ class AutomationEngine(
                 participatingExhausted=ParticipatingReadPolicy.exhausted(topVerified,anyCard,stable,loading,false)
                 Logger.i("CHPART","run=$run end top=$topVerified cards=$anyCard exhausted=$participatingExhausted")
                 return found.values.toList()}
+            // The end was already swiped once without moving: the remaining looks only wait.
+            if(stable>=1&&signature.isNotEmpty()&&!loading&&list.actionList.none{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}){delay(500);return@repeat}
             val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(500)
             if(!moved||dailyPositionSignature()==signature){val(w,h)=screen();swipeListWithFallback(w,h,false)}
             if(stable>=5&&dailyPositionSignature()==signature)return found.values.toList()
@@ -838,6 +841,8 @@ class AutomationEngine(
                 Logger.i("CHPLAN","category=$cat pages=${page+1} complete=true eligible=${found.size} source=JOINABLE")
                 return found.values.toList()
             }
+            // The end was already swiped once without moving: the remaining looks only wait.
+            if(stable>=1&&signature.isNotEmpty()&&!canForward&&!loading){delay(650);return@repeat}
             val moved=list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);delay(650)
             if(!moved||dailyPositionSignature()==signature){val(w,h)=screen();swipeListWithFallback(w,h,false)}
         }
@@ -875,7 +880,7 @@ class AutomationEngine(
             val canForward=list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}
             if(stable>=3&&!canForward)return found.values.toList()
             if(stable>=5)return partial("stuck_with_scroll_left").ifEmpty{found.values.toList()}
-            if(strict&&!canForward&&found.isNotEmpty()&&signature.isNotEmpty()&&
+            if((strict||stable>=1)&&!canForward&&found.isNotEmpty()&&signature.isNotEmpty()&&
                 ui.activeNodes(pkg=pkg,foregroundOnly=true).none{it.isVisibleToUser&&it.className?.toString()=="android.widget.ProgressBar"}){
                 delay(650)
                 return@repeat
@@ -2561,14 +2566,18 @@ class AutomationEngine(
     private suspend fun swipeListWithFallback(w: Int, h: Int, towardTop: Boolean): Boolean {
         val before = ui.activeLabels(pkg = pkg).joinToString("|")
         val xr = (w * 0.97).toInt()
-        if (towardTop) {
-            ui.swipe(xr, (h * 0.34).toInt(), xr, (h * 0.78).toInt(), 300)
-        } else {
-            ui.swipe(xr, (h * 0.72).toInt(), xr, (h * 0.44).toInt(), 320)
+        var after: String
+        // At the list's own top only a collapsed header can still move, and only the centre swipe opens it.
+        if (!towardTop || nativeListAtTop() != true) {
+            if (towardTop) {
+                ui.swipe(xr, (h * 0.34).toInt(), xr, (h * 0.78).toInt(), 300)
+            } else {
+                ui.swipe(xr, (h * 0.72).toInt(), xr, (h * 0.44).toInt(), 320)
+            }
+            delay(520)
+            after = ui.activeLabels(pkg = pkg).joinToString("|")
+            if (after.isNotEmpty() && after != before) return true
         }
-        delay(520)
-        var after = ui.activeLabels(pkg = pkg).joinToString("|")
-        if (after.isNotEmpty() && after != before) return true
 
         val xc = w / 2
         if (towardTop) {
@@ -2590,6 +2599,15 @@ class AutomationEngine(
         val t0 = System.currentTimeMillis()
         val nativeTop = nativeListAtTop()
         var swipes = 0
+        // 12/17: 82 cards took up to 31 swipes (74 s). The list pages itself up; the swipes below only confirm the top.
+        var pages = 0
+        while (pages < 150 && !stop) {
+            ui.refreshCache()
+            val list = ui.activeNodes(pkg = pkg, foregroundOnly = true).firstOrNull { it.isVisibleToUser && it.viewIdResourceName == "$pkg:id/list" } ?: break
+            if (list.actionList.none { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD } ||
+                !list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) break
+            pages++; delay(300)
+        }
         val ok = run {
             val (w, h) = screen()
             var prev = ""
@@ -2609,7 +2627,7 @@ class AutomationEngine(
             }
             false
         }
-        Logger.i("TOPSHADOW", "nativeTop=$nativeTop swipes=$swipes ok=$ok ms=${System.currentTimeMillis() - t0}")
+        Logger.i("TOPSHADOW", "nativeTop=$nativeTop pages=$pages swipes=$swipes ok=$ok ms=${System.currentTimeMillis() - t0}")
         return ok
     }
     /** null: no visible native list node; true: the list offers no backward scroll (it says it is at its top). */

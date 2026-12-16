@@ -161,6 +161,7 @@ object RoutineRetry {
 
     /** H14 R5: a same-day retry (normal or reward no-fill) is still queued; the evening tomorrow pass waits for it. */
     fun pendingToday(c:Context)=sp(c).getString("pending_"+TokyoDate.of(),null)!=null
+    fun startedToday(c:Context)=sp(c).getInt("count_"+TokyoDate.of(),0)
 
     /** Turning the schedule off withdraws today's queued retry at once, so turning it back on cannot revive it. */
     @Synchronized fun revoke(c:Context,reason:String){

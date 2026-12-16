@@ -119,7 +119,7 @@ object CheckinRuntime {
             var resumeAfterCancellation:String?=null
             var perceptionBlocked=false
             try {
-                wake.acquire(11*60_000L);CheckinForeground.start(ctx,app.title);overlay.show()
+                wake.acquire(11*60_000L);CheckinForeground.start(ctx,app.title);CloudStatus.check(ctx);overlay.show()
                 withTimeout(9*60_000L){
                     check(ui.ready()){ "unlock_requires_user_or_timeout" }
                     ui.launch();CheckinOcr.warm(ctx);delay(1500)
