@@ -104,7 +104,7 @@ object RoutineRetry {
         val isolated=(0 until a.length()).count{PendingInitialJoinStore.isolated(a.getJSONObject(it),date)}
         // 11/19 (Gemini review D): a retry that moved a task from Boost 1/5 to 4/5 is progress too.
         val boosts=(0 until a.length()).sumOf{a.getJSONObject(it).optInt("boost",0).coerceIn(0,5)}
-        return listOf(maxed,a.length(),isolated,scans,OfficialAdStore.counter(c,date)?:-1,LoginBonusStore.read(c,date)?.optString("state").orEmpty(),boosts).joinToString("|")
+        return listOf(maxed,a.length(),isolated,scans,DailyViewingStore.read(c,date).observed?:OfficialAdStore.counter(c,date)?:-1,LoginBonusStore.read(c,date)?.optString("state").orEmpty(),boosts).joinToString("|")
     }
 
     /** Called when a routine run ends; schedules the next retry or records why there is none. */

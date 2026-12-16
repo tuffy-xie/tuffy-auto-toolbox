@@ -63,7 +63,7 @@ class ParkedResumeStartupTest {
             opens++
             // Port models the existing two-owner charge followed by exact native matching.
             for(row in owners){
-                val key=row.optString("key")
+                val key=row.optString("key").orEmpty()
                 touched.add(key);counters[key]=(counters[key]?:0)+1
             }
             safeHome=returnsHome

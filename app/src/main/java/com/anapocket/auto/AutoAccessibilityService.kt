@@ -72,10 +72,7 @@ class AutoAccessibilityService : AccessibilityService() {
     @Volatile
     var lastSummary: String = ""
 
-    internal val dailyViewingContinuity=DailyViewingContinuity()
-
     override fun onServiceConnected() {
-        dailyViewingContinuity.breakConnection()
         super.onServiceConnected()
         instance = this
         isRunning = false
@@ -116,44 +113,6 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Classify the delivered event before changing foregroundStamp. A transition
-        // outside this dispatched ANA playback revokes even its potential return witness.
-        if(event!=null&&event.packageName?.toString()==packageName){
-            if(event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
-                dailyViewingContinuity.ownAppWindowState(event.className?.toString()?.endsWith("Activity")==true)
-        }else if(event!=null){
-            val pkg=event.packageName?.toString()
-            val ana=pkg==StartupPolicy.ANA
-            val cls=event.className?.toString().orEmpty()
-            val labels=event.text.map{it.toString()}
-            val clicked=labels.singleOrNull()?.trim()?:event.contentDescription?.toString()?.trim()
-            val change=when(event.eventType){
-                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED->when{
-                    AdSdkWindows.contains(cls)&&(ana||event.windowId>=0&&rootInActiveWindow?.let{
-                        it.windowId==event.windowId&&it.packageName?.toString()==StartupPolicy.ANA
-                    }==true)->DailyViewingContinuity.Change.SDK
-                    !ana->DailyViewingContinuity.Change.HARD
-                    cls==MaxBoostDialogPolicy.ACTIVITY->DailyViewingContinuity.Change.ORIGINAL
-                    cls.endsWith("AlertDialog")->DailyViewingContinuity.Change.DIALOG
-                    cls.contains("Activity")||cls.endsWith("Dialog")->DailyViewingContinuity.Change.HARD
-                    else->DailyViewingContinuity.Change.WINDOW_LIST
-                }
-                AccessibilityEvent.TYPE_WINDOWS_CHANGED->
-                    if(ana||pkg==null)DailyViewingContinuity.Change.WINDOW_LIST else DailyViewingContinuity.Change.HARD
-                AccessibilityEvent.TYPE_VIEW_CLICKED->
-                    if(ana)DailyViewingContinuity.Change.CLICK else DailyViewingContinuity.Change.HARD
-                AccessibilityEvent.TYPE_VIEW_FOCUSED->
-                    if(ana)DailyViewingContinuity.Change.FOCUS else DailyViewingContinuity.Change.HARD
-                AccessibilityEvent.TYPE_VIEW_SCROLLED->
-                    if(ana)DailyViewingContinuity.Change.OTHER_INPUT else DailyViewingContinuity.Change.HARD
-                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED->
-                    if(!ana)DailyViewingContinuity.Change.HARD
-                    else if(foregroundStamp.third==event.windowId&&labels.size==1&&AdSignals.watched(labels)!=null)null
-                    else DailyViewingContinuity.Change.CONTENT
-                else->null
-            }
-            if(change!=null)dailyViewingContinuity.event(change,event.windowId,clicked!=null&&clicked in Sel.WATCH_AD,clicked)
-        }
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CheckinRuntime.windowEvent(event.packageName?.toString().orEmpty())
             val component = event.className?.toString().orEmpty()
@@ -176,12 +135,10 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        dailyViewingContinuity.breakConnection()
         Logger.w("A11Y", "onInterrupt")
     }
 
     override fun onDestroy() {
-        dailyViewingContinuity.breakConnection()
         CheckinRuntime.serviceLost()
         requestStop("service_destroyed")
         scope.cancel()

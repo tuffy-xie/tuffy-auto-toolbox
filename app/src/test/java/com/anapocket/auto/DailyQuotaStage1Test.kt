@@ -33,23 +33,4 @@ class DailyQuotaStage1Test {
         assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(rows,date,"2026-12-16",6,true))
         assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(rows,date,date,7,true))
     }
-
-    @Test fun capReachedDuringAnOldReceiptReviewIsOnlyADailyCount() {
-        val signal=DailyAdReceiptReviewCount.Companion
-        assertEquals(DailyAdReceiptReviewCount.QUOTA_ONLY,signal.fromStableOfficial(25,23))
-        assertEquals(DailyAdReceiptReviewCount.QUOTA_ONLY,signal.fromStableOfficial(25,24))
-        assertEquals(DailyAdReceiptReviewCount.EXACT_ONE,signal.fromStableOfficial(6,5))
-        assertEquals(DailyAdReceiptReviewCount.UNRESOLVED,signal.fromStableOfficial(5,5))
-        assertEquals(DailyAdReceiptReviewCount.UNRESOLVED,signal.fromStableOfficial(7,5))
-        assertEquals(DailyAdReceiptReviewCount.UNRESOLVED,signal.fromStableOfficial(26,25))
-    }
-
-    @Test fun controlledBatchIsNotBlockedOrDone() {
-        val stage=DailyAdRoutineStage
-        assertEquals("PARTIALLY_COMPLETED",stage.state(false,false,"","controlled_run_finished",true))
-        assertEquals("LIMIT_REACHED",stage.state(true,false,"","official_limit",true))
-        assertEquals("BLOCKED",stage.state(true,false,"official_limit_pending_review","official_limit",false))
-        assertEquals("BLOCKED",stage.state(false,false,"","completion_not_confirmed",false))
-        assertEquals("BLOCKED",stage.state(true,true,"","official_limit",true))
-    }
 }

@@ -43,21 +43,6 @@ class DailyAdInlineReviewTest {
             assertEquals(if(mode==4)1 else 0,commits)
         }
     }
-    @Test fun naturalNineRetryIsOnlyAReferenceForControlledContinuation(){
-        val root=java.io.File(requireNotNull(System.getProperty("b18j.ads.archive")),
-            "live-451-retry3-031345-1797358275")
-        val log=root.resolve("app.log").readLines()
-        val start=log.indexOfFirst { it.contains("removing_ana_task for uncounted receipt index=9 before=8") }
-        val commit=log.indexOfFirst { it.contains("index=9 not_counted unchanged=8 originalUnconfirmedKept=true") }
-        val new=log.indexOfFirst { it.contains("#10 before=8 after=10 prior_uncounted_counted_late own_receipt_committed") }
-        assertTrue(start>=0 && start<commit && commit<new)
-        val pair=log.subList(start+1,commit).filter { it.contains("I/ADBASELINE")&&it.contains("refreshed=8->8") }
-        assertEquals(2,pair.size)
-        fun at(l:String)=java.time.LocalTime.parse(l.substring(6,18))
-        assertEquals(134_877L,java.time.Duration.between(at(pair[0]),at(pair[1])).toMillis())
-        val result=root.resolve("terminal-1797359234").walkTopDown().single { it.name.endsWith("_12_result.txt") }
-        assertTrue(result.useLines { it.first() }.contains("UNCONFIRMED, completed=false, reward=true"))
-    }
 
     @Test fun nativeNavigationDispatchesOnlyKnownTabsAndRejectsChangedSurfaceBetweenInputs()=runBlocking{
         val a=DailyAdInlineNavigation

@@ -12,14 +12,17 @@ internal object DailyViewingStore {
             val row=JSONObject(raw)
             DailyViewing.Day(row.getInt("flat"),row.getBoolean("reopened"),row.getBoolean("stopped"),
                 row.getBoolean("done"),row.getBoolean("inFlight"),row.getBoolean("reopenPending"),
-                row.optInt("observed",-1).takeIf{it in 0..25},row.optString("source").takeIf{it.isNotBlank()},row.optLong("dispatchAt",0),row.optInt("progress",0))
+                row.optInt("observed",-1).takeIf{it in 0..25},row.optLong("dispatchAt",0))
         }?:DailyViewing.Day()
 
     fun pendingDispatchAt(c:Context,day:String):Long=read(c,day).let{if(it.inFlight)it.dispatchAt else 0}
 
     /** Only a genuinely possible outstanding send, not an old returned-but-uncounted receipt. */
     fun couldBeInFlight(c:Context,day:String):Boolean{
-        if(read(c,day).inFlight)return true
+        val now=read(c,day)
+        if(now.inFlight)return true
+        // Once today's ads ran under this record, an attempt of the older ledger decides nothing any more.
+        if(now!=DailyViewing.Day())return false
         val a=OfficialAdStore.attempts(c,day,readOnly=true).lastOrNull()?:return false
         if(a.completed||a.dispatchPhase=="RESERVED"&&a.dispatchArmedAt==0L&&!a.adDepartureObserved)return false
         if(a.terminal&&a.rewardConfirmed&&a.failureReason in setOf(
@@ -33,7 +36,7 @@ internal object DailyViewingStore {
             ReliableLedger.put(c,AREA,day,KEY,JSONObject().put("flat",next.flat)
                 .put("reopened",next.reopened).put("stopped",next.stopped).put("done",next.done)
                 .put("inFlight",next.inFlight).put("reopenPending",next.reopenPending)
-                .put("observed",next.observed?:-1).put("source",next.source.orEmpty()).put("dispatchAt",next.dispatchAt).put("progress",next.progress).toString())
+                .put("observed",next.observed?:-1).put("dispatchAt",next.dispatchAt).toString())
             true
         }
 }

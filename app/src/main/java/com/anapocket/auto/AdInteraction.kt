@@ -94,8 +94,7 @@ data class AdFrame(
     /** AppLovin playable with its corner video (ids playable/application-canvas/ad_video, a 「Close video」 button). */
     val animatedPlayable:Boolean=false,
     val closeControl:AdCloseControl?=null,
-    val verifiedFyberCorner:Boolean=false,
-    val dailyLoadRejected:Boolean=false
+    val verifiedFyberCorner:Boolean=false
 )
 
 data class AdReceipt(
@@ -240,9 +239,7 @@ class AdInteraction(private val port: AdInteractionPort) {
                     reason=if(observedPart==null||observedPart!!.total==1)"ad_timeout_95s" else "ad_part_timeout_95s")
             }
             if (f.blocked) return AdReceipt(AdState.BLOCKED, reward = reward, reason = "accessibility_or_keyguard")
-            if (f.error && f.anaForeground) return AdReceipt(AdState.FAILED, reward = reward,
-                reason=if(normalReturnOnly&&f.dailyLoadRejected&&!leftEntry&&!reward&&!f.adSurface&&!f.blocked)
-                    "native_daily_load_rejected" else "official_error_dialog")
+            if (f.error && f.anaForeground) return AdReceipt(AdState.FAILED, reward = reward, reason = "official_error_dialog")
             if (f.adSurface && !f.entry && !f.receipt) {
                 leftEntry = true
                 emit(AdState.AD_PLAYING)

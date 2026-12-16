@@ -29,43 +29,6 @@ class Cmd028ExhaustedReviewReplay {
         })
         assertEquals(1,writes)
     }
-
-    @Test fun genuineTwoReviewsAndThirdPendingStaySeparateFromNativeRecovery() {
-        val d=File(System.getProperty("b18j.ads.archive"),"live-451-retry4-041101-1797361686")
-        val log=d.resolve("app.log").readLines()
-        val nine=log.indexOfFirst { it.contains("index=9 not_counted unchanged=8 originalUnconfirmedKept=true") }
-        val twelve=log.indexOfFirst { it.contains("index=12 not_counted unchanged=11 originalUnconfirmedKept=true") }
-        val third=log.indexOfLast { it.contains("refreshed=14->14") }
-        assertTrue(nine>=0&&nine<twelve&&twelve<third)
-        val evidence=d.resolve("terminal-1797362439").walkTopDown().single{it.name.endsWith("_15_result.txt")}
-        assertTrue(evidence.useLines{it.first()}.contains("state=UNCONFIRMED, completed=false, reward=true"))
-        val date="2026-12-16"
-        fun original(child:String,index:Int,before:Int)=AdAttempt(child,date,index,1000L+index,
-            state=AdState.UNCONFIRMED,rewardConfirmed=true,finishedAt=2000L,failureReason="completion_not_confirmed",
-            officialBefore=before,dispatchPhase="DISPATCHED",adDepartureObserved=true,officialBinding="explicit replay input")
-        val a=original("AD-first",9,8)
-        val b=original("AD-second",12,11)
-        val last=original("AD-third",15,14)
-        val rows=listOf(a,b,last)
-        val reviews=setOf(OfficialLoadFailurePolicy.key(a),OfficialLoadFailurePolicy.key(b))
-        val age=OfficialLoadFailurePolicy.UNCOUNTED_MIN_AGE_MS
-        assertFalse(OfficialLoadFailurePolicy.mayStartUncounted(rows,date,date,true,age,reviews,2))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewUncounted(rows,date,date,true,true,true,14,14,age,reviews,2))
-        assertFalse(OfficialAdQuota.canReserve(14,14,true,false,rows))
-        assertFalse(OfficialLoadFailurePolicy.canReserve(14,14,true,false,rows,reviews))
-        val filtered=rows.filterNot { OfficialLoadFailurePolicy.key(it) in reviews }
-        // Fresh direct evidence is simulated here; the real archived third read remained 14.
-        assertTrue(OfficialAdRecoveryPolicy.recordedReceipt(filtered,date,date,15,true))
-        assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(filtered,date,date,15,false))
-        assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(filtered,date,date,14,true))
-        assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(filtered,date,date,16,true))
-        assertEquals(Cmd028ExactSettlement.Route.QUOTA,Cmd028ExactSettlement.classify(14,25))
-        assertEquals(Cmd028ExactSettlement.Route.HOLD,Cmd028ExactSettlement.classify(14,14))
-        assertEquals(Cmd028ExactSettlement.Route.ORIGINAL_EXACT,Cmd028ExactSettlement.classify(14,15))
-        assertEquals(Cmd028ExactSettlement.Route.HOLD,Cmd028ExactSettlement.classify(14,16))
-        assertEquals(Cmd028ExactSettlement.Route.HOLD,Cmd028ExactSettlement.classify(14,13))
-        assertEquals(AdState.UNCONFIRMED,last.state)
-    }
     @Test fun cappedExitAfterContinuationRequiresItsCurrentSameWindowAndNoInterleavedStop(){
         val old=DailyAdInlineNavigation.Frame(DailyAdInlineNavigation.Page.ADS,42,15)
         val cap=old.copy(count=25)
