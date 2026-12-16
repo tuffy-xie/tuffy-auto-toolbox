@@ -6,7 +6,7 @@ import java.util.Calendar
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
-data class DigestAna(val done:Boolean,val challengesDone:Int,val challengesTotal:Int,val official:Int?,val adsOn:Boolean,val login:String,val travelUnknown:Int,val adUnknown:Int,val reason:String,val medal:String?=null,val officialLimit:Boolean=false)
+data class DigestAna(val done:Boolean,val challengesDone:Int,val challengesTotal:Int,val adsOn:Boolean,val login:String,val travelUnknown:Int,val reason:String,val medal:String?=null,val officialLimit:Boolean=false)
 data class DigestApp(val title:String,val finished:Boolean,val done:Int,val total:Int,val open:List<String>,val reward:String,val hold:Boolean)
 
 /**
@@ -24,12 +24,12 @@ object DigestPolicy {
     /** H14 X5: why a finished day is not ✅, from the shared verdict (first missing item, in the run's order). */
     fun openReason(v:DayCompletion.Verdict,limited:String?)=when{
         !v.safety->"账号保护待处理";!v.checkin->"签到结果未确认";!v.travel->"出行未完成："+v.travelOpen.take(3).joinToString("、")
-        !v.counter->"每日广告未达官方25/25";!v.reward->"报酬未领完";!v.limited->limited?:"限定任务未完成";else->""}
+        !v.counter->"每日广告未完成";!v.reward->"报酬未领完";!v.limited->limited?:"限定任务未完成";else->""}
     fun loginLabel(state:String)=when(state){"REWARD_CONFIRMED"->"签到已领";"NOT_PRESENT"->"签到无弹窗";"UNCONFIRMED","FAILED"->"签到待核对";else->"签到未检查"}
     fun anaLine(a:DigestAna):String {
         val parts=mutableListOf<String>()
         if(a.challengesTotal>0)parts.add("挑战 ${a.challengesDone}/${a.challengesTotal}")
-        if(a.adsOn)parts.add(HomeStatusPolicy.dailyAdsLabel(true,a.officialLimit,a.official))
+        if(a.adsOn)parts.add(HomeStatusPolicy.dailyAdsLabel(true,a.officialLimit))
         parts.add(a.login)
         a.medal?.let{parts.add(it)}
         if(a.travelUnknown>0)parts.add("出行 ${a.travelUnknown} 次结果未确认")
@@ -81,8 +81,8 @@ object DailyDigest {
         val limitedHold=LimitedStepReport.dayHold(s.limitedEnabled,LimitedStepReport.rowsNewestFirst(routine,RoutineStore.history(c)),date)
         val reason=when{AutoAccessibilityService.isRunning||routine?.optString("state")=="RUNNING"->"仍在执行";routine==null->"今天还没运行"
             routineFinished&&verdict.complete->"";routineFinished->DigestPolicy.openReason(verdict,limitedHold);else->TaskFailureText.short(routine.optString("detail"))}
-        return DigestAna(done,rows.count{it.optString("state") in maxed},rows.size,facts.official,s.adEnabled,DigestPolicy.loginLabel(login),
-            rows.count{ChallengeStore.unconfirmedAd(it)},DailyAdStore.counters(c,date).unconfirmed,reason,MedalVideoStore.label(c,date),facts.officialAdLimitObserved)
+        return DigestAna(done,rows.count{it.optString("state") in maxed},rows.size,s.adEnabled,DigestPolicy.loginLabel(login),
+            rows.count{ChallengeStore.unconfirmedAd(it)},reason,MedalVideoStore.label(c,date),facts.officialAdLimitObserved)
     }
     fun app(c:Context,date:String,app:CheckinApp):DigestApp? {
         val st=CheckinStore(c,app);if(!st.config().enabled)return null

@@ -16,13 +16,6 @@ object TelegramPolicy {
     fun retry(attempt: Int, explicitlyRejected: Boolean, httpCode: Int) = attempt < 2 && explicitlyRejected && httpCode in setOf(429, 500, 502, 503, 504)
 }
 object TelegramText {
-    fun officialDaily(date:String,official:Int?,runCompleted:Int,unknown:Int,reason:String):String {
-        val lines=mutableListOf("Tuffy｜ANA每日广告｜"+date,"✅ 本次完成："+runCompleted+"次","🎬 官方次数："+(official?.let{it.toString()+"/25"}?:"未核对"))
-        if(official!=null&&official<25)lines.add("⏳ 待完成："+(25-official)+"次")
-        if(unknown>0)lines.add("⚠ 待核对："+unknown+"次")
-        if(reason.isNotBlank())lines.add("原因："+reason)
-        return lines.joinToString("\n")
-    }
     fun daily(date: String, started: Int, completed: Int, reward: Int, failed: Int, unknown: Int,
         runCompleted: Int, runReward: Int, result: String): String =
         "ANA每日广告｜$date JST\n本次完成 $runCompleted，奖励回执 $runReward\n今日启动 $started/25 · 完成 $completed · 回执 $reward\n失败 $failed · 未确认 $unknown\n$result"

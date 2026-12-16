@@ -6,198 +6,159 @@ import org.junit.Test
 import com.anapocket.auto.DailyViewing as View
 
 class DailyViewingUnknownReturnTest {
-    private fun page(count:Int?,watch:Boolean=true,source:String?="official") =
-        View.Page(11,count,watchAvailable=watch,source=source)
+    private fun page(count:Int?,watch:Boolean=true,source:String?="official",window:Int=11) =
+        View.Page(window,count,watchAvailable=watch,source=source)
 
     private class Scene(initial:View.Day=View.Day(),vararg pages:View.Page?):View.Port {
-        var stored=initial
+        var saved=initial
         private val pages=pages.toList()
+        private var current:View.Page?=null
         var reads=0
-        val sent=mutableListOf<View.Page>()
-        var reopened=0
-        var terminal:View.Playback?=null
-        override fun live()=true
-        override fun state()=stored
-        override fun save(old:View.Day,next:View.Day):Boolean {
-            assertEquals(old,stored)
-            stored=next
-            return true
+        var opens=0
+        var alive=true
+        var issued=0
+        var refuseFreshTarget=false
+        var actualBefore:View.Page?=null
+        var outcome=View.Playback.NORMAL_RETURN
+        var stopOnAwait=false
+        override fun live()=alive
+        override fun state()=saved
+        override fun save(old:View.Day,next:View.Day):Boolean{
+            assertEquals(old,saved);saved=next;return true
         }
-        override suspend fun page()=pages.getOrNull(reads++)
+        override suspend fun page()=pages.getOrNull(reads++).also{current=it}
         override fun limitVisible()=false
-        override fun send(expected:View.Page):View.Send {
-            assertTrue(stored.inFlight)
-            assertTrue(expected.watchAvailable)
-            sent.add(expected)
-            return View.Send.SENT
+        override fun send():View.Dispatch{
+            assertTrue(saved.inFlight)
+            if(refuseFreshTarget)return View.Dispatch(View.Send.NOT_SENT)
+            assertTrue(current?.watchAvailable==true)
+            issued++
+            return View.Dispatch(View.Send.SENT,actualBefore?:current)
         }
-        override suspend fun await(before:View.Page)=terminal?:View.Playback.NORMAL_RETURN
-        override suspend fun reopen(expected:View.Page):View.Reopen {
-            reopened++
+        override suspend fun await():View.Playback{
+            if(stopOnAwait)alive=false
+            return outcome
+        }
+        override suspend fun reopen(expected:View.Page):View.Reopen{
+            assertTrue(saved.reopenPending)
+            opens++
             return View.Reopen.REOPENED
         }
     }
 
-    @Test fun verifiedReturnCanUseFreshNewWatchWithoutCounter()=runBlocking {
-        val s=Scene(View.Day(),page(14),page(null),page(15))
-        val r=View.run(s,maxStarts=2)
-        assertEquals(listOf(14,null),s.sent.map{it.count})
-        assertEquals(3,s.reads) // one entry read and one read per return, no redundant re-read
-        assertEquals(2,r.returned)
-        assertEquals(0,s.stored.flat)
-        assertEquals(0,s.reopened)
-        assertFalse(s.stored.inFlight)
-        assertFalse(r.completed)
-    }
-
-    @Test fun selectedOfficialSurfaceWithoutWatchDoesNotSendAgain()=runBlocking {
-        val s=Scene(View.Day(),page(14),page(null,watch=false))
-        val r=View.run(s)
-        assertEquals(1,s.sent.size)
-        assertEquals(1,r.returned)
-        assertEquals(0,s.reopened)
-        assertFalse(s.stored.inFlight)
-        assertFalse(r.completed)
-    }
-
-    @Test fun noContinuationWithoutVerifiedDepartureAndReturn()=runBlocking {
-        val noInitialCount=Scene(View.Day(),page(null))
-        assertEquals(0,View.run(noInitialCount).started)
-        val pending=Scene(View.Day(inFlight=true),page(null))
-        assertEquals("daily_dispatch_outcome_unknown",View.run(pending).why)
-        assertEquals(0,pending.reads)
-        val unknown=Scene(View.Day(),page(14),page(null))
-        unknown.terminal=View.Playback.UNPROVEN
-        assertEquals("daily_dispatch_outcome_unknown",View.run(unknown).why)
-        assertEquals(1,unknown.reads)
-        assertTrue(unknown.stored.inFlight)
-    }
-
-    @Test fun onlyAConsecutiveKnownPairCanSatisfyTheThirdFlat()=runBlocking {
-        val d=View.Day(flat=2,observed=14,source="official")
-        val interrupted=Scene(d,page(14),page(null),page(14),page(14))
-        assertEquals(3,View.run(interrupted,maxStarts=3).started)
-        assertEquals(1,interrupted.stored.flat)
-        assertEquals(0,interrupted.reopened)
-        val firstStage=Scene(d,page(14),page(14),page(14))
-        View.run(firstStage,maxStarts=1)
-        assertEquals(1,firstStage.reopened)
-        val secondStage=Scene(d.copy(reopened=true),page(14),page(14))
-        assertEquals(View.STOP_REASON,View.run(secondStage).why)
-        assertTrue(secondStage.stored.stopped)
-        assertEquals(0,secondStage.reopened)
-    }
-
-    @Test fun hardSourceLossOrOtherWindowCannotInheritTheReturn()=runBlocking {
-        val transitions=listOf(page(null,source="unrelated"),page(null).copy(window=22),
-            page(15,source="unrelated"),page(15).copy(window=22))
-        for(next in transitions){
-            val s=Scene(View.Day(),page(14),next)
-            val r=View.run(s)
-            assertEquals("daily_official_source_changed",r.why)
-            assertEquals(1,s.sent.size)
-            assertEquals(1,r.returned)
-            assertFalse(s.stored.inFlight)
-            assertFalse(r.completed)
-        }
-    }
-
-    @Test fun provedGoogleReturnCanUseRecreatedHomeButCannotCompareItsCounter()=runBlocking {
-        val tracker=DailyViewingContinuity()
-        val day="2026-12-16"
-        val old=tracker.prove(day,11,tracker.stamp())!!
-        assertTrue(tracker.prepare(old))
-        tracker.acknowledge(old,true)
-        tracker.event(DailyViewingContinuity.Change.SDK,40)
-        tracker.event(DailyViewingContinuity.Change.WINDOW_LIST,22)
-        tracker.event(DailyViewingContinuity.Change.ORIGINAL,22)
-        tracker.event(DailyViewingContinuity.Change.FOCUS,22)
-        val returned=tracker.finish(old,true,22)
-        tracker.event(DailyViewingContinuity.Change.WINDOW_LIST,22)
-        tracker.event(DailyViewingContinuity.Change.CONTENT,22)
-        tracker.event(DailyViewingContinuity.Change.FOCUS,22)
-        val stamp=tracker.stamp()
-        val proof=tracker.prove(day,22,stamp,returned)!!
-        val voucher=tracker.returnedFrom(day,22,stamp,returned)
-        assertEquals(old.id,voucher)
-        assertNotEquals(old.id,proof.id)
-        assertNull(tracker.returnedFrom(day,23,stamp,returned))
-        val rebound=View.Page(22,null,watchAvailable=true,source=proof.id,returnedFrom=voucher)
-        val s=Scene(View.Day(flat=2,observed=14,source=old.id),page(14,source=old.id),rebound,
-            View.Page(22,14,source=proof.id),View.Page(22,14,source=proof.id))
-        val result=View.run(s,maxStarts=3)
-        assertEquals(listOf(14,null,14),s.sent.map{it.count})
-        assertEquals(1,s.stored.flat)
-        assertEquals(0,s.reopened)
-        assertFalse(result.completed)
-    }
-
-    @Test fun auditedReturnDoesNotSurviveHardInteractionOrUnverifiedPlayback() {
-        val day="2026-12-16"
-        for(hard in listOf(DailyViewingContinuity.Change.HARD,DailyViewingContinuity.Change.CLICK,
-            DailyViewingContinuity.Change.OTHER_INPUT)){
-            val tracker=DailyViewingContinuity()
-            val old=tracker.prove(day,11,tracker.stamp())!!
-            assertTrue(tracker.prepare(old))
-            tracker.acknowledge(old,true)
-            tracker.event(DailyViewingContinuity.Change.SDK,40)
-            tracker.event(hard,41)
-            tracker.event(DailyViewingContinuity.Change.ORIGINAL,22)
-            assertNull(tracker.finish(old,true,22))
-        }
-        val noReturn=DailyViewingContinuity()
-        val old=noReturn.prove(day,11,noReturn.stamp())!!
-        assertTrue(noReturn.prepare(old))
-        noReturn.acknowledge(old,true)
-        noReturn.event(DailyViewingContinuity.Change.SDK,40)
-        noReturn.event(DailyViewingContinuity.Change.ORIGINAL,22)
-        assertNull(noReturn.finish(old,false,22))
-    }
-
-    @Test fun realInteractionAfterReturnRevokesVoucherBeforeTheNextTap() {
-        for(hard in listOf(DailyViewingContinuity.Change.CLICK,DailyViewingContinuity.Change.OTHER_INPUT,
-            DailyViewingContinuity.Change.HARD)){
-            val day="2026-12-16"
-            val tracker=DailyViewingContinuity()
-            val old=tracker.prove(day,11,tracker.stamp())!!
-            assertTrue(tracker.prepare(old))
-            tracker.acknowledge(old,true)
-            tracker.event(DailyViewingContinuity.Change.SDK,40)
-            tracker.event(DailyViewingContinuity.Change.ORIGINAL,22)
-            val returned=tracker.finish(old,true,22)
-            assertEquals(old.id,tracker.returnedFrom(day,22,tracker.stamp(),returned))
-            tracker.event(hard,22)
-            assertNull(tracker.returnedFrom(day,22,tracker.stamp(),returned))
-        }
-    }
-    @Test fun actualOfficialReturnMayPrecedeItsOwnHomeWindowEvent() {
-        val day="2026-12-16"
-        val tracker=DailyViewingContinuity()
-        val old=tracker.prove(day,11,tracker.stamp())!!
-        assertTrue(tracker.prepare(old))
-        tracker.acknowledge(old,true)
-        tracker.event(DailyViewingContinuity.Change.SDK,40)
-        val returned=tracker.finish(old,true,22)
-        tracker.event(DailyViewingContinuity.Change.ORIGINAL,22)
-        tracker.event(DailyViewingContinuity.Change.CONTENT,22)
-        assertEquals(old.id,tracker.returnedFrom(day,22,tracker.stamp(),returned))
-        tracker.event(DailyViewingContinuity.Change.ORIGINAL,23)
-        assertNull(tracker.returnedFrom(day,22,tracker.stamp(),returned))
-    }
-    @Test fun matchingReturnVoucherStillNeedsPresentOfficialWatch()=runBlocking {
-        val rebound=View.Page(22,null,watchAvailable=false,source="new-window",returnedFrom="official")
-        val absent=Scene(View.Day(),page(14),rebound)
-        assertEquals(1,View.run(absent).started)
-        val wrong=Scene(View.Day(),page(14),rebound.copy(watchAvailable=true,returnedFrom="other-viewing"))
-        assertEquals("daily_official_source_changed",View.run(wrong).why)
-        assertEquals(1,wrong.sent.size)
-    }
-    @Test fun preciseOfficialLimitStillWinsOnTheReturn()=runBlocking {
+    @Test fun normalLoopUsesFreshWatchAndPreciselyRecognizedLimit()=runBlocking {
         val cap=View.Page(-1,null,limit=true)
-        val s=Scene(View.Day(),page(25),cap)
+        val s=Scene(View.Day(),page(23),page(24),page(25),cap)
         val r=View.run(s)
-        assertEquals(1,s.sent.size)
+        assertEquals(3,s.issued) // bare 25 did not complete or prevent the real cap control
+        assertEquals(4,s.reads)
+        assertEquals(3,r.returned)
         assertTrue(r.completed)
-        assertTrue(s.stored.done)
+        assertTrue(s.saved.done)
+    }
+
+    @Test fun knownReturnContinuesWithoutCountAfterNativeWindowRecreation()=runBlocking {
+        val s=Scene(View.Day(flat=2,observed=14,source="official"),page(14),
+            page(null,source=null,window=22),page(14,source="other-marker",window=22))
+        val r=View.run(s,maxStarts=2)
+        assertEquals(2,s.issued)
+        assertEquals(3,s.reads)
+        assertEquals(2,r.returned)
+        assertEquals(0,s.saved.flat)
+        assertEquals(0,s.opens)
+        assertFalse(s.saved.inFlight)
+        assertFalse(r.completed)
+    }
+
+    @Test fun emptySelectedPageOrWatchVanishingAtSendDoesNotTap()=runBlocking {
+        val absent=Scene(View.Day(),page(14),page(null,watch=false,source=null,window=22))
+        assertEquals("daily_official_watch_not_available",View.run(absent).why)
+        assertEquals(1,absent.issued)
+        val vanished=Scene(View.Day(),page(null,source=null)).apply{refuseFreshTarget=true}
+        assertEquals("daily_watch_not_dispatched",View.run(vanished).why)
+        assertFalse(vanished.saved.inFlight)
+        assertEquals(0,vanished.issued)
+    }
+
+    @Test fun unknownOrStoppedInFlightNeverRepeatsDispatch()=runBlocking {
+        val waiting=Scene(View.Day(inFlight=true),page(null,source=null))
+        assertEquals("daily_dispatch_outcome_unknown",View.run(waiting).why)
+        assertEquals(0,waiting.issued)
+        val first=Scene(View.Day(),page(14),page(null,window=22)).apply{
+            outcome=View.Playback.UNPROVEN
+            stopOnAwait=true
+        }
+        assertEquals("daily_dispatch_outcome_unknown",View.run(first).why)
+        assertEquals(1,first.issued)
+        assertEquals(1,first.reads)
+        assertTrue(first.saved.inFlight)
+        assertEquals(0,first.opens)
+    }
+
+    @Test fun playbackLongWaitAndCancellationDoNotCertifyReturn()=runBlocking {
+        val clock=object:AdInteractionPort{
+            var elapsed=0L
+            override fun now()=elapsed
+            override fun stopped()=elapsed>=24_000L
+            override suspend fun frame():AdFrame=AdFrame(true,false,adSurface=true)
+            override suspend fun pause(ms:Long){elapsed+=ms}
+            override suspend fun close()=false
+            override suspend fun dismissReceipt(){}
+            override suspend fun state(state:AdState){}
+        }
+        val r=AdInteraction(clock).awaitReceipt(-1,normalReturnOnly=true)
+        assertEquals("user_stopped",r.reason)
+        assertFalse(r.completed)
+        assertTrue(clock.elapsed>=24_000L)
+    }
+
+    @Test fun onlyThreeKnownEqualPairsUseTheOneReopenAndTheNextThreeStop()=runBlocking {
+        val s=Scene(View.Day(),page(14),page(14),page(14),page(14),
+            page(14,source="after-reopen"),page(14,source="after-reopen"),
+            page(14,source="after-reopen"),page(14,source="after-reopen"))
+        val r=View.run(s)
+        assertEquals(6,s.issued)
+        assertEquals(1,s.opens)
+        assertEquals(View.STOP_REASON,r.why)
+        assertTrue(s.saved.stopped)
+        assertFalse(r.completed)
+        val freshController=Scene(s.saved,page(14))
+        assertEquals(View.STOP_REASON,View.run(freshController).why)
+        assertEquals(0,freshController.issued)
+    }
+
+    @Test fun measuredGrowthClearsFlatWhileUnknownOrDropDoesNotPretendAnything()=runBlocking {
+        val growing=Scene(View.Day(flat=2,observed=14,source="official"),page(14),page(15))
+        View.run(growing,maxStarts=1)
+        assertEquals(0,growing.saved.flat)
+        assertEquals(15,growing.saved.observed)
+        val sawStalePage=Scene(View.Day(flat=2,observed=14,source="official"),page(14),page(14)).apply{
+            actualBefore=page(15)
+        }
+        assertEquals(1,View.run(sawStalePage,maxStarts=1).started)
+        assertEquals(0,sawStalePage.saved.flat)
+        assertEquals(0,sawStalePage.opens)
+    }
+
+    @Test fun liveWatchOnDifferentSourceDoesNotCarryOldTwoEqualPairs()=runBlocking {
+        val fresh=page(14,source="actual-watch",window=22)
+        val s=Scene(View.Day(flat=2,observed=14,source="official"),page(14),fresh).apply{
+            actualBefore=fresh
+        }
+        assertEquals(1,View.run(s,maxStarts=1).started)
+        assertEquals(1,s.saved.flat)
+        assertEquals(0,s.opens)
+    }
+    @Test fun existingOfficialTargetCanBeUsedEvenIfFirstMeasurementIsMissing()=runBlocking {
+        val cap=View.Page(-1,null,limit=true)
+        val s=Scene(View.Day(),page(null,source=null),cap)
+        assertTrue(View.run(s).completed)
+        assertEquals(1,s.issued)
+        assertEquals(0,s.opens)
+    }
+
+    @Test fun onlyThePreciseOfficialPhraseCanReportCompletion() {
+        assertFalse(View.limit(listOf("25/25","ordinary error","1日の視聴回数")))
+        assertTrue(View.limit(listOf(View.LIMIT_MESSAGE)))
     }
 }

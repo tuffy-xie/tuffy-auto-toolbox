@@ -111,9 +111,7 @@ object Notifier {
         ensureChannel(ctx)
         if (!canNotify(ctx)) return
         val title=if(r.limitReached)"每日广告已完成" else "每日广告未完成"
-        val latest=DailyViewingStore.read(ctx,r.date).observed
-        val text=listOfNotNull(r.date,latest?.let{"最近官方读数 $it/25"},
-            "本次观看请求已发 "+r.started+"，正常返回 "+r.completed,
+        val text=listOfNotNull(r.date,
             r.blockedReason.takeIf{it.isNotBlank()}?.let(TelegramText::reason)).joinToString(" · ")
         try {
             NotificationManagerCompat.from(ctx).notify(ID_SUMMARY, base(ctx, title, text).build())

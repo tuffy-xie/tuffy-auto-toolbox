@@ -24,9 +24,9 @@ class H14X5DayEvidenceTest {
     private fun facts(
         columns: Map<String, Boolean> = mapOf("WALK" to true, "BIKE" to true),
         rows: List<JSONObject> = listOf(row("WALK", "A", "BOOST_MAX_CONFIRMED", 5)),
-        journal: List<String> = emptyList(), adsOn: Boolean = true, official: Int? = 25, login: String = "REWARD_CONFIRMED",
+        journal: List<String> = emptyList(), adsOn: Boolean = true, officialLimit:Boolean=true, login: String = "REWARD_CONFIRMED",
         rewardOn: Boolean = false, rewardDone: Boolean = false, limited: Boolean = false, safety: Boolean = false,
-    ) = DayCompletion.Facts(d1, columns, rows, journal, adsOn, official, login, rewardOn, rewardDone, limited, safety)
+    ) = DayCompletion.Facts(d1, columns, rows, journal, adsOn, login, rewardOn, rewardDone, limited, safety,officialLimit)
 
     /** The three readers' conclusions for one synthetic input, as each caller now derives them. */
     private fun conclusions(f: DayCompletion.Facts): Triple<Boolean, Boolean, Boolean> {
@@ -34,7 +34,7 @@ class H14X5DayEvidenceTest {
         val homeComplete = !(true && !v.complete)                     // MainActivity: incomplete = hasTodayWork && !verdict.complete
         val summaryComplete = RoutineMessage.render(d1, emptyList(), emptyList(), emptyList(), v.travelOpen, "", "", "", false, v.complete)
             .contains("今日任务完成")
-        val digest = DigestAna(v.complete, 0, 0, f.official, f.adsOn, DigestPolicy.loginLabel(f.login), 0, 0, DigestPolicy.openReason(v, null))
+        val digest = DigestAna(v.complete, 0, 0, f.adsOn, DigestPolicy.loginLabel(f.login), 0, DigestPolicy.openReason(v, null),officialLimit=f.officialAdLimitObserved)
         val digestComplete = DigestPolicy.anaLine(digest).startsWith("✅")
         return Triple(homeComplete, summaryComplete, digestComplete)
     }
@@ -50,9 +50,8 @@ class H14X5DayEvidenceTest {
             "column open" to (facts(columns = mapOf("WALK" to true, "BIKE" to false)) to false),
             "own card 3/5" to (facts(rows = listOf(row("WALK", "A", "BOOST_PARTIAL", 3))) to false),
             "journal open" to (facts(journal = listOf("WALK · B（仍可接取，待核实）")) to false),
-            "official 24" to (facts(official = 24) to false),
-            "official unknown (local 25 is not evidence)" to (facts(official = null) to false),
-            "ads off" to (facts(adsOn = false, official = null) to true),
+            "no precise official limit" to (facts(officialLimit=false) to false),
+            "ads off" to (facts(adsOn = false, officialLimit=false) to true),
             "reward pending" to (facts(rewardOn = true, rewardDone = false) to false),
             "reward done" to (facts(rewardOn = true, rewardDone = true) to true),
             "limited hold" to (facts(limited = true) to false),
@@ -66,11 +65,11 @@ class H14X5DayEvidenceTest {
     }
 
     @Test fun orderAndReasonFollowCheckinThenTravelThenCounter() {
-        val v = DayCompletion.judge(facts(login = "UNCONFIRMED", columns = mapOf("WALK" to false), official = 20))
+        val v = DayCompletion.judge(facts(login = "UNCONFIRMED", columns = mapOf("WALK" to false), officialLimit=false))
         assertFalse(v.checkin); assertFalse(v.travel); assertFalse(v.counter)
         assertEquals("签到结果未确认", DigestPolicy.openReason(v, null))
-        assertTrue(DigestPolicy.openReason(DayCompletion.judge(facts(columns = mapOf("WALK" to false), official = 20)), null).startsWith("出行未完成：徒步"))
-        assertEquals("每日广告未达官方25/25", DigestPolicy.openReason(DayCompletion.judge(facts(official = 20)), null))
+        assertTrue(DigestPolicy.openReason(DayCompletion.judge(facts(columns = mapOf("WALK" to false), officialLimit=false)), null).startsWith("出行未完成：徒步"))
+        assertEquals("每日广告未完成", DigestPolicy.openReason(DayCompletion.judge(facts(officialLimit=false)), null))
     }
 
     @Test fun lastEveningsReservationOfACategoryNowOffStillHoldsTheDayInAllThree() {
@@ -125,8 +124,9 @@ class H14X5DayEvidenceTest {
         for (call in listOf("controllerStarting(this@AutoAccessibilityService,run,mode,runDay)",
                 "defer(this@AutoAccessibilityService,\"foreground_start_temporarily_disallowed\",runDay)",
                 "deferUnstarted(this@AutoAccessibilityService,run,runDay)",
-                "DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay)",
-                "RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)"))
+                "val routine=DailyRoutineController(this@AutoAccessibilityService)",
+                "routine.run(run,mode.manual,mode.challengesOnly,runDay)",
+                "RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay,adsStoppedForDay=adsStoppedForDay)"))
             assertTrue(call, routine.contains(call))
         assertTrue(svc.contains("stoppedRun.routineDay?.let{AnaProcessRecovery.markUserStop(this,stoppedRun.id,it)}"))
         // Inside the recovery store and the main run, these entries take the frozen day instead of re-reading the clock.
@@ -188,7 +188,7 @@ class H14X5DayEvidenceTest {
     @Test fun theThreeReadersTakeCompletionOnlyFromTheSharedVerdict() {
         fun src(n: String) = File("src/main/java/com/anapocket/auto/$n").readText()
         for (n in listOf("RoutineSummary.kt", "DailyDigest.kt"))
-            assertTrue(n, src(n).contains("DayCompletion.judge(DayCompletion.facts("))
+            assertTrue(n, src(n).contains("val facts=DayCompletion.facts(")&&src(n).contains("DayCompletion.judge(facts)"))
         assertTrue(src("MainActivity.kt").contains("DayCompletion.judge(facts)"))
         assertTrue(src("MainActivity.kt").contains("val incomplete=hasTodayWork&&!verdict.complete"))
         assertFalse("the old login rule is gone", src("DailyDigest.kt").contains("login.isNotEmpty()"))

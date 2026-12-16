@@ -34,20 +34,6 @@ class DailyQuotaStage1Test {
         assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(rows,date,date,7,true))
     }
 
-    @Test fun safeQuotaLeavesOldUnknownIntactAndNeverStartsAnotherAd() {
-        val quota=DailyQuotaProof()
-        assertTrue(quota.sample(7))
-        quota.settled(24)
-        assertFalse(quota.mayLeave(7,"NEW",date,rows,emptySet()))
-        quota.settled(25)
-        assertTrue(quota.mayLeave(7,"NEW",date,rows,emptySet()))
-        assertFalse(quota.mayLeave(8,"NEW",date,rows,emptySet()))
-        assertFalse(quota.mayLeave(7,"ORIGINAL",date,rows,emptySet()))
-        assertFalse(quota.mayLeave(7,"NEW","2026-12-16",rows,emptySet()))
-        assertEquals(AdState.UNCONFIRMED,sixth.state)
-        assertFalse(p.canReserve(25,25,true,false,rows,setOf(p.key(sixth))))
-    }
-
     @Test fun capReachedDuringAnOldReceiptReviewIsOnlyADailyCount() {
         val signal=DailyAdReceiptReviewCount.Companion
         assertEquals(DailyAdReceiptReviewCount.QUOTA_ONLY,signal.fromStableOfficial(25,23))

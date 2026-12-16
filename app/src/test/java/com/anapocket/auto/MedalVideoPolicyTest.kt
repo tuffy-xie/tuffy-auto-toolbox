@@ -52,7 +52,7 @@ class MedalVideoPolicyTest {
         assertFalse(MedalVideoPolicy.confirmed(null,14,false))
     }
     @Test fun reportNamesTheMedal(){
-        val a=DigestAna(true,24,24,25,true,"签到已领",0,0,"","奖牌已领")
-        assertEquals("✅ ANA：挑战 24/24 · 广告 25/25 · 签到已领 · 奖牌已领",DigestPolicy.anaLine(a))
+        val a=DigestAna(true,24,24,true,"签到已领",0,"","奖牌已领",officialLimit=true)
+        assertEquals("✅ ANA：挑战 24/24 · 每日广告已完成 · 签到已领 · 奖牌已领",DigestPolicy.anaLine(a))
     }
 }

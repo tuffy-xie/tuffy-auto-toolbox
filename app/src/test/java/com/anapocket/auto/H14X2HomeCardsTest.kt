@@ -27,29 +27,26 @@ class H14X2HomeCardsTest {
             if (runDay != null && boost == 5) withConfirmedFinalBoost()
         }
 
-    @Test fun todayLineFollowsCheckinThenTravelThenCounterAndNeedsEvidenceForEach() {
-        assertEquals("签到 ✓ → 出行 ✓ → 25次 ✓", HomeStatusPolicy.todayLine("REWARD_CONFIRMED", false, emptyList(), true, 25))
-        assertEquals("签到 ✓ → 出行 ✓ → 25次 ✓", HomeStatusPolicy.todayLine("NOT_PRESENT", false, emptyList(), true, 25))
-        // A missing item is listed, never skipped; the counter is still shown after it.
-        val open = HomeStatusPolicy.todayLine("REWARD_CONFIRMED", true, listOf("步行（栏目未扫完）"), true, 24)
-        assertEquals("签到 ✓ → 出行 未完成 → 25次 官方 24/25\n· 步行（栏目未扫完）", open)
-        // Check-in without evidence is never ✓.
-        assertTrue(HomeStatusPolicy.todayLine("", false, emptyList(), true, 25).startsWith("签到 未确认"))
-        assertTrue(HomeStatusPolicy.todayLine("UNCONFIRMED", false, emptyList(), true, 25).startsWith("签到 待核实"))
-        // The counter needs ANA's official 25, a local count is not evidence.
-        assertTrue(HomeStatusPolicy.todayLine("REWARD_CONFIRMED", false, emptyList(), true, null).endsWith("25次 官方未核对"))
-        assertTrue(HomeStatusPolicy.todayLine("REWARD_CONFIRMED", false, emptyList(), false, null).endsWith("25次 未开启"))
-        // A listed open item alone keeps travel open even if the columns report complete.
-        assertTrue(HomeStatusPolicy.todayLine("REWARD_CONFIRMED", false, listOf("x"), true, 25).contains("出行 未完成"))
+    @Test fun todayLineKeepsCheckinAndTravelBeforeTheAdvertisingResult() {
+        for(login in listOf("REWARD_CONFIRMED","NOT_PRESENT")){
+            val line=HomeStatusPolicy.todayLine(login,false,emptyList(),true,true)
+            assertTrue(line.startsWith("签到"))
+            assertTrue(line.contains("出行 ✓"))
+            assertTrue(line.indexOf("出行 ✓") < line.indexOf("每日广告已完成"))
+            assertTrue(line.endsWith("每日广告已完成"))
+        }
+        val open=HomeStatusPolicy.todayLine("REWARD_CONFIRMED", true, listOf("步行（栏目未扫完）"), true, false)
+        assertTrue(open.contains("出行 未完成"));assertTrue(open.contains("每日广告未完成"));assertTrue(open.contains("步行（栏目未扫完）"))
+        assertTrue(HomeStatusPolicy.todayLine("",false,emptyList(),true,true).startsWith("签到 未确认"))
+        assertTrue(HomeStatusPolicy.todayLine("UNCONFIRMED",false,emptyList(),true,true).startsWith("签到 待核实"))
+        assertTrue(HomeStatusPolicy.todayLine("REWARD_CONFIRMED",false,listOf("x"),true,true).contains("出行 未完成"))
     }
 
-    @Test fun adsRingNeverShowsALocalCountAsTwentyFiveOfTwentyFive() {
-        assertEquals("关闭", HomeStatusPolicy.adsRing(false, 25, 25))
-        assertEquals("24/25", HomeStatusPolicy.adsRing(true, 24, 25))
-        assertEquals("本机25", HomeStatusPolicy.adsRing(true, null, 25))
-        assertFalse(HomeStatusPolicy.adsRing(true, null, 25).contains("/25"))
+    @Test fun adRingShowsOnlyTheOfficialLimitResult() {
+        assertEquals("未开启",HomeStatusPolicy.adsRing(false,true))
+        assertEquals("已完成",HomeStatusPolicy.adsRing(true,true))
+        assertEquals("未完成",HomeStatusPolicy.adsRing(true,false))
     }
-
     @Test fun todayOpenListsColumnsOwnCardsAndUnsettledReservationsByName() {
         val rows = listOf(
             row("A", "BOOST_MAX_CONFIRMED", 5),                 // today's own, done

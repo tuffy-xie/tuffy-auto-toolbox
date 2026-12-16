@@ -2,11 +2,6 @@ package com.anapocket.auto
 
 /** One phase-local wait and reuse of the existing durable review; never dispatch or free a slot itself. */
 internal object DailyAdInlineReview {
-    /** Immutable native window; the same port retains the controller's original ownership token and business scope. */
-    data class Continuation(val port:DailyAdInlineNativePort,val frame:DailyAdInlineNavigation.Frame) {
-        fun fresh():DailyAdInlineNavigation.Frame?=port.read()?.takeIf{sameWindow(frame,it)}
-        fun watching(count:Int):DailyAdInlineNavigation.Frame?=fresh()?.takeIf{it.count==count&&port.canWatch(it)}
-    }
     fun sameWindow(proof:DailyAdInlineNavigation.Frame,current:DailyAdInlineNavigation.Frame?)=
         proof.page==DailyAdInlineNavigation.Page.ADS&&current?.page==proof.page&&current.window==proof.window
 

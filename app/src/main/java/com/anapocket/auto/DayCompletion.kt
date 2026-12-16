@@ -21,7 +21,7 @@ object DayCompletion {
         val rows: List<JSONObject>,
         /** Today's open journal titles in the current scope ([ChallengeScanStore.journalOpenTitles]). */
         val journalOpen: List<String>,
-        val adsOn: Boolean, val official: Int?,
+        val adsOn: Boolean,
         val login: String,
         val rewardOn: Boolean, val rewardDone: Boolean,
         val limitedHold: Boolean,
@@ -58,7 +58,7 @@ object DayCompletion {
             journalOpen = (runCatching { ChallengeScanStore.journalOpenTitles(c, date) }.getOrElse { listOf(JOURNAL_UNREADABLE) }).let { l ->
                 val handover = (0 until a.length()).any { i -> ReserveDay.handedOver(a.getJSONObject(i), date) }
                 journalInScope(l, Cat.values().any { s.catOn(it) } || handover) },
-            adsOn = s.adEnabled, official = daily.observed, officialAdLimitObserved=daily.done,
+            adsOn = s.adEnabled, officialAdLimitObserved=daily.done,
             login = login,
             rewardOn = s.rewardEnabled, rewardDone = s.rewardEnabled && RewardClaimStore.done(c, date, RewardRange.of(s.rewardRange)),
             limitedHold = LimitedStepReport.dayHold(s.limitedEnabled, LimitedStepReport.rowsNewestFirst(routine, RoutineStore.history(c)), date) != null,

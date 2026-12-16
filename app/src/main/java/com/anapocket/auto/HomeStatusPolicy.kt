@@ -46,15 +46,13 @@ object HomeStatusPolicy {
      * H14 X2 (user 12/06 「一页三选一 + 两张带日期的状态卡」): today's card line, in the run's own order — check-in, then
      * travel (open items listed by name, never skipped), then the official 25 counter. Display only.
      */
-    fun todayLine(login: String, travelIncomplete: Boolean, travelOpen: List<String>, adsOn: Boolean, official: Int?, officialLimit:Boolean=false): String {
+    fun todayLine(login: String, travelIncomplete: Boolean, travelOpen: List<String>, adsOn: Boolean, officialLimit:Boolean): String {
         val checkin = if (login in LOGIN_EVIDENCE) "签到 ✓" else if (login in setOf("UNCONFIRMED", "FAILED")) "签到 待核实" else "签到 未确认"
         val travel = if (!travelIncomplete && travelOpen.isEmpty()) "出行 ✓" else "出行 未完成"
-        val count = dailyAdsLabel(adsOn,officialLimit,official)
+        val count = dailyAdsLabel(adsOn,officialLimit)
         return listOf(checkin, travel, count).joinToString(" → ") + travelOpen.joinToString("") { "\n· $it" }
     }
-    fun dailyAdsLabel(enabled:Boolean,officialLimit:Boolean,observed:Int?):String=
-        if(!enabled)"每日广告未开启" else
-            (if(officialLimit)"每日广告已完成" else "每日广告未完成")+observed?.let{"（官数 $it/25）"}.orEmpty()
+    fun dailyAdsLabel(enabled:Boolean,officialLimit:Boolean):String="每日广告"+adsRing(enabled,officialLimit)
 
     /**
      * H14 X2: every open travel item of [today]'s ledger [rows] by name — columns not yet fully scanned ([openCats] titles),
@@ -65,18 +63,17 @@ object HomeStatusPolicy {
             if (ReserveDay.handedOver(it, today)) handoverLine(it)
             else (Cat.ofName(it.optString("cat"))?.title ?: it.optString("cat")) + " · " + it.optString("title") + "（Boost " + it.optInt("boost") + "/5）"
         }
-    /** The ad ring's text: ANA's official count only; a local count is never shown as 「N/25」. */
-    fun adsRing(adsOn:Boolean,official:Int?,local:Int,officialLimit:Boolean=false):String =
-        if(!adsOn)"未开启" else official?.let{"$it/25"}?:if(officialLimit)"已完成" else "未核对"
+    fun adsRing(enabled:Boolean,officialLimit:Boolean):String =
+        if(!enabled)"未开启" else if(officialLimit)"已完成" else "未完成"
 
     /**
      * The day still has work: every required item needs its own evidence before the home page may say 「全部完成」.
      * [travelIncomplete] some enabled column is not complete; [handoverOpen] reservations of last evening not settled;
      * ads need ANA's 25/25 when on; check-in needs [LOGIN_EVIDENCE]; rewards and the limited step need their own result.
      */
-    fun incomplete(hasTodayWork: Boolean, travelIncomplete: Boolean, handoverOpen: Int, adsOn: Boolean, official: Int?,
+    fun incomplete(hasTodayWork: Boolean, travelIncomplete: Boolean, handoverOpen: Int, adsOn: Boolean, officialLimit: Boolean,
                    login: String, rewardPending: Boolean, limitedHold: Boolean): Boolean =
-        hasTodayWork && (travelIncomplete || handoverOpen > 0 || (adsOn && official != 25) || login !in LOGIN_EVIDENCE ||
+        hasTodayWork && (travelIncomplete || handoverOpen > 0 || (adsOn && !officialLimit) || login !in LOGIN_EVIDENCE ||
             rewardPending || limitedHold)
 
     fun primary(running: Boolean, safetyPending: Boolean, resultsOnly: Boolean, hasTodayWork: Boolean) = when {

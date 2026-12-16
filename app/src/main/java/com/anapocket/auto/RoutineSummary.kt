@@ -48,7 +48,7 @@ object RoutineSummary {
   val ls=LoginBonusStore.read(c,date)?.optString("state");val login=when(ls){"REWARD_CONFIRMED"->"已领取";"NOT_PRESENT"->"本次未出现弹窗";"UNCONFIRMED","FAILED"->"领奖结果待核对";else->"未检查"}
   if(ls=="REWARD_CONFIRMED")done.add(0,"签到") else if(ls in setOf("UNCONFIRMED","FAILED"))unknown.add("签到")
   if(!s.adEnabled)disabled.add("每日广告") else if(!facts.officialAdLimitObserved)pending.add("每日广告")
-  val ads=HomeStatusPolicy.dailyAdsLabel(s.adEnabled,facts.officialAdLimitObserved,facts.official)
+  val ads=HomeStatusPolicy.dailyAdsLabel(s.adEnabled,facts.officialAdLimitObserved)
   if(!s.rewardEnabled)disabled.add("领取报酬") else {
    val range=RewardRange.of(s.rewardRange);val n=RewardClaimStore.claimed(RewardClaimStore.read(c,date))
    if(RewardClaimStore.done(c,date,range))done.add("领取报酬（"+range.label+"，"+n+"条）") else pending.add("领取报酬（"+range.label+"，已领"+n+"条）")

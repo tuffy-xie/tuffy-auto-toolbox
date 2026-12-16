@@ -150,16 +150,16 @@ class CrossDayIsolationTest {
         assertEquals(ColumnSweepPolicy.Verdict.PENDING_REVIEW, m.verdict); assertEquals(listOf(key(any5)), m.pendingReview)
 
         // The main run keeps its own required items; each needs its own evidence before 「全部完成」.
-        fun incomplete(handover: Int = 0, travel: Boolean = false, official: Int? = 25, login: String = "REWARD_CONFIRMED",
+        fun incomplete(handover: Int = 0, travel: Boolean = false, officialLimit:Boolean=true, login: String = "REWARD_CONFIRMED",
                        reward: Boolean = false, lim: Boolean = false, adsOn: Boolean = true) =
-            HomeStatusPolicy.incomplete(true, travel, handover, adsOn, official, login, reward, lim)
+            HomeStatusPolicy.incomplete(true, travel, handover, adsOn, officialLimit, login, reward, lim)
         assertTrue(incomplete(handover = open.size))      // everything else done: last evening's open reservations keep it open
         assertFalse(incomplete())
-        assertTrue(incomplete(official = 24)); assertTrue(incomplete(official = null)); assertFalse(incomplete(official = null, adsOn = false))
+        assertTrue(incomplete(officialLimit=false)); assertFalse(incomplete(officialLimit=false,adsOn=false))
         for (l in listOf("", "UNCONFIRMED", "FAILED", "AD_OPENING", "AD_PLAYING")) assertTrue("login=$l", incomplete(login = l))
         assertFalse(incomplete(login = "NOT_PRESENT"))
         assertTrue(incomplete(travel = true)); assertTrue(incomplete(reward = true)); assertTrue(incomplete(lim = true))
-        assertFalse(HomeStatusPolicy.incomplete(false, true, 2, true, null, "", true, true))   // no work of the day at all
+        assertFalse(HomeStatusPolicy.incomplete(false, true, 2, true, false, "", true, true))   // no work of the day at all
         // Before the 00:03 run finishes, the pass's rows alone never make today complete (no finished routine row).
         assertFalse(HomeStatusPolicy.resultsOnly(finished = false, failed = false, incomplete = false, running = false, safetyPending = false))
         assertFalse(HomeStatusPolicy.resultsOnly(true, false, incomplete(handover = open.size), false, false))
@@ -327,9 +327,9 @@ class CrossDayIsolationTest {
         assertEquals("BLOCKED", runBlocking { RoutineSequence(blocked).run() }.state)
         assertEquals(listOf("CHECKIN", "TRAVEL", "COUNTER", "REWARDS"), blocked.order)
         // Today complete = check-in, travel and counter all with evidence (rewards / limited as configured).
-        fun inc(login: String, travel: Boolean, official: Int?) = HomeStatusPolicy.incomplete(true, travel, 0, true, official, login, false, false)
-        assertFalse(inc("REWARD_CONFIRMED", false, 25))
-        assertTrue(inc("", false, 25)); assertTrue(inc("REWARD_CONFIRMED", true, 25)); assertTrue(inc("REWARD_CONFIRMED", false, 24))
+        fun inc(login: String, travel: Boolean, officialLimit: Boolean) = HomeStatusPolicy.incomplete(true, travel, 0, true, officialLimit, login, false, false)
+        assertFalse(inc("REWARD_CONFIRMED", false, true))
+        assertTrue(inc("", false, true)); assertTrue(inc("REWARD_CONFIRMED", true, true)); assertTrue(inc("REWARD_CONFIRMED", false, false))
         // Tomorrow: the pass summary is complete from its own pages/outcomes/ledger count only (no check-in, no counter input),
         // and the tomorrow card reads only the pass log entry of its own run day and target.
         val t = TomorrowSummary(true, d1, listOf(TomorrowPage(Cat.WALK, "DONE")), emptyList())

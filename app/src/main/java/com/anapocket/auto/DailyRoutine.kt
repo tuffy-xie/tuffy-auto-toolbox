@@ -230,9 +230,8 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 val safe=if(!r.limitReached)false else controller.mayLeaveQuota(child)
                 quotaHeld=r.limitReached&&!safe&&(startupWaitingForAds||limitedPageUnopened||controller.viewingLimitStillVisible())
                 val status=if(r.limitReached)"LIMIT_REACHED" else if(r.stopped)"STOPPED" else "BLOCKED"
-                val count=facts.observed?.let{"；官数 $it/25"}.orEmpty()
                 val message=if(r.limitReached)"已完成（ANA官方上限）" else "未完成"+r.detail.takeIf{it.isNotBlank()}?.let{"；"+TelegramText.reason(it)}.orEmpty()
-                return RoutineStepResult(status,message+count,!quotaHeld&&(safe||!DailyViewingStore.couldBeInFlight(svc,date)))
+                return RoutineStepResult(status,message,!quotaHeld&&(safe||!DailyViewingStore.couldBeInFlight(svc,date)))
             }
             override suspend fun afterAds(travel:RoutineStepResult?):Map<String,RoutineStepResult>{
                 if(challengesOnly||!settings.adEnabled||(!startupWaitingForAds&&!limitedPageUnopened))return emptyMap()

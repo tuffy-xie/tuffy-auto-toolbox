@@ -470,10 +470,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         private var pageOwned=false
         private var returning=false
         private val continuity=svc.dailyViewingContinuity
-        private var pageProof:DailyViewingContinuity.Witness?=null
-        private var issued:DailyViewingContinuity.Witness?=null
         private var issuedBoundary:Long?=null
-        private var returned:DailyViewingContinuity.Returned?=null
         private val now get()=android.os.SystemClock.elapsedRealtime()
         private fun ownsDay()=currentOwner?.let{it.app=="ANA"&&it.run==AutoAccessibilityService.currentRunId&&
             CheckinRuntime.ownership.valid(it,now)}==true&&TokyoDate.of()==day&&ReserveDay.active==null
@@ -505,7 +502,6 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 windows.none{it.id!=id&&it.layer>=own.layer&&android.graphics.Rect.intersects(rect,
                     android.graphics.Rect().also(it::getBoundsInScreen))}
         }
-        private val counterTitle="\u4eca\u65e5\u306e\u8996\u8074\u6e08\u307f\u56de\u6570"
         private val adTab="\u5e83\u544a\u8996\u8074"
         private fun selectedAds()=ui.foregroundNodes().filter{it.isVisibleToUser&&ui.label(it).trim()==adTab}
             .any{node->node.isSelected||node.parent?.isSelected==true}
@@ -575,12 +571,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 }
             }
         }
-        private fun count(id:Int):Int?{
-            if(!cleanDaily(id))return null
-            return AdSignals.watched(labels())
-        }
         private fun watch(id:Int):android.view.accessibility.AccessibilityNodeInfo?{
-            if(!cleanDaily(id))return null
             return ui.foregroundNodes().asSequence().filter{it.isEnabled&&ui.label(it).trim() in Sel.WATCH_AD&&clean(it,id)}
                 .mapNotNull{n->generateSequence(n){it.parent}.take(4).firstOrNull{it.isEnabled&&it.isClickable&&clean(it,id)}}
                 .distinct().singleOrNull()
@@ -589,72 +580,57 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             if(!live())return null
             if(limitVisible())return DailyViewing.Page(-1,null,limit=true)
             if(!pageOwned){
-                // Keep 274's proven StartupFlow and official navigation unchanged.
                 val visible=window()?.takeIf(::cleanDaily)
                 if(visible==null&&!navigate(runId))return null
                 pageOwned=true
             }
-            ui.refreshCache()
-            if(limitVisible())return DailyViewing.Page(-1,null,limit=true)
-            val id=window()?.takeIf(::cleanDaily)?:return null
-            var parser=DailyAdBaseline()
-            var witnessStamp=continuity.stamp()
             val until=now+15_000L
             while(live()&&now<until){
                 if(limitVisible())return DailyViewing.Page(-1,null,limit=true)
-                if(window()!=id)return null
-                val stamp=continuity.stamp()
-                if(stamp!=witnessStamp){parser=DailyAdBaseline();witnessStamp=stamp}
-                val sample=count(id)
-                if(sample==null){
-                    // Use the already bounded read window while the official controls are loading.
-                    // A fresh visible watch control is independent evidence, not a counter sample.
-                    parser=DailyAdBaseline()
-                    if(watch(id)!=null){
-                        val proof=continuity.prove(day,id,stamp,returned)
-                        if(proof!=null){
-                            pageProof=proof
-                            val from=continuity.returnedFrom(day,id,stamp,returned)
-                            returned=null
-                            return DailyViewing.Page(id,null,watchAvailable=true,source=proof.id,returnedFrom=from)
-                        }
-                    }
-                }else parser.observe(now,sample,true)?.let{
-                    val proof=continuity.prove(day,id,stamp,returned)
-                    if(proof!=null){
-                        pageProof=proof
-                        val from=continuity.returnedFrom(day,id,stamp,returned)
-                        returned=null
-                        return DailyViewing.Page(id,it,watchAvailable=watch(id)!=null,source=proof.id,returnedFrom=from)
+                val id=window()?.takeIf(::cleanDaily)
+                if(id!=null){
+                    val stamp=continuity.stamp()
+                    val available=watch(id)!=null
+                    val sample=AdSignals.watched(labels())
+                    if(available||sample!=null){
+                        val number=sample?.let{continuity.observedSource(id,stamp)}
+                        return DailyViewing.Page(id,sample.takeIf{number!=null},watchAvailable=available,source=number)
                     }
                 }
                 delay(750)
             }
-            return null
+            val id=window()?.takeIf(::cleanDaily)?:return null
+            return DailyViewing.Page(id,null,watchAvailable=false)
         }
-        override fun send(expected:DailyViewing.Page):DailyViewing.Send{
-            val held=currentOwner?:return DailyViewing.Send.NOT_SENT
-            val proof=pageProof?.takeIf{it.id==expected.source}?:return DailyViewing.Send.NOT_SENT
+        override fun send():DailyViewing.Dispatch{
+            val held=currentOwner?:return DailyViewing.Dispatch(DailyViewing.Send.NOT_SENT)
             var entered=false
             var sent=false
+            var before:DailyViewing.Page?=null
             CheckinRuntime.ownership.action(held,now,false){
                 sent=ui.clickSemanticSent {
-                    ui.refreshCache()
-                    val id=window()?.takeIf{it==expected.window}?:return@clickSemanticSent null
-                    if(!scope()||!continuity.current(proof)||expected.count?.let{count(id)!=it}==true||limitVisible())return@clickSemanticSent null
+                    if(!scope())return@clickSemanticSent null
+                    val id=window()?.takeIf(::cleanDaily)?:return@clickSemanticSent null
+                    // The count is an optional observation of this actual send, not a guard.
+                    val stamp=continuity.stamp()
+                    val sample=AdSignals.watched(labels())
+                    if(limitVisible())return@clickSemanticSent null
                     val target=watch(id)?:return@clickSemanticSent null
-                    if(!continuity.prepare(proof)||!continuity.current(proof))return@clickSemanticSent null
-                    issuedBoundary=continuity.hardStamp();entered=true;target
+                    val source=sample?.let{continuity.observedSource(id,stamp)}
+                    if(source!=null)before=DailyViewing.Page(id,sample,source=source)
+                    continuity.begin(id)
+                    issuedBoundary=continuity.hardStamp()
+                    entered=true
+                    target
                 }
             }
-            continuity.acknowledge(proof,sent)
-            if(sent)issued=proof
+            if(!sent)continuity.finish()
             returning=entered
-            return if(sent)DailyViewing.Send.SENT else if(entered)DailyViewing.Send.UNKNOWN else DailyViewing.Send.NOT_SENT
+            return DailyViewing.Dispatch(
+                if(sent)DailyViewing.Send.SENT else if(entered)DailyViewing.Send.UNKNOWN else DailyViewing.Send.NOT_SENT,before)
         }
-        override suspend fun await(before:DailyViewing.Page):DailyViewing.Playback{
+        override suspend fun await():DailyViewing.Playback{
             closeDriver.beginFlow()
-            var nativeDestination:Int?=null
             val port=object:AdInteractionPort{
                 override fun now()=this@ViewingPort.now
                 override fun stopped()=!live()
@@ -667,10 +643,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     val ours=ui.currentPackage()==pkg
                     if(ours&&AdSignals.receipt(ls))return AdFrame(true,false,receipt=true,blocked=blocked())
                     val id=window()
-                    if(id!=null&&cleanDaily(id)){
-                        nativeDestination=id
-                        return AdFrame(true,true,count(id),blocked=blocked())
-                    }
+                    if(id!=null&&cleanDaily(id))return AdFrame(true,true,blocked=blocked())
                     if(ours&&AdSignals.error(ls))return AdFrame(true,false,error=true,dailyLoadRejected=rejectedAnchors().isNotEmpty())
                     observedClose=identifyClose()
                     if(observedClose==null&&closeDriver.revealIfNeeded())observedClose=identifyClose()
@@ -691,7 +664,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             }
             var outcome=DailyViewing.Playback.UNPROVEN
             try {
-                val receipt=AdInteraction(port).awaitReceipt(before.count?:-1,normalReturnOnly=true)
+                val receipt=AdInteraction(port).awaitReceipt(-1,normalReturnOnly=true)
                 outcome=when {
                     receipt.state==AdState.LIMIT_REACHED->DailyViewing.Playback.OFFICIAL_LIMIT
                     receipt.completed&&receipt.reason=="native_normal_return"->DailyViewing.Playback.NORMAL_RETURN
@@ -700,23 +673,24 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 }
                 return outcome
             }finally{
-                returned=continuity.finish(issued,outcome==DailyViewing.Playback.NORMAL_RETURN,nativeDestination)
+                continuity.finish()
                 if(outcome==DailyViewing.Playback.NORMAL_RETURN){returning=false;issuedBoundary=null}
-                issued=null;observedClose=null;closeDriver.releaseVisualCache()
+                observedClose=null;closeDriver.releaseVisualCache()
             }
         }
         override suspend fun reopen(expected:DailyViewing.Page):DailyViewing.Reopen{
             val held=currentOwner?:return DailyViewing.Reopen.NOT_SENT
-            val proof=pageProof?.takeIf{it.id==expected.source}?:return DailyViewing.Reopen.NOT_SENT
-            if(!live()||returning||window()!=expected.window||!continuity.current(proof)||limitVisible())
+            if(!live()||returning||window()!=expected.window||limitVisible()||
+                continuity.observedSource(expected.window,continuity.stamp())!=expected.source)
                 return DailyViewing.Reopen.NOT_SENT
             var first=true
             val removed=ManagedAppCleanup.run(svc,pkg,::live,{block->
                 var accepted=false
                 CheckinRuntime.ownership.action(held,now,false){
                     synchronized(ReliableLedger){
-                        if(scope()&&(!first||window()==expected.window&&count(expected.window)==expected.count&&!limitVisible())){
-                            if(!first){block();accepted=true} else accepted=continuity.withCurrent(proof){first=false;block()}
+                        if(scope()&&(!first||window()==expected.window&&cleanDaily(expected.window)&&AdSignals.watched(labels())==expected.count&&!limitVisible()&&
+                            continuity.observedSource(expected.window,continuity.stamp())==expected.source)){
+                            first=false;block();accepted=true
                         }
                     }
                 }
@@ -726,7 +700,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             if(!removed||!live())return DailyViewing.Reopen.UNKNOWN
             // 274's existing navigator owns the next (single) launch.
             pageOwned=false
-            returned=null;pageProof=null;continuity.observeChange()
+            continuity.observeChange()
             return DailyViewing.Reopen.REOPENED
         }
     }
