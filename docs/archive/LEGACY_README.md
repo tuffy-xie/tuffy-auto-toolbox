@@ -116,8 +116,8 @@ ANA_Pocket_Auto/
 ## 4. 构建
 
 ```powershell
-$env:JAVA_HOME='C:\Users\xiejiatao\android-build\jdk'
-$env:ANDROID_HOME='C:\Users\xiejiatao\android-build\sdk'
+$env:JAVA_HOME='C:\Users\<user>\android-build\jdk'
+$env:ANDROID_HOME='C:\Users\<user>\android-build\sdk'
 .\gradlew assembleRelease    # 或 scripts\build.ps1
 ```
 

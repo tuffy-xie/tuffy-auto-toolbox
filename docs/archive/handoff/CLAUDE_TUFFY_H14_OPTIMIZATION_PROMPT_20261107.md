@@ -8,7 +8,7 @@
 - 目标是手机上的Tuffy通过原有Accessibility、ForegroundService、AlarmManager/WorkManager及原生Bot独立控制ANA Pocket；USB/电脑是调试工具，不能靠Claude或ADB长期逐个派发点击来冒充自主运行。
 - GitHub保存源码与交接材料，并不连接用户的手机。看过仓库、编译成功、JUnit通过或模拟器运行，都不等于真机验证。
 - 真机验收必须实际读取手机前台Activity/Window、包名、无障碍、正式Journal/账本及ANA官方结果，核对原广告attempt，再使用手机端生产入口运行；截图、按钮返回true或广告消失不能代替奖励结算。
-- 本机调试入口：工作区 C:/Users/xiejiatao/Documents/Codex/2026-11-03/tuffy-h14-sol-high-tuffy-auto；实际源码 H:/Tuffy_Archive/Tuffy_H12_2026-11-01T11-49-30-908Z/development；ADB C:/Users/xiejiatao/android-tools/platform-tools/adb.exe。先用adb devices -l确认实际设备及授权状态，不能默认连着模拟器或任意另一台设备。
+- 本机调试入口：工作区 C:/Users/<user>/Documents/Codex/2026-11-03/tuffy-h14-sol-high-tuffy-auto；实际源码 H:/Tuffy_Archive/Tuffy_H12_2026-11-01T11-49-30-908Z/development；ADB C:/Users/<user>/android-tools/platform-tools/adb.exe。先用adb devices -l确认实际设备及授权状态，不能默认连着模拟器或任意另一台设备。
 - Tuffy包名com.anapocket.auto；ANA官方包名us.ana_pocket.ANAPocket。先核对手机实装versionCode、APK SHA、证书及A11y Enabled+Bound，再决定是否需要部署，不能只看GitHub commit推断手机已更新。
 - 若你只能访问GitHub、不能访问用户电脑或这台手机的ADB，只完成能做的源码修复、构建与测试，真机部分明确NOT_TESTED，并提供交给本地执行端的补丁与验收步骤。不得宣称“手机已安装”“广告已完成”“Routine已恢复”。
 - 任何安装必须在无活跃SDK/不可中断操作、正式备份验证通过和原签名核验通过之后。同包覆盖，保留账本、配置与UNKNOWN，不卸载、不清数据、不为安装牺牲Boost资格。当前请求不授权重播UNKNOWN。
@@ -28,7 +28,7 @@ https://github.com/tuffy-xie/tuffy-auto-toolbox/tree/fix/h14-resume-category-sco
 
 ## 当前基线：先核对，不能回退到旧报告
 
-- 工作区：C:/Users/xiejiatao/Documents/Codex/2026-11-03/tuffy-h14-sol-high-tuffy-auto
+- 工作区：C:/Users/<user>/Documents/Codex/2026-11-03/tuffy-h14-sol-high-tuffy-auto
 - 实际源码：H:/Tuffy_Archive/Tuffy_H12_2026-11-01T11-49-30-908Z/development
 - 当前实装code44，commit a3d6137e24b15770a677c1e8e1e4333585c65fdd。
 - 分支fix/h14-resume-category-scope-20261107；保留H12 main、d519与92b24c8回滚，不创建code45。

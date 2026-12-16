@@ -20,7 +20,7 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
-ADB = os.environ.get("ADB", r"C:\Users\xiejiatao\android-tools\platform-tools\adb.exe")
+ADB = os.environ.get("ADB", r"C:\Users\<user>\android-tools\platform-tools\adb.exe")
 PKG = "com.anapocket.auto"
 SVC = "com.anapocket.auto/com.anapocket.auto.AutoAccessibilityService"
 LOG = "/sdcard/Android/data/com.anapocket.auto/files/logs/ana_auto.log"

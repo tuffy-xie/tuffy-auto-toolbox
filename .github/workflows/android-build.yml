@@ -2,10 +2,14 @@ name: Android Build
 
 on:
   pull_request:
-    branches: [ main ]
+    branches: [ trunk ]
   push:
-    branches: [ main, master ]
+    branches: [ trunk ]
   workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -14,10 +18,13 @@ jobs:
   build:
     name: Android JVM tests and Debug APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Check public content
+        run: python3 tools/check_public.py
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4

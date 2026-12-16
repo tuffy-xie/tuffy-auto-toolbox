@@ -2,7 +2,7 @@
 
 ## 1. 直接打开的原工程（唯一开发基准）
 
-C:\Users\xiejiatao\WorkBuddy AI\2026-10-25-19-33-44\ANA_Pocket_Auto
+C:\Users\<user>\WorkBuddy AI\2026-10-25-19-33-44\ANA_Pocket_Auto
 
 不是新建项目。Kotlin源码在app/src/main/java/com/anapocket/auto；界面在app/src/main/res；JVM测试在app/src/test；隔离测试在app/src/androidTest。构建文件是Groovy app/build.gradle，不是build.gradle.kts；当前无gradlew.bat，使用下述已安装Gradle。
 
@@ -10,15 +10,15 @@ C:\Users\xiejiatao\WorkBuddy AI\2026-10-25-19-33-44\ANA_Pocket_Auto
 
 ## 2. Codex工作区、同步副本、交付与证据
 
-工作区：C:/Users/xiejiatao/Documents/Codex/2026-10-27/ana-pocket-auto-25-ana-pocket
+工作区：C:/Users/<user>/Documents/Codex/2026-10-27/ana-pocket-auto-25-ana-pocket
 
-同步副本：C:/Users/xiejiatao/Documents/Codex/2026-10-27/ana-pocket-auto-25-ana-pocket/work/ANA_Pocket_Auto（副本，不要在两个目录同时改不同版本）。原工程257个app/src文件与最终编译快照、此副本已逐项哈希相同。
+同步副本：C:/Users/<user>/Documents/Codex/2026-10-27/ana-pocket-auto-25-ana-pocket/work/ANA_Pocket_Auto（副本，不要在两个目录同时改不同版本）。原工程257个app/src文件与最终编译快照、此副本已逐项哈希相同。
 
-正式交付：C:/Users/xiejiatao/Documents/Codex/2026-10-27/ana-pocket-auto-25-ana-pocket/outputs
+正式交付：C:/Users/<user>/Documents/Codex/2026-10-27/ana-pocket-auto-25-ana-pocket/outputs
 
-本轮原始证据：C:/Users/xiejiatao/Documents/Codex/2026-10-27/ana-pocket-auto-25-ana-pocket/work/R47-H12-challenge-rescan
+本轮原始证据：C:/Users/<user>/Documents/Codex/2026-10-27/ana-pocket-auto-25-ana-pocket/work/R47-H12-challenge-rescan
 
-最新正式账本：C:/Users/xiejiatao/Documents/Codex/2026-10-27/ana-pocket-auto-25-ana-pocket/work/R47-H12-challenge-rescan/final-formal-diagnostics.zip，解析结果final-formal-state.json，保留校验final-home-upgrade-preservation.json。原始证据只在本机work，不要把整个work或原工程直接公开上传。
+最新正式账本：C:/Users/<user>/Documents/Codex/2026-10-27/ana-pocket-auto-25-ana-pocket/work/R47-H12-challenge-rescan/final-formal-diagnostics.zip，解析结果final-formal-state.json，保留校验final-home-upgrade-preservation.json。原始证据只在本机work，不要把整个work或原工程直接公开上传。
 
 首先完整阅读原工程四份DEVELOPMENT_STATE.md / TEST_RESULTS.md / BUG_BACKLOG.md / NEXT_ACTION.md的H12最新块，再读outputs/R47_HOTFIX12_INVESTIGATION_REPORT.md、R47_HOTFIX12_TEST_REPORT.md、R47_HOTFIX12_REAL_DEVICE_REPORT.md及R47_hotfix12_manifest.json。旧H10/H11报告仅历史，不据旧配置覆盖手机。完整进度work/R47_PROGRESS.md。
 
@@ -36,20 +36,20 @@ SHA256：bc37d89472f2aa154e394401c769ce400a8ec017175d46647ec000e158da663a
 
 ## 4. 本机工具和构建命令
 
-JDK17：C:\Users\xiejiatao\android-build\jdk
-Android SDK：C:\Users\xiejiatao\android-build\sdk
-Gradle8.9：C:\Users\xiejiatao\android-build\gradle_8_9\gradle-8.9\bin\gradle.bat
-ADB：C:\Users\xiejiatao\android-tools\platform-tools\adb.exe
+JDK17：C:\Users\<user>\android-build\jdk
+Android SDK：C:\Users\<user>\android-build\sdk
+Gradle8.9：C:\Users\<user>\android-build\gradle_8_9\gradle-8.9\bin\gradle.bat
+ADB：C:\Users\<user>\android-tools\platform-tools\adb.exe
 项目AGP8.5.2、Kotlin1.9.24，compile/targetSDK34、minSDK24。
 
 PowerShell（在原工程）：
 
 ```powershell
-Set-Location -LiteralPath 'C:\Users\xiejiatao\WorkBuddy AI\2026-10-25-19-33-44\ANA_Pocket_Auto'
-$env:JAVA_HOME = 'C:\Users\xiejiatao\android-build\jdk'
-$env:ANDROID_HOME = 'C:\Users\xiejiatao\android-build\sdk'
+Set-Location -LiteralPath 'C:\Users\<user>\WorkBuddy AI\2026-10-25-19-33-44\ANA_Pocket_Auto'
+$env:JAVA_HOME = 'C:\Users\<user>\android-build\jdk'
+$env:ANDROID_HOME = 'C:\Users\<user>\android-build\sdk'
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
-& 'C:\Users\xiejiatao\android-build\gradle_8_9\gradle-8.9\bin\gradle.bat' --no-daemon --offline :app:testDebugUnitTest :app:assembleRelease :app:assembleReleaseAndroidTest
+& 'C:\Users\<user>\android-build\gradle_8_9\gradle-8.9\bin\gradle.bat' --no-daemon --offline :app:testDebugUnitTest :app:assembleRelease :app:assembleReleaseAndroidTest
 ```
 
 APK构建结果app/build/outputs/apk/release/app-release.apk；JVM XML在app/build/test-results/testDebugUnitTest。最终H12真实504测试/72套件，失败错误跳过均0；10个独立Android隔离通过，历史110未全量重跑，不能算成本次通过。完整最终日志work/build-r47-hotfix12-home-recovery-final.log（若需定位，用rg --files搜索同名）；最终home-final-build-summary.json保留真实7m5s结果。
@@ -63,7 +63,7 @@ APK构建结果app/build/outputs/apk/release/app-release.apk；JVM XML在app/bui
 Android隔离仅在正式业务已停止且无活跃未确认广告时运行：
 
 ```powershell
-& 'C:\Users\xiejiatao\android-tools\platform-tools\adb.exe' shell am instrument -w -e phase h12 com.anapocket.auto.test/com.anapocket.auto.AdTestInstrumentation
+& 'C:\Users\<user>\android-tools\platform-tools\adb.exe' shell am instrument -w -e phase h12 com.anapocket.auto.test/com.anapocket.auto.AdTestInstrumentation
 ```
 
 测试包需正常安装匹配版本。instrumentation结束会停止Tuffy，必须正常恢复无障碍；不要把这种断连冒充自然业务故障。活跃业务禁止instrumentation/UIAutomator/run-as/debug控制。

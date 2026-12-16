@@ -19,7 +19,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
-ADB = os.environ.get("ADB", r"C:\Users\xiejiatao\android-tools\platform-tools\adb.exe")
+ADB = os.environ.get("ADB", r"C:\Users\<user>\android-tools\platform-tools\adb.exe")
 PKG = "com.anapocket.auto"
 SVC = "com.anapocket.auto/com.anapocket.auto.AutoAccessibilityService"
 

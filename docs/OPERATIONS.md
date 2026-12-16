@@ -1,0 +1,97 @@
+# 构建、装机、监控、回滚
+
+命令都在仓库根目录执行。Windows 用 PowerShell，其他系统把 `gradle` 换成自己的路径即可。
+
+## 1. 准备环境
+
+需要 JDK 17、Android SDK 34（build-tools 34.0.0）、Gradle 8.9、Python 3.9 以上、adb。
+Windows 可以运行 `scripts/setup.ps1`，装到用户目录下的 `android-build`。之后设置：
+
+```powershell
+$env:JAVA_HOME    = "$env:USERPROFILE\android-build\jdk"
+$env:ANDROID_HOME = "$env:USERPROFILE\android-build\sdk"
+```
+
+首次接手时，建 `.private/words.txt`（不会被提交），每行写一个不能公开的词：设备序列号、电脑用户名、邮箱。
+
+## 2. 测试
+
+```powershell
+gradle :app:testDebugUnitTest --tests "com.anapocket.auto.DailyViewingTest"   # 单个
+gradle :app:testDebugUnitTest                                                 # 全量，约 10 分钟
+```
+
+推送到 `trunk` 后，GitHub Actions 会自动跑全量测试并打一个调试包。调试包签名不同，**不能装到正式手机**。
+
+## 3. 打正式包
+
+正式签名私钥**不在仓库里**，由用户本人保管，维护电脑上有一份。没有它就只能开发和测试，不能更新手机，这时请找用户要。
+
+```powershell
+$env:TUFFY_KEYSTORE_FILE="..."; $env:TUFFY_KEY_ALIAS="..."
+$env:TUFFY_STORE_PASSWORD="..."; $env:TUFFY_KEY_PASSWORD="..."
+gradle :app:assembleRelease
+```
+
+- 先提交再打包，保证工作区干净，包能对应到确切的提交。
+- 把产物命名为 `Tuffy_code44_<短提交号>_signed.apk` 另外存好，APK 不提交进 git。
+- 证书 SHA-256 必须是 `ab39397d23fca7803fa7cd3e33125874d010874d5641e6ffd044a2a3b55f484c`。
+
+## 4. 装机
+
+1. 选空闲时间：没有任务在跑，离下一个闹钟至少 20 分钟。
+2. 手机亮屏解锁，在 Tuffy「记录 → 运行诊断 → 导出故障包」导出备份，再用 `adb pull` 取到电脑。备份在手机的 `/sdcard/Android/data/com.anapocket.auto/files/exports/`。
+3. 先空跑检查，再真装：
+   ```powershell
+   python tools/device.py install <apk> <备份.zip> --dry-run
+   python tools/device.py install <apk> <备份.zip>
+   ```
+   工具会核对空闲、签名、备份、装后版本、无障碍和闹钟，任何一项不对就停。
+4. 真机跑一次改动的功能，从日志看到明确结果。
+5. 更新 `STATUS.md`，给提交打标签：
+   ```powershell
+   git tag -a device/20261216-aae8612f aae8612f -m "APK SHA-256 ..."
+   ```
+
+手机弹出安全确认时由用户点，不要想办法绕过。
+
+## 5. 监控
+
+只读日志，不碰屏幕：
+
+```powershell
+python tools/device.py status
+python tools/device.py log ROUTINE
+```
+
+| 日志里看到 | 意思 |
+|---|---|
+| `ROUTINE START run=… reason=alarm` | 主任务由闹钟启动；`manual` 是手动，`auto_retry` 是自动重试 |
+| `stage=ADS state=…` | 某一步的结果，步骤名见 ARCHITECTURE |
+| `daily_ad=OFFICIAL_LIMIT` | 每日广告见到官方上限 |
+| `ROUTINE END … state=DONE` | 全部做完。`PARTIALLY_COMPLETED` 是部分完成，`BLOCKED` 是没做完 |
+| `FAULT saved` | 保存了一份故障现场 |
+| `RETRY` | 下一次自动重试的时间，或不再重试的原因 |
+| `lockConfirmed=true` | 已锁屏收尾 |
+
+每天看三个时间点：主任务结束、上午签到结束、12:00 预约结束。超过 12 分钟没有新日志再去查是否卡住。
+
+## 6. 出了问题怎么办
+
+1. 等当前任务结束。
+2. 从日志找到第一处异常，不是最后一处报错。再看同一时间保存的故障截图。
+3. 在代码里搜日志里的原因词，定位判断所在。
+4. 优先删掉或放宽错误的判断；写一个能重现它的单元测试；装机跑一次。
+5. 修好后关闭 Issue；有通用价值的写进 LESSONS。
+
+## 7. 回滚
+
+可用版本在 `STATUS.md` 的表里，APK 在 GitHub Releases。步骤与装机相同，只是换成旧的 APK：`versionCode` 相同，可以直接覆盖，数据保留。
+**绝不能用卸载重装来回滚**，会丢掉全部记录和设置。
+
+## 8. 发布 Release
+
+- 装机并跑过一晚主任务和上午签到，没有倒退：发 **Pre-release**。
+- 同一个包连续 7 天没有倒退：改标 **Latest**。中途换包，天数重算。
+- 标签 `v22.0.14-R47-YYYYMMDD`。说明写清：对应提交、APK SHA-256、改了什么、验证了什么、没验证什么。
+- 上传后下载一次核对 SHA-256。旧 Release 一律保留。

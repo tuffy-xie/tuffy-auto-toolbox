@@ -4,7 +4,7 @@
   "unit": "UNIT_PASS",
   "candidate": {
     "sourceCommit": "9034abf124e059fffb5dc07c5544dd7a268ddead",
-    "candidateApk": "C:\\Users\\xiejiatao\\Documents\\Codex\\2026-11-03\\tuffy-h14-sol-high-tuffy-auto\\outputs\\Tuffy_code44_pending_isolation_reviewed_signed.apk",
+    "candidateApk": "C:\\Users\\<user>\\Documents\\Codex\\2026-11-03\\tuffy-h14-sol-high-tuffy-auto\\outputs\\Tuffy_code44_pending_isolation_reviewed_signed.apk",
     "sha256": "967a22b44406ce9b188f17c314831fb1b822f7e70588ad9262ac5d0b7b200a69",
     "certificateSha256": "ab39397d23fca7803fa7cd3e33125874d010874d5641e6ffd044a2a3b55f484c",
     "package": "com.anapocket.auto",

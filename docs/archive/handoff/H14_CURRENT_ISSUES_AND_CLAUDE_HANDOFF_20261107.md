@@ -139,9 +139,9 @@ Nov7 01:43自行车1km的AppLovin：有效stallReview，quiet约30.5秒；任务
 
 ## 6. 项目位置、证据与交付
 
-工作区：`C:/Users/xiejiatao/Documents/Codex/2026-11-03/tuffy-h14-sol-high-tuffy-auto`。
+工作区：`C:/Users/<user>/Documents/Codex/2026-11-03/tuffy-h14-sol-high-tuffy-auto`。
 
-实际源码：`H:/Tuffy_Archive/Tuffy_H12_2026-11-01T11-49-30-908Z/development`。ADB：`C:/Users/xiejiatao/android-tools/platform-tools/adb.exe`，设备serial=`pbscmzqwbiv8nfeu`。这些是本机路径，不保证Claude网页环境能访问；不能访问时只做证据审查/补丁建议，明示NOT_TESTED。
+实际源码：`H:/Tuffy_Archive/Tuffy_H12_2026-11-01T11-49-30-908Z/development`。ADB：`C:/Users/<user>/android-tools/platform-tools/adb.exe`，设备serial=`<device-serial>`。这些是本机路径，不保证Claude网页环境能访问；不能访问时只做证据审查/补丁建议，明示NOT_TESTED。
 
 优先读取：
 
