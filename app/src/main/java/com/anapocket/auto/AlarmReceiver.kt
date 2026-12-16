@@ -16,7 +16,8 @@ class AlarmReceiver : BroadcastReceiver() {
                     RoutineRetry.fire(context,intent.getStringExtra("retryDay"),intent.getStringExtra("retrySourceRun"))
                 }else if(intent?.getBooleanExtra("tomorrowReserve",false)==true){
                     Logger.i("ALARM","tomorrow reserve fired")
-                    val plannedAt=intent.data?.lastPathSegment?.toLongOrNull()
+                    val uri=intent.data
+                    val plannedAt=uri?.lastPathSegment?.toLongOrNull()?.takeIf{uri.toString()=="tuffy://tomorrow-wakeup/$it"}
                     Scheduler.dispatchTomorrow(context,"alarm",plannedAt)
                 }else if(intent?.getBooleanExtra("readinessSelftest",false)==true){
                     Logger.i("ALARM","readiness selftest fired")

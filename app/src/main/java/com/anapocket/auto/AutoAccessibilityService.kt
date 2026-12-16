@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 
 /** Longest real run on record was 96 min (Nov 3); three hours means something is stuck, not slow. */
 private const val ROUTINE_WATCHDOG_MS = 3 * 60 * 60 * 1000L
@@ -55,7 +56,7 @@ class AutoAccessibilityService : AccessibilityService() {
 
         fun triggerRoutine(reason:String):Boolean { val s=instance?:return false; s.startDailyRoutine(reason); return true }
 
-        fun triggerTomorrow(reason:String):Boolean { val s=instance?:return false; return s.startTomorrowReserve(reason) }
+        fun triggerTomorrow(reason:String,run:String):Boolean { val s=instance?:return false; return s.startTomorrowReserve(reason,run) }
 
         fun triggerDailyAds(reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): Boolean {
             val s = instance ?: return false
@@ -178,11 +179,20 @@ class AutoAccessibilityService : AccessibilityService() {
      * H14 R5 evening pass: reserve tomorrow's cards. Never touches today's rows; stops itself at 23:30 and is cancelled at 23:35,
      * so the 00:03 run always finds the phone free. Returns false when something else holds the phone.
      */
-    @Synchronized fun startTomorrowReserve(reason:String):Boolean{
-        if(isRunning){Logger.w("TOMORROW","busy, ignored $reason");return false}
-        val run="TM"+java.util.UUID.randomUUID().toString();currentRun=ActiveRun(run);stopRequested=false;stopReason="";isRunning=true
+    @Synchronized fun startTomorrowReserve(reason:String,run:String):Boolean{
+        if(isRunning||!scope.isActive){Logger.w("TOMORROW","busy/service unavailable, ignored $reason");return false}
+        currentRun=ActiveRun(run);stopRequested=false;stopReason="";isRunning=true
         val untilStop=((TomorrowWindowPolicy.STOP_MINUTE+5-TomorrowClock.nowMinute()).coerceAtLeast(1))*60_000L
         val deadlineCancel=java.util.concurrent.atomic.AtomicBoolean(false)
+        val ended=java.util.concurrent.atomic.AtomicBoolean(false)
+        fun reportTerminal(){
+            if(!ended.compareAndSet(false,true))return
+            val current=currentRunId==run
+            val serviceLost=!scope.isActive&&(!current||!stopRequested||stopReason=="service_destroyed")
+            val stopped=current&&stopRequested&&!serviceLost
+            if(current){isRunning=false;stopRequested=false;RunForegroundService.stop(this@AutoAccessibilityService)}
+            runCatching{Scheduler.tomorrowEnded(this@AutoAccessibilityService,run,stopped,serviceLost)}
+        }
         val main=scope.launch{
             val overlay=OverlayKeeper(this@AutoAccessibilityService)
             @Suppress("DEPRECATION") val wake=(getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).newWakeLock(android.os.PowerManager.SCREEN_DIM_WAKE_LOCK,"tuffy:tomorrow")
@@ -207,10 +217,11 @@ class AutoAccessibilityService : AccessibilityService() {
                 runCatching{TaskExit.finish(this@AutoAccessibilityService,run,false)}}
             finally{
                 overlay.hide();if(wake.isHeld)wake.release()
-                if(currentRunId==run){isRunning=false;stopRequested=false;RunForegroundService.stop(this@AutoAccessibilityService)}
-                runCatching{Scheduler.scheduleTomorrow(this@AutoAccessibilityService)}
+                reportTerminal()
             }
         }
+        // A job cancelled before it enters the body never reaches its finally.
+        main.invokeOnCompletion{reportTerminal()}
         scope.launch{
             kotlinx.coroutines.delay(untilStop-5*60_000L)
             if(isRunning&&currentRunId==run){Logger.w("TOMORROW","deadline 23:30 run=$run; safe stop");requestStop("tomorrow_deadline")}

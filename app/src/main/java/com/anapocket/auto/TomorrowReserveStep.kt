@@ -285,6 +285,17 @@ object TomorrowReserveLog {
     private const val NAME = "tomorrow_reserve_runs_v1"
     private fun sp(c: Context) = c.getSharedPreferences(NAME, Context.MODE_PRIVATE)
     private fun runOf(c: Context, day: String) = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("run") }.getOrNull() }
+    /** A replacement process can read the existing exact-run begin marker, never an aggregate result. */
+    internal fun wakeupBegin(c:Context,day:String,run:String):TomorrowRecheck.Progress=try{
+        val snapshot=displaySnapshot(c)
+        val raw=snapshot?.get(day)
+        when{
+            snapshot==null->TomorrowRecheck.Progress.UNKNOWN
+            raw==null->TomorrowRecheck.Progress.NOT_BEGUN
+            JSONObject(raw).getString("run")==run->TomorrowRecheck.Progress.BEGUN
+            else->TomorrowRecheck.Progress.NOT_BEGUN
+        }
+    }catch(_:org.json.JSONException){TomorrowRecheck.Progress.UNKNOWN}
     /**
      * Codex review B12: a pass first marks the day as its own, not complete, so an older same-day result (complete or not) is
      * replaced on disk before any work, and an older run that wakes up later can no longer write over it ([write]).
@@ -415,6 +426,7 @@ object TomorrowReserveStep {
             check(AutoAccessibilityService.currentRunId == run) { "tomorrow_run_not_current" }
             begun = TomorrowReserveLog.begin(svc, day, pass.target, run)
             check(begun) { "tomorrow_log_begin_failed" }
+            runCatching{Scheduler.tomorrowBegan(svc,run)}
             check(!MaxBoostCoordinator.visible(svc)) { "max_boost_dialog_open_before_tomorrow_pass" }
             TomorrowReserveRunner(port, TomorrowReserveStore.of(svc), settings, day, run).run()
         } finally {

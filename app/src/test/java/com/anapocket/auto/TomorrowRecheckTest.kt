@@ -9,20 +9,43 @@ class TomorrowRecheckTest {
     private val noon=12*60
     private data class Disk(var encoded:String?=null)
     private class Alarm(val disk:Disk):TomorrowRecheck.Port {
-        val calls=mutableListOf<Pair<Long?,Long?>>()
-        var armed:Long?=null
+        override val process=java.util.UUID.randomUUID().toString()
+        private var memory=disk.encoded
+        private val writes=TomorrowRecheck.PlanWriteGuard()
+        val results=ArrayDeque<Boolean>()
+        val calls=mutableListOf<Pair<Set<Long>,Set<Long>>>()
+        val armedTimes=mutableSetOf<Long>()
+        val armed:Long? get()=armedTimes.minOrNull()
         var rejectWrite=false
         var rejectRegistration=false
-        override fun load()=TomorrowRecheck.decode(disk.encoded)
-        override fun save(plan:TomorrowRecheck.Plan?):Boolean{
-            if(rejectWrite)return false
-            disk.encoded=plan?.encode()
-            return true
+        var rejectAt:Long?=null
+        var durableBegan:String?=null
+        var controllerReleased:String?=null
+        var unknown=false
+        override fun load()=TomorrowRecheck.decode(memory)
+        private fun commit(raw:String?):Boolean{
+            memory=raw // Android commits memory even if disk fails.
+            val saved=results.removeFirstOrNull()?:!rejectWrite
+            if(saved)disk.encoded=raw
+            return saved
         }
-        override fun arm(previous:Long?,next:Long?){
-            assertEquals(next,load()?.alarmAt) // registration always references the durable identity
+        override fun ready()=writes.ready(::commit)
+        override fun save(plan:TomorrowRecheck.Plan?)=
+            writes.save(memory,plan?.encode(),::commit)==TomorrowRecheck.Write.SAVED
+        override fun newHold(deliveredAt:Long,now:Long)=TomorrowRecheck.Hold(deliveredAt,now,
+            "TM"+java.util.UUID.randomUUID().toString(),process)
+        override fun progress(hold:TomorrowRecheck.Hold)=when{
+            durableBegan==hold.run->TomorrowRecheck.Progress.BEGUN
+            controllerReleased==hold.run->TomorrowRecheck.Progress.NOT_BEGUN
+            unknown||hold.process==process->TomorrowRecheck.Progress.UNKNOWN
+            else->TomorrowRecheck.Progress.NOT_BEGUN
+        }
+        override fun arm(previous:Set<Long>,next:Set<Long>){
+            val plan=load()
+            assertTrue(plan==null&&next.isEmpty()||plan!=null&&next.all{it in plan.scheduled||it==plan.hold?.deliveredAt})
             calls+=previous to next
-            if(!rejectRegistration)armed=next
+            armedTimes.removeAll(previous-next)
+            if(!rejectRegistration)armedTimes.addAll(next.filterNot{it==rejectAt})
         }
     }
     private fun noonDefers():Alarm{
@@ -135,9 +158,97 @@ class TomorrowRecheckTest {
         assertEquals(at("12:00"),p.armed) // delivery was late, not consumed
         val claim=TomorrowRecheck.claim(p,at("12:05"),noon,true,at("12:00"))!!
         assertTrue(TomorrowRecheck.finish(p,claim,at("12:05"),false))
-        assertNotNull(TomorrowRecheck.claim(p,at("22:30"),noon,true,at("22:30")))
+        val rescan=TomorrowRecheck.claim(p,at("22:30"),noon,true,at("22:30"))!!
+        assertTrue(TomorrowRecheck.finish(p,rescan,at("22:31"),false))
         assertTrue(TomorrowRecheck.schedule(p,at("22:25"),noon,true))
         assertEquals(at("12:00",17),p.armed)
         assertNull(TomorrowRecheck.claim(p,at("22:30"),noon,true,at("22:30")))
+    }
+    @Test fun coldDeathAfterDeliveryBeforeBeginKeepsSameRunAndLaterNormalSlot(){
+        val p=noonDefers()
+        val delivery=TomorrowRecheck.claim(p,at("12:15"),noon,true,at("12:15"))!!
+        assertEquals(at("12:15"),delivery.hold!!.deliveredAt)
+        assertEquals(setOf(at("22:30")),p.armedTimes)
+        assertNull(TomorrowRecheck.claim(p,at("12:15"),noon,true,at("12:15")))
+        val cold=Alarm(p.disk)
+        assertTrue(TomorrowRecheck.schedule(cold,at("12:17"),noon,true))
+        assertEquals(setOf(at("12:15"),at("22:30")),cold.armedTimes)
+        val resumed=TomorrowRecheck.claim(cold,at("12:18"),noon,true,at("12:15"))!!
+        assertEquals(delivery.hold.run,resumed.hold!!.run)
+        assertNotEquals(delivery.hold.process,resumed.hold.process)
+        assertNull(TomorrowRecheck.claim(cold,at("12:18"),noon,true,at("12:15")))
+        assertTrue(TomorrowRecheck.finish(cold,resumed,at("12:18"),false))
+        assertEquals(setOf(at("22:30")),cold.armedTimes)
+    }
+
+    @Test fun exactDurableBeginAndUnknownReaderNeverCreateASecondBusinessEntry(){
+        val p=noonDefers()
+        val delivery=TomorrowRecheck.claim(p,at("12:15"),noon,true,at("12:15"))!!
+        val cold=Alarm(p.disk)
+        cold.unknown=true // malformed/unreadable existing business marker: no eager retry
+        assertTrue(TomorrowRecheck.schedule(cold,at("12:17"),noon,true))
+        assertEquals(setOf(at("22:30")),cold.armedTimes)
+        assertNull(TomorrowRecheck.claim(cold,at("12:17"),noon,true,at("12:15")))
+        cold.unknown=false
+        cold.durableBegan=delivery.hold!!.run
+        assertTrue(TomorrowRecheck.schedule(cold,at("12:18"),noon,true))
+        assertNull(cold.load()!!.hold)
+        assertNull(TomorrowRecheck.claim(cold,at("12:18"),noon,true,at("12:15")))
+        assertEquals(setOf(at("22:30")),cold.armedTimes)
+    }
+
+    @Test fun failedRecheckSetCannotSwallowARealNormalAlarmAndBothDueAreClaimedOnce(){
+        val p=Alarm(Disk())
+        assertTrue(TomorrowRecheck.schedule(p,at("11:58"),noon,true))
+        val c=TomorrowRecheck.claim(p,at("12:00"),noon,true,at("12:00"))!!
+        assertEquals(setOf(at("22:30")),p.armedTimes)
+        p.rejectAt=at("12:15")
+        assertTrue(TomorrowRecheck.finish(p,c,at("12:00"),true))
+        assertEquals(at("12:15"),p.load()!!.recheckAt)
+        assertEquals(setOf(at("22:30")),p.armedTimes)
+        val next=TomorrowRecheck.claim(p,at("22:30"),noon,true,at("22:30"))!!
+        assertEquals(at("22:30"),next.hold!!.deliveredAt)
+        assertNull(next.recheckAt)
+        assertNull(TomorrowRecheck.claim(p,at("22:30"),noon,true,at("12:15")))
+        assertNull(TomorrowRecheck.claim(p,at("22:30"),noon,true,at("22:30")))
+        assertTrue(TomorrowRecheck.finish(p,next,at("22:31"),false))
+        assertEquals(setOf(at("12:00",17)),p.armedTimes)
+    }
+
+    @Test fun failedCommitWithMemoryMutationRestoresOrHoldsUntilAConfirmedRestore(){
+        val p=noonDefers()
+        val original=p.disk.encoded
+        val priorAlarms=p.calls.size
+        p.rejectWrite=true // both original write and restoring write fail after touching memory
+        assertNull(TomorrowRecheck.claim(p,at("12:15"),noon,true,at("12:15")))
+        assertEquals(original,p.disk.encoded)
+        assertFalse(TomorrowRecheck.schedule(p,at("12:16"),noon,true))
+        assertNull(TomorrowRecheck.claim(p,at("12:16"),noon,true,at("12:15")))
+        assertEquals(priorAlarms,p.calls.size)
+        p.rejectWrite=false
+        assertTrue(TomorrowRecheck.schedule(p,at("12:16"),noon,true))
+        val resumed=TomorrowRecheck.claim(p,at("12:16"),noon,true,at("12:15"))!!
+        assertEquals(at("12:15"),resumed.hold!!.deliveredAt)
+        // A failed attempt with a successful restore still cannot confer an initial dispatch.
+        val q=noonDefers()
+        q.results.add(false);q.results.add(true)
+        assertNull(TomorrowRecheck.claim(q,at("12:15"),noon,true,at("12:15")))
+        assertEquals(at("12:15"),q.load()!!.recheckAt)
+        assertNull(q.load()!!.hold)
+        assertNotNull(TomorrowRecheck.claim(q,at("12:16"),noon,true,at("12:15")))
+    }
+    @Test fun sameProcessServiceReconnectNeedsProofThatOldControllerEndedBeforeBegin(){
+        val p=noonDefers()
+        val original=TomorrowRecheck.claim(p,at("12:15"),noon,true,at("12:15"))!!
+        assertTrue(TomorrowRecheck.schedule(p,at("12:16"),noon,true))
+        assertEquals(setOf(at("22:30")),p.armedTimes)
+        assertNull(TomorrowRecheck.claim(p,at("12:16"),noon,true,at("12:15")))
+        p.controllerReleased=original.hold!!.run
+        assertTrue(TomorrowRecheck.schedule(p,at("12:17"),noon,true))
+        assertEquals(setOf(at("12:15"),at("22:30")),p.armedTimes)
+        val continued=TomorrowRecheck.claim(p,at("12:17"),noon,true,at("12:15"))!!
+        assertEquals(original.hold.run,continued.hold!!.run)
+        p.controllerReleased=null
+        assertNull(TomorrowRecheck.claim(p,at("12:17"),noon,true,at("12:15")))
     }
 }

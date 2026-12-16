@@ -36,6 +36,10 @@ object Scheduler {
 
     private const val REQ_TOMORROW = 1006
     private const val TOMORROW_PLAN = "tomorrow_wakeup_plan"
+    private val tomorrowProcess=java.util.UUID.randomUUID().toString()
+    private val tomorrowWrites=TomorrowRecheck.PlanWriteGuard()
+    private var lastTomorrowBegan:String?=null
+    private var lastTomorrowReleased:String?=null
 
     private fun tomorrowIntent(ctx:Context,at:Long?):Intent =
         Intent(ctx,AlarmReceiver::class.java).putExtra("tomorrowReserve",true).apply {
@@ -45,32 +49,52 @@ object Scheduler {
 
     private fun tomorrowPort(ctx:Context):TomorrowRecheck.Port = object:TomorrowRecheck.Port {
         private val prefs=ctx.getSharedPreferences("ana_ad_schedule",Context.MODE_PRIVATE)
+        override val process=tomorrowProcess
+        private fun commit(raw:String?):Boolean=runCatching{
+            if(raw==null)prefs.edit().remove(TOMORROW_PLAN).commit()
+            else prefs.edit().putString(TOMORROW_PLAN,raw).commit()
+        }.getOrDefault(false)
+        override fun ready():Boolean=tomorrowWrites.ready(::commit).also{
+            if(!it)Logger.w("SCHED","tomorrow plan restore unconfirmed; no dispatch or replacement")
+        }
         override fun load():TomorrowRecheck.Plan?=TomorrowRecheck.decode(prefs.getString(TOMORROW_PLAN,null))
         override fun save(plan:TomorrowRecheck.Plan?):Boolean=
-            if(plan==null)prefs.edit().remove(TOMORROW_PLAN).commit()
-            else prefs.edit().putString(TOMORROW_PLAN,plan.encode()).commit()
-        override fun arm(previous:Long?,next:Long?) {
+            when(tomorrowWrites.save(prefs.getString(TOMORROW_PLAN,null),plan?.encode(),::commit)){
+                TomorrowRecheck.Write.SAVED->true
+                TomorrowRecheck.Write.FAILED_RESTORED->{Logger.w("SCHED","tomorrow write failed; old plan restored");false}
+                TomorrowRecheck.Write.RESTORE_UNCONFIRMED->{Logger.w("SCHED","tomorrow write and restore not confirmed");false}
+            }
+        override fun newHold(deliveredAt:Long,now:Long)=TomorrowRecheck.Hold(deliveredAt,now,
+            "TM"+java.util.UUID.randomUUID().toString(),process)
+        override fun progress(hold:TomorrowRecheck.Hold):TomorrowRecheck.Progress=when{
+            lastTomorrowBegan==hold.run->TomorrowRecheck.Progress.BEGUN
+            AutoAccessibilityService.isRunning&&AutoAccessibilityService.currentRunId==hold.run->TomorrowRecheck.Progress.ACTIVE
+            lastTomorrowReleased==hold.run->TomorrowRecheck.Progress.NOT_BEGUN
+            hold.process==process->TomorrowRecheck.Progress.UNKNOWN // same process may only use a proven controller boundary
+            else->TomorrowReserveLog.wakeupBegin(ctx,TokyoDate.of(hold.checkedAt),hold.run)
+        }
+        override fun arm(previous:Set<Long>,next:Set<Long>) {
             val alm=am(ctx)
             fun cancel(at:Long?){
-                val pi=PendingIntent.getBroadcast(ctx,REQ_TOMORROW,tomorrowIntent(ctx,at),
-                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?:return
-                runCatching{alm.cancel(pi)}.onFailure{Logger.w("SCHED","old tomorrow alarm cancel failed due=$at")}
+                runCatching{
+                    val pi=PendingIntent.getBroadcast(ctx,REQ_TOMORROW,tomorrowIntent(ctx,at),
+                        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?:return
+                    alm.cancel(pi)
+                }.onFailure{Logger.w("SCHED","old tomorrow alarm cancel failed due=$at")}
             }
-            if(next==null){
-                if(previous!=null)cancel(previous)
-                cancel(null) // explicit disable also withdraws the pre-change identity
-                return
+            // Both obligations use the same request code with distinct immutable Intent data.
+            // A registration failure for one must not suppress the other.
+            for(at in next.sorted()){
+                runCatching{
+                    val pi=pending(ctx,REQ_TOMORROW,tomorrowIntent(ctx,at))
+                    if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S&&alm.canScheduleExactAlarms())
+                        alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi)
+                    else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi)
+                }.onSuccess{Logger.i("SCHED","tomorrow alarm -> $at "+fmt(at))}
+                 .onFailure{Logger.e("SCHED","tomorrow registration failed; retained due="+fmt(at),it)}
             }
-            // Persist before supplying to Android. On failure reconnect can reassert the original instant.
-            runCatching{
-                val pi=pending(ctx,REQ_TOMORROW,tomorrowIntent(ctx,next))
-                if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S&&alm.canScheduleExactAlarms())
-                    alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,next,pi)
-                else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,next,pi)
-            }.onSuccess{
-                if(previous!=null&&previous!=next)cancel(previous)
-                Logger.i("SCHED","tomorrow alarm -> ${fmt(next)}")
-            }.onFailure{Logger.e("SCHED","tomorrow registration failed; retained due=${fmt(next)}",it)}
+            for(at in previous-next)cancel(at)
+            if(next.isEmpty())cancel(null)
         }
     }
 
@@ -94,6 +118,7 @@ object Scheduler {
         val port=tomorrowPort(ctx)
         val claimed=TomorrowRecheck.claim(port,nowMs,start,st.enabled&&st.mode.tomorrow,firedAt)
         if(claimed==null){Logger.i("TOMORROW","unclaimed wakeup due=$firedAt");return}
+        if(lastTomorrowReleased==claimed.hold?.run)lastTomorrowReleased=null
         fun finish(deferred:Boolean){
             if(!TomorrowRecheck.finish(port,claimed,System.currentTimeMillis(),deferred))
                 Logger.w("SCHED","tomorrow follow-up plan write failed")
@@ -102,16 +127,23 @@ object Scheduler {
         if(now<TomorrowWindowPolicy.RESCAN_MINUTE&&TomorrowReserveLog.complete(ctx,date)){
             Logger.i("TOMORROW","skip already_complete $date before rescan");finish(false);return
         }
-        val dispatched=ctx.getSharedPreferences("ana_ad_schedule",Context.MODE_PRIVATE).getString("dispatched_date","")==date
-        val settled=TomorrowGate.todaySettled(dispatched,runCatching{RoutineStore.read(ctx,date)?.optString("state")}.getOrNull())
-        val checkin=CheckinRuntime.activeApp!=null||runCatching{CheckinRuntime.hasPending(ctx)}.getOrDefault(true)
-        val r=TomorrowGate.decide(st.mode,st.enabled,now,start,AutoAccessibilityService.isConnected(),AutoAccessibilityService.isRunning,
-            checkin,RoutineRetry.pendingToday(ctx),settled,AccountSafetyStore.pending(ctx)!=null)
+        val r=runCatching{
+            val dispatched=ctx.getSharedPreferences("ana_ad_schedule",Context.MODE_PRIVATE).getString("dispatched_date","")==date
+            val settled=TomorrowGate.todaySettled(dispatched,runCatching{RoutineStore.read(ctx,date)?.optString("state")}.getOrNull())
+            val checkin=CheckinRuntime.activeApp!=null||runCatching{CheckinRuntime.hasPending(ctx)}.getOrDefault(true)
+            TomorrowGate.decide(st.mode,st.enabled,now,start,AutoAccessibilityService.isConnected(),AutoAccessibilityService.isRunning,
+                checkin,RoutineRetry.pendingToday(ctx),settled,AccountSafetyStore.pending(ctx)!=null)
+        }.getOrElse{
+            Logger.w("TOMORROW","gate snapshot unavailable; no start")
+            finish(true)
+            return
+        }
         when(r){
             is TomorrowGateResult.Start->{
-                val started=AutoAccessibilityService.triggerTomorrow(reason)
-                Logger.i("TOMORROW","gate start reason=$reason started=$started")
-                finish(!started)
+                val run=checkNotNull(claimed.hold).run
+                val started=AutoAccessibilityService.triggerTomorrow(reason,run)
+                Logger.i("TOMORROW","gate start reason=$reason started=$started run=$run")
+                if(!started)finish(true) // acceptance alone is not a durable business begin
             }
             is TomorrowGateResult.Defer->{
                 Logger.i("TOMORROW","gate defer ${r.reason}; planning same-day recheck if there is room")
@@ -119,6 +151,33 @@ object Scheduler {
             }
             is TomorrowGateResult.Skip->{Logger.i("TOMORROW","gate skip ${r.reason}");finish(false)}
         }
+    }
+
+    /** Called only after the actual reservation stage has successfully persisted its existing begin marker. */
+    @Synchronized
+    internal fun tomorrowBegan(ctx:Context,run:String){
+        if(AutoAccessibilityService.currentRunId!=run)return
+        lastTomorrowBegan=run
+        val port=tomorrowPort(ctx)
+        if(!port.ready())return
+        val plan=port.load()?.takeIf{it.hold?.run==run}?:return
+        if(!TomorrowRecheck.finish(port,plan,System.currentTimeMillis(),false))
+            Logger.w("TOMORROW","business begin confirmed; wakeup closure still pending run=$run")
+    }
+
+    @Synchronized
+    internal fun tomorrowEnded(ctx:Context,run:String,stopped:Boolean,serviceLost:Boolean){
+        val port=tomorrowPort(ctx)
+        if(port.ready()){
+            val plan=port.load()?.takeIf{it.hold?.run==run}
+            if(plan!=null&&serviceLost&&lastTomorrowBegan!=run){
+                lastTomorrowReleased=run // the old controller ended before business begin; reconnect may rearm the original due
+                return
+            }
+            if(plan!=null&&!TomorrowRecheck.finish(port,plan,System.currentTimeMillis(),!stopped&&lastTomorrowBegan!=run))
+                Logger.w("TOMORROW","terminal wakeup closure not confirmed run=$run")
+        }
+        scheduleTomorrow(ctx)
     }
 
     fun schedule(ctx: Context, hour: Int, minute: Int) {
