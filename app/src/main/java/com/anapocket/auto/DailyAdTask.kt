@@ -515,7 +515,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             return ui.root()?.windowId==id&&!closeDriver.isRecoverableSurface()&&
                 !AdSignals.error(labels())&&!ChallengeSignals.dialog(labels())&&
                 !MaxBoostCoordinator.visible(svc)&&
-                ui.foregroundNodes().none{it!=inlineLimit&&it.isVisibleToUser&&it.viewIdResourceName?.substringAfterLast('/') in
+                ui.foregroundNodes().none{it.isVisibleToUser&&!(it==inlineLimit&&it.viewIdResourceName?.substringAfterLast('/')=="message")&&it.viewIdResourceName?.substringAfterLast('/') in
                     setOf("message","button1","title_join","title_count","button_see_ad","design_bottom_sheet")}
         }
         private fun capNode():android.view.accessibility.AccessibilityNodeInfo?{
