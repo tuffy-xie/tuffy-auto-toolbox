@@ -21,6 +21,12 @@ object StartupPolicy {
     const val MAINTENANCE_TAG="ANA_MAINTENANCE"
     fun maintenance(pkg:String?,labels:List<String>,ids:Set<String>)=pkg==ANA&&"maintenanceTitleTextView" in ids&&
         labels.any{it.replace(Regex("\\s|　"),"").contains("メンテナンス中")}
+    /**
+     * 12/17 00:45: the daily-ad limit dialog of the evening before was still open, start-up did not know it and the day stopped
+     * (and every retry would have met it again). Exactly ANA's own message with its single OK: close it, infer nothing from it.
+     */
+    fun leftoverLimitNotice(pkg:String?,message:String?,button:String?,otherButtons:Boolean)=pkg==ANA&&
+        message?.trim()==DailyViewing.LIMIT_MESSAGE&&button?.trim()=="OK"&&!otherButtons
     fun rewardReceipt(pkg: String?, labels: List<String>, ids: Set<String>, adSurface: Boolean): Boolean =
         pkg == ANA && !adSurface && AdSignals.receipt(labels) && "button_ok" in ids
     fun nativePopup(pkg: String?, ids: Set<String>, loginContext: Boolean, receipt: Boolean, adSurface: Boolean) =

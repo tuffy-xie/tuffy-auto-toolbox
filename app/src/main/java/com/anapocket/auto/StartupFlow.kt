@@ -139,6 +139,15 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             val observed=nodes();val ls=observed.map{ui.label(it)}
             if(challengeResumeVisible(observed))
                 return StartupResult(false,"UNCONFIRMED",closed,StartupAdSequence.CHALLENGE_RESUME)
+            val ok=observed.singleOrNull{it.viewIdResourceName=="android:id/button1"&&it.isEnabled&&it.isClickable}
+            if(ok!=null&&StartupPolicy.leftoverLimitNotice(ui.currentPackage(),observed.singleOrNull{it.viewIdResourceName=="android:id/message"}?.let{ui.label(it)},
+                    ui.label(ok),observed.any{it.viewIdResourceName in setOf("android:id/button2","android:id/button3")})){
+                proof(run,"leftover_limit_notice_before_close","official_daily_limit_dialog;close_only;no_state_change")
+                if(!tap(ok))return StartupResult(false,"BLOCKED",closed,"每日广告上限提示关闭失败")
+                Logger.i("STARTUP","run=$run leftover_daily_limit_notice closed")
+                closed++;if(closed>=6)return StartupResult(false,"BLOCKED",closed,"启动弹窗超过有界关闭次数")
+                stable=0;until=maxOf(until,SystemClock.elapsedRealtime()+15_000L);delay(900);continue
+            }
             val ii=observed.mapNotNull{it.viewIdResourceName?.takeIf{v->v.startsWith(pkg+":id/")}?.substringAfterLast('/')}.toSet()
             // R5b review 4/7: before the check-in, ad and receipt branches, a reservation's Boost dialog that shows up late is
             // closed the same bound way; a proven one that is not yet closed is retried here (bounded) and nothing else acts

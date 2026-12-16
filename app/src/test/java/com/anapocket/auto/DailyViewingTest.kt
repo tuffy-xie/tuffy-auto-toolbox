@@ -140,6 +140,15 @@ class DailyViewingTest {
         assertTrue(View.limit(listOf(View.LIMIT_MESSAGE)))
     }
 
+    @Test fun startUpClosesOnlyTheLimitNoticeLeftFromAnEarlierRun() {
+        val ana=StartupPolicy.ANA
+        assertTrue(StartupPolicy.leftoverLimitNotice(ana,View.LIMIT_MESSAGE,"OK",false))
+        assertFalse(StartupPolicy.leftoverLimitNotice("com.android.vending",View.LIMIT_MESSAGE,"OK",false))
+        assertFalse(StartupPolicy.leftoverLimitNotice(ana,ReserveHandover.RESUME_MESSAGE,"OK",false))
+        assertFalse(StartupPolicy.leftoverLimitNotice(ana,View.LIMIT_MESSAGE,"OK",true))
+        assertFalse(StartupPolicy.leftoverLimitNotice(ana,null,null,false))
+    }
+
     @Test fun aStoppedAdWaitIsNotAReturn()=runBlocking {
         val clock=object:AdInteractionPort{
             var elapsed=0L
