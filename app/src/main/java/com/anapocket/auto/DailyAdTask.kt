@@ -472,6 +472,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         private val continuity=svc.dailyViewingContinuity
         private var pageProof:DailyViewingContinuity.Witness?=null
         private var issued:DailyViewingContinuity.Witness?=null
+        private var issuedBoundary:Long?=null
         private var returned:DailyViewingContinuity.Returned?=null
         private val now get()=android.os.SystemClock.elapsedRealtime()
         private fun ownsDay()=currentOwner?.let{it.app=="ANA"&&it.run==AutoAccessibilityService.currentRunId&&
@@ -508,13 +509,13 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         private val adTab="\u5e83\u544a\u8996\u8074"
         private fun selectedAds()=ui.foregroundNodes().filter{it.isVisibleToUser&&ui.label(it).trim()==adTab}
             .any{node->node.isSelected||node.parent?.isSelected==true}
-        private fun cleanDaily(id:Int):Boolean {
+        private fun cleanDaily(id:Int,inlineLimit:android.view.accessibility.AccessibilityNodeInfo?=null):Boolean {
             val activity=AutoAccessibilityService.foregroundActivity
             if(AdSdkWindows.contains(activity)||!entry()&&!selectedAds())return false
             return ui.root()?.windowId==id&&!closeDriver.isRecoverableSurface()&&
                 !AdSignals.error(labels())&&!ChallengeSignals.dialog(labels())&&
                 !MaxBoostCoordinator.visible(svc)&&
-                ui.foregroundNodes().none{it.isVisibleToUser&&it.viewIdResourceName?.substringAfterLast('/') in
+                ui.foregroundNodes().none{it!=inlineLimit&&it.isVisibleToUser&&it.viewIdResourceName?.substringAfterLast('/') in
                     setOf("message","button1","title_join","title_count","button_see_ad","design_bottom_sheet")}
         }
         private fun capNode():android.view.accessibility.AccessibilityNodeInfo?{
@@ -525,7 +526,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             val activity=AutoAccessibilityService.foregroundActivity
             return exact.takeIf{
                 activity==MaxBoostDialogPolicy.ACTIVITY&&selectedAds()||
-                    returning&&(activity.endsWith("AlertDialog")||activity==MaxBoostDialogPolicy.ACTIVITY)&&
+                    returning&&continuity.sameHardStamp(issuedBoundary)&&(activity.endsWith("AlertDialog")||activity==MaxBoostDialogPolicy.ACTIVITY)&&
                     it.viewIdResourceName in setOf("android:id/message",pkg+":id/alertTitle")
             }
         }
@@ -536,21 +537,41 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             val saved=state()
             if(!saved.done||saved.inFlight)return false
             val exact=capNode()
-            return cleanDaily(id)&&(exact==null||AutoAccessibilityService.foregroundActivity==MaxBoostDialogPolicy.ACTIVITY&&
-                ui.foregroundNodes().none{it.isVisibleToUser&&it.viewIdResourceName=="android:id/button1"})
+            if(exact==null)return cleanDaily(id)
+            val inline=exact.windowId==id&&AutoAccessibilityService.foregroundActivity==MaxBoostDialogPolicy.ACTIVITY&&
+                selectedAds()&&ui.foregroundNodes().none{it.isVisibleToUser&&
+                    (it.viewIdResourceName=="android:id/button1"||ui.label(it).trim()=="OK")}
+            return inline&&cleanDaily(id,exact)
         }
-        suspend fun dismissCap(){
+        private fun rejectedAnchors():List<android.view.accessibility.AccessibilityNodeInfo> {
+            if(!returning||!continuity.sameHardStamp(issuedBoundary))return emptyList()
+            val id=window()?:return emptyList()
+            val pair=ui.foregroundNodes().filter{clean(it,id)&&it.className?.toString()=="android.widget.TextView"&&
+                it.viewIdResourceName in setOf(pkg+":id/alertTitle","android:id/message")}
+            return pair.takeIf{it.size==2&&OfficialLoadFailurePolicy.nativeAlert(
+                AutoAccessibilityService.foregroundActivity,it.map{node->
+                    "android.widget.TextView id="+node.viewIdResourceName+" enabled="+node.isEnabled+" label="+ui.label(node).trim()
+                })}.orEmpty()
+        }
+        fun dismissNativeNotice(rejected:Boolean){
             val held=currentOwner?:return
-            val message=capNode()?:return
+            fun targets()=if(rejected)rejectedAnchors() else listOfNotNull(capNode())
             if(!AutoAccessibilityService.foregroundActivity.endsWith("AlertDialog"))return
+            ui.refreshCache()
             fun panel(n:android.view.accessibility.AccessibilityNodeInfo)=generateSequence(n){it.parent}.take(8)
                 .firstOrNull{it.viewIdResourceName?.substringAfterLast('/') in setOf("parentPanel","alertDialog")}
-            val panel=panel(message)?:return
+            val first=targets()
+            val anchor=first.firstOrNull()?:return
+            val dialog=panel(anchor)?:return
+            if(first.any{panel(it)!=dialog})return
             CheckinRuntime.ownership.action(held,now,false){
                 ui.clickSemanticSent {
-                    val current=capNode()?.takeIf{it.windowId==message.windowId&&panel(it)==panel}?:return@clickSemanticSent null
+                    if(!scope()||!AutoAccessibilityService.foregroundActivity.endsWith("AlertDialog"))return@clickSemanticSent null
+                    ui.refreshCache()
+                    val current=targets()
+                    if(current.size!=first.size||current.any{it.windowId!=anchor.windowId||panel(it)!=dialog})return@clickSemanticSent null
                     ui.foregroundNodes().singleOrNull{it.viewIdResourceName=="android:id/button1"&&
-                        ui.label(it).trim()=="OK"&&it.isEnabled&&it.isClickable&&clean(it,current.windowId)&&panel(it)==panel}
+                        ui.label(it).trim()=="OK"&&it.isEnabled&&it.isClickable&&clean(it,anchor.windowId)&&panel(it)==dialog}
                 }
             }
         }
@@ -609,7 +630,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     if(!scope()||!continuity.current(proof)||count(id)!=expected.count||limitVisible())return@clickSemanticSent null
                     val target=watch(id)?:return@clickSemanticSent null
                     if(!continuity.prepare(proof)||!continuity.current(proof))return@clickSemanticSent null
-                    entered=true;target
+                    issuedBoundary=continuity.hardStamp();entered=true;target
                 }
             }
             continuity.acknowledge(proof,sent)
@@ -632,16 +653,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     if(ours&&AdSignals.receipt(ls))return AdFrame(true,false,receipt=true,blocked=blocked())
                     val id=window()
                     if(id!=null&&cleanDaily(id))return AdFrame(true,true,count(id),blocked=blocked())
-                    if(ours&&AdSignals.error(ls)){
-                        val pair=id?.let{w->ui.foregroundNodes().filter{
-                            clean(it,w)&&it.viewIdResourceName in setOf(pkg+":id/alertTitle","android:id/message")
-                        }}.orEmpty()
-                        val rejected=returning&&pair.size==2&&OfficialLoadFailurePolicy.nativeAlert(
-                            AutoAccessibilityService.foregroundActivity,pair.map{
-                                "android.widget.TextView id="+it.viewIdResourceName+" enabled="+it.isEnabled+" label="+ui.label(it).trim()
-                            })
-                        return AdFrame(true,false,error=true,dailyLoadRejected=rejected)
-                    }
+                    if(ours&&AdSignals.error(ls))return AdFrame(true,false,error=true,dailyLoadRejected=rejectedAnchors().isNotEmpty())
                     observedClose=identifyClose()
                     if(observedClose==null&&closeDriver.revealIfNeeded())observedClose=identifyClose()
                     return AdFrame(ours,false,closeAvailable=observedClose!=null,blocked=blocked(),
@@ -671,7 +683,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 return outcome
             }finally{
                 returned=continuity.finish(issued,outcome==DailyViewing.Playback.NORMAL_RETURN)
-                if(outcome==DailyViewing.Playback.NORMAL_RETURN||outcome==DailyViewing.Playback.LOAD_REJECTED)returning=false
+                if(outcome==DailyViewing.Playback.NORMAL_RETURN){returning=false;issuedBoundary=null}
                 issued=null;observedClose=null;closeDriver.releaseVisualCache()
             }
         }
@@ -732,9 +744,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     }
                 }
             }
-            if(result.completed)try{completedViewing?.dismissCap()}
+            if(result.completed||result.why=="daily_official_load_rejected")try{completedViewing?.dismissNativeNotice(!result.completed)}
             catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(_:Exception){Logger.w("ADTASK","daily_official_limit_left_in_place")}
+            catch(_:Exception){Logger.w("ADTASK","daily_official_notice_left_in_place")}
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){
             Logger.w("ADTASK","run=$runId daily_execution_failed "+e.javaClass.simpleName)

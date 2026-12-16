@@ -110,15 +110,11 @@ object Notifier {
         DailyDigest.evaluate(ctx)
         ensureChannel(ctx)
         if (!canNotify(ctx)) return
-        val title = when {
-            r.blockedReason.isNotEmpty() -> "广告任务被阻塞"
-            r.limitReached -> "今日广告任务已停止：达到观看上限"
-            r.failed > 0 || r.unconfirmed > 0 -> "广告任务部分完成，需要人工确认"
-            r.stopped -> "广告任务已停止"
-            else -> "本次广告任务已结束"
-        }
-        val text=TelegramText.officialDaily(r.date,OfficialAdStore.counter(ctx,r.date),DailyAdStore.allAttempts(ctx,r.date).count{it.runId==r.runId&&it.completed},r.unconfirmed,
-            if(r.blockedReason.isNotBlank()||r.stopped)TelegramText.reason(if(r.stopped)"user_stopped" else r.blockedReason) else "")
+        val title=if(r.limitReached)"每日广告已完成" else "每日广告未完成"
+        val latest=DailyViewingStore.read(ctx,r.date).observed
+        val text=listOfNotNull(r.date,latest?.let{"最近官方读数 $it/25"},
+            "本次播放 "+r.started+"，正常返回 "+r.completed,
+            r.blockedReason.takeIf{it.isNotBlank()}?.let(TelegramText::reason)).joinToString(" · ")
         try {
             NotificationManagerCompat.from(ctx).notify(ID_SUMMARY, base(ctx, title, text).build())
             Logger.i("NOTIFY", "ad summary posted: $title | ${r.line()}")
