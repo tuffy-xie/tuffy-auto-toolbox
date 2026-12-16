@@ -36,6 +36,13 @@ object RoutineStore {
         check(sp(c).edit().putString("day_"+date,row.toString()).putString("history",keep.toString()).commit())
     }
     fun history(c:Context)=JSONArray(sp(c).getString("history","[]"))
+
+    /** Future verified-ticket consumer only; no writes, fallback to singleton, or dispatch authorization. */
+    @Synchronized internal fun exactRetryAdSource(c:Context,day:java.time.LocalDate,sourceRt:String):RetryAdEvidence.CommittedFinish? {
+        val raw=sp(c).getString("history",null)?:return null
+        return try {RetryAdTerminalRow.findUnique(JSONArray(raw),day,sourceRt)}
+        catch (_:org.json.JSONException){null}
+    }
     fun reconcile(c:Context,d:String=TokyoDate.of()){val row=read(c,d)
         if(row?.optString("state")=="RUNNING")update(c,d,row.getString("runId"),"BLOCKED","BLOCKED","上次执行已中断，原观看记录保留",final=true)
         val login=LoginBonusStore.read(c,d)

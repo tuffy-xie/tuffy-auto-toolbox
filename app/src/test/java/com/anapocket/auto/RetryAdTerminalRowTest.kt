@@ -3,6 +3,7 @@ package com.anapocket.auto
 import java.time.Instant
 import java.time.LocalDate
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -96,5 +97,26 @@ class RetryAdTerminalRowTest {
         assertNull(DailyAdResult.fromJson(good.toJson().toString())?.retryAdFinish)
         assertNull(result("AD-manual", reason).withRetryAdFinish(evidence).retryAdFinish)
         assertNull(result("AD-returned", "recorded_daily_receipt_page_unavailable").withRetryAdFinish(evidence).retryAdFinish)
+    }
+    @Test fun exactHistoryLookupDoesNotUseTheLatestRunOrAcceptDuplicateAndPartialTerminals(){
+        fun terminal():JSONObject=row().put("steps",JSONObject().put("ADS",JSONObject().put("state","BLOCKED")))
+            .also{RetryAdTerminalRow.decorate(it,source)}
+        fun get(vararg rows:JSONObject)=RetryAdTerminalRow.findUnique(JSONArray().apply{
+            rows.forEach{put(it)}
+        },day,"RT-source")
+        val old=terminal()
+        val later=row().put("runId","RT-manual").put("state","DONE").put("summary","new unrelated report")
+        val unchanged=old.toString()
+        assertEquals(source,get(old,later))
+        assertEquals(unchanged,old.toString())
+        assertNull(get(later))
+        assertNull(get(old,terminal()))
+        assertNull(get(old,row().put("state","RUNNING")))
+        assertNull(get(old,row().put("date","2026-12-16")))
+        assertNull(get(terminal().put("state","RUNNING")))
+        assertNull(get(terminal().put("summary","")))
+        assertNull(get(terminal().put("steps",JSONObject())))
+        assertNull(get(terminal().put("steps",JSONObject().put("ADS",JSONObject().put("state","LIMIT_REACHED")))))
+        assertNull(get(row().put("steps",JSONObject().put("ADS",JSONObject().put("state","BLOCKED")))))
     }
 }

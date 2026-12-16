@@ -2,6 +2,7 @@ package com.anapocket.auto
 
 import java.time.LocalDate
 import org.json.JSONObject
+import org.json.JSONArray
 
 /** Add to the RT terminal row inside its existing transaction; not a second store or a lastResult read. */
 internal object RetryAdTerminalRow {
@@ -17,7 +18,7 @@ internal object RetryAdTerminalRow {
         val read = end.official ?: return
         val receipt = end.unknownReceipt ?: return
         val scope = source.enabledScopeKey?.takeIf { it.isNotBlank() } ?: return
-        if (call.day != source.routineDay || call.parentRt != source.routineRt || call.childAd.isBlank() ||
+        if (call.day != source.routineDay || call.parentRt != source.routineRt || (call.childAd.isBlank() || call.childAd==call.parentRt) ||
             call != end.invocation || end.invocation != read.invocation || receipt.day != call.day ||
             read.observedAtMs !in call.startedAtMs..end.finishedAtMs || end.finishedAtMs > source.finishedAtMs ||
             read.count !in 0..24 || (read.observedElapsedMs?:0L)<=0L || end.reason != RetryFlowPolicy.AdHold.RECORDED_RECEIPT_UNCONFIRMED_NO_REPLAY ||
@@ -29,6 +30,33 @@ internal object RetryAdTerminalRow {
             .put("count", read.count).put("readAt", read.observedAtMs).put("readElapsed",read.observedElapsedMs)
             .put("receiptAd", receipt.originalAd).put("receiptIndex", receipt.index)
             .put("receiptStartedAt", receipt.startedAtMs).put("scope", scope))
+    }
+
+    /**
+     * The on-disk history is the only authority. A same-source duplicate (even an unfinished or
+     * wrong-day copy) is ambiguous; never choose by newest, day singleton or whichever can decode.
+     */
+    fun findUnique(history:JSONArray?,day:LocalDate,rt:String):RetryAdEvidence.CommittedFinish?{
+        if(history==null||rt.isBlank())return null
+        var match:JSONObject?=null
+        return try {
+            for (i in 0 until history.length()){
+                val row=history.getJSONObject(i)
+                if(row.optString("runId")!=rt)continue
+                if(match!=null)return null
+                match=row
+            }
+            val row=match?:return null
+            if(row.optString("state") !in setOf("BLOCKED","PARTIALLY_COMPLETED")||
+                row.optJSONObject("steps")?.optJSONObject("ADS")?.optString("state")!="BLOCKED")return null
+            val evidence=read(row,day,rt)?:return null
+            // Apply the exact same structural field validator as the committing path without mutating history.
+            val copy=JSONObject(row.toString())
+            decorate(copy,evidence)
+            if(copy.optJSONObject(KEY)==null)null else evidence
+        } catch (_:org.json.JSONException){
+            null
+        }
     }
 
     /** Called only on an exact terminal-history hit. Always revalidate through RetryAdEvidence before use. */
