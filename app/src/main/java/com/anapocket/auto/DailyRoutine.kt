@@ -39,9 +39,7 @@ object RoutineStore {
 
     /** Future verified-ticket consumer only; no writes, fallback to singleton, or dispatch authorization. */
     @Synchronized internal fun exactRetryAdSource(c:Context,day:java.time.LocalDate,sourceRt:String):RetryAdEvidence.CommittedFinish? {
-        val raw=sp(c).getString("history",null)?:return null
-        return try {RetryAdTerminalRow.findUnique(JSONArray(raw),day,sourceRt)}
-        catch (_:org.json.JSONException){null}
+        return RetryAdTerminalRow.readStored(day,sourceRt){sp(c).getString("history",null)}
     }
     fun reconcile(c:Context,d:String=TokyoDate.of()){val row=read(c,d)
         if(row?.optString("state")=="RUNNING")update(c,d,row.getString("runId"),"BLOCKED","BLOCKED","上次执行已中断，原观看记录保留",final=true)

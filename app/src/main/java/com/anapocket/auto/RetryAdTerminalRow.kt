@@ -32,6 +32,18 @@ internal object RetryAdTerminalRow {
             .put("receiptStartedAt", receipt.startedAtMs).put("scope", scope))
     }
 
+    /** A legacy non-String key or malformed serialized history is not authority. */
+    fun readStored(day:LocalDate,rt:String,readRaw:()->String?):RetryAdEvidence.CommittedFinish?{
+        return try{
+            val raw=readRaw()?:return null
+            findUnique(JSONArray(raw),day,rt)
+        }catch(_:ClassCastException){
+            null
+        }catch(_:org.json.JSONException){
+            null
+        }
+    }
+
     /**
      * The on-disk history is the only authority. A same-source duplicate (even an unfinished or
      * wrong-day copy) is ambiguous; never choose by newest, day singleton or whichever can decode.
@@ -50,6 +62,12 @@ internal object RetryAdTerminalRow {
             if(row.optString("state") !in setOf("BLOCKED","PARTIALLY_COMPLETED")||
                 row.optJSONObject("steps")?.optJSONObject("ADS")?.optString("state")!="BLOCKED")return null
             val evidence=read(row,day,rt)?:return null
+            val call=evidence.adInvocation?:return null
+            val child=evidence.adFinish?:return null
+            val official=child.official?:return null
+            val receipt=child.unknownReceipt?:return null
+            if(!listOf(call.startedAtMs,official.observedAtMs,child.finishedAtMs,
+                    receipt.startedAtMs,evidence.finishedAtMs).all{RetryAdEvidence.onDay(it,day)})return null
             // Apply the exact same structural field validator as the committing path without mutating history.
             val copy=JSONObject(row.toString())
             decorate(copy,evidence)

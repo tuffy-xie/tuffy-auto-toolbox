@@ -86,6 +86,6 @@ internal object RetryAdEvidence {
         ) ReconcileOnly(pending, official) else null
     }
 
-    private fun onDay(atMs: Long, day: LocalDate): Boolean =
+    fun onDay(atMs: Long, day: LocalDate): Boolean =
         atMs > 0 && Instant.ofEpochMilli(atMs).atZone(tokyo).toLocalDate() == day
 }

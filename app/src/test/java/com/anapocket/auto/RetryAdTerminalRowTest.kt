@@ -119,4 +119,40 @@ class RetryAdTerminalRowTest {
         assertNull(get(terminal().put("steps",JSONObject().put("ADS",JSONObject().put("state","LIMIT_REACHED")))))
         assertNull(get(row().put("steps",JSONObject().put("ADS",JSONObject().put("state","BLOCKED")))))
     }
+    @Test fun serializedHistoryPrefTypeLegacyOrMalformedCannotBeUsedAsSource(){
+        val published=row().put("steps",JSONObject().put("ADS",JSONObject().put("state","BLOCKED")))
+        RetryAdTerminalRow.decorate(published,source)
+        val raw=JSONArray().put(published).toString()
+        assertEquals(source,RetryAdTerminalRow.readStored(day,"RT-source"){raw})
+        assertNull(RetryAdTerminalRow.readStored(day,"RT-source"){null})
+        assertNull(RetryAdTerminalRow.readStored(day,"RT-source"){throw ClassCastException("legacy non-text key")})
+        assertNull(RetryAdTerminalRow.readStored(day,"RT-source"){"{broken"})
+        assertNull(RetryAdTerminalRow.readStored(day,"RT-source"){JSONArray().put("not a terminal").toString()})
+        try{
+            RetryAdTerminalRow.readStored(day,"RT-source"){error("unexpected dependency error")}
+            fail("only known data errors are handled")
+        }catch(expected:IllegalStateException){
+            assertEquals("unexpected dependency error",expected.message)
+        }
+    }
+    @Test fun allNativeAndReceiptWallTimesMustFallWithinActualJstDay(){
+        fun record(payload:RetryAdEvidence.CommittedFinish):String{
+            val terminal=row().put("finishedAt",payload.finishedAtMs)
+                .put("steps",JSONObject().put("ADS",JSONObject().put("state","BLOCKED")))
+            RetryAdTerminalRow.decorate(terminal,payload)
+            assertTrue("structurally valid fixture",terminal.has("sameRunAdEvidenceV1"))
+            return JSONArray().put(terminal).toString()
+        }
+        val first=day.atStartOfDay(java.time.ZoneId.of("Asia/Tokyo")).toInstant().toEpochMilli()
+        val next=first+86_400_000L
+        val badReceipt=evidence.copy(unknownReceipt=receipt.copy(startedAtMs=first-1))
+        val childOverMidnight=evidence.copy(finishedAtMs=next)
+        val atEdgeInvocation=invocation.copy(startedAtMs=first)
+        val good=source.copy(adInvocation=atEdgeInvocation,
+            adFinish=evidence.copy(invocation=atEdgeInvocation,official=evidence.official!!.copy(invocation=atEdgeInvocation)))
+        assertEquals(good,RetryAdTerminalRow.readStored(day,"RT-source"){record(good)})
+        assertNull(RetryAdTerminalRow.readStored(day,"RT-source"){record(source.copy(adFinish=badReceipt))})
+        assertNull(RetryAdTerminalRow.readStored(day,"RT-source"){record(source.copy(adFinish=childOverMidnight,finishedAtMs=next+1))})
+        assertNull(RetryAdTerminalRow.readStored(day,"RT-source"){record(source.copy(finishedAtMs=next))})
+    }
 }
