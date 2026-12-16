@@ -50,7 +50,7 @@ internal object DailyViewing {
     suspend fun run(p:Port,maxStarts:Int?=null):Result {
         var starts=0
         var returns=0
-        var prior:Page?=null
+        var returnedPage:Page?=null
         fun no(why:String)=Result(false,why,starts,returns)
         fun finish(old:Day):Result=if(p.save(old,old.copy(done=true,inFlight=false,reopenPending=false,dispatchAt=0)))
             Result(true,started=starts,returned=returns) else no("daily_state_unavailable")
@@ -62,18 +62,23 @@ internal object DailyViewing {
             if(day.reopenPending)return no("daily_reopen_outcome_unknown")
             if(day.inFlight)return no("daily_dispatch_outcome_unknown")
 
-            val page=p.page()?:return if(p.limitVisible())finish(day) else no(p.pageUnavailableReason())
+            val confirmedReturn=returnedPage
+            returnedPage=null
+            val page=(confirmedReturn?:p.page())?:return if(p.limitVisible())finish(day) else no(p.pageUnavailableReason())
             if(page.limit||p.limitVisible())return finish(day)
-            if(page.count==null||page.source==null)return no("daily_official_count_unknown")
-            if(prior?.let{it.window!=page.window||it.source!=page.source}==true)return no("daily_official_source_changed")
-            if(day.source==page.source&&day.observed?.let{page.count<it}==true)
+            // A missing measurement cannot authorize an initial send. After a positively
+            // retired viewing only the new, current native watch target may authorize the next.
+            if(page.source==null)return no("daily_official_count_unknown")
+            val n=page.count
+            if(n==null&&(confirmedReturn==null||!page.watchAvailable))return no("daily_official_count_unknown")
+            if(n!=null&&day.source==page.source&&day.observed?.let{n<it}==true)
                 return no("daily_official_count_regressed")
             val current=onPage(day,page)
             if(current!=day){
                 if(!p.save(day,current))return no("daily_state_unavailable")
                 day=current
             }
-            if(day.flat==STALL&&!day.reopened){
+            if(n!=null&&day.flat==STALL&&!day.reopened){
                 val claimed=day.copy(reopened=true,reopenPending=true,flat=0)
                 if(!p.save(day,claimed))return no("daily_state_unavailable")
                 when(p.reopen(page)){
@@ -85,7 +90,6 @@ internal object DailyViewing {
                     Reopen.REOPENED->Unit
                 }
                 if(!p.save(claimed,claimed.copy(reopenPending=false)))return no("daily_state_unavailable")
-                prior=null
                 continue
             }
             if(maxStarts!=null&&starts>=maxStarts)return no("daily_run_start_cap")
@@ -115,16 +119,19 @@ internal object DailyViewing {
                     val settled=armed.copy(inFlight=false,dispatchAt=0)
                     val after=p.page()
                     if(after?.limit==true||p.limitVisible())return finish(settled)
-                    if(after==null||after.count==null||after.source!=page.source||after.window!=page.window||
-                        after.count<page.count){
-                        // This completed viewing is an unknown link, not another equal pair. It
-                        // breaks the proven sequence without changing today's restart or STOP.
-                        if(settled.flat>0&&!p.save(settled,settled.copy(flat=0)))return no("daily_state_unavailable")
-                        return no("daily_official_count_unknown")
-                    }
-                    val next=afterReturn(settled,page,after)
-                    if(!p.save(settled,next))return no("daily_state_unavailable")
-                    prior=after
+                    val a=page.count
+                    val b=after?.count
+                    val comparable=after!=null&&a!=null&&b!=null&&b>=a&&
+                        after.source!=null&&after.source==page.source&&after.window==page.window
+                    val next=if(comparable)afterReturn(settled,page,after!!)
+                        // Unmeasured is neither an increase nor another equal reading. It
+                        // interrupts the proof of a consecutive series, not the restart/STOP flags.
+                        else settled.copy(flat=0)
+                    if(next!=settled&&!p.save(settled,next))return no("daily_state_unavailable")
+                    if(after==null||after.source==null)return no("daily_official_count_unknown")
+                    // Keep this fresh official observation rather than sample it a second time.
+                    // send() still resolves the actual target under the existing stop/owner lock.
+                    returnedPage=after
                 }
             }
         }

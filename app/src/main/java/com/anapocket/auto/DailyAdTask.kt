@@ -605,8 +605,20 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 if(window()!=id)return null
                 val stamp=continuity.stamp()
                 if(stamp!=witnessStamp){parser=DailyAdBaseline();witnessStamp=stamp}
-                val sample=count(id)?:return DailyViewing.Page(id,null,watchAvailable=false)
-                parser.observe(now,sample,true)?.let{
+                val sample=count(id)
+                if(sample==null){
+                    // Use the already bounded read window while the official controls are loading.
+                    // A fresh visible watch control is independent evidence, not a counter sample.
+                    parser=DailyAdBaseline()
+                    if(watch(id)!=null){
+                        val proof=continuity.prove(day,id,stamp,returned)
+                        if(proof!=null){
+                            pageProof=proof
+                            returned=null
+                            return DailyViewing.Page(id,null,watchAvailable=true,source=proof.id)
+                        }
+                    }
+                }else parser.observe(now,sample,true)?.let{
                     val proof=continuity.prove(day,id,stamp,returned)
                     if(proof!=null){
                         pageProof=proof
@@ -627,7 +639,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 sent=ui.clickSemanticSent {
                     ui.refreshCache()
                     val id=window()?.takeIf{it==expected.window}?:return@clickSemanticSent null
-                    if(!scope()||!continuity.current(proof)||count(id)!=expected.count||limitVisible())return@clickSemanticSent null
+                    if(!scope()||!continuity.current(proof)||expected.count?.let{count(id)!=it}==true||limitVisible())return@clickSemanticSent null
                     val target=watch(id)?:return@clickSemanticSent null
                     if(!continuity.prepare(proof)||!continuity.current(proof))return@clickSemanticSent null
                     issuedBoundary=continuity.hardStamp();entered=true;target
