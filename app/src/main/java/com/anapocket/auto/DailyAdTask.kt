@@ -289,13 +289,10 @@ object DailyAdStore {
     }
 
     @Synchronized
-    fun beginAttempt(ctx: Context, date: String, runId: String, freshManual: Boolean = false, refreshedCounter: Int? = null, officialBefore: Int = -1): AdAttempt? {
+    fun beginAttempt(ctx: Context, date: String, runId: String, officialBefore: Int = -1): AdAttempt? {
         val list = attempts(ctx, date).toMutableList()
         if (TokyoDate.of() != date) return null
-        val permitted = if (freshManual && refreshedCounter != null) DailyAdCounterRefreshPolicy.canContinue(list, runId, haltReason(ctx, date), refreshedCounter)
-            else if (freshManual) AdDayLogic.canContinueManualBatch(list, runId, haltReason(ctx, date))
-            else !isHalted(ctx, date) && AdDayLogic.canStart(list)
-        if (!permitted) return null
+        if (isHalted(ctx, date) || !AdDayLogic.canStart(list)) return null
         val a = AdAttempt(
             runId = runId,
             date = date,
