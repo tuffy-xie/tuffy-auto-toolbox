@@ -88,6 +88,20 @@ class DailyViewingUnknownReturnTest {
         assertEquals(0,secondStage.reopened)
     }
 
+    @Test fun hardSourceLossOrOtherWindowCannotInheritTheReturn()=runBlocking {
+        val transitions=listOf(page(null,source="unrelated"),page(null).copy(window=22),
+            page(15,source="unrelated"),page(15).copy(window=22))
+        for(next in transitions){
+            val s=Scene(View.Day(),page(14),next)
+            val r=View.run(s)
+            assertEquals("daily_official_source_changed",r.why)
+            assertEquals(1,s.sent.size)
+            assertEquals(1,r.returned)
+            assertFalse(s.stored.inFlight)
+            assertFalse(r.completed)
+        }
+    }
+
     @Test fun preciseOfficialLimitStillWinsOnTheReturn()=runBlocking {
         val cap=View.Page(-1,null,limit=true)
         val s=Scene(View.Day(),page(25),cap)

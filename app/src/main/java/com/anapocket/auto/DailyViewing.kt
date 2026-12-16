@@ -121,14 +121,15 @@ internal object DailyViewing {
                     if(after?.limit==true||p.limitVisible())return finish(settled)
                     val a=page.count
                     val b=after?.count
-                    val comparable=after!=null&&a!=null&&b!=null&&b>=a&&
-                        after.source!=null&&after.source==page.source&&after.window==page.window
+                    val sameNative=after!=null&&after.source!=null&&after.source==page.source&&after.window==page.window
+                    val comparable=sameNative&&a!=null&&b!=null&&b>=a
                     val next=if(comparable)afterReturn(settled,page,after!!)
                         // Unmeasured is neither an increase nor another equal reading. It
                         // interrupts the proof of a consecutive series, not the restart/STOP flags.
                         else settled.copy(flat=0)
                     if(next!=settled&&!p.save(settled,next))return no("daily_state_unavailable")
                     if(after==null||after.source==null)return no("daily_official_count_unknown")
+                    if(!sameNative)return no("daily_official_source_changed")
                     // Keep this fresh official observation rather than sample it a second time.
                     // send() still resolves the actual target under the existing stop/owner lock.
                     returnedPage=after
