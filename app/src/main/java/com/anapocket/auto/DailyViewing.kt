@@ -215,7 +215,9 @@ internal class DailyViewingContinuity {
         transit=null
         val dest=nativeDestination?.takeIf{it>=0}?:return null
         return trip?.takeIf{it.sent&&it.source==old&&normalReturn&&
-            (dest==it.source.window||it.sdk!=null&&it.returningHome==dest)}
+            // The actual official return frame can precede its asynchronous Home event.
+            // An already observed competing destination, however, cannot be substituted.
+            (dest==it.source.window||it.sdk!=null&&(it.returningHome==null||it.returningHome==dest))}
             ?.let{Returned(it.source,boundary,dest)}.also{arrived=it}
     }
     /** Receipt + native daily return authorizes only this proved destination, not its counter. */

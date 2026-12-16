@@ -170,6 +170,20 @@ class DailyViewingUnknownReturnTest {
             assertNull(tracker.returnedFrom(day,22,tracker.stamp(),returned))
         }
     }
+    @Test fun actualOfficialReturnMayPrecedeItsOwnHomeWindowEvent() {
+        val day="2026-12-16"
+        val tracker=DailyViewingContinuity()
+        val old=tracker.prove(day,11,tracker.stamp())!!
+        assertTrue(tracker.prepare(old))
+        tracker.acknowledge(old,true)
+        tracker.event(DailyViewingContinuity.Change.SDK,40)
+        val returned=tracker.finish(old,true,22)
+        tracker.event(DailyViewingContinuity.Change.ORIGINAL,22)
+        tracker.event(DailyViewingContinuity.Change.CONTENT,22)
+        assertEquals(old.id,tracker.returnedFrom(day,22,tracker.stamp(),returned))
+        tracker.event(DailyViewingContinuity.Change.ORIGINAL,23)
+        assertNull(tracker.returnedFrom(day,22,tracker.stamp(),returned))
+    }
     @Test fun matchingReturnVoucherStillNeedsPresentOfficialWatch()=runBlocking {
         val rebound=View.Page(22,null,watchAvailable=false,source="new-window",returnedFrom="official")
         val absent=Scene(View.Day(),page(14),rebound)
