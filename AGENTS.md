@@ -48,7 +48,7 @@
 - 小改动直接在 `trunk` 上提交；较大的改动开短分支 `<谁>/<做什么>`，例如 `claude/daily-ad-cleanup`，验证后快进回 `trunk` 并删除。
 - 多人同时开发时各用各的 `git worktree`。推送前先 `git fetch`，有冲突先看懂对方改了什么。
 - `archive/*` 和旧的 `feat/`、`fix/`、`docs/`、`backup/` 分支只读，只用来查历史或挑选提交。
-- 提交信息一句话说清改了什么、为什么。AI 提交请用自己的名字，邮箱用厂商的 noreply 地址。
+- 提交信息一句话说清改了什么、为什么。作者统一用仓库所有者 `tuffy-xie <156120910+tuffy-xie@users.noreply.github.com>`，不要用真实邮箱；AI 参与的提交在末尾加一行 `Co-Authored-By` 注明是哪个 AI。
 
 ## 每次改完都要做的事
 
