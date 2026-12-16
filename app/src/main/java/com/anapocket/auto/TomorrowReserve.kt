@@ -212,23 +212,29 @@ interface TomorrowPort {
      * the way today's run restarts it; true lets the pass prepare the page again. Nothing is replayed, the card keeps its state.
      */
     suspend fun recoverUntrusted(card: TomorrowCard): Boolean = false
+    fun provedRecoveredForReport(card:TomorrowCard,origin:TomorrowReportOrigin):Boolean=false
 }
 
 /** [pageTrusted]: the final dialog was closed and the same 明日 category re-verified; only then may the pass go on. */
-data class ReserveOutcome(val result: String, val reason: String, val boost: Int = 0, val pageTrusted: Boolean = false)
-data class TomorrowOutcome(val card: TomorrowCard, val id: String, val result: String, val reason: String)
+data class ReserveOutcome(val result:String,val reason:String,val boost:Int=0,val pageTrusted:Boolean=false,
+                          val origin:TomorrowReportOrigin?=null)
+data class TomorrowOutcome(val card:TomorrowCard,val id:String,val result:String,val reason:String,
+                           val origin:TomorrowReportOrigin?=null)
 data class TomorrowPage(val cat: Cat, val result: String, val videos: Int = 0)
 data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List<TomorrowPage>, val outcomes: List<TomorrowOutcome>,
                            val stoppedEarly: Boolean = false,
                            /** Target-day ledger cards still SUBMITTED / UNCONFIRMED / PARTIAL, listed or not. */
                            val held: Int = 0) {
+    companion object {
+        internal val UNSETTLED=setOf("UNCONFIRMED","PARTIAL","UNROUTED","OPEN_FAILED","DEFERRED","MISMATCH","JOIN_UNCLEAR","PERIOD_UNREAD")
+    }
     val reserved get() = outcomes.count { it.result == "RESERVED" }
     val already get() = outcomes.count { it.result in setOf("ALREADY_RESERVED", "ALREADY_HANDLED") }
     /** Prior taps whose reservation is still not visible: never tapped again, but the day is not "done" either. */
     val unconfirmed get() = outcomes.count { it.result == "UNCONFIRMED" }
     val videos get() = pages.sumOf { it.videos }
     val complete get() = ran && !stoppedEarly && held == 0 && pages.all { it.result in setOf("DONE", "NOTHING_TO_RESERVE") } &&
-        outcomes.none { it.result in setOf("UNCONFIRMED", "PARTIAL", "UNROUTED", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR", "PERIOD_UNREAD") }
+        outcomes.none { it.result in UNSETTLED }
     val partial get() = outcomes.count { it.result == "PARTIAL" }
     fun line() = "明日($target)预约+Boost5：新约 $reserved · 已有 $already" + (if (partial > 0) " · 未满5次 $partial" else "") +
         (if (unconfirmed > 0) " · 未确认 $unconfirmed" else "") + (if (held > 0) " · 账本未结 $held" else "") +
@@ -318,8 +324,8 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
             }
             for (c in cards) {
                 val id = TomorrowReservePolicy.identity(c)
-                fun record(result: String, reason: String) {
-                    out.add(TomorrowOutcome(c, id, result, reason))
+                fun record(result:String,reason:String,origin:TomorrowReportOrigin?=null) {
+                    out.add(TomorrowOutcome(c,id,result,reason,origin))
                     port.log("TOMORROW result=$result reason=$reason page=${c.page} period=${c.period.orEmpty()} title=${c.title}")
                 }
                 val listed = TomorrowReservePolicy.list(c, target, settings)
@@ -345,7 +351,7 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                             // R5b review 2: 5/5 whose final dialog was not closed back on the 明日 page is not settled.
                             val state = when (o.result) { "RESERVED" -> if (o.pageTrusted) "RESERVED" else "UNROUTED"; "PARTIAL" -> "PARTIAL"; else -> "UNCONFIRMED" }
                             store.card(target, id, run, state, o.reason + ":boost=" + o.boost)
-                            record(state, o.reason + ":boost=" + o.boost)
+                            record(state,o.reason+":boost="+o.boost,o.origin?.takeIf{state=="PARTIAL"})
                             if (state != "RESERVED") pageResult = "PARTIAL"
                             // Only a closed final dialog back on the 明日 category lets the pass continue (review E).
                             if (!o.pageTrusted) {
@@ -367,7 +373,8 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
             if (stoppedEarly) break
         }
         // R5b review 3: cards that left the 明日 list (moved to 予約中) are still counted from the target day's own ledger.
-        return TomorrowSummary(true, target, pages, out, stoppedEarly, store.openCards(target))
+        return TomorrowReportReconciliation.reconcile(
+            TomorrowSummary(true,target,pages,out,stoppedEarly,store.openCards(target)),port::provedRecoveredForReport)
     }
 }
 

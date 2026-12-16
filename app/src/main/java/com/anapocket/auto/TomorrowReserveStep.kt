@@ -141,9 +141,20 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             Logger.w("TOMORROW", "reserve ${regular.key} stopped: " + t.message)
             ChallengeStore.find(ctx, pass.target, regular.key) to ("error:" + (t.message ?: t.javaClass.simpleName)).take(160)
         }
-        return TomorrowReserveOutcomePolicy.of(row, why, row?.let { MaxBoostCompletionStore.fromRow(it, pass.target) }
-            ?.let { MaxBoostCompletionStore.read(ctx, it)?.optString("phase") })
+        val outcome=TomorrowReserveOutcomePolicy.of(row,why,row?.let{MaxBoostCompletionStore.fromRow(it,pass.target)}
+            ?.let{MaxBoostCompletionStore.read(ctx,it)?.optString("phase")})
+        return if(outcome.result=="PARTIAL")outcome.copy(origin=TomorrowReportReconciliation.origin(card,row,day,pass.target,run,child))
+            else outcome
     }
+    override fun provedRecoveredForReport(card:TomorrowCard,origin:TomorrowReportOrigin):Boolean=try{
+        if(origin.day!=day||origin.owner!=run||origin.target!=pass.target)false
+        else synchronized(ReliableLedger){
+            val row=ReliableLedger.readForDisplay(ctx,"challenge",pass.target,origin.key)?.let{JSONObject(it)}
+            val binding=TomorrowReportReconciliation.finalBinding(card,row,origin)
+            binding!=null&&MaxBoostCompletionStore.reportRouted(ctx,binding,day)
+        }
+    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+     catch(_:Exception){false}
     override suspend fun close() = guarded("close", Unit) { e.closeLimitedDetail() }
     override fun log(line: String) = Logger.i("TOMORROW", line)
     private val restartedAttempts = mutableSetOf<String>()

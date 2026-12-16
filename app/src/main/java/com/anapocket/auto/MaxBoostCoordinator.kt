@@ -25,6 +25,10 @@ object MaxBoostCompletionStore {
     private fun decode(v:JSONObject)=MaxBoostBinding(v.getString("date"),v.getString("key"),v.getString("cat"),v.getString("title"),v.getInt("meters"),
         v.getString("adRun"),v.getInt("adIndex"),v.getLong("adStarted"),v.getInt("reward"),v.getString("adsDigest"))
     fun read(c:android.content.Context,v:MaxBoostBinding):JSONObject?=ReliableLedger.read(c,AREA,v.date,v.key){null}?.let{JSONObject(it)}
+    internal fun reportRouted(c:android.content.Context,v:MaxBoostBinding,day:String):Boolean=
+        reportRouted(v,ReliableLedger.readForDisplay(c,AREA,v.date,v.key)?.let{JSONObject(it)},day)
+    internal fun reportRouted(v:MaxBoostBinding,j:JSONObject?,day:String):Boolean=
+        j?.optString("phase")=="ROUTED"&&j.optLong("updatedAt")>=v.adStarted&&TokyoDate.of(j.optLong("updatedAt"))==day&&j.optJSONObject("binding")?.let{runCatching{decode(it)==v}.getOrDefault(false)}==true
     /** The row's final max dialog was closed and its page verified (journal phase ROUTED). */
     fun routed(c:android.content.Context,date:String,key:String)=ReliableLedger.read(c,AREA,date,key){null}?.let{JSONObject(it).optString("phase")=="ROUTED"}==true
     /** The row's max journal phase, or null when it has none (Codex review A5: an unrouted 5/5 may own a prompt). */
