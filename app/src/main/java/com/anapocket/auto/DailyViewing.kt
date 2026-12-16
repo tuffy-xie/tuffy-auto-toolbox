@@ -20,6 +20,15 @@ internal object DailyViewing {
     data class Result(val completed:Boolean,val why:String="",val started:Int=0,val returned:Int=0)
     private const val STALL=3
 
+    suspend fun awaitWatch(live:()->Boolean,waiting:()->Boolean,read:()->Page?,pause:suspend ()->Unit):Page? {
+        while(live()&&waiting()){
+            val page=read()
+            if(page?.limit==true||page?.watchAvailable==true)return page
+            pause()
+        }
+        return if(live())read() else null
+    }
+
     private fun onPage(day:Day,page:Page):Day {
         val value=page.count?:return day
         val source=page.source?:return day
@@ -118,7 +127,7 @@ internal object DailyViewing {
                     val a=before?.count
                     val b=after?.count
                     val comparable=before!=null&&after!=null&&before.source!=null&&before.source==after.source&&
-                        before.window==after.window&&a!=null&&b!=null&&b>=a
+                        a!=null&&b!=null&&b>=a
                     val next=if(comparable)afterReturn(onPage(settled,before!!),before,after!!) else settled.copy(flat=0)
                     if(next!=settled&&!p.save(settled,next))return no("daily_state_unavailable")
                     if(after==null)return no(p.pageUnavailableReason())
@@ -149,7 +158,8 @@ internal class DailyViewingContinuity {
     @Synchronized fun observedSource(window:Int,sample:Long):String? {
         if(window<0||sample!=epoch)return null
         numericWindow=window
-        return "$lifetime:$epoch:$window"
+        // A native render can replace its window without changing the official observation source.
+        return "$lifetime:$boundary"
     }
     @Synchronized fun observeChange(){
         epoch++;boundary++;numericWindow=null;transit=null
@@ -162,7 +172,10 @@ internal class DailyViewingContinuity {
     @Synchronized fun event(change:Change,window:Int,watchLabel:Boolean=false,label:String?=null){
         val trip=transit
         val passive=change in setOf(Change.ORIGINAL,Change.WINDOW_LIST,Change.CONTENT,Change.FOCUS)
-        if(trip==null&&passive&&window==numericWindow)return
+        if(trip==null&&passive&&window>=0){
+            if(window!=numericWindow){epoch++;numericWindow=window}
+            return
+        }
         if(trip==null||window<0){observeChange();return}
         when(change){
             Change.SDK->trip.sdk=window

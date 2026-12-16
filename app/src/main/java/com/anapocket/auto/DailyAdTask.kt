@@ -585,22 +585,16 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 pageOwned=true
             }
             val until=now+15_000L
-            while(live()&&now<until){
-                if(limitVisible())return DailyViewing.Page(-1,null,limit=true)
-                val id=window()?.takeIf(::cleanDaily)
-                if(id!=null){
+            return DailyViewing.awaitWatch(::live,{now<until},{
+                if(limitVisible())DailyViewing.Page(-1,null,limit=true)
+                else window()?.takeIf(::cleanDaily)?.let { id ->
                     val stamp=continuity.stamp()
                     val available=watch(id)!=null
                     val sample=AdSignals.watched(labels())
-                    if(available||sample!=null){
-                        val number=sample?.let{continuity.observedSource(id,stamp)}
-                        return DailyViewing.Page(id,sample.takeIf{number!=null},watchAvailable=available,source=number)
-                    }
+                    val number=sample?.let{continuity.observedSource(id,stamp)}
+                    DailyViewing.Page(id,sample.takeIf{number!=null},watchAvailable=available,source=number)
                 }
-                delay(750)
-            }
-            val id=window()?.takeIf(::cleanDaily)?:return null
-            return DailyViewing.Page(id,null,watchAvailable=false)
+            },{delay(750)})
         }
         override fun send():DailyViewing.Dispatch{
             val held=currentOwner?:return DailyViewing.Dispatch(DailyViewing.Send.NOT_SENT)

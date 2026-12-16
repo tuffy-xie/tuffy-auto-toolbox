@@ -157,6 +157,75 @@ class DailyViewingUnknownReturnTest {
         assertEquals(0,s.opens)
     }
 
+
+    @Test fun passiveHomeRebuildStillTriggersThreePlusThree()=runBlocking {
+        val chain=DailyViewingContinuity()
+        fun snapshot(id:Int)=page(14,source=chain.observedSource(id,chain.stamp()),window=id)
+        val pages=mutableListOf<View.Page>(snapshot(10))
+        for(id in 11..13){
+            chain.begin(id-1)
+            chain.event(DailyViewingContinuity.Change.ORIGINAL,id)
+            chain.finish()
+            chain.event(DailyViewingContinuity.Change.CONTENT,id)
+            pages+=snapshot(id)
+        }
+        chain.observeChange() // the controlled app reopen starts a new observation source
+        pages+=snapshot(20)
+        for(id in 21..23){
+            chain.begin(id-1)
+            chain.finish()
+            val oldFrame=chain.stamp()
+            chain.event(DailyViewingContinuity.Change.FOCUS,id)
+            assertNull(chain.observedSource(id,oldFrame))
+            pages+=snapshot(id)
+        }
+        val s=Scene(View.Day(),*pages.toTypedArray())
+        assertEquals(View.STOP_REASON,View.run(s).why)
+        assertEquals(6,s.issued)
+        assertEquals(1,s.opens)
+        assertTrue(s.saved.stopped)
+    }
+
+    @Test fun hardInterruptionDoesNotCountAnEqualPair()=runBlocking {
+        val chain=DailyViewingContinuity()
+        val before=page(14,source=chain.observedSource(10,chain.stamp()),window=10)
+        chain.begin(10)
+        chain.event(DailyViewingContinuity.Change.HARD,11)
+        chain.finish()
+        val after=page(14,source=chain.observedSource(11,chain.stamp()),window=11)
+        assertNotEquals(before.source,after.source)
+        val s=Scene(View.Day(flat=2,observed=14,source=before.source),before,after)
+        assertEquals(1,View.run(s,maxStarts=1).started)
+        assertEquals(0,s.saved.flat)
+        assertEquals(0,s.opens)
+    }
+
+    @Test fun firstCounterDoesNotCutOffWaitForOfficialWatch()=runBlocking {
+        var reads=0
+        var ticks=0
+        val result=View.awaitWatch({true},{ticks<3},{
+            page(14,watch=++reads>=2)
+        },{ticks++})
+        assertEquals(2,reads)
+        assertEquals(1,ticks)
+        assertEquals(page(14),result)
+    }
+
+    @Test fun watchWaitRespectsBudgetStopAndExactCap()=runBlocking {
+        var ticks=0
+        val withoutWatch=page(14,watch=false)
+        assertEquals(withoutWatch,View.awaitWatch({true},{ticks<2},{withoutWatch},{ticks++}))
+        assertEquals(2,ticks)
+
+        ticks=0
+        assertNull(View.awaitWatch({ticks==0},{true},{withoutWatch},{ticks++}))
+        assertEquals(1,ticks)
+
+        val cap=View.Page(-1,null,limit=true,watchAvailable=false)
+        ticks=0
+        assertEquals(cap,View.awaitWatch({true},{true},{if(ticks==0)withoutWatch else cap},{ticks++}))
+        assertEquals(1,ticks)
+    }
     @Test fun onlyThePreciseOfficialPhraseCanReportCompletion() {
         assertFalse(View.limit(listOf("25/25","ordinary error","1日の視聴回数")))
         assertTrue(View.limit(listOf(View.LIMIT_MESSAGE)))
