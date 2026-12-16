@@ -56,7 +56,7 @@ class AutoAccessibilityService : AccessibilityService() {
 
         fun triggerRoutine(reason:String):Boolean { val s=instance?:return false; s.startDailyRoutine(reason); return true }
 
-        fun triggerTomorrow(reason:String,run:String):Boolean { val s=instance?:return false; return s.startTomorrowReserve(reason,run) }
+        internal fun triggerTomorrow(reason:String,admission:TomorrowRecheck.Admission):Boolean { val s=instance?:return false; return s.startTomorrowReserve(reason,admission) }
 
         fun triggerDailyAds(reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): Boolean {
             val s = instance ?: return false
@@ -179,8 +179,11 @@ class AutoAccessibilityService : AccessibilityService() {
      * H14 R5 evening pass: reserve tomorrow's cards. Never touches today's rows; stops itself at 23:30 and is cancelled at 23:35,
      * so the 00:03 run always finds the phone free. Returns false when something else holds the phone.
      */
-    @Synchronized fun startTomorrowReserve(reason:String,run:String):Boolean{
-        if(isRunning||!scope.isActive){Logger.w("TOMORROW","busy/service unavailable, ignored $reason");return false}
+    @Synchronized internal fun startTomorrowReserve(reason:String,admission:TomorrowRecheck.Admission):Boolean{
+        if(isRunning||!scope.isActive||!admission.timeValid(System.currentTimeMillis())){
+            Logger.w("TOMORROW","busy/service unavailable or expired day, ignored $reason");return false
+        }
+        val run=admission.run
         currentRun=ActiveRun(run);stopRequested=false;stopReason="";isRunning=true
         val untilStop=((TomorrowWindowPolicy.STOP_MINUTE+5-TomorrowClock.nowMinute()).coerceAtLeast(1))*60_000L
         val deadlineCancel=java.util.concurrent.atomic.AtomicBoolean(false)
@@ -202,8 +205,9 @@ class AutoAccessibilityService : AccessibilityService() {
                 overlay.show()
                 Logger.i("TOMORROW","START run=$run reason=$reason")
                 val ready=DeviceReady.ensure(this@AutoAccessibilityService,run);check(ready.ready){"device_not_ready:"+ready.reason}
+                check(admission.mayBegin(System.currentTimeMillis(),currentRunId,stopRequested)){"tomorrow_admission_expired_after_ready"}
                 check(AccountSafety.authorize(this@AutoAccessibilityService,"tomorrow_start")){"account_safety_blocked"}
-                val s=TomorrowReserveStep.run(this@AutoAccessibilityService,run)
+                val s=TomorrowReserveStep.run(this@AutoAccessibilityService,admission)
                 lastSummary=s.line();RunStore.appendHistory(this@AutoAccessibilityService,run,s.line())
                 TaskExit.finish(this@AutoAccessibilityService,run,s.complete)
             }catch(e:kotlinx.coroutines.CancellationException){Logger.w("TOMORROW","run=$run cancelled reason="+stopReason.ifBlank{"lifecycle"})

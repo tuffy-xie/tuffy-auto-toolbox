@@ -3,10 +3,21 @@ package com.anapocket.auto
 /** Logical 1006 obligation, separate from whatever Android actually registered. */
 internal object TomorrowRecheck {
     data class Hold(val deliveredAt:Long,val checkedAt:Long,val run:String,val process:String)
-    data class Plan(val start:Int,val nominalAt:Long,val recheckAt:Long?=null,val hold:Hold?=null) {
-        val scheduled:Set<Long> get()=setOfNotNull(nominalAt,recheckAt)
+    data class Admission(val run:String,val day:String,val checkedAt:Long,val expiresAt:Long) {
+        fun timeValid(now:Long)=now>=checkedAt&&now<expiresAt&&TokyoDate.of(now)==day
+        fun mayBegin(now:Long,currentRun:String,stopped:Boolean)=!stopped&&currentRun==run&&timeValid(now)
+    }
+    fun admission(hold:Hold):Admission{
+        val day=TokyoDate.of(hold.checkedAt)
+        val firstIneligible=TomorrowWindowPolicy.STOP_MINUTE-TomorrowWindowPolicy.MIN_ROOM_MINUTES+1L
+        val midnight=java.time.LocalDate.parse(day).atStartOfDay(java.time.ZoneId.of("Asia/Tokyo")).toInstant().toEpochMilli()
+        return Admission(hold.run,day,hold.checkedAt,midnight+firstIneligible*60_000L)
+    }
+    data class Plan(val start:Int,val nominalAt:Long,val recheckAt:Long?=null,val hold:Hold?=null,val recoveryAt:Long?=null) {
+        val scheduled:Set<Long> get()=setOfNotNull(nominalAt,recheckAt,recoveryAt)
         fun encode()="$start:$nominalAt:${recheckAt?:0L}"+
-            (hold?.let{":${it.deliveredAt}:${it.checkedAt}:${it.run}:${it.process}"}.orEmpty())
+            (hold?.let{":${it.deliveredAt}:${it.checkedAt}:${it.run}:${it.process}"}.orEmpty())+
+            (recoveryAt?.let{"|$it"}.orEmpty())
     }
     enum class Progress { NOT_BEGUN, ACTIVE, BEGUN, UNKNOWN }
     enum class Write { SAVED, FAILED_RESTORED, RESTORE_UNCONFIRMED }
@@ -38,9 +49,13 @@ internal object TomorrowRecheck {
         fun arm(previous:Set<Long>,next:Set<Long>)
         fun newHold(deliveredAt:Long,now:Long):Hold
         fun progress(hold:Hold):Progress
+        fun note(message:String){}
     }
     fun decode(s:String?):Plan? {
-        val raw=s?.split(':')?:return null
+        val segments=s?.split('|')?:return null
+        if(segments.size>2)return null
+        val raw=segments[0].split(':')
+        val recovery=if(segments.size==2)segments[1].toLongOrNull()?.takeIf{it>0L}?:return null else null
         if(raw.size!=3&&raw.size!=7)return null
         val start=raw[0].toIntOrNull()?.takeIf{it in 0..(TomorrowWindowPolicy.STOP_MINUTE-30)}?:return null
         val normal=raw[1].toLongOrNull()?.takeIf{it>0L}?:return null
@@ -52,7 +67,7 @@ internal object TomorrowRecheck {
             val process=raw[6].takeIf{it.isNotBlank()&&it.length<=64}?:return null
             Hold(fired,at,run,process)
         }
-        return Plan(start,normal,recheck.takeIf{it>0L},hold)
+        return Plan(start,normal,recheck.takeIf{it>0L},hold,recovery)
     }
     private fun sameDay(a:Long,b:Long)=TokyoDate.of(a)==TokyoDate.of(b)
     private fun liveRetry(at:Long, now:Long, start:Int):Boolean=
@@ -69,28 +84,52 @@ internal object TomorrowRecheck {
         }?:fresh
         val retry=p.recheckAt?.takeIf{liveRetry(it,now,start)}
         val held=p.hold?.takeIf{sameDay(it.checkedAt,now)&&TomorrowWindowPolicy.hasRoom(TomorrowClock.nowMinute(now))}
-        return Plan(start,normal,retry,held)
+        return Plan(start,normal,retry,held,p.recoveryAt?.takeIf{liveRetry(it,now,start)})
     }
     private fun times(p:Plan?,hold:Boolean):Set<Long> =
         p?.let{it.scheduled+setOfNotNull(it.hold?.deliveredAt?.takeIf{hold})}.orEmpty()
 
-    private fun update(p:Port,old:Plan?,next:Plan?,armHold:Boolean=false):Boolean{
+    private fun update(p:Port,old:Plan?,next:Plan?,armHold:Boolean=false,issueRecovery:Boolean=false):Boolean{
         if(old!=next&&!p.save(next))return false
-        // The nominal slot is an independent identity: a failed earlier set must not swallow the later slot.
-        p.arm(times(old,true),times(next,armHold))
+        // A durable failure marker permits only its initial reassertion. Ordinary reconnect must neither
+        // issue it again nor cancel an already queued recovery while the same marker remains in force.
+        val recovery=if(issueRecovery)null else next?.recoveryAt
+        val keepQueued=recovery?.takeIf{old?.recoveryAt==it}
+        p.arm(times(old,true)-setOfNotNull(keepQueued),times(next,armHold)-setOfNotNull(recovery))
         return true
+    }
+    private fun recoverFailedClaim(p:Port,plan:Plan,now:Long,firedAt:Long){
+        if(!p.ready()||p.load()!=plan){
+            p.note("wakeup claim and original restore not confirmed; no replacement")
+            return
+        }
+        if(plan.recoveryAt!=null){
+            p.note("wakeup write still unconfirmed after one reassertion; keep the independent normal slot")
+            val attempted=setOf(plan.recoveryAt,firedAt)
+            // Do not feed this consumed token back to Android, even if a different normal slot just failed too.
+            val untouched=times(plan,false)-attempted
+            p.arm(untouched,untouched)
+            return
+        }
+        val next=plan.copy(
+            nominalAt=if(firedAt==plan.nominalAt)TomorrowAlarm.nextAt(now,plan.start) else plan.nominalAt,
+            recoveryAt=firedAt
+        )
+        if(update(p,plan,next,issueRecovery=true))p.note("original wakeup identity reassertion requested once")
+        else p.note("wakeup reassertion marker write not confirmed; no replacement")
     }
     private fun afterDelivery(plan:Plan,now:Long,hold:Hold):Plan=plan.copy(
         nominalAt=if(plan.nominalAt<=now)TomorrowAlarm.nextAt(now,plan.start) else plan.nominalAt,
         recheckAt=plan.recheckAt?.takeIf{it>now},
-        hold=hold
+        hold=hold,
+        recoveryAt=null
     )
     private fun finishPlan(claimed:Plan,now:Long,deferred:Boolean):Plan{
         val checkedAt=checkNotNull(claimed.hold).checkedAt
         val oldRetry=claimed.recheckAt?.takeIf{liveRetry(it,now,claimed.start)}
         val newAt=(now+TomorrowWindowPolicy.RECHECK_MINUTES*60_000L)
             .takeIf{deferred&&sameDay(checkedAt,now)&&liveRetry(it,now,claimed.start)}
-        return current(claimed.copy(hold=null,recheckAt=if(!deferred)null else listOfNotNull(oldRetry,newAt).minOrNull()),now,claimed.start)
+        return current(claimed.copy(hold=null,recoveryAt=null,recheckAt=if(!deferred)null else listOfNotNull(oldRetry,newAt).minOrNull()),now,claimed.start)
     }
     fun schedule(p:Port,now:Long,start:Int,enabled:Boolean):Boolean{
         if(!p.ready())return false
@@ -119,12 +158,12 @@ internal object TomorrowRecheck {
                 Progress.NOT_BEGUN->{
                     // Reclaim the original run in the replacement process. Coalesce any other already-due slot.
                     val adopted=afterDelivery(plan,now,held.copy(checkedAt=maxOf(held.checkedAt,now),process=p.process))
-                    return adopted.takeIf{update(p,plan,it)}
+                    return adopted.takeIf{update(p,plan,it)}.also{if(it==null)recoverFailedClaim(p,plan,now,firedAt)}
                 }
             }
         }
         val claimed=afterDelivery(plan,now,p.newHold(firedAt,now))
-        return claimed.takeIf{update(p,plan,it)}
+        return claimed.takeIf{update(p,plan,it)}.also{if(it==null)recoverFailedClaim(p,plan,now,firedAt)}
     }
 
     /** Only a real business begin or an explicit gate/terminal decision retires this exact handoff. */

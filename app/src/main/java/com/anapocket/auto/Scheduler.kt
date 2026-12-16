@@ -50,6 +50,7 @@ object Scheduler {
     private fun tomorrowPort(ctx:Context):TomorrowRecheck.Port = object:TomorrowRecheck.Port {
         private val prefs=ctx.getSharedPreferences("ana_ad_schedule",Context.MODE_PRIVATE)
         override val process=tomorrowProcess
+        override fun note(message:String){Logger.w("TOMORROW",message)}
         private fun commit(raw:String?):Boolean=runCatching{
             if(raw==null)prefs.edit().remove(TOMORROW_PLAN).commit()
             else prefs.edit().putString(TOMORROW_PLAN,raw).commit()
@@ -140,9 +141,9 @@ object Scheduler {
         }
         when(r){
             is TomorrowGateResult.Start->{
-                val run=checkNotNull(claimed.hold).run
-                val started=AutoAccessibilityService.triggerTomorrow(reason,run)
-                Logger.i("TOMORROW","gate start reason=$reason started=$started run=$run")
+                val admission=TomorrowRecheck.admission(checkNotNull(claimed.hold))
+                val started=AutoAccessibilityService.triggerTomorrow(reason,admission)
+                Logger.i("TOMORROW","gate start reason=$reason started=$started run="+admission.run+" day="+admission.day)
                 if(!started)finish(true) // acceptance alone is not a durable business begin
             }
             is TomorrowGateResult.Defer->{

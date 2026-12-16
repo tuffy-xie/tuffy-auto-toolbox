@@ -251,4 +251,72 @@ class TomorrowRecheckTest {
         p.controllerReleased=null
         assertNull(TomorrowRecheck.claim(p,at("12:17"),noon,true,at("12:15")))
     }
+    @Test fun admissionCarriesOriginalJstDayRunAndClosingMinuteThroughReady(){
+        val accepted=at("23:20")
+        val claim=TomorrowRecheck.Hold(accepted,accepted,"TM-locked","former-process")
+        val permit=TomorrowRecheck.admission(claim)
+        assertEquals("2026-12-16",permit.day)
+        assertEquals(at("23:21"),permit.expiresAt)
+        assertTrue(permit.mayBegin(at("23:21")-1,"TM-locked",false))
+        assertFalse(permit.mayBegin(accepted,"TM-next",false))
+        assertFalse(permit.mayBegin(accepted,"TM-locked",true))
+        assertFalse(permit.mayBegin(accepted-1,"TM-locked",false))
+        assertFalse(permit.mayBegin(at("23:21"),"TM-locked",false))
+        assertFalse(permit.mayBegin(at("00:00",17),"TM-locked",false))
+    }
+
+    @Test fun consumedNoonWithFailedClaimSchedulesOneOriginalReassertionAndKeepsTheRealRescan(){
+        val p=Alarm(Disk())
+        val noonAt=at("12:00")
+        assertTrue(TomorrowRecheck.schedule(p,at("11:58"),noon,true))
+        p.armedTimes.remove(noonAt) // Android has really delivered the one-shot noon trigger.
+        p.results.add(false);p.results.add(true) // claim fails, original restore confirmed
+        assertNull(TomorrowRecheck.claim(p,noonAt,noon,true,noonAt))
+        assertNull(p.load()!!.hold)
+        assertEquals(noonAt,p.load()!!.recoveryAt)
+        assertEquals(at("22:30"),p.load()!!.nominalAt)
+        assertEquals(setOf(noonAt,at("22:30")),p.armedTimes)
+        assertTrue(TomorrowRecheck.schedule(p,at("12:01"),noon,true))
+        assertEquals(setOf(at("22:30")),p.calls.last().second) // routine reconnect neither reissues nor cancels saved recovery
+        assertEquals(setOf(noonAt,at("22:30")),p.armedTimes)
+        p.armedTimes.remove(noonAt)
+        p.results.add(false);p.results.add(true)
+        assertNull(TomorrowRecheck.claim(p,at("12:01"),noon,true,noonAt))
+        assertEquals(setOf(at("22:30")),p.armedTimes) // consumed the recovery attempt; do not loop
+        assertTrue(TomorrowRecheck.schedule(p,at("12:02"),noon,true))
+        assertEquals(setOf(at("22:30")),p.armedTimes)
+        assertNotNull(TomorrowRecheck.claim(p,at("22:30"),noon,true,at("22:30")))
+        assertNull(p.load()!!.recoveryAt)
+    }
+
+    @Test fun failedRecoveryMarkerStillDoesNotInventAReplacement(){
+        val p=Alarm(Disk())
+        val noonAt=at("12:00")
+        assertTrue(TomorrowRecheck.schedule(p,at("11:58"),noon,true))
+        p.armedTimes.remove(noonAt)
+        val armCount=p.calls.size
+        p.results.add(false);p.results.add(true) // claim cannot persist
+        p.results.add(false);p.results.add(false) // recovery marker and its rollback cannot persist
+        assertNull(TomorrowRecheck.claim(p,noonAt,noon,true,noonAt))
+        assertEquals(armCount,p.calls.size)
+        assertTrue(p.armedTimes.isEmpty())
+        assertNull(TomorrowRecheck.decode(p.disk.encoded)!!.recoveryAt)
+        assertEquals(noonAt,TomorrowRecheck.decode(p.disk.encoded)!!.nominalAt)
+    }
+    @Test fun failedRescanAfterRecoveryWasOfferedDoesNotRearmTheConsumedRescanInALoop(){
+        val p=Alarm(Disk())
+        val noonAt=at("12:00");val eveningAt=at("22:30")
+        assertTrue(TomorrowRecheck.schedule(p,at("11:58"),noon,true))
+        p.armedTimes.remove(noonAt)
+        p.results.add(false);p.results.add(true)
+        assertNull(TomorrowRecheck.claim(p,noonAt,noon,true,noonAt))
+        p.armedTimes.remove(noonAt)
+        p.armedTimes.remove(eveningAt)
+        p.results.add(false);p.results.add(true)
+        assertNull(TomorrowRecheck.claim(p,eveningAt,noon,true,eveningAt))
+        assertFalse(eveningAt in p.calls.last().second)
+        assertTrue(p.armedTimes.isEmpty())
+        assertEquals(noonAt,p.load()!!.recoveryAt)
+        assertEquals(eveningAt,p.load()!!.nominalAt)
+    }
 }

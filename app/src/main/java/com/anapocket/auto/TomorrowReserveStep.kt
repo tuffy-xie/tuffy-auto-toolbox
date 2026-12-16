@@ -412,8 +412,12 @@ object TomorrowReserveStep {
         return true
     }
     /** One evening pass. Never changes today's routine rows, ledgers or the daily report's state. */
-    suspend fun run(svc: AutoAccessibilityService, run: String): TomorrowSummary {
-        val settings = Prefs.loadBlocking(svc); val day = TokyoDate.of()
+    internal suspend fun run(svc:AutoAccessibilityService,admission:TomorrowRecheck.Admission):TomorrowSummary {
+        val run=admission.run;val day=admission.day
+        fun admitted()=admission.mayBegin(System.currentTimeMillis(),AutoAccessibilityService.currentRunId,
+            AutoAccessibilityService.stopRequested)
+        check(admitted()){"tomorrow_admission_expired_before_reserve"}
+        val settings=Prefs.loadBlocking(svc)
         val engine = AutomationEngine(svc, settings)
         // R5b: [ReserveDay] lets the challenge flow record under the target day while every action is gated by today and 23:30.
         val pass = ReserveDay.begin(day, run)
@@ -423,8 +427,10 @@ object TomorrowReserveStep {
             // Codex review B12: the day is marked as this run's (not complete) before any work; a pass that could not mark it
             // never ends as complete. B13: inside the try, so a throw still releases ReserveDay (finally).
             // B13: an older coroutine that reaches this after a reconnect (a newer run current) never marks the day.
-            check(AutoAccessibilityService.currentRunId == run) { "tomorrow_run_not_current" }
-            begun = TomorrowReserveLog.begin(svc, day, pass.target, run)
+            begun=synchronized(ReliableLedger){
+                check(admitted()){"tomorrow_admission_expired_before_begin"}
+                TomorrowReserveLog.begin(svc,day,pass.target,run)
+            }
             check(begun) { "tomorrow_log_begin_failed" }
             runCatching{Scheduler.tomorrowBegan(svc,run)}
             check(!MaxBoostCoordinator.visible(svc)) { "max_boost_dialog_open_before_tomorrow_pass" }
