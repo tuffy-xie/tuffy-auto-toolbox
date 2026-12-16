@@ -19,7 +19,22 @@ class EngineLimitedPort(private val e: AutomationEngine, private val ctx: androi
         Logger.w("LIMITED", "scan $cat failed: " + it.javaClass.simpleName)
         LimitedPageScan.incomplete("scan_exception_before_capture")
     }
-    override suspend fun open(card: LimitedListCard) = e.openLimitedCard(card)
+    override suspend fun open(card: LimitedListCard):Boolean = try {
+        e.openLimitedCard(card)
+    } catch(e:kotlinx.coroutines.CancellationException){
+        throw e
+    } catch(e:Exception){
+        Logger.w("LIMITED","card reopen failed: "+e.javaClass.simpleName)
+        false
+    }
+    override fun canStillJoin(card:LimitedListCard,today:String):Boolean {
+        if(stopped()||date!=today||TokyoDate.of()!=today)return false
+        val context=ctx?:return false
+        val current=Prefs.loadBlocking(context)
+        return current.limitedEnabled&&current.catOn(card.page)&&
+            LimitedTaskPolicy.list(card,today){current.kmOf(it)}.kind==LimitedKind.CANDIDATE
+    }
+    override fun liveLimitKm(cat:Cat):Int?=ctx?.let { Prefs.loadBlocking(it).kmOf(cat) }
     override suspend fun detail() = e.limitedDetail()
     override suspend fun tapPlainJoin() = e.tapLimitedPlainJoin()
     override suspend fun tapVideoJoin() = runCatching { e.tapLimitedVideoJoin() }

@@ -850,6 +850,25 @@ class AutomationEngine(
         return false
     }
 
+    private fun limitedNativeRows(list:AccessibilityNodeInfo):LimitedNativeCoverage.Range? {
+        val collection=list.collectionInfo?:return null
+        if(collection.rowCount<=0||collection.columnCount!=1)return null
+        val bounds=Rect().also{list.getBoundsInScreen(it)}
+        if(bounds.isEmpty)return null
+        val rows=mutableListOf<Int>()
+        for(i in 0 until list.childCount){
+            val child=list.getChild(i)?:return null
+            if(!child.isVisibleToUser)continue
+            if(child.windowId!=list.windowId)return null
+            val rect=Rect().also{child.getBoundsInScreen(it)}
+            if(rect.isEmpty||!bounds.contains(rect))continue
+            val row=child.collectionItemInfo?:return null
+            if(row.rowSpan!=1||row.columnSpan!=1||row.columnIndex!=0)return null
+            rows+=row.rowIndex
+        }
+        return LimitedNativeCoverage.fromVisibleRows(collection.rowCount,rows)
+    }
+
     private fun limitedLastNativeRowVisible(list:AccessibilityNodeInfo):Boolean {
         val rows=list.collectionInfo?.rowCount?.takeIf{it>0}?:return false
         val bounds=Rect().also{list.getBoundsInScreen(it)}
@@ -865,6 +884,8 @@ class AutomationEngine(
 
     suspend fun scanLimitedCardsForCoverage(cat:Cat):LimitedPageScan {
         val found=LimitedFrameCards()
+        val coverage=LimitedNativeCoverage()
+        val emptyCaption="\u53c2\u52a0\u53ef\u80fd\u306a\u30c1\u30e3\u30ec\u30f3\u30b8\u306f\u3042\u308a\u307e\u305b\u3093"
         var anchor:AccessibilityNodeInfo?=null
         suspend fun incomplete(reason:String,canRecheck:Boolean):LimitedPageScan {
             val list=anchor
@@ -887,6 +908,8 @@ class AutomationEngine(
                     if(label.isEmpty())null else LimitedListCard(cat,label,cardPeriod(n))
                 })return incomplete("limited_list_or_scope_lost",false)
                 val frame=checkNotNull(confirmed)
+                val nativeRows=limitedNativeRows(frame.list)
+                coverage.observe(nativeRows)
                 if(limitedVisibleList(cat,bound)?.todayMarked!=true)
                     return incomplete("limited_list_or_scope_lost",false)
                 val current=titles.joinToString("|"){ui.label(it)+"@"+topOf(it)}
@@ -894,7 +917,9 @@ class AutomationEngine(
                 signature=current
                 val canForward=frame.list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD||
                     it.id==AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id}
-                if(stable>=3&&!canForward) {
+                val explicitEmpty=titles.isEmpty()&&found.snapshot().isEmpty()&&frame.nodes.any{ui.label(it)==emptyCaption}
+                val indexedEnd=coverage.reachesEnd(nativeRows)
+                if(!canForward&&(stable>=3||indexedEnd||explicitEmpty)){
                     val loading=ChallengeScanPolicy.listLoading(frame.nodes.map{n->
                         val r=Rect();n.getBoundsInScreen(r)
                         ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)
@@ -911,9 +936,13 @@ class AutomationEngine(
                         ChallengeScanPolicy.ScanNode(n.className?.toString(),n.viewIdResourceName,r.left,r.top,r.right,r.bottom)
                     })
                     if(!edgeStill||forwardNow||edgeLoading)return incomplete("limited_native_edge_changed",true)
-                    val officialEmpty=edge.nodes.any{ui.label(it)=="\u53c2\u52a0\u53ef\u80fd\u306a\u30c1\u30e3\u30ec\u30f3\u30b8\u306f\u3042\u308a\u307e\u305b\u3093"}
+                    val officialEmpty=edge.nodes.any{ui.label(it)==emptyCaption}
+                    val continuous=indexedEnd&&limitedNativeRows(edge.list)==nativeRows&&
+                        limitedLastNativeRowVisible(edge.list)
+                    if(!officialEmpty&&!continuous)
+                        return incomplete("limited_continuous_native_coverage_unverified",true)
                     return checkNotNull(LimitedPageScan.stableEnd(found.snapshot(),false,officialEmpty,
-                        edge.todayMarked,limitedLastNativeRowVisible(edge.list)))
+                        edge.todayMarked,continuous))
                 }
                 if(stable>=5)return incomplete("limited_stuck_with_scroll_left",true)
                 val moved=frame.list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
@@ -949,8 +978,12 @@ class AutomationEngine(
             val hits=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.isEnabled&&it.viewIdResourceName=="$pkg:id/text_name"&&
                 ui.label(it).trim()==card.title.trim()&&cardPeriod(it)==card.deadline}
             if(hits.size>1){Logger.w("LIMITED","open_refused identical_cards=${hits.size}");return false}
-            val n=hits.singleOrNull()
-            if(n!=null){
+            if(hits.singleOrNull()!=null){
+                val list=limitedVisibleList(card.page)?.list?:return false
+                val confirmed=limitedConfirmedFrame(card.page,list)?:return false
+                val n=limitedFrameTitles(confirmed,list).singleOrNull{
+                    it.isEnabled&&ui.label(it).trim()==card.title.trim()&&cardPeriod(it)==card.deadline
+                }?:return false
                 val r=Rect();n.getBoundsInScreen(r)
                 if(r.width()>0&&r.centerY() in 300..(h*0.74).toInt()){
                     if(!ui.tap(r.centerX(),r.centerY()))return false

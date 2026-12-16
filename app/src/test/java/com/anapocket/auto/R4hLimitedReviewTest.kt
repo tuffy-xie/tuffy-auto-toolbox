@@ -260,4 +260,64 @@ class R4hLimitedReviewTest {
         assertFalse(ok.noPageOpened); assertEquals(1, ok.pagesPrepared)
         assertFalse(LimitedSummary(false, emptyList()).noPageOpened)
     }
+    @Test fun nativeRowProofRequiresTheWholePrefixNotJustBottomAndRetainsSafeSeenCards(){
+        fun range(first:Int,last:Int,total:Int=9)=LimitedNativeCoverage.fromVisibleRows(total,(first..last).toList())
+        val continuous=LimitedNativeCoverage()
+        continuous.observe(range(0,3))
+        continuous.observe(range(3,5))
+        continuous.observe(range(6,8))
+        assertTrue(continuous.reachesEnd(range(6,8)))
+        assertFalse(continuous.reachesEnd(range(4,7)))
+        val gap=LimitedNativeCoverage()
+        gap.observe(range(0,2))
+        gap.observe(range(5,8))
+        gap.observe(range(2,6))
+        gap.observe(range(5,8))
+        assertFalse(gap.reachesEnd(range(5,8)))
+        val missing=LimitedNativeCoverage()
+        missing.observe(range(0,3))
+        missing.observe(null)
+        missing.observe(range(3,8))
+        assertFalse(missing.reachesEnd(range(3,8)))
+        val changed=LimitedNativeCoverage()
+        changed.observe(range(0,3))
+        changed.observe(range(4,9,10))
+        assertFalse(changed.reachesEnd(range(4,9,10)))
+        assertNull(LimitedNativeCoverage.fromVisibleRows(9,listOf(0,2)))
+        assertNull(LimitedNativeCoverage.fromVisibleRows(9,listOf(0,0,1)))
+        val known=LimitedListCard(Cat.CAR,title,"2026/12/31")
+        val result=LimitedPageScan.incomplete("limited_continuous_native_coverage_unverified",listOf(known),sameScope=true)
+        assertFalse(result.verifiedEnd)
+        assertEquals(listOf(known),result.cardsForReopen)
+    }
+
+    @Test fun persistedJoinedOrCurrentScopeOrPeriodChangeNeverSendsJoin()=runBlocking{
+        val card=LimitedListCard(Cat.CAR,title,"2026/12/31")
+        for(mode in 0..3){
+            val store=LimitedTaskStore(FileSharedPreferences(File(tmp.root,"fresh$mode.prefs")))
+            if(mode==0)store.finish(LimitedTaskPolicy.identity(card),"earlier","JOINED","official")
+            var opens=0;var taps=0
+            val p=object:LimitedPort{
+                override fun stopped()=false
+                override suspend fun prepare(cat:Cat)=true
+                override suspend fun scan(cat:Cat)=LimitedPageScan.complete(listOf(card))
+                override suspend fun open(card:LimitedListCard):Boolean{opens++;return true}
+                override fun canStillJoin(card:LimitedListCard,today:String)=mode!=1||opens==0
+                override fun liveLimitKm(cat:Cat):Int?=if(mode==3)5 else null
+                override suspend fun detail()=LimitedDetail(card.title,if(mode==2)"2026/12/30" else card.deadline,
+                    false,1,true,"join",false,emptyList())
+                override suspend fun tapPlainJoin():Boolean{taps++;return true}
+                override suspend fun joinedObserved(card:LimitedListCard)=true
+                override suspend fun close(){}
+                override fun log(line:String){}
+            }
+            val result=LimitedTaskRunner(p,store,settings(mapOf(Cat.CAR to 150)),"2026-12-04","RT").run()
+            assertEquals(0,taps)
+            assertEquals(if(mode==0)0 else 1,opens)
+            if(mode==0)assertEquals("ALREADY_HANDLED",result.outcomes.single().result)
+            if(mode==1)assertEquals("DEFERRED",result.outcomes.single().result)
+            if(mode==2)assertEquals("MANUAL",result.outcomes.single().result)
+            if(mode==3)assertEquals("OVER_LIMIT",result.outcomes.single().result)
+        }
+    }
 }

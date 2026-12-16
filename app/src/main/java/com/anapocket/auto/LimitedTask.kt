@@ -151,6 +151,32 @@ data class LimitedPageScan(
     }
 }
 
+/** Native row indexes provide a continuous prefix in one already-bound category/day/list. */
+internal class LimitedNativeCoverage {
+    data class Range(val total:Int,val first:Int,val last:Int)
+    private var total:Int?=null
+    private var end=-1
+    private var broken=false
+    fun observe(frame:Range?) {
+        if(broken)return
+        if(frame==null||frame.total<=0||frame.first !in 0 until frame.total||
+            frame.last !in frame.first until frame.total||frame.first>end+1||
+            total?.let{it!=frame.total}==true){broken=true;return}
+        total=frame.total
+        end=maxOf(end,frame.last)
+    }
+    fun reachesEnd(frame:Range?):Boolean =
+        !broken&&frame!=null&&total==frame.total&&end==frame.total-1&&frame.last==end
+    companion object {
+        fun fromVisibleRows(total:Int,rows:List<Int>):Range?{
+            val ordered=rows.sorted()
+            if(total<=0||ordered.isEmpty()||ordered.any{it !in 0 until total}||
+                ordered.zipWithNext().any{(a,b)->b!=a+1})return null
+            return Range(total,ordered.first(),ordered.last())
+        }
+    }
+}
+
 /** One continuous confirmed category/day/list scan. A failed frame ends it; a later matching frame
  * cannot fill the unknown gap. A recoverable decoder exception keeps the already-decoded prefix. */
 internal class LimitedFrameCards {
@@ -170,6 +196,9 @@ interface LimitedPort {
     suspend fun prepare(cat: Cat): Boolean
     suspend fun scan(cat: Cat): LimitedPageScan
     suspend fun open(card: LimitedListCard): Boolean
+    /** Revalidate current enabled range and local business day without a new sweep. */
+    fun canStillJoin(card:LimitedListCard,today:String):Boolean = !stopped()
+    fun liveLimitKm(cat:Cat):Int? = null
     suspend fun detail(): LimitedDetail
     /** ANA's ordinary join control only (never the video-boost join). True when the gesture completed. */
     suspend fun tapPlainJoin(): Boolean
@@ -308,9 +337,12 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
             if (store.blocks(id)) { record("ALREADY_HANDLED", "state=" + store.state(id)); continue }
             if (listed.kind != LimitedKind.CANDIDATE) { store.note(id, run, listed.kind.name, listed.reason); record(listed.kind.name, listed.reason); continue }
             if (joins >= maxJoins) { record("DEFERRED", "join_budget"); continue }
+            if (!port.canStillJoin(card,today)) { record("DEFERRED", "limited_scope_changed"); continue }
             // 12/03 review: a tap that opened some other sheet is closed too, so the next card's page is not blocked by it.
             if (!port.prepare(card.page) || !port.open(card)) { record("OPEN_FAILED", "card_not_opened"); port.close(); continue }
-            val d = LimitedTaskPolicy.detail(card, port.detail(), limitKm)
+            val detail = port.detail()
+            if (!port.canStillJoin(card,today)) { record("DEFERRED", "limited_scope_changed"); port.close(); continue }
+            val d = LimitedTaskPolicy.detail(card, detail){port.liveLimitKm(it)?:limitKm(it)}
             when (d.kind) {
                 LimitedKind.ALREADY_JOINED -> { store.finish(id, run, "JOINED", "observed_joined_before"); record("ALREADY_JOINED", d.reason, d.modes) }
                 LimitedKind.JOIN -> {
