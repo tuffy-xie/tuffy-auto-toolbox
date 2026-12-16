@@ -46,12 +46,16 @@ object HomeStatusPolicy {
      * H14 X2 (user 12/06 「一页三选一 + 两张带日期的状态卡」): today's card line, in the run's own order — check-in, then
      * travel (open items listed by name, never skipped), then the official 25 counter. Display only.
      */
-    fun todayLine(login: String, travelIncomplete: Boolean, travelOpen: List<String>, adsOn: Boolean, official: Int?): String {
+    fun todayLine(login: String, travelIncomplete: Boolean, travelOpen: List<String>, adsOn: Boolean, official: Int?, officialLimit:Boolean=false): String {
         val checkin = if (login in LOGIN_EVIDENCE) "签到 ✓" else if (login in setOf("UNCONFIRMED", "FAILED")) "签到 待核实" else "签到 未确认"
         val travel = if (!travelIncomplete && travelOpen.isEmpty()) "出行 ✓" else "出行 未完成"
-        val count = if (!adsOn) "25次 未开启" else if (official == 25) "25次 ✓" else "25次 " + (official?.let { "官方 $it/25" } ?: "官方未核对")
+        val count = dailyAdsLabel(adsOn,officialLimit,official)
         return listOf(checkin, travel, count).joinToString(" → ") + travelOpen.joinToString("") { "\n· $it" }
     }
+    fun dailyAdsLabel(enabled:Boolean,officialLimit:Boolean,observed:Int?):String=
+        if(!enabled)"每日广告未开启" else
+            (if(officialLimit)"每日广告已完成" else "每日广告未完成")+observed?.let{"（官数 $it/25）"}.orEmpty()
+
     /**
      * H14 X2: every open travel item of [today]'s ledger [rows] by name — columns not yet fully scanned ([openCats] titles),
      * today's own cards below 5/5, and last evening's reservations not [handoverSettled]. Display only; order kept.
@@ -62,8 +66,8 @@ object HomeStatusPolicy {
             else (Cat.ofName(it.optString("cat"))?.title ?: it.optString("cat")) + " · " + it.optString("title") + "（Boost " + it.optInt("boost") + "/5）"
         }
     /** The ad ring's text: ANA's official count only; a local count is never shown as 「N/25」. */
-    fun adsRing(adsOn: Boolean, official: Int?, local: Int): String =
-        if (!adsOn) "关闭" else official?.let { "$it/25" } ?: "本机$local"
+    fun adsRing(adsOn:Boolean,official:Int?,local:Int,officialLimit:Boolean=false):String =
+        if(!adsOn)"未开启" else official?.let{"$it/25"}?:if(officialLimit)"已完成" else "未核对"
 
     /**
      * The day still has work: every required item needs its own evidence before the home page may say 「全部完成」.

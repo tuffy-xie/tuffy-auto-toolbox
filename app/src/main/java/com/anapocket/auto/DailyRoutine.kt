@@ -41,6 +41,8 @@ object RoutineStore {
 }
 
 class DailyRoutineController(private val svc:AutoAccessibilityService){
+    private var pendingDailyExit:(()->Boolean)?=null
+    internal fun adAllowsCleanup()=pendingDailyExit?.invoke()!=true
     /** H14 X5: [date] is the routine's frozen run day (the caller's); `sameDate()` still stops the run at midnight. */
     suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false,date:String=TokyoDate.of()):Pair<RoutineOutcome,String>{
         val settings=Prefs.loadBlocking(svc)
@@ -101,7 +103,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(RoutineRecoveryNavigation.reviewChallengeFirst(challengesOnly,existingChallenge))return RoutineStepResult("DEFERRED","先核对原出行观看及官方续接入口，未启动新的签到广告")
                 if(challengesOnly){val r=startupWithChallengeResume(false);return RoutineStepResult(if(r.ok)"REVIEW_ONLY" else "BLOCKED",if(r.ok)"仅重新核对出行任务；签到记录保留" else r.reason,r.ok)}
                 if(TravelSelection.hasSelectedPending(svc,date)||TravelSelection.hasUnresolvedAd(svc,date))return RoutineStepResult("DEFERRED","先恢复已记录的出行任务，未启动新的签到广告")
-                startupWaitingForAds=!OfficialAdStore.allResolved(svc,date)&&cappedHandoff?.invoke()!=true
+                startupWaitingForAds=AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&DailyViewingStore.couldBeInFlight(svc,date)
                 if(startupWaitingForAds)
                     return RoutineStepResult("DEFERRED","先核对已预留的每日广告，未重新打开观看")
                 val checked=startupWithChallengeResume(true)
@@ -200,19 +202,16 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 catch(e:Exception){Logger.w("LIMITED","run=$run step_failed "+e.javaClass.simpleName+" "+e.message.orEmpty().take(120));RoutineStepResult("UNCONFIRMED","限定任务未完成："+e.javaClass.simpleName)}
             }
             override suspend fun ads():RoutineStepResult{
-                if(challengesOnly)return RoutineStepResult("UNCHANGED","本次仅处理出行；每日广告记录保持，官方 "+(OfficialAdStore.counter(svc,date)?.toString()?:"未核对")+"/25")
+                if(challengesOnly)return RoutineStepResult("UNCHANGED","本次仅补扫出行；每日广告未执行，原记录保留")
                 if(!settings.adEnabled)return RoutineStepResult("DISABLED","每日广告已在设置中关闭")
                 // Codex B18 gate (1): this run left a limited video join unproven: no daily ad may take over what it left.
                 if(LimitedVideoHold.byRun(svc,date,run))return RoutineStepResult("BLOCKED","限定任务的广告参加未确认收尾，本轮不进每日广告；未重播",false)
                 // A later run of the same day: a leftover ad window is never taken as a daily ad.
                 if(LimitedVideoHold.active(svc,date)&&AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
                     return RoutineStepResult("BLOCKED","限定任务留下的广告界面仍在前台，本轮不进每日广告；未重播",false)
-                val official=OfficialAdStore.observation(svc,date)
-                if(RoutinePolicy.reuseAds(previous?.optString("date")==date&&official?.optString("date")==date,
-                    previous?.optJSONObject("steps")?.optJSONObject("ADS")?.optString("state"),
-                    OfficialAdStore.counter(svc,date),!OfficialAdStore.allResolved(svc,date)))
-                    return RoutineStepResult("ALREADY_DONE","同日官方25/25已确认，未重新进入每日广告")
-                if(OfficialAdStore.attempts(svc,date).none{!it.terminal||it.state==AdState.UNCONFIRMED}){
+                if(DailyViewingStore.read(svc,date).done)
+                    return RoutineStepResult("ALREADY_DONE","ANA 官方已提示今日达到观看上限")
+                if(!DailyViewingStore.couldBeInFlight(svc,date)){
                     val gate=StartupFlow(svc).prepare(run+"_before_ads",launch=false)
                     if(!gate.ok)return RoutineStepResult("BLOCKED",gate.reason,false)
                 }
@@ -220,21 +219,24 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 val controller=DailyAdTaskController(svc)
                 val r=controller.run(child,if(manual)"routine-manual" else "routine-schedule",manualNew=manual)
                 DailyAdStore.saveResult(svc,r)
-                val own=DailyAdStore.allAttempts(svc,date).filter{it.runId==child}
-                val safe=OfficialLoadFailurePolicy.routineAllowed(r.limitReached,r.blockedReason,own,OfficialAdStore.reviewedKeys(svc,date))
-                val state=DailyAdRoutineStage.state(r.limitReached,r.stopped,r.blockedReason,r.detail,safe)
-                val ok=state!="BLOCKED"
-                quotaHeld=r.limitReached&&!ok
-                if(state=="LIMIT_REACHED")cappedHandoff={controller.mayLeaveQuota(child)}
-                return RoutineStepResult(state,
-                    "官方 "+(OfficialAdStore.counter(svc,date)?.toString()?:"未核对")+"/25 · 本机确认 "+r.completed+" · 待核对 "+r.unconfirmed+(if(ok)"" else "；"+TelegramText.reason(r.blockedReason.ifBlank{r.detail})),ok)
+                val facts=DailyViewingStore.read(svc,date)
+                if(r.limitReached){
+                    cappedHandoff={controller.mayLeaveQuota(child)}
+                    pendingDailyExit={controller.viewingLimitStillVisible()&&!controller.mayLeaveQuota(child)}
+                }
+                val safe=if(!r.limitReached)false else controller.mayLeaveQuota(child)
+                quotaHeld=r.limitReached&&!safe&&(startupWaitingForAds||limitedPageUnopened||controller.viewingLimitStillVisible())
+                val status=if(r.limitReached)"LIMIT_REACHED" else if(r.stopped)"STOPPED" else "BLOCKED"
+                val count=facts.observed?.let{"；官数 $it/25"}.orEmpty()
+                val message=if(r.limitReached)"已完成（ANA官方上限）" else "未完成"+r.detail.takeIf{it.isNotBlank()}?.let{"；"+TelegramText.reason(it)}.orEmpty()
+                return RoutineStepResult(status,message+count,!quotaHeld&&(safe||!DailyViewingStore.couldBeInFlight(svc,date)))
             }
             override suspend fun afterAds(travel:RoutineStepResult?):Map<String,RoutineStepResult>{
                 if(challengesOnly||!settings.adEnabled||(!startupWaitingForAds&&!limitedPageUnopened))return emptyMap()
                 fun live()=connected()&&!stopped()&&sameDate()&&!LimitedVideoHold.active(svc,date)
                 val settled=linkedMapOf<String,RoutineStepResult>()
-                if(OfficialAdStore.counter(svc,date)!=DAILY_AD_LIMIT)return emptyMap()
-                if(!live()||!(cappedHandoff?.invoke()?:OfficialAdStore.allResolved(svc,date))){
+                if(!DailyViewingStore.read(svc,date).done)return emptyMap()
+                if(!live()||cappedHandoff?.invoke()!=true){
                     quotaHeld=true
                     val stage=if(startupWaitingForAds)"STARTUP" else "LIMITED"
                     val held=RoutineStepResult("BLOCKED","official_limit_handoff_unverified",false)
@@ -286,7 +288,6 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             if(!readiness.ready)result=RoutineOutcome("BLOCKED",if(safety!=null)AccountSafety.message(svc) else readiness.reason,emptyMap())
             else {
                 /* No multi-hour wake hold: native readiness and active UI ownership remain bounded. */
-                StalledAdRestart.recoverBlankDaily(svc,date,run)
                 var outcome=RoutineSequence(port).run();var restarts=0
                 // 11/19 (Gemini review H): each pass needs its own reserved restart of a distinct attempt (daily cap 12),
                 // so the in-run budget follows that cap instead of stopping at 3 and waiting 10-120 min for an alarm.
@@ -295,7 +296,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     // Codex B18 gate (1): no restart loop over a limited video this run left unproven.
                     if(LimitedVideoHold.byRun(svc,date,run)||outcome.detail==ParkedResumeStartup.WAIT_REASON)break
                     val stage=if(outcome.detail.contains("MAX_BOOST_"))"MAX_BOOST" else outcome.steps.entries.firstOrNull{it.value.state=="BLOCKED"}?.key?:outcome.steps.keys.lastOrNull()?:break
-                    if(!StalledAdRestart.recoverBlankDaily(svc,date,run)&&!StalledAdRestart.recover(svc,date,run,stage))break
+                    if(stage=="ADS"||!StalledAdRestart.recover(svc,date,run,stage))break
                     restarts++
                     // Re-evaluate persisted tasks. Unknown rows and official resume proofs retain their original identity.
                     previous=RoutineStore.read(svc,date)

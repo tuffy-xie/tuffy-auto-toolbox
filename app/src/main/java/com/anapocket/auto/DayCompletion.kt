@@ -26,6 +26,7 @@ object DayCompletion {
         val rewardOn: Boolean, val rewardDone: Boolean,
         val limitedHold: Boolean,
         val safetyHold: Boolean,
+        val officialAdLimitObserved:Boolean=false,
     )
     data class Verdict(val checkin: Boolean, val travel: Boolean, val counter: Boolean, val reward: Boolean,
                        val limited: Boolean, val safety: Boolean, val travelOpen: List<String>) {
@@ -46,6 +47,7 @@ object DayCompletion {
         a:JSONArray=ReliableLedger.challengesForDisplay(c,date),
         login:String=LoginBonusStore.readForDisplay(c,date)?.optString("state").orEmpty()): Facts {
         val routine = RoutineStore.read(c, date)
+        val daily = DailyViewingStore.read(c,date)
         return Facts(
             today = date,
             columns = Cat.values().filter { s.catOn(it) }.associate { it.name to ChallengeScanStore.complete(c, date, it, s.kmOf(it), a) },
@@ -56,7 +58,7 @@ object DayCompletion {
             journalOpen = (runCatching { ChallengeScanStore.journalOpenTitles(c, date) }.getOrElse { listOf(JOURNAL_UNREADABLE) }).let { l ->
                 val handover = (0 until a.length()).any { i -> ReserveDay.handedOver(a.getJSONObject(i), date) }
                 journalInScope(l, Cat.values().any { s.catOn(it) } || handover) },
-            adsOn = s.adEnabled, official = OfficialAdStore.counter(c, date),
+            adsOn = s.adEnabled, official = daily.observed, officialAdLimitObserved=daily.done,
             login = login,
             rewardOn = s.rewardEnabled, rewardDone = s.rewardEnabled && RewardClaimStore.done(c, date, RewardRange.of(s.rewardRange)),
             limitedHold = LimitedStepReport.dayHold(s.limitedEnabled, LimitedStepReport.rowsNewestFirst(routine, RoutineStore.history(c)), date) != null,
@@ -78,7 +80,7 @@ object DayCompletion {
         return Verdict(
             checkin = f.login in HomeStatusPolicy.LOGIN_EVIDENCE,
             travel = open.isEmpty(),
-            counter = !f.adsOn || f.official == DAILY_AD_LIMIT,
+            counter = !f.adsOn || f.officialAdLimitObserved,
             reward = !f.rewardOn || f.rewardDone,
             limited = !f.limitedHold,
             safety = !f.safetyHold,

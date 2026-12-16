@@ -6,7 +6,7 @@ import java.util.Calendar
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
-data class DigestAna(val done:Boolean,val challengesDone:Int,val challengesTotal:Int,val official:Int?,val adsOn:Boolean,val login:String,val travelUnknown:Int,val adUnknown:Int,val reason:String,val medal:String?=null)
+data class DigestAna(val done:Boolean,val challengesDone:Int,val challengesTotal:Int,val official:Int?,val adsOn:Boolean,val login:String,val travelUnknown:Int,val adUnknown:Int,val reason:String,val medal:String?=null,val officialLimit:Boolean=false)
 data class DigestApp(val title:String,val finished:Boolean,val done:Int,val total:Int,val open:List<String>,val reward:String,val hold:Boolean)
 
 /**
@@ -29,12 +29,10 @@ object DigestPolicy {
     fun anaLine(a:DigestAna):String {
         val parts=mutableListOf<String>()
         if(a.challengesTotal>0)parts.add("挑战 ${a.challengesDone}/${a.challengesTotal}")
-        if(a.adsOn)parts.add("广告 "+(a.official?.let{"$it/25"}?:"未核对"))
+        if(a.adsOn)parts.add(HomeStatusPolicy.dailyAdsLabel(true,a.officialLimit,a.official))
         parts.add(a.login)
         a.medal?.let{parts.add(it)}
         if(a.travelUnknown>0)parts.add("出行 ${a.travelUnknown} 次结果未确认")
-        // Once the official count is 25/25 an unconfirmed ad changes nothing; it stays in the phone's records.
-        if(a.adsOn&&a.adUnknown>0&&a.official!=DAILY_AD_LIMIT)parts.add("广告 ${a.adUnknown} 次结果未确认")
         return (if(a.done)"✅" else "⚠️")+" ANA："+parts.joinToString(" · ")+(if(!a.done&&a.reason.isNotBlank())"\n　"+a.reason else "")
     }
     fun appLine(p:DigestApp):String = when {
@@ -68,7 +66,6 @@ object DailyDigest {
         val s=Prefs.loadBlocking(c);if(!s.enabled||(!s.mode.today&&RoutineStore.read(c,date)==null))return null
         val cats=travel.filter{s.catOn(it)}
         val all=ChallengeStore.rows(c,date);val rows=(0 until all.length()).map{all.getJSONObject(it)}.filter{r->cats.any{it.name==r.optString("cat")}}
-        val official=OfficialAdStore.counter(c,date)
         val login=LoginBonusStore.read(c,date)?.optString("state").orEmpty()
         val safety=AccountSafetyStore.pending(c)
         val routine=RoutineStore.read(c,date)
@@ -76,7 +73,7 @@ object DailyDigest {
         // last evening's reservations of any category, official 25, rewards, limited step, no safety hold) — the same as the
         // home page and the routine summary. An unconfirmed check-in is no longer ✅; the digest still goes out at its
         // deadline (ready() waits only until then), so 「日报可发」 and 「ANA 已完成」 are separate.
-        val verdict=DayCompletion.judge(DayCompletion.facts(c,date,s))
+        val facts=DayCompletion.facts(c,date,s);val verdict=DayCompletion.judge(facts)
         // Codex review B8 (2) / B9: the day's own fully written final DONE; a running day is never ✅ (when to send, not evidence).
         val routineFinished=DigestPolicy.routineFinished(routine,date)
         // H14 X6: the shared threshold (DayCompletion.shownComplete), same as the home page and the routine summary.
@@ -84,8 +81,8 @@ object DailyDigest {
         val limitedHold=LimitedStepReport.dayHold(s.limitedEnabled,LimitedStepReport.rowsNewestFirst(routine,RoutineStore.history(c)),date)
         val reason=when{AutoAccessibilityService.isRunning||routine?.optString("state")=="RUNNING"->"仍在执行";routine==null->"今天还没运行"
             routineFinished&&verdict.complete->"";routineFinished->DigestPolicy.openReason(verdict,limitedHold);else->TaskFailureText.short(routine.optString("detail"))}
-        return DigestAna(done,rows.count{it.optString("state") in maxed},rows.size,official,s.adEnabled,DigestPolicy.loginLabel(login),
-            rows.count{ChallengeStore.unconfirmedAd(it)},DailyAdStore.counters(c,date).unconfirmed,reason,MedalVideoStore.label(c,date))
+        return DigestAna(done,rows.count{it.optString("state") in maxed},rows.size,facts.official,s.adEnabled,DigestPolicy.loginLabel(login),
+            rows.count{ChallengeStore.unconfirmedAd(it)},DailyAdStore.counters(c,date).unconfirmed,reason,MedalVideoStore.label(c,date),facts.officialAdLimitObserved)
     }
     fun app(c:Context,date:String,app:CheckinApp):DigestApp? {
         val st=CheckinStore(c,app);if(!st.config().enabled)return null

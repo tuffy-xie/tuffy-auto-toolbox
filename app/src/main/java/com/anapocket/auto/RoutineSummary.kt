@@ -37,7 +37,7 @@ object RoutineSummary {
   }
   // H14 X5: the shared verdict. Its open items (last evening's unsettled reservations of any category, today's cards
   // below 5/5, every open journal entry — Codex review B5 (1)) are listed by name; open columns are already in `pending`.
-  val verdict=DayCompletion.judge(DayCompletion.facts(c,date,s))
+  val facts=DayCompletion.facts(c,date,s);val verdict=DayCompletion.judge(facts)
   val openCols=verdict.travelOpen.filter{it.endsWith("（栏目未扫完）")}.toSet()
   verdict.travelOpen.filter{it !in openCols&&it !in unknown}.forEach{unknown.add(it)}
   // 12/03 review: the limited step, read back from this run's persisted steps (absent = this run never reached it).
@@ -47,12 +47,8 @@ object RoutineSummary {
   if(safety!=null)unknown.add(safety.optString("title"))
   val ls=LoginBonusStore.read(c,date)?.optString("state");val login=when(ls){"REWARD_CONFIRMED"->"已领取";"NOT_PRESENT"->"本次未出现弹窗";"UNCONFIRMED","FAILED"->"领奖结果待核对";else->"未检查"}
   if(ls=="REWARD_CONFIRMED")done.add(0,"签到") else if(ls in setOf("UNCONFIRMED","FAILED"))unknown.add("签到")
-  val counts=DailyAdStore.counters(c,date);val official=OfficialAdStore.counter(c,date);val own=DailyAdStore.allAttempts(c,date).filter{it.runId==runId||it.runId==RoutineStore.read(c,date)?.optString("adRunId")}
-  val ads=if(!s.adEnabled){disabled.add("每日广告");"未开启"} else {
-   if(official!=25)pending.add("每日广告")
-   if(counts.unconfirmed>0)unknown.add("广告"+counts.unconfirmed+"次")
-   (official?.let{"官方"+it+"/25"}?:"官方次数未核对")+"；本机确认"+counts.completed+"次"
-  }
+  if(!s.adEnabled)disabled.add("每日广告") else if(!facts.officialAdLimitObserved)pending.add("每日广告")
+  val ads=HomeStatusPolicy.dailyAdsLabel(s.adEnabled,facts.officialAdLimitObserved,facts.official)
   if(!s.rewardEnabled)disabled.add("领取报酬") else {
    val range=RewardRange.of(s.rewardRange);val n=RewardClaimStore.claimed(RewardClaimStore.read(c,date))
    if(RewardClaimStore.done(c,date,range))done.add("领取报酬（"+range.label+"，"+n+"条）") else pending.add("领取报酬（"+range.label+"，已领"+n+"条）")

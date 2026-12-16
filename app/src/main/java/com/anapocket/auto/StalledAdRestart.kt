@@ -188,7 +188,7 @@ object StalledAdRestart {
                 it.optLong("startedAt")>=started||TravelSelection.unresolvedTravelAd(it)
             }==true
         }
-        return started>maxOf(daily,login)&&!travel&&!LimitedVideoHold.active(c,day)
+        return started>maxOf(daily,login,DailyViewingStore.pendingDispatchAt(c,day))&&!travel&&!LimitedVideoHold.active(c,day)
     }
 
     /** ANA was removed from Recents and reopened for this very uncounted receipt. */
@@ -320,6 +320,7 @@ object StalledAdRestart {
         mark(svc,b,"BLOCKED_NO_REPEAT");Logger.w("ADRESTART","run=$run relaunch_not_observed");return false
     }
     suspend fun recover(svc:AutoAccessibilityService,date:String,run:String,stage:String):Boolean {
+        if(DailyViewingStore.pendingDispatchAt(svc,date)>0&&AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return false
         if(LimitedVideoHold.active(svc,date)){Logger.i("ADRESTART","run=$run limited_video_hold; restart held");return false}
         val b=bound(svc,date,stage)?:return false
         val daily=OfficialAdStore.attempts(svc,date)

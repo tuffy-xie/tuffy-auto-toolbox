@@ -94,7 +94,8 @@ data class AdFrame(
     /** AppLovin playable with its corner video (ids playable/application-canvas/ad_video, a 「Close video」 button). */
     val animatedPlayable:Boolean=false,
     val closeControl:AdCloseControl?=null,
-    val verifiedFyberCorner:Boolean=false
+    val verifiedFyberCorner:Boolean=false,
+    val dailyLoadRejected:Boolean=false
 )
 
 data class AdReceipt(
@@ -128,7 +129,7 @@ interface AdInteractionPort {
 }
 
 class AdInteraction(private val port: AdInteractionPort) {
-    suspend fun awaitReceipt(before: Int, previousDepartureObserved:Boolean=false): AdReceipt {
+    suspend fun awaitReceipt(before: Int, previousDepartureObserved:Boolean=false,normalReturnOnly:Boolean=false): AdReceipt {
         val start = port.now()
         val diagnostic = DiagnosticCapturePolicy()
         var leftEntry = previousDepartureObserved
@@ -161,6 +162,8 @@ class AdInteraction(private val port: AdInteractionPort) {
             if (port.stopped()) return AdReceipt(AdState.UNCONFIRMED, reward = reward, reason = port.stopReason())
             val f = port.frame()
             if(f.manualRequired)return AdReceipt(AdState.BLOCKED,reward=reward,reason="account_safety_human_required")
+            if(normalReturnOnly&&f.anaForeground&&f.limit&&!f.blocked)
+                return AdReceipt(AdState.LIMIT_REACHED,reward=reward,reason="official_limit")
             // A new foreground receipt must follow a departure from the entry page.
             if (!f.blocked && !f.error && leftEntry && f.anaForeground && f.receipt && !reward) {
                 port.receiptObserved(f,before)
@@ -198,7 +201,7 @@ class AdInteraction(private val port: AdInteractionPort) {
             // After the single Back: give ANA's own return/receipt path the floor, and never call a native page a stalled ad.
             val backPending=backUsed&&reviewBeforeBack!=null&&(port.now()<backGraceUntil||!f.adSurface)
             if (!backPending && port.now() - partStartedAt >= segmentBudget &&
-                !(leftEntry&&f.anaForeground&&f.entry&&!f.blocked&&!f.error&&reward&&f.watched==before+1)) {
+                !(leftEntry&&f.anaForeground&&f.entry&&!f.blocked&&!f.error&&reward&&(normalReturnOnly||f.watched==before+1))) {
                 reviewBeforeBack?.let{(quiet,key)->
                     // The Back was ignored: the ad is still in front, so the proof taken before it stands for the restart.
                     port.stallReviewed(quiet,key)
@@ -237,7 +240,9 @@ class AdInteraction(private val port: AdInteractionPort) {
                     reason=if(observedPart==null||observedPart!!.total==1)"ad_timeout_95s" else "ad_part_timeout_95s")
             }
             if (f.blocked) return AdReceipt(AdState.BLOCKED, reward = reward, reason = "accessibility_or_keyguard")
-            if (f.error && f.anaForeground) return AdReceipt(AdState.FAILED, reward = reward, reason = "official_error_dialog")
+            if (f.error && f.anaForeground) return AdReceipt(AdState.FAILED, reward = reward,
+                reason=if(normalReturnOnly&&f.dailyLoadRejected&&!leftEntry&&!reward&&!f.adSurface&&!f.blocked)
+                    "native_daily_load_rejected" else "official_error_dialog")
             if (f.adSurface && !f.entry && !f.receipt) {
                 leftEntry = true
                 emit(AdState.AD_PLAYING)
@@ -245,6 +250,13 @@ class AdInteraction(private val port: AdInteractionPort) {
             if (leftEntry && f.anaForeground && f.entry) {
                 emit(AdState.AD_RETURNED)
                 if (returnedAt == null) returnedAt = port.now()
+                if(normalReturnOnly){
+                    if(reward) return AdReceipt(AdState.AD_FINISHED,completed=true,reward=true,
+                        after=f.watched?:-1,reason="native_normal_return")
+                    if(port.now()-returnedAt!!>=8000L)return AdReceipt(AdState.UNCONFIRMED,reason="daily_playback_end_unverified")
+                    port.pause(800L)
+                    continue
+                }
                 if (f.watched != null && f.watched == before + 1) {
                     port.completionObserved(f,before,reward)
                     emit(AdState.AD_FINISHED)

@@ -464,6 +464,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
     }
     /** Same observed login only. A normal Back never means that its reward was earned. */
     private suspend fun returnTimedOutBlankLogin(run:String,date:String,row:JSONObject):Boolean {
+        if(AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&DailyViewingStore.pendingDispatchAt(svc,date)>0)return false
         if(row.optString("date")!=date||row.optString("state")!="UNCONFIRMED"||
             row.optString("reason")!="startup_ad_timeout_300s"||!row.optBoolean("adDepartureObserved")||
             row.optBoolean("blankGoogleBackRequested")||row.optLong("startedAt")<=0)return false

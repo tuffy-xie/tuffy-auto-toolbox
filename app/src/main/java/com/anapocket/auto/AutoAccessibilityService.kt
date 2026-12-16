@@ -336,13 +336,14 @@ class AutoAccessibilityService : AccessibilityService() {
                 }
                 Logger.i("ROUTINE","START run=$run reason=$reason")
                 scope.launch{while(isRunning&&currentRunId==run){MemoryTrace.record(this@AutoAccessibilityService,"routine_active");kotlinx.coroutines.delay(60_000)}}
-                val (outcome,summary)=DailyRoutineController(this@AutoAccessibilityService).run(run,mode.manual,mode.challengesOnly,runDay)
+                val routine=DailyRoutineController(this@AutoAccessibilityService)
+                val (outcome,summary)=routine.run(run,mode.manual,mode.challengesOnly,runDay)
                 endState=outcome.state;endDetail=outcome.detail
                 AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,outcome.state,runDay)
                 completedSummary=summary
                 Logger.i("ROUTINE","END run=$run state="+outcome.state)
                 if(outcome.state!="DONE")FaultStore.capture(this@AutoAccessibilityService,run,"routine",outcome.detail)
-                TaskExit.finish(this@AutoAccessibilityService,run,TaskExitPolicy.routineFinished(outcome.state))
+                TaskExit.finish(this@AutoAccessibilityService,run,TaskExitPolicy.routineFinished(outcome.state)&&routine.adAllowsCleanup())
             }catch(e:kotlinx.coroutines.CancellationException){
                 // Cancellation is not a business failure: record it, let finally release the run, then propagate.
                 cancelled=true;endDetail="cancelled:"+stopReason.ifBlank{"lifecycle"}
@@ -410,7 +411,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 RunStore.appendHistory(this@AutoAccessibilityService, runId, "AD ${r.line()}")
                 lastSummary = r.line()
                 Notifier.dailyAdSummary(this@AutoAccessibilityService, r)
-                TaskExit.finish(this@AutoAccessibilityService,runId,r.limitReached&&!r.stopped&&r.blockedReason.isBlank())
+                TaskExit.finish(this@AutoAccessibilityService,runId,r.limitReached&&!r.stopped&&r.blockedReason.isBlank()&&controller.mayLeaveQuota(runId))
             } catch (t: Throwable) {
                 Logger.e("ADTASK", "run crashed: ${t.message}", t)
             } finally {

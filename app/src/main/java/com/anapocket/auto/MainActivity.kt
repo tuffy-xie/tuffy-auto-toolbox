@@ -298,14 +298,14 @@ class MainActivity:AppCompatActivity(){
   }};dialog.show()
  }
 
- private fun showAdHistory(){val date=TokyoDate.of();val official=OfficialAdStore.counter(this,date);val f=SimpleDateFormat("HH:mm:ss",Locale.US).apply{timeZone=TimeZone.getTimeZone("Asia/Tokyo")}
-  val body="官方观看次数："+(official?.let{it.toString()+"/25"}?:"尚未核对")+"\n\n"+DailyAdStore.history(this,date,60,readOnly=true).joinToString("\n\n"){"#"+it.index+" · "+f.format(Date(it.startedAt))+"\n"+(if(it.completed)"完成已确认" else "完成待核对")+" · "+(if(it.rewardConfirmed)"奖励回执已确认" else "奖励待核对")+(if(it.failureReason.isNotBlank())"\n"+TelegramText.reason(it.failureReason) else "")}
+ private fun showAdHistory(){val date=TokyoDate.of();val daily=DailyViewingStore.read(this,date);val archived=OfficialAdStore.counter(this,date);val f=SimpleDateFormat("HH:mm:ss",Locale.US).apply{timeZone=TimeZone.getTimeZone("Asia/Tokyo")}
+  val body=HomeStatusPolicy.dailyAdsLabel(current.adEnabled,daily.done,daily.observed)+"\n\n旧版官数存档（非当前读数）："+(archived?.let{"$it/25"}?:"未核对")+"\n\n"+DailyAdStore.history(this,date,60,readOnly=true).joinToString("\n\n"){"#"+it.index+" · "+f.format(Date(it.startedAt))+"\n"+(if(it.completed)"完成已确认" else "完成待核对")+" · "+(if(it.rewardConfirmed)"奖励回执已确认" else "奖励待核对")+(if(it.failureReason.isNotBlank())"\n"+TelegramText.reason(it.failureReason) else "")}
   AlertDialog.Builder(this).setTitle("今日广告记录").setMessage(body).setPositiveButton("关闭",null).show()
  }
 
  /** Everything read from the ledgers and stores. Built off the main thread, applied on it. */
  private class TileSnap(val enabled:Boolean,val km:Int,val covered:Boolean,val unknown:Boolean,val total:Int,val done:Int,val scanLabel:String,val maxed:Int)
- private class Snap(val date:String,val running:Boolean,val c:AdCounters,val official:Int?,val tiles:Map<Cat,TileSnap>,val login:String,
+ private class Snap(val date:String,val running:Boolean,val c:AdCounters,val official:Int?,val adLimitObserved:Boolean,val tiles:Map<Cat,TileSnap>,val login:String,
   val routine:JSONObject?,val safety:JSONObject?,val recovery:String?,val incomplete:Boolean,val hasTodayWork:Boolean,
   val chalSummary:String?,val history:String?,val nextPlan:String?,val telegram:String?,val reward:String,
   /** H14 R5b UI: tomorrow's reservations (display only). */
@@ -316,9 +316,9 @@ class MainActivity:AppCompatActivity(){
   val evidenceComplete:Boolean)
  private fun snapshot(s:AppSettings,records:Boolean,settings:Boolean,diagnostics:Boolean):Snap{
   val date=TokyoDate.of();val running=AutoAccessibilityService.isRunning
-  val c=DailyAdStore.counters(this,date,readOnly=true);val official=OfficialAdStore.counter(this,date)
+  val c=DailyAdStore.counters(this,date,readOnly=true)
   val a=ReliableLedger.challengesForDisplay(this,date);val items=(0 until a.length()).map{a.getJSONObject(it)};val routine=RoutineStore.read(this,date);val login=LoginBonusStore.readForDisplay(this,date)?.optString("state").orEmpty()
-  val facts=DayCompletion.facts(this,date,s,a,login)
+  val facts=DayCompletion.facts(this,date,s,a,login);val official=facts.official
   val tiles=modes.associateWith{cat->val enabled=s.catOn(cat);val km=s.kmOf(cat);val catRows=items.filter{it.optString("cat")==cat.name}
    // H14 cross-day (user 12/06): last evening's reservations count only when settled (HomeStatusPolicy.rowDone).
    val unknown=catRows.any{!HomeStatusPolicy.rowDone(it,date)}
@@ -343,7 +343,7 @@ class MainActivity:AppCompatActivity(){
   val logSnapshot=TomorrowReserveLog.displaySnapshot(this)
   val passToday=TomorrowHome.passOf(logSnapshot,date);val passYesterday=TomorrowHome.passOf(logSnapshot,yesterday)
   val tomorrowRecord=if(records)runCatching{TomorrowHome.record(listOf(date to passToday,yesterday to passYesterday))}.getOrDefault("记录读取失败") else null
-  return Snap(date,running,c,official,tiles,login,routine,AccountSafetyStore.pending(this),AnaProcessRecovery.describe(this,date),incomplete,hasTodayWork,
+  return Snap(date,running,c,official,facts.officialAdLimitObserved,tiles,login,routine,AccountSafetyStore.pending(this),AnaProcessRecovery.describe(this,date),incomplete,hasTodayWork,
    if(records)ChallengeStore.summary(this,date,a) else null,history,if(diagnostics)"下次计划："+Scheduler.describeNext(s.hour,s.minute) else null,if(settings)TelegramSettingsStore(this).status() else null,
    RewardClaimStore.label(this,date,s),tomorrowTarget,passToday,passYesterday,tomorrowRecord,!verdict.travel,travelOpen,verdict.complete)
  }
@@ -384,21 +384,21 @@ class MainActivity:AppCompatActivity(){
   val loginDone=login in setOf("REWARD_CONFIRMED","NOT_PRESENT")
   findViewById<RingsView>(R.id.rings).setProgress(travel,if(adsOn)adsCount/DAILY_AD_LIMIT.toFloat() else 0f,if(loginDone)1f else 0f)
   tv(R.id.tvRingTravel).text=if(travelTotal>0)"$travelDone/$travelTotal" else if(travelCats>0&&travelCovered==travelCats)"完成" else "—"
-  tv(R.id.tvRingAds).text=HomeStatusPolicy.adsRing(adsOn,official,c.completed)
+  tv(R.id.tvRingAds).text=HomeStatusPolicy.adsRing(adsOn,official,c.completed,s.adLimitObserved)
   // H14 X2: the dated today card, in the run's order (check-in → travel → 25 counter); reads only today's stores.
   tv(R.id.tvTodayHeader).text="今日 · "+TomorrowHome.shortDay(s.date)
-  tv(R.id.tvTodayStatus).text=HomeStatusPolicy.todayLine(login,s.travelIncomplete,s.travelOpen,adsOn,official)
+  tv(R.id.tvTodayStatus).text=HomeStatusPolicy.todayLine(login,s.travelIncomplete,s.travelOpen,adsOn,official,s.adLimitObserved)
   val loginText=when(login){"REWARD_CONFIRMED"->"已领取";"UNCONFIRMED","FAILED"->"需核对";"NOT_PRESENT"->"无弹窗";else->"待检查"}
   tv(R.id.tvRingLogin).text=loginText
   findViewById<View>(R.id.ringLegend).contentDescription="出行 "+tv(R.id.tvRingTravel).text+"，广告 "+tv(R.id.tvRingAds).text+"，签到 "+loginText
   tv(R.id.tvHomeLogin).text=when(login){"REWARD_CONFIRMED"->"已领取";"UNCONFIRMED","FAILED"->"需核对";"NOT_PRESENT"->"未出现弹窗";else->"待检查"}
-  tv(R.id.tvHomeAds).text=when{!adsOn->"未开启";official!=null->"官方 "+official+"/25"+(if(c.unconfirmed>0)" · 待核对 "+c.unconfirmed else "");c.started>0->"本机确认 "+c.completed+" 次";else->"最多 25 次"}
+  tv(R.id.tvHomeAds).text=HomeStatusPolicy.dailyAdsLabel(adsOn,s.adLimitObserved,official)
   tv(R.id.tvHomeReward).text=s.reward
   val failed=!running&&routine?.optString("state") in setOf("BLOCKED","STOPPED")
   btn(R.id.btnSafety).text=if(safety==null)"账号保护：正常" else "账号保护：需要人工处理"
   findViewById<View>(R.id.homeNotice).visibility=if(!running&&(safety!=null||failed||s.incomplete))View.VISIBLE else View.GONE
   tv(R.id.tvHomeResult).text=if(safety!=null)"账号保护已暂停任务" else if(failed&&routine?.optString("state")=="BLOCKED")"任务受阻（BLOCKED）" else if(failed)"本次执行已停止" else "部分任务未完成"
-  tv(R.id.tvHomeReason).text=if(safety!=null)safety.optString("title") else if(failed)TaskFailureText.short(routine?.optString("detail").orEmpty()) else s.recovery?:if(official!=25&&adsOn)"每日广告尚未完成官方核对" else "未完成项目保留，可继续处理"
+  tv(R.id.tvHomeReason).text=if(safety!=null)safety.optString("title") else if(failed)TaskFailureText.short(routine?.optString("detail").orEmpty()) else s.recovery?:if(!s.adLimitObserved&&adsOn)"每日广告尚未完成官方核对" else "未完成项目保留，可继续处理"
   // H14 X6 (Codex X5 review a3): 「全部完成」 is the shared threshold — evidence, this day's own final DONE, nothing running —
   // the same one the routine summary title and the digest use. A PARTIALLY_COMPLETED day is never shown complete.
   showResultsOnly=DayCompletion.shownComplete(s.evidenceComplete,routine?.optString("state"),finished&&routine?.optString("date")==s.date,running)
