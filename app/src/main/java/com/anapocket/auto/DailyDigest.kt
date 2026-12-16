@@ -95,7 +95,10 @@ object DailyDigest {
     private fun nowMinutes()=Calendar.getInstance(TimeZone.getTimeZone("Asia/Tokyo")).let{it.get(Calendar.HOUR_OF_DAY)*60+it.get(Calendar.MINUTE)}
 
     /** Called after every ANA or check-in run and hourly; sends the day's report at most once. */
+    /** The day's report went out (done or not). */
+    fun sent(c:Context,date:String)=sp(c).contains("sent_$date")
     @Synchronized fun evaluate(c:Context) {
+        CloudStatus.check(c)
         try {
             val date=TokyoDate.of();val ana=ana(c,date);val apps=CheckinApp.entries.mapNotNull{app(c,date,it)}
             if(ana==null&&apps.isEmpty())return

@@ -218,6 +218,18 @@
 </LinearLayout>
 <TextView style="@style/SectionFooter" android:text="给机器人发 /start 后识别接收人，任务结束推送简洁汇总。"/>
 
+<TextView style="@style/SectionHeader" android:text="云端监督"/>
+<LinearLayout style="@style/Card">
+<EditText android:id="@+id/etCloudToken" style="@style/FlowInput" android:layout_width="match_parent" android:layout_height="48dp" android:hint="GitHub 令牌" android:inputType="textPassword" android:importantForAutofill="no" android:saveEnabled="false"/>
+<View style="@style/Divider"/>
+<Button android:id="@+id/btnCloudSave" style="@style/RowButton" android:text="保存并测试上报"/>
+<View style="@style/Divider"/>
+<TextView android:id="@+id/tvCloudStatus" style="@style/CardBody" android:paddingTop="12dp" android:paddingBottom="12dp" android:text="未开启" android:textSize="13sp" android:textColor="@color/muted"/>
+<View style="@style/Divider"/>
+<Button android:id="@+id/btnCloudClear" style="@style/RowDanger" android:text="关闭并清除令牌"/>
+</LinearLayout>
+<TextView style="@style/SectionFooter" android:text="把简短状态写进私有仓库，出问题时附脱敏日志；不影响任务执行。"/>
+
 <TextView style="@style/SectionHeader" android:text="运行权限"/>
 <LinearLayout style="@style/Card">
 <LinearLayout style="@style/Row">

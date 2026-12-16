@@ -47,6 +47,24 @@ class MainActivity:AppCompatActivity(){
  private val modes=listOf(Cat.WALK,Cat.BIKE,Cat.CAR,Cat.MOV_ANY,Cat.SHINKANSEN,Cat.FLIGHT)
  private fun tv(id:Int)=findViewById<TextView>(id);private fun btn(id:Int)=findViewById<Button>(id);private fun sw(id:Int)=findViewById<SwitchCompat>(id)
  private val tvLogPath get()=tv(R.id.tvLogPath)
+ /** The token is typed by the user, stored encrypted and never shown again. */
+ private fun bindCloud(){
+  val field=findViewById<android.widget.EditText>(R.id.etCloudToken);val status=tv(R.id.tvCloudStatus);val save=btn(R.id.btnCloudSave)
+  fun show(){status.text=CloudStatus.label(this);field.hint=if(CloudStatus.configured(this))"令牌已加密保存；留空保留" else "GitHub 令牌（github_pat_ 开头）"}
+  show()
+  save.setOnClickListener{
+   val typed=field.text.toString().trim()
+   if(typed.isEmpty()&&!CloudStatus.configured(this)||typed.isNotEmpty()&&!CloudStatusPolicy.tokenValid(typed)){toast("请填写 github_pat_ 开头的令牌");return@setOnClickListener}
+   save.isEnabled=false;status.text="正在测试上报"
+   scope.launch{
+    try{if(typed.isNotEmpty()){CloudStatus.save(this@MainActivity,typed);field.setText("")}
+     if(CloudStatus.upload(this@MainActivity,true))CloudStatus.check(this@MainActivity)}
+    catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){toast("保存或测试失败，请重新填写令牌")}
+    finally{save.isEnabled=true;show()}
+   }
+  }
+  btn(R.id.btnCloudClear).setOnClickListener{CloudStatus.clear(this);field.setText("");show()}
+ }
  override fun onCreate(savedInstanceState:Bundle?){
   super.onCreate(savedInstanceState);setContentView(R.layout.activity_main);Logger.init(this);Notifier.ensureChannel(this)
   tv(R.id.tvVersion).text="Tuffy的自动百宝箱 · "+BuildConfig.VERSION_NAME+(if(BuildConfig.DEBUG)" debug" else "")
@@ -56,6 +74,7 @@ class MainActivity:AppCompatActivity(){
   findViewById<View>(R.id.homeRewardRow).setOnClickListener{chooseRewardRange()}
   // Codex UI review 4: a refused auto-save puts the switch back to the saved value (a later save must not carry it in).
   sw(R.id.swReward).setOnCheckedChangeListener{_,on->if(!applying){if(saveSettings(true)){if(on)startRewardsIfOnly()}else restoreSwitches()}}
+  bindCloud()
   TelegramSettingsPanel(this,scope).bind();buildCats();buildHome();checkinPanel=CheckinPanel(this).also{it.bind()}
   listOf(R.id.navToday,R.id.navRecords,R.id.navSettings).forEachIndexed{i,id->btn(id).setOnClickListener{showPage(i)}}
   findViewById<View>(R.id.btnHomeSettings).setOnClickListener{showPage(2)};btn(R.id.btnAdjustRange).setOnClickListener{showPage(2)}
