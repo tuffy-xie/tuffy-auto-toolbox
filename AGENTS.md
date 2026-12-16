@@ -9,7 +9,7 @@
 2. 读 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)：用户要什么，哪些决定已经拍板。
 3. 要改代码，看 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；要构建、装机、监控、回滚，看 [docs/OPERATIONS.md](docs/OPERATIONS.md)。
 4. 动手前扫一眼 [docs/LESSONS.md](docs/LESSONS.md)，里面的坑都真实踩过。
-5. 待办在 [GitHub Issues](https://github.com/tuffy-xie/tuffy-auto-toolbox/issues)，版本变化在 [CHANGELOG.md](CHANGELOG.md)。
+5. 要做什么、先做哪个，看 [Issues](https://github.com/tuffy-xie/tuffy-auto-toolbox/issues) 里置顶的「问题看板」；版本变化在 [CHANGELOG.md](CHANGELOG.md)。
 
 `docs/archive/` 是历史原件，只供查旧事，**里面的规则和状态一律不作数**。
 
@@ -50,13 +50,37 @@
 - `archive/*` 和旧的 `feat/`、`fix/`、`docs/`、`backup/` 分支只读，只用来查历史或挑选提交。
 - 提交信息一句话说清改了什么、为什么。作者统一用仓库所有者 `tuffy-xie <156120910+tuffy-xie@users.noreply.github.com>`，不要用真实邮箱。提交信息和 PR 里不加 AI 署名（不写 `Co-Authored-By`、`Generated with` 之类）。
 
+## 问题管理
+
+每个问题一张 Issue，它是唯一的记录。看板由标签自动生成，其他文档只写编号，不抄内容。
+
+| 优先级 | 什么时候用 |
+|---|---|
+| `P0` | 今天的业务停了，或账号、数据有风险。马上处理 |
+| `P1` | 会漏任务、漏奖励、漏签到 |
+| `P2` | 最后能完成，但慢、要多试，或报告不准 |
+| `P3` | 整理代码、改进体验 |
+
+| 进度 | 怎么标 |
+|---|---|
+| 待处理 | 只有优先级标签 |
+| 正在处理 | 加 `处理中`，并留言写分支或做到哪 |
+| 已修复，没在真机上见到结果 | 换成 `待真机验证`，留言写提交号和要看什么 |
+| 彻底解决 | 在真机上见到结果后关闭 |
+
+- 发现问题先搜已关闭的 Issue，同样的坑可能已有答案。没有就新建，当场定优先级。
+- 同一优先级先做影响当天业务的。任务运行中不打断，跑完再修。
+- 关闭前在 Issue 里写「结论」：根因、解决办法、提交、真机结果。原因没查明就写没查明。
+- 验证失败就去掉 `待真机验证`，写下看到了什么。已关闭的问题再次出现，重开原来那张。
+- 换个问题也用得上的教训，才写进 `docs/LESSONS.md`，一两句加编号。
+
 ## 每次改完都要做的事
 
 1. 跑相关单元测试；动了公共流程就跑全量。
 2. 需要装机时按 OPERATIONS 的步骤走：备份、核对、覆盖安装、读回、真机跑一次。
 3. 更新 `STATUS.md`（覆盖旧状态，不追加流水账）和 `CHANGELOG.md`（加一条）。
 4. 用户新定的规则写进 `docs/REQUIREMENTS.md`，并删掉被取代的旧规则；踩了新坑写进 `docs/LESSONS.md`。
-5. 关掉或新建对应的 Issue。
+5. 更新对应 Issue 的标签和留言（见「问题管理」）。
 6. 运行 `python tools/check_public.py`，通过后推送。装过手机的提交打标签 `device/YYYYMMDD-<短提交号>`。
 
 **还没推送，就不算做完。** 任何 AI 随时可能断线，GitHub 上的内容必须够下一个人接着做。
