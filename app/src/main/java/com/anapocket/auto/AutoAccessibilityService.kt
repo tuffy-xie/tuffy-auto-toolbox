@@ -404,7 +404,8 @@ class AutoAccessibilityService : AccessibilityService() {
             try {
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"广告任务 $runId")){"foreground_execution_unavailable"}
                 Logger.i("ADTASK", "=== $runId START reason=$reason ===")
-                val r = DailyAdTaskController(this@AutoAccessibilityService).run(runId, reason, maxAttempts, manualNew)
+                val controller=DailyAdTaskController(this@AutoAccessibilityService)
+                val r=controller.run(runId,reason,maxAttempts,manualNew)
                 result = r
                 DailyAdStore.saveResult(this@AutoAccessibilityService, r)
                 Logger.i("ADTASK", "=== $runId END ${r.line()} detail=${r.detail} ===")
