@@ -16,7 +16,8 @@ class AlarmReceiver : BroadcastReceiver() {
                     RoutineRetry.fire(context,intent.getStringExtra("retryDay"),intent.getStringExtra("retrySourceRun"))
                 }else if(intent?.getBooleanExtra("tomorrowReserve",false)==true){
                     Logger.i("ALARM","tomorrow reserve fired")
-                    Scheduler.dispatchTomorrow(context,"alarm")
+                    val plannedAt=intent.data?.lastPathSegment?.toLongOrNull()
+                    Scheduler.dispatchTomorrow(context,"alarm",plannedAt)
                 }else if(intent?.getBooleanExtra("readinessSelftest",false)==true){
                     Logger.i("ALARM","readiness selftest fired")
                     val svc=AutoAccessibilityService.instance

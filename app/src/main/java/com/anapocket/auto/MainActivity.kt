@@ -215,7 +215,7 @@ class MainActivity:AppCompatActivity(){
   // Codex UI review 5: likewise the daily alarm, so an unrelated save never replaces a 00:03 alarm not yet delivered.
   val old=current;current=next;if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled")
   if(old.enabled!=next.enabled||old.hour!=next.hour||old.minute!=next.minute)Scheduler.schedule(this,current.hour,current.minute)
-  if(old.enabled!=next.enabled||old.mode!=next.mode||old.tomorrowHour!=next.tomorrowHour||old.tomorrowMinute!=next.tomorrowMinute)runCatching{Scheduler.scheduleTomorrow(this,current)}
+  if(old.enabled!=next.enabled||old.mode!=next.mode||old.tomorrowHour!=next.tomorrowHour||old.tomorrowMinute!=next.tomorrowMinute)runCatching{Scheduler.scheduleTomorrow(this)}
   if(old.enabled!=next.enabled||old.hour!=next.hour||old.minute!=next.minute){
    CheckinRuntime.updateAnaWindow(this);CheckinScheduler.protection(this)
   }
