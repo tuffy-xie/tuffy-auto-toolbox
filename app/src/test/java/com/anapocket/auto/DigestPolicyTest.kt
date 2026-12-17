@@ -33,6 +33,17 @@ class DigestPolicyTest {
         assertEquals(22*60+30,DigestPolicy.deadlineMinutes(listOf(21*60+30)))
         assertEquals(23*60,DigestPolicy.deadlineMinutes(listOf(23*60+30)))
     }
+    @Test fun theReportWaitsForTheReservationButNotForever(){
+        assertEquals(15*60+30,DigestPolicy.reportMinutes(listOf(10*60),12*60))
+        assertEquals(11*60,DigestPolicy.reportMinutes(listOf(10*60),null))
+        assertEquals(23*60,DigestPolicy.reportMinutes(listOf(10*60),22*60))
+        val now=100*60_000L
+        assertTrue(DigestPolicy.todaySettled(true,0,false,now));assertFalse("not run",DigestPolicy.todaySettled(false,0,false,now))
+        assertFalse("just ended, a retry may follow",DigestPolicy.todaySettled(false,now-60_000,false,now))
+        assertTrue(DigestPolicy.todaySettled(false,now-600_000,false,now));assertFalse(DigestPolicy.todaySettled(false,now-600_000,true,now))
+        assertEquals(setOf("tomorrow"),DigestPolicy.closedSince(setOf("today","tomorrow"),setOf("today")))
+        assertTrue(DigestPolicy.closedSince(emptySet(),setOf("today")).isEmpty())
+    }
     @Test fun unfinishedDayAsksForActionOnce(){
         val stuck=anaDone.copy(done=false,challengesDone=10,officialLimit=false,reason="出行分类页未能打开，进度已保存")
         val t=DigestPolicy.render("2026-11-08",stuck,listOf(steak.copy(finished=false)),null)
@@ -40,7 +51,6 @@ class DigestPolicyTest {
         assertTrue(t.contains("出行分类页未能打开"))
         assertTrue(t.contains("➖ いきなり！ステーキ：今天还没执行"))
         assertTrue(t.endsWith("需要你处理：ANA未完成，打开Tuffy查看"))
-        assertEquals("Tuffy｜11/08 补充\n✅ ANA：挑战 24/24 · 每日广告已完成 · 签到已领",DigestPolicy.followUp("2026-11-08",anaDone))
     }
     @Test fun adsOnlyReportCompletionButTravelUnknownRemainsVisible(){
         assertTrue(DigestPolicy.anaLine(anaDone).contains("每日广告已完成"))

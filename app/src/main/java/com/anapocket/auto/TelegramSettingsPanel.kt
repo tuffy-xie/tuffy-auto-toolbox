@@ -7,7 +7,9 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class TelegramSettingsPanel(private val activity: AppCompatActivity, private val scope: CoroutineScope) {
     fun bind() {
@@ -70,7 +72,8 @@ class TelegramSettingsPanel(private val activity: AppCompatActivity, private val
             scope.launch {
                 try {
                     TelegramClient().identify(c)
-                    val r = TelegramClient().send(c, "Tuffy的自动百宝箱：测试推送成功。\n" + TokyoDate.time() + " JST")
+                    val text = withContext(Dispatchers.IO) { DailyReport.build(activity.applicationContext) }
+                    val r = TelegramClient().send(c, text, html = true)
                     store.status(if (r.ok) "测试推送成功 · " + TokyoDate.time() else if(r.uncertain) "测试结果未确认，请检查Telegram；未自动重发" else "测试失败，请检查Chat ID、机器人权限和网络")
                 } catch (_: Exception) { store.status("测试失败，请检查Token、Bot用户名和网络") }
                 finally { buttons.forEach { it.isEnabled = true } }

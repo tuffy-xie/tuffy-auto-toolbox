@@ -34,6 +34,7 @@ android {
         testInstrumentationRunner "com.anapocket.auto.AdTestInstrumentation"
         versionCode 44
         versionName "22.0.14-R47"
+        buildConfigField "String", "COMMIT", "\"${System.getenv('TUFFY_COMMIT') ?: ''}\""
     }
 
     signingConfigs {

@@ -109,10 +109,10 @@ class TelegramClient(private val transport: TelegramTransport = TelegramHttps())
         check(target != null && TelegramPolicy.chatValid(target)) { "请先给机器人发/start；多个私聊请手动填写Chat ID" }
         return name to target
     }
-    suspend fun send(c: TelegramConfig, text: String): TelegramReply {
+    suspend fun send(c: TelegramConfig, text: String, html: Boolean = false): TelegramReply {
         require(TelegramPolicy.tokenValid(c.token) && TelegramPolicy.chatValid(c.chatId))
-        require(text.length in 1..1000)
-        return transport.call(c.token, "sendMessage", JSONObject().put("chat_id", c.chatId).put("text", text)
+        require(text.length in 1..TelegramPolicy.MAX_TEXT)
+        return transport.call(c.token, "sendMessage", JSONObject().put("chat_id", c.chatId).put("text", text).apply { if (html) put("parse_mode", "HTML") }
             .put("link_preview_options", JSONObject().put("is_disabled", true)))
     }
 }
@@ -126,7 +126,7 @@ class TelegramDeliveryLedger(ctx: Context, namespace: String = "ana_telegram_del
     }
 }
 object TelegramNotifier {
-    fun enqueue(ctx: Context, id: String, text: String, checkinApp:String="", checkinGeneration:Long=-1, checkinDate:String="") {
+    fun enqueue(ctx: Context, id: String, text: String, checkinApp:String="", checkinGeneration:Long=-1, checkinDate:String="", html:Boolean=false) {
         try {
             val store = TelegramSettingsStore(ctx)
             val c = store.load()
@@ -134,7 +134,7 @@ object TelegramNotifier {
             val event = id + "_" + TelegramPolicy.fingerprint(c)
             if (!TelegramPolicy.mayBeginDelivery(TelegramDeliveryLedger(ctx).state(event))) return
             val request = OneTimeWorkRequestBuilder<TelegramWorker>()
-                .setInputData(workDataOf("text" to text.take(1000), "target" to TelegramPolicy.fingerprint(c), "event" to event,
+                .setInputData(workDataOf("text" to (if(html) text else text.take(1000)), "html" to html, "target" to TelegramPolicy.fingerprint(c), "event" to event,
                     "checkinApp" to checkinApp,"checkinGeneration" to checkinGeneration,"checkinDate" to checkinDate))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
@@ -162,7 +162,7 @@ class TelegramWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             if (ledger.state(event) == "sending") { ledger.set(event, "uncertain"); store.status("上次发送中断，结果未确认；未自动重复发送") }
             return Result.success()
         }
-        val reply = try { TelegramClient().send(c, text) } catch (_: Exception) { ledger.set(event, "failed"); store.status("配置无效，请重新保存"); return Result.failure() }
+        val reply = try { TelegramClient().send(c, text, inputData.getBoolean("html", false)) } catch (_: Exception) { ledger.set(event, "failed"); store.status("配置无效，请重新保存"); return Result.failure() }
         return when {
             reply.ok -> { ledger.set(event, "sent"); store.status("推送成功 · " + TokyoDate.time()); Result.success() }
             TelegramPolicy.retry(runAttemptCount, reply.body?.optBoolean("ok", true) == false && !reply.uncertain, reply.code) -> {

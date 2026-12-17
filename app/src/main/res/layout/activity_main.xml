@@ -218,7 +218,7 @@
 <View style="@style/Divider"/>
 <Button android:id="@+id/btnTelegramClear" style="@style/RowDanger" android:text="清除通知配置"/>
 </LinearLayout>
-<TextView style="@style/SectionFooter" android:text="给机器人发 /start 后识别接收人，任务结束推送简洁汇总。"/>
+<TextView style="@style/SectionFooter" android:text="给机器人发 /start 后识别接收人。每天的任务和预约做完后自动发一次日报；「测试推送」会立刻发出当前结果。"/>
 
 <TextView style="@style/SectionHeader" android:text="云端监督"/>
 <LinearLayout style="@style/Card">

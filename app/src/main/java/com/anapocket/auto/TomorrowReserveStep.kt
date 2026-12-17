@@ -326,7 +326,7 @@ object TomorrowReserveLog {
         if (!TomorrowLogPolicy.mayWrite(owner, run)) { Logger.w("TOMORROW", "run=$run log_write_refused owner=$owner"); return false }
         return sp(c).edit().putString(day, JSONObject().put("run", run).put("target", s.target).put("line", s.line()).put("complete", s.complete)
             .put("stopped", AutoAccessibilityService.stopRequested)
-            .put("reserved", s.reserved).put("videos", s.videos).put("at", System.currentTimeMillis()).toString()).commit()
+            .put("reserved", s.reserved).put("videos", s.videos).put("pages", JSONObject().also { o -> s.pages.forEach { o.put(it.cat.name, it.result) } }).put("at", System.currentTimeMillis()).toString()).commit()
     }
     fun last(c: Context, day: String = TokyoDate.of()): JSONObject? = runCatching { sp(c).getString(day, null)?.let { JSONObject(it) } }.getOrNull()
     fun line(c: Context, day: String = TokyoDate.of()): String? = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("line") }.getOrNull() }

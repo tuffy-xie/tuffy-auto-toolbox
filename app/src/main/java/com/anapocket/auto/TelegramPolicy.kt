@@ -6,6 +6,8 @@ data class TelegramConfig(val enabled: Boolean = false, val botName: String = ""
     override fun toString() = "TelegramConfig(enabled=$enabled, token=REDACTED)"
 }
 object TelegramPolicy {
+    /** The Bot API's own limit for one message. */
+    const val MAX_TEXT = 4096
     fun tokenValid(token: String) = Regex("^[0-9]{5,16}:[A-Za-z0-9_-]{20,}$").matches(token)
     fun chatValid(chat: String) = Regex("^-?[0-9]{1,20}$").matches(chat) || Regex("^@[A-Za-z][A-Za-z0-9_]{4,}$").matches(chat)
     fun normalizedName(name: String) = name.trim().removePrefix("@").lowercase(java.util.Locale.ROOT)

@@ -209,6 +209,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 overlay.hide();if(wake.isHeld)wake.release()
                 if(currentRunId==run){isRunning=false;stopRequested=false;RunForegroundService.stop(this@AutoAccessibilityService)}
                 runCatching{Scheduler.scheduleTomorrowAgain(this@AutoAccessibilityService)}
+                DailyDigest.evaluate(this@AutoAccessibilityService)
             }
         }
         scope.launch{
