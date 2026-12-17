@@ -19,7 +19,13 @@ $env:ANDROID_HOME = "$env:USERPROFILE\android-build\sdk"
 ```powershell
 gradle :app:testDebugUnitTest --tests "com.anapocket.auto.DailyViewingTest"   # 单个
 gradle :app:testDebugUnitTest                                                 # 全量，约 10 分钟
+gradle :app:compileReleaseAndroidTestKotlin -x :app:preReleaseBuild           # 改过 app/src/androidTest/ 时再跑，只编译
 ```
+
+容易写错的地方：
+- 设备检查代码跟 `release` 走（`testBuildType 'release'`），所以没有 `compileDebugAndroidTestKotlin` 这个任务。CI 也不编译这部分，改了要自己跑上面那条。`-x` 是跳过签名检查，只有这种不出包的编译才能用，打正式包时不能加。
+- `app/src/debug/` 里有一份同名的 `CheckinStoreProbe.kt`，两份要一起改。
+- `git` 要在 PATH 里，找不到就先加进去。
 
 推送到 `trunk` 后，GitHub Actions 会自动跑全量测试并打一个调试包。调试包签名不同，**不能装到正式手机**。
 

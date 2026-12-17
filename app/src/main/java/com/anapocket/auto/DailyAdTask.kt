@@ -13,6 +13,9 @@ import java.util.TimeZone
 /** 每日广告固定上限；不是用户参数。 */
 const val DAILY_AD_LIMIT = 25
 
+/** About 4.7 s between two daily ads, as before 12/16; with 0.7 s six of nine ads gave no reward (#9, cause unproven). */
+private const val NEXT_AD_PAUSE_MS = 4_000L
+
 /** 广告流程显式状态，禁止把点击、关闭、返回混成完成或奖励。 */
 enum class AdState {
     IDLE,
@@ -624,6 +627,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 }
                 override suspend fun dismissReceipt(){if(!stopped())dismissKnownReceipt()}
                 override suspend fun state(state:AdState){}
+                override suspend fun progress(part:AdPart){Logger.i("ADPART","run=$runId part="+part.current+"/"+part.total)}
             }
             try {
                 val receipt=AdInteraction(port).awaitReceipt(-1,normalReturnOnly=true)
@@ -637,7 +641,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 // No receipt although the ad ended: keep what ANA showed then (12/17: six in a row, count unchanged, cause unknown).
                 if(receipt.reason=="daily_playback_end_unverified")
                     Evidence.write(svc,"daily_no_receipt_"+runId+"_"+System.currentTimeMillis()+".txt",labels().joinToString("\n"))
-                if(outcome==DailyViewing.Playback.ENDED)returning=false
+                if(outcome==DailyViewing.Playback.ENDED){returning=false;delay(NEXT_AD_PAUSE_MS)}
                 return outcome
             }finally{observedClose=null;closeDriver.releaseVisualCache()}
         }

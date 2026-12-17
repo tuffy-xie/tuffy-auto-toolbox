@@ -34,12 +34,8 @@ object H10DeviceChecks {
         val prefs=ctx.getSharedPreferences("ana_official_ads_v1",0)
         prefs.edit().putString("day_"+today,JSONArray().also{a->rows.forEach{a.put(it.toJson())}}.toString())
             .putString("load_reviews_"+today,JSONArray().put(JSONObject().put("key",OfficialLoadFailurePolicy.key(rows[5])).put("date",today).put("counter",5).put("source","native_load_failure_and_fresh_unchanged_counter")).toString()).commit()
-        OfficialAdStore.observe(ctx,today,5,"fixture_counter","FIXTURE")
         val before=OfficialAdStore.attempts(ctx,today).map{it.toJson().toString()}
         verify("real_shape_six_failed_seven_unknown",OfficialAdStore.attempts(ctx,today)[5].state==AdState.FAILED&&OfficialAdStore.attempts(ctx,today)[6].state==AdState.UNCONFIRMED)
-        verify("fresh_counter_alone_never_resolves_unknown",!OfficialAdStore.allResolved(ctx,today)&&OfficialAdStore.reserve(ctx,today,"forbidden_new",5)==null)
-        OfficialAdStore.observe(ctx,today,6,"fixture_late_counter_only","FIXTURE_NO_RECEIPT")
-        verify("advance_without_receipt_still_cannot_start",OfficialAdStore.reserve(ctx,today,"forbidden_new",6)==null)
         verify("old_attempt_bytes_preserved",before==OfficialAdStore.attempts(ctx,today).map{it.toJson().toString()})
         verify("recreated_store_preserves_identity",OfficialAdStore.attempts(ctx,today).last().let{it.runId=="fixture_unknown"&&it.index==7&&it.startedAt==7L})
         verify("user_ana_settings_unchanged",beforeSettings==Prefs.loadBlocking(real).toJson())

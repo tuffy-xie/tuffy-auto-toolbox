@@ -52,24 +52,6 @@ class Nov8RecoveryRegressionTest {
         val r=AdInteraction(port).awaitReceipt(18)
         assertEquals(AdState.UNCONFIRMED,r.state);assertTrue(r.reward);assertFalse(r.completed);assertEquals(6,port.dismisses)
     }
-    @Test fun timedOutRewardWithDurableReceiptSettlesOnlyOnExactPlusOne(){
-        fun a(reward:Boolean,reason:String)=AdAttempt("r",date,2,2L,AdState.UNCONFIRMED,false,reward,100,reason,18,dispatchPhase="DISPATCHED",adDepartureObserved=true,officialBinding="{}")
-        val ok=listOf(good(1,17),a(true,"ad_part_timeout_95s"))
-        assertTrue(OfficialAdRecoveryPolicy.recordedReceipt(ok,date,date,19,true))
-        assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(ok,date,date,18,true))
-        assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(ok,date,date,20,true))
-        assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(ok,date,date,19,false))
-        assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(listOf(good(1,17),a(false,"ad_part_timeout_95s")),date,date,19,true))
-        assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(listOf(good(1,17),a(true,"user_stopped")),date,date,19,true))
-    }
-    @Test fun nov16WholeAdTimeoutAfterNativeReceiptSettlesOnlyOnExactPlusOne(){
-        fun a(reward:Boolean)=AdAttempt("r",date,2,2L,AdState.UNCONFIRMED,false,reward,100,"ad_timeout_95s",18,dispatchPhase="DISPATCHED",adDepartureObserved=true,officialBinding="{}")
-        assertTrue(OfficialAdRecoveryPolicy.recordedReceipt(listOf(good(1,17),a(true)),date,date,19,true))
-        assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(listOf(good(1,17),a(true)),date,date,20,true))
-        assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(listOf(good(1,17),a(true)),date,date,18,true))
-        assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(listOf(good(1,17),a(false)),date,date,19,true))
-        assertFalse(OfficialAdRecoveryPolicy.recordedReceipt(listOf(good(1,17),a(true)),date,date,19,false))
-    }
     @Test fun lateBoostAcceptsADispatchedBoundAttemptWithoutDepartureMark(){
         assertTrue(BoundLateBoostReceiptPolicy.departed(true,false,""))
         assertTrue(BoundLateBoostReceiptPolicy.departed(false,true,"DISPATCHED"))

@@ -57,7 +57,7 @@ RoutineRetry 决定是否再试；Notifier、DailyDigest、TelegramNotify 报告
 ## 已知的结构问题
 
 - `ChallengeBoost.kt`（约 220 KB）和 `AutomationEngine.kt`（约 170 KB）太大。只在修相关问题时顺手拆小，不要为了好看整体重写。
-- `DailyAdInlineReview`、`DailyAdInlineNavigation`、`Cmd028ExactSettlement` 和 `OfficialAdQuota` 的一部分属于旧的逐笔对账，可能已无人使用，待清理（见 Issues）。
+- `OfficialAdQuota.kt` 里的 `OfficialAdStore` 现在只读旧的每日广告记录，供启动、重启和诊断判断使用，不再写新的看广告记录。`StalledAdRestart` 里还有几个无人调用的每日广告函数，待清理（#8）。
 
 ## 测试
 

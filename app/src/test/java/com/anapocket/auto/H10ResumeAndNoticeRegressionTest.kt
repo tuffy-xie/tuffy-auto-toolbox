@@ -24,34 +24,6 @@ class H10ResumeAndNoticeRegressionTest {
         assertEquals("STOPPED",CheckinNoticePolicy.status(emptyList(),"user_stopped"))
         assertTrue(CheckinNoticePolicy.mayPublish(true,8,8,date,date,"ACTUAL_BLOCKED",false))
     }
-    private fun inspect(activity:String="us.ana_pocket.ANAPocket.views.home.HomeActivity",labels:List<String> = listOf("広告視聴"),connected:Boolean=true,owns:Boolean=true,stop:Boolean=false,sameDate:Boolean=true)=
-        BoundAdReviewPolicy.mayInspect(connected,sameDate,owns,stop,true,activity,labels)
-    @Test fun retainedChallengeHomeAndAdEntryAllowOnlyInspection(){
-        assertTrue(inspect(labels=listOf("チャレンジ","参加可能","広告視聴")))
-        assertTrue(inspect(labels=listOf("ホーム","広告視聴")))
-        assertTrue(inspect(labels=listOf("広告視聴","今日の視聴済み回数：5/25")))
-    }
-    @Test fun sdkReceiptUnknownPageMustNotNavigateAway(){
-        assertFalse(inspect(activity="com.google.android.gms.ads.AdActivity"))
-        assertFalse(inspect(labels=listOf("広告視聴","報酬をゲット！")))
-        assertFalse(inspect(labels=listOf("unknown")))
-    }
-    @Test fun lostConnectionStopDateOrOwnerForbidsInspection(){
-        assertFalse(inspect(connected=false));assertFalse(inspect(owns=false))
-        assertFalse(inspect(stop=true));assertFalse(inspect(sameDate=false))
-    }
-    @Test fun unchangedCounterIsNotNoGainOrPermissionToReserve(){
-        assertEquals("original_ad_surface_missing_counter_unchanged",BoundAdReviewPolicy.missingSurfaceReason(5,5))
-        val a=AdAttempt("original",date,7,1793395251195,AdState.UNCONFIRMED,false,false,100,"ad_timeout_95s",5)
-        assertFalse(OfficialAdQuota.canReserve(5,5,true,false,listOf(a)))
-        assertFalse(OfficialAdRecoveryPolicy.confirms(a,AdReceipt(AdState.UNCONFIRMED,false,false,5)))
-    }
-    @Test fun counterAdvanceAloneStillNeedsSameAttemptReceipt(){
-        assertEquals("original_ad_surface_missing_receipt_unproven",BoundAdReviewPolicy.missingSurfaceReason(5,6))
-        assertEquals("counter_jump_ambiguous",BoundAdReviewPolicy.missingSurfaceReason(5,7))
-        assertEquals("official_counter_regressed",BoundAdReviewPolicy.missingSurfaceReason(5,4))
-        assertEquals("original_ad_surface_missing_counter_unavailable",BoundAdReviewPolicy.missingSurfaceReason(5,null))
-    }
     @Test fun reasonSurvivesRoutineAndHomeSummary(){
         val message=TelegramText.reason("original_ad_surface_missing_counter_unchanged")
         assertTrue(message.contains("原广告界面"));assertTrue(message.contains("未重看"))

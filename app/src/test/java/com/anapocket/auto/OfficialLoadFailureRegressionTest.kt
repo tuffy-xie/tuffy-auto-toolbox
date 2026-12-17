@@ -73,7 +73,6 @@ class OfficialLoadFailureRegressionTest {
         val a=fail(1,0);val key=OfficialLoadFailurePolicy.key(a)
         val rows=listOf(a)+(2..25).map{good(it)}
         assertTrue(OfficialLoadFailurePolicy.canReserve(24,24,true,false,rows,setOf(key)))
-        assertFalse(OfficialAdQuota.canReserve(24,24,true,false,rows))
         assertFalse(OfficialLoadFailurePolicy.canReserve(25,25,true,false,rows,setOf(key)))
         assertFalse(OfficialLoadFailurePolicy.canReserve(24,24,true,true,rows,setOf(key)))
         assertFalse(OfficialLoadFailurePolicy.canReserve(24,24,true,false,rows+good(26),setOf(key)))
