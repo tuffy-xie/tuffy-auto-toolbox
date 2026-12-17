@@ -857,9 +857,12 @@ class AutomationEngine(
 
     /** Set when anything but ANA's own page shows up around a limited join; the limited step then stops. */
     @Volatile var limitedAbort=false;private set
+    /** The last [scanLimitedCards] reached the end of the list. */
+    @Volatile var limitedScanComplete=false;private set
     private fun cardPeriod(title:AccessibilityNodeInfo)=nativeCardFields(title).singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)}
     /** Every card on the prepared category page with its own native period text. Read-only. */
     suspend fun scanLimitedCards(cat:Cat,strict:Boolean=false):List<LimitedListCard> {
+        limitedScanComplete=false
         // Codex review B8 (4): [strict] (tomorrow's reservation) never returns a partial read as the page's list: a lost list
         // node, a stuck position that could still scroll, or the screen budget used up is a failed scan, not "these cards".
         fun partial(why:String):List<LimitedListCard> {check(!strict){"tomorrow_list_scan_incomplete_"+why};return emptyList()}
@@ -879,7 +882,7 @@ class AutomationEngine(
                 ?:return partial("list_lost").ifEmpty{found.values.toList()}
             val signature=dailyPositionSignature();stable=if(signature==previous)stable+1 else 0;previous=signature
             val canForward=list.actionList.any{it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD}
-            if(stable>=3&&!canForward)return found.values.toList()
+            if(stable>=3&&!canForward){limitedScanComplete=true;return found.values.toList()}
             if(stable>=5)return partial("stuck_with_scroll_left").ifEmpty{found.values.toList()}
             if((strict||stable>=1)&&!canForward&&found.isNotEmpty()&&signature.isNotEmpty()&&
                 ui.activeNodes(pkg=pkg,foregroundOnly=true).none{it.isVisibleToUser&&it.className?.toString()=="android.widget.ProgressBar"}){

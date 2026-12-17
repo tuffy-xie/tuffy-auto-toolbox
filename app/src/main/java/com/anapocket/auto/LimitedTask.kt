@@ -124,6 +124,8 @@ interface LimitedPort {
     fun stopped(): Boolean
     suspend fun prepare(cat: Cat): Boolean
     suspend fun scan(cat: Cat): List<LimitedListCard>
+    /** False when the last [scan] failed or stopped before the end of the list: its cards count, the page does not. */
+    fun scanComplete(): Boolean = true
     suspend fun open(card: LimitedListCard): Boolean
     suspend fun detail(): LimitedDetail
     /** ANA's ordinary join control only (never the video-boost join). True when the gesture completed. */
@@ -231,8 +233,9 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
             if (port.stopped()) break
             tried++
             if (!port.prepare(cat)) { port.log("LIMITED page=$cat not_prepared"); continue }
-            prepared++
-            for (c in port.scan(cat)) {
+            val listed = port.scan(cat)
+            if (port.scanComplete()) prepared++ else port.log("LIMITED page=$cat scan_incomplete cards=${listed.size}")
+            for (c in listed) {
                 val v = LimitedTaskPolicy.list(c, today, limitKm)
                 if (v.kind == LimitedKind.NOT_LIMITED) continue
                 // 12/03 review: one card listed under several pages is judged by a page whose km setting admits it

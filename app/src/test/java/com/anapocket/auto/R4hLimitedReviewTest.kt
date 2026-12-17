@@ -43,6 +43,19 @@ class R4hLimitedReviewTest {
         assertTrue(only.taps.isEmpty())
     }
 
+    @Test fun aListNotReadToItsEndIsNotAFullCheckButItsCardsStillCount() {
+        val base = Port(mapOf(Cat.CAR to listOf(LimitedListCard(Cat.CAR, title, "2026/12/31まで"))))
+        var last = Cat.WALK
+        val p = object : LimitedPort by base {
+            override suspend fun scan(cat: Cat): List<LimitedListCard> { last = cat; return base.scan(cat) }
+            override fun scanComplete() = last != Cat.CAR
+        }
+        val r = runBlocking { LimitedTaskRunner(p, LimitedTaskStore(FileSharedPreferences(File(tmp.root, "g.prefs"))),
+            settings(mapOf(Cat.WALK to 5, Cat.CAR to 150)), "2026-12-04", "RT_R").run() }
+        assertEquals(1, r.joined); assertEquals(LimitedCoverage.PARTIAL, r.coverage)
+        assertEquals("PARTIAL", LimitedStepReport.step(r).state)
+    }
+
     @Test fun aCardThatDidNotOpenStillHasItsSheetClosed() {
         var closes = 0
         val p = object : LimitedPort {

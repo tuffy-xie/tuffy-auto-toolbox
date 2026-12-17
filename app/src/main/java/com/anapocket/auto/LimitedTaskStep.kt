@@ -12,6 +12,7 @@ class EngineLimitedPort(private val e: AutomationEngine, private val ctx: androi
         .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; Logger.w("LIMITED", "prepare $cat failed: " + it.message); false }
     override suspend fun scan(cat: Cat) = runCatching { e.scanLimitedCards(cat) }
         .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; Logger.w("LIMITED", "scan $cat failed: " + it.message); emptyList() }
+    override fun scanComplete() = e.limitedScanComplete
     override suspend fun open(card: LimitedListCard) = e.openLimitedCard(card)
     override suspend fun detail() = e.limitedDetail()
     override suspend fun tapPlainJoin() = e.tapLimitedPlainJoin()
