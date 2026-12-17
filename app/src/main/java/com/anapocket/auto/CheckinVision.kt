@@ -84,6 +84,21 @@ object CheckinOcr {
             return DartPull(arrow,end)
         }finally{bmp.recycle()}
     }
+    /**
+     * 12/11-12/17: each time the gift page opens, TikTok draws its buttons white on #F8F8F8 until one of them is used, so
+     * OCR read no 受け取る at all and seven days were missed. That one grey is darkened for reading only.
+     */
+    fun paleGrey(argb:Int):Boolean {val r=argb shr 16 and 255;val g=argb shr 8 and 255;val b=argb and 255
+        return r in 246..249&&g in 246..249&&b in 246..249}
+    fun darkenPaleGrey(png:ByteArray):ByteArray {
+        val bmp=BitmapFactory.decodeByteArray(png,0,png.size,BitmapFactory.Options().apply{inMutable=true})?:return png
+        try{
+            val px=IntArray(bmp.width*bmp.height);bmp.getPixels(px,0,bmp.width,0,0,bmp.width,bmp.height)
+            for(i in px.indices)if(paleGrey(px[i]))px[i]=0xFF202020.toInt()
+            bmp.setPixels(px,0,bmp.width,0,0,bmp.width,bmp.height)
+            return java.io.ByteArrayOutputStream().also{bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)}.toByteArray()
+        }finally{bmp.recycle()}
+    }
     /** OCR sometimes reads the check icon as kana. Require real green status ink before normalizing. */
     fun normalizeGreenStatus(png:ByteArray,lines:List<CheckinLine>):List<CheckinLine> {
         if(lines.none{CheckinReceiptPolicy.greenCompletionCandidate(it.text)})return lines

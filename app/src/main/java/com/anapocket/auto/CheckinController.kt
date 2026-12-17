@@ -531,30 +531,43 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         }
         target(home,Regex("^ホーム$")){it.top>height*.85}
         set("darts",CheckinState.RUNNING)
-        val deadline=SystemClock.elapsedRealtime()+70_000
-        var scrolls=0
-        var selected=false
         delay(1500)
-        while(SystemClock.elapsedRealtime()<deadline&&!selected){
-            val f=frame()
-            if(Regex("ログインしてください|会員登録・ログイン|ログインする").containsMatchIn(f.text))error("member_login_required")
-            val entry=if(auto)SteakSlotPolicy.autoEntry(f.lines,height) else SteakSlotPolicy.homeEntry(f.lines,height)?.let{SteakEntry(SteakGame.SLOT,it)}
-            val line=entry?.line
-            if(line!=null){
-                val e=capture("slot_home_banner")
-                val reviewing=reserved("darts")
-                // Entry is navigation only (START carries its own START_SUBMITTED mark); a moved banner reserves nothing.
-                val p=CheckinPressPolicy.press("slot_entry",{g->ui.click(f,line,g)},{SystemClock.elapsedRealtime()-f.capturedAt},
-                    {reviewing||mutate {store.reserve("darts",run,date)}},{true},{reserved("darts")},{store.log(run,it)})
-                check(p.gate!=CheckinPressGate.ALREADY_RESERVED){"slot_already_reserved"}
-                if(p.sent){selected=true;store.log(run,"SLOT_ENTRY evidence=$e review=$reviewing scrolls=$scrolls y=${line.y} auto=$auto banner=${entry.game}");break}
-                delay(600);continue
+        // The page behind the banner; the banner itself is only navigation, so it may be pressed again (START never is).
+        suspend fun opened(f:CheckinFrame)=SteakSlotPolicy.alreadyUsed(f.text)||SteakSlotPolicy.startButton(f.lines)!=null||SteakSlotPolicy.result(f.text)!=null||
+            (auto&&(already(f.text)||CheckinReceiptPolicy.boundDartsStartPage(ui.nativeText(),true)))
+        var page:CheckinFrame?=null
+        var pressed=false
+        for(pass in 0 until SteakSlotPolicy.ENTRY_PASSES){
+            if(pass>0){store.log(run,"SLOT_ENTRY_AGAIN pass=$pass pressed=$pressed");repeat(6){ui.swipe((height*.30).toInt(),(height*.66).toInt(),300)}}
+            var scrolls=0;var tries=0
+            var sent=false
+            while(!sent&&page==null){
+                val f=frame()
+                if(opened(f)){page=f;break}
+                if(Regex("ログインしてください|会員登録・ログイン|ログインする").containsMatchIn(f.text))error("member_login_required")
+                val entry=if(auto)SteakSlotPolicy.autoEntry(f.lines,height) else SteakSlotPolicy.homeEntry(f.lines,height)?.let{SteakEntry(SteakGame.SLOT,it)}
+                // The carousel at the top changes slides by itself; the fixed slot banner further down is taken first.
+                val line=entry?.line?.takeIf{entry.game!=SteakGame.SLOT||it.y>height*.33||scrolls>0||pass==SteakSlotPolicy.ENTRY_PASSES-1}
+                if(line!=null&&tries<5){
+                    tries++
+                    val e=capture("slot_home_banner")
+                    val reviewing=reserved("darts")
+                    // Entry is navigation only (START carries its own START_SUBMITTED mark); a moved banner reserves nothing.
+                    val p=CheckinPressPolicy.press("slot_entry",{g->ui.click(f,line,g)},{SystemClock.elapsedRealtime()-f.capturedAt},
+                        {reviewing||mutate {store.reserve("darts",run,date)}},{true},{reserved("darts")},{store.log(run,it)})
+                    check(p.gate!=CheckinPressGate.ALREADY_RESERVED){"slot_already_reserved"}
+                    if(p.sent){sent=true;pressed=true;store.log(run,"SLOT_ENTRY evidence=$e review=$reviewing scrolls=$scrolls y=${line.y} auto=$auto banner=${entry.game}")}
+                    else delay(600)
+                    continue
+                }
+                if(scrolls>=CheckinReceiptPolicy.DARTS_HOME_SCROLLS)break
+                ui.swipe((height*.62).toInt(),(height*.40).toInt(),450);scrolls++
             }
-            if(scrolls<CheckinReceiptPolicy.DARTS_HOME_SCROLLS){ui.swipe((height*.62).toInt(),(height*.40).toInt(),450);scrolls++}else delay(600)
+            val until=SystemClock.elapsedRealtime()+15_000
+            while(sent&&page==null&&SystemClock.elapsedRealtime()<until){val f=frame();if(opened(f))page=f else delay(650)}
+            if(page!=null)break
         }
-        check(selected){if(auto)"free_steak_game_entry_not_found" else "free_slot_home_entry_not_found"}
-        val f=awaitFrame("slot_start",30_000){SteakSlotPolicy.alreadyUsed(it.text)||SteakSlotPolicy.startButton(it.lines)!=null||SteakSlotPolicy.result(it.text)!=null||
-            (auto&&(already(it.text)||CheckinReceiptPolicy.boundDartsStartPage(ui.nativeText(),true)))}
+        val f=page?:error(if(pressed)"slot_start_load_timeout" else if(auto)"free_steak_game_entry_not_found" else "free_slot_home_entry_not_found")
         if(auto&&!SteakSlotPolicy.alreadyUsed(f.text)&&SteakSlotPolicy.startButton(f.lines)==null&&SteakSlotPolicy.result(f.text)==null){
             // The page behind the banner is the darts game: its own flow, unchanged.
             if(CheckinReceiptPolicy.boundDartsStartPage(ui.nativeText(),true))mutate {store.setSteakGameSeen(SteakGame.DARTS)}

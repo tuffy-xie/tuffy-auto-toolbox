@@ -185,13 +185,18 @@ class TikTokCheckinPolicyTest {
         assertFalse(TikTokCheckinPolicy.checkinDone(nov25After+l("今日",245,952,280,970)))
         assertFalse(TikTokCheckinPolicy.popup(nov25After))
     }
+    @Test fun onlyThePaleButtonGreyIsDarkenedForReading(){
+        assertTrue(CheckinOcr.paleGrey(0xFFF8F8F8.toInt()))
+        for(c in listOf(0xFFFFFFFF,0xFFFDFDFD,0xFFFEEDA0,0xFFFFF1E0,0xFFE8E8E8,0xFFEC1B4B))assertFalse(CheckinOcr.paleGrey(c.toInt()))
+    }
     @Test fun thanksgivingUnlockCardIsTappedBesideItsTitle(){
         assertEquals(1185,TikTokCheckinPolicy.unlockButton(nov25After)?.top)
         assertFalse(TikTokCheckinPolicy.unlockDone(nov25After))
         assertNull("the claim card is gone",TikTokCheckinPolicy.claimButton(nov25After))
         assertFalse(TikTokCheckinPolicy.claimPresent(nov25After))
         val unlocked=nov25After.filter{it.text!="アンロック"}
-        assertTrue(TikTokCheckinPolicy.unlockDone(unlocked))
+        assertFalse("12/12-12/17: the white-on-grey アンロック was not read, nothing had been unlocked",TikTokCheckinPolicy.unlockDone(unlocked))
+        assertTrue(TikTokCheckinPolicy.unlockDone(listOf(l("明日ログインすると獲得",66,1275,397,1312),l("988",100,1320,160,1352),l("見る",548,1285,600,1320))))
         assertNull(TikTokCheckinPolicy.unlockButton(unlocked))
         // Title cut off with no amount in view is not proof.
         assertFalse(TikTokCheckinPolicy.unlockDone(listOf(l("報酬をアンロックして、明日",66,1175,450,1210))))

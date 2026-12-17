@@ -156,20 +156,14 @@ object TikTokCheckinPolicy {
     private fun unlockTitles(lines:List<CheckinLine>)=lines.filter{val t=n(it.text);t.contains("翌日報酬が受け取れます")||t.contains("報酬をアンロックして")}
     private fun unlockBesides(lines:List<CheckinLine>,a:CheckinLine)=
         lines.filter{n(it.text)=="アンロック"&&it.left>=a.right-20&&it.top>=a.top-60&&it.top<=a.bottom+80}
-    private fun unlockBeside(lines:List<CheckinLine>,a:CheckinLine)=unlockBesides(lines,a).firstOrNull()
     /** The yellow アンロック tag sits under the title (within 200 px); the button is the one further down in the card. */
     fun unlockButton(lines:List<CheckinLine>):CheckinLine?{val a=only(unlockTitles(lines))?:return null
         return only(below(lines,a,560).filter{n(it.text)=="アンロック"&&it.top-a.bottom>200}+unlockBesides(lines,a))}
     /**
-     * Old card: 「明日受け取りに来てください」. 感謝祭 card: its title and amount are in view and the red アンロック beside the title is
-     * gone (the check-in card turned the same button into a grey ✓ with no text).
+     * Old card: 「明日受け取りに来てください」. Seen 12/17: the unlocked card reads 「明日ログインすると獲得 988」. A button that was
+     * merely not read is no proof: it called 12/12-12/17 done while nothing had been unlocked.
      */
-    fun unlockDone(lines:List<CheckinLine>):Boolean {
-        if(lines.any{n(it.text).contains("明日受け取りに来てください")})return true
-        val a=newUnlockTitle(lines)?:return false
-        val amount=lines.any{it.top>a.bottom&&it.top-a.bottom<140&&Regex("^\\D{0,2}[0-9][0-9,]*$").matches(n(it.text))}
-        return amount&&unlockBeside(lines,a)==null&&below(lines,a,560).none{n(it.text)=="アンロック"}
-    }
+    fun unlockDone(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t.contains("明日受け取りに来てください")||t.contains("明日ログインすると獲得")}
     fun unlockPopup(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t.contains("明日再度受け取りに来て")||t=="リマインドする"}
     /** What a frame after the reserved tap may record. Null: keep waiting. */
     data class AfterTap(val confirmed:Boolean,val reason:String)
@@ -186,6 +180,9 @@ object TikTokCheckinPolicy {
     private fun has(lines:List<CheckinLine>,text:String)=lines.any{n(it.text).contains(text)}
     /** Review R3: only the unlock's own words, new since [before]. A bare リマインドする (any reminder popup) is not enough. */
     fun unlockAfterTap(before:List<CheckinLine>,lines:List<CheckinLine>):AfterTap?=when{
+        // 12/17 popup: 「特典をアンロックしました / 明日ログインして得られる最大報酬」.
+        has(lines,"アンロックしました")&&!has(before,"アンロックしました")->AfterTap(true,"official_unlock_confirmed_reward_tomorrow")
+        has(lines,"明日ログインすると獲得")&&!has(before,"明日ログインすると獲得")->AfterTap(true,"official_unlock_card_done_after_tap")
         has(lines,"明日再度受け取りに来て")&&!has(before,"明日再度受け取りに来て")->AfterTap(true,"official_unlock_confirmed_reward_tomorrow")
         has(lines,"明日受け取りに来てください")&&!has(before,"明日受け取りに来てください")->AfterTap(true,"official_unlock_card_done_after_tap")
         unlockDone(lines)->AfterTap(false,"unlock_button_gone_no_official_receipt")

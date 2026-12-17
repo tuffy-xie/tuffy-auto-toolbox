@@ -19,6 +19,10 @@ enum class SteakSlotOutcome { WIN, LOSE }
  */
 object SteakSlotPolicy {
     private val slotWord=Regex("スロ[ッツ][ト卜]|SLOT",RegexOption.IGNORE_CASE)
+    /** The banner's plain lines; OCR also reads them 「日チャレンジ」 and 「クーボンがつもの2倍」. */
+    private val bannerText=Regex("日チャレンジ|つもの2倍")
+    /** 12/08-12/17: a tap that opened nothing or an unread banner ended the day at once; the entry is now looked for again. */
+    const val ENTRY_PASSES=3
     private val excluded=Regex("スクラッチ|注文|購入|おせち|求人|500円以上")
     private fun plain(t:String)=t.replace(Regex("\\s"),"")
     /** STOP row as a fraction of the width when OCR misses the labels (observed 165/360/553 of 720). */
@@ -27,7 +31,7 @@ object SteakSlotPolicy {
     /** The banner line naming the slot, clear of the header and of the fixed mileage card at the bottom. */
     fun homeEntry(lines:List<CheckinLine>,height:Int):CheckinLine? {
         // The stylised スロット logo may not OCR; the banner's 「毎日チャレンジ!」 strip is plain text (年末クーポン祭 says 1日1回 楽しめる, not this).
-        val matches=lines.filter{(slotWord.containsMatchIn(it.text)||Regex("毎日\\s*チャレンジ").containsMatchIn(it.text))&&!excluded.containsMatchIn(plain(it.text))&&it.top>height*.08&&it.bottom<height*.72}
+        val matches=lines.filter{(slotWord.containsMatchIn(it.text)||bannerText.containsMatchIn(plain(it.text)))&&!excluded.containsMatchIn(plain(it.text))&&it.top>height*.08&&it.bottom<height*.72}
         if(matches.isEmpty())return null
         // Two slot banners far apart on one screen (carousel slide + fixed banner): take the lower, fixed one.
         return matches.maxByOrNull{it.y}

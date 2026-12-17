@@ -45,6 +45,11 @@ class R4hSteakSlotTest {
         val lines=listOf(l("2026スクラッチ祭り！",400,425,420),l("毎日チャレンジ!",440,705,300),l("1日1回 楽しめる",110,1085,140))
         assertEquals(705,SteakSlotPolicy.homeEntry(lines,H)!!.y)
     }
+    @Test fun misreadBannerOfDec17IsStillFound(){
+        assertNotNull(SteakSlotPolicy.homeEntry(listOf(l("日チャレンジ!!",320,780,450)),H))
+        assertNotNull(SteakSlotPolicy.homeEntry(listOf(l("肉マネークーボンがつもの2倍向",300,850,450)),H))
+        assertNull("the 9/19/29 slide is another offer",SteakSlotPolicy.homeEntry(listOf(l("肉マネークーポン 2回分進呈",300,850,450)),H))
+    }
     @Test fun scratchCouponAndBottomCardAreNotEntries(){
         assertNull(SteakSlotPolicy.homeEntry(listOf(l("2026スクラッチ祭り！",400,425,420),l("1日1回 楽しめる",110,1085,140)),H))
         // Header and the fixed mileage card / nav are outside the tappable band.

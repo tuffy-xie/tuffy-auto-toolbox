@@ -364,7 +364,7 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
         })}}
     }
     suspend fun frame():CheckinFrame {
-        assertOwn();refreshNodes();val pkg=pkg();check(pkg==app.pkg){"unexpected_foreground"};val at=SystemClock.elapsedRealtime();val p=png();val raw=CheckinOcr.read(svc,p);val lines=CheckinOcr.normalizeGreenStatus(p,raw);assertOwn()
+        assertOwn();refreshNodes();val pkg=pkg();check(pkg==app.pkg){"unexpected_foreground"};val at=SystemClock.elapsedRealtime();val p=png();val raw=CheckinOcr.read(svc,if(app==CheckinApp.TIKTOK)CheckinOcr.darkenPaleGrey(p) else p);val lines=CheckinOcr.normalizeGreenStatus(p,raw);assertOwn()
         val dir=CheckinStore(svc,app).dir(token.run)
         if(ScreenshotDiagnostics.reserve(svc)&&ScreenshotDiagnostics.charge(svc,p.size))dir.resolve("last_ocr.png").writeBytes(p)
         dir.resolve("last_ocr.json").writeText(org.json.JSONObject().put("runId",token.run).put("appId",app.pkg).put("phoneTime",TokyoDate.time()).put("capturedElapsed",at).put("lines",org.json.JSONArray().also{a->lines.forEachIndexed{i,l->a.put(org.json.JSONObject().put("text",l.text).put("rawText",raw[i].text).put("left",l.left).put("top",l.top).put("right",l.right).put("bottom",l.bottom))}}).toString(2))

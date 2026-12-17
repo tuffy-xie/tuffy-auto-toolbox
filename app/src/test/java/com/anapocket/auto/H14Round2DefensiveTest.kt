@@ -71,8 +71,9 @@ class H14Round2DefensiveTest {
         assertNull(TikTokCheckinPolicy.unlockAfterTap(emptyList(),listOf(l("リマインドする",255,940,465,985))))
         assertTrue(TikTokCheckinPolicy.unlockAfterTap(emptyList(),listOf(l("報酬が明日再度受け取りに来てください!",90,415,630,500),l("リマインドする",255,940,465,985)))!!.confirmed)
         assertTrue(TikTokCheckinPolicy.unlockAfterTap(emptyList(),listOf(l("明日受け取りに来てください",160,820,550,860)))!!.confirmed)
-        val absent=TikTokCheckinPolicy.unlockAfterTap(emptyList(),listOf(l("報酬をアンロックして、明日",66,1175,450,1210),l("988",100,1258,160,1290)))!!
-        assertFalse(absent.confirmed);assertEquals("unlock_button_gone_no_official_receipt",absent.reason)
+        // 12/17: a button that OCR did not read is not an unlocked card.
+        assertNull(TikTokCheckinPolicy.unlockAfterTap(emptyList(),listOf(l("報酬をアンロックして、明日",66,1175,450,1210),l("988",100,1258,160,1290))))
+        assertTrue(TikTokCheckinPolicy.unlockAfterTap(emptyList(),listOf(l("特典をアンロックしました",135,655,586,695),l("リマインドする",258,917,463,952)))!!.confirmed)
         assertNull(TikTokCheckinPolicy.unlockAfterTap(emptyList(),listOf(l("報酬をアンロックして、明日",66,1175,450,1210),l("988",100,1258,160,1290),l("アンロック",515,1185,632,1218))))
     }
 
