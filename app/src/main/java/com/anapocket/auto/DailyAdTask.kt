@@ -519,6 +519,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         }
         override fun limitVisible()=capNode()!=null
         fun safeExit():Boolean{
+            if(left)return true
             ui.refreshCache()
             val id=window()?:return false
             val saved=state()
@@ -530,28 +531,9 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     (it.viewIdResourceName=="android:id/button1"||ui.label(it).trim()=="OK")}
             return inline&&cleanDaily(id,exact)
         }
-        fun dismissNativeNotice(){
-            val held=currentOwner?:return
-            fun targets()=listOfNotNull(capNode())
-            if(!AutoAccessibilityService.foregroundActivity.endsWith("AlertDialog"))return
-            ui.refreshCache()
-            fun panel(n:android.view.accessibility.AccessibilityNodeInfo)=generateSequence(n){it.parent}.take(8)
-                .firstOrNull{it.viewIdResourceName?.substringAfterLast('/') in setOf("parentPanel","alertDialog")}
-            val first=targets()
-            val anchor=first.firstOrNull()?:return
-            val dialog=panel(anchor)?:return
-            if(first.any{panel(it)!=dialog})return
-            CheckinRuntime.ownership.action(held,now,false){
-                ui.clickSemanticSent {
-                    if(!scope()||!AutoAccessibilityService.foregroundActivity.endsWith("AlertDialog"))return@clickSemanticSent null
-                    ui.refreshCache()
-                    val current=targets()
-                    if(current.size!=first.size||current.any{it.windowId!=anchor.windowId||panel(it)!=dialog})return@clickSemanticSent null
-                    ui.foregroundNodes().singleOrNull{it.viewIdResourceName=="android:id/button1"&&
-                        ui.label(it).trim()=="OK"&&it.isEnabled&&it.isClickable&&clean(it,anchor.windowId)&&panel(it)==dialog}
-                }
-            }
-        }
+        private var left=false
+        /** ANA's limit dialog covers the page it ends on: the day is over, so ANA is closed from the recents (user, 12/17). */
+        suspend fun leaveIfCovered(){if(!safeExit()){restart();left=ui.currentPackage()!=pkg}}
         private fun watch(id:Int):android.view.accessibility.AccessibilityNodeInfo?{
             return ui.foregroundNodes().asSequence().filter{it.isEnabled&&ui.label(it).trim() in Sel.WATCH_AD&&clean(it,id)}
                 .mapNotNull{n->generateSequence(n){it.parent}.take(4).firstOrNull{it.isEnabled&&it.isClickable&&clean(it,id)}}
@@ -684,7 +666,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     }
                 }
             }
-            if(result.completed)try{completedViewing?.dismissNativeNotice()}
+            if(result.completed)try{completedViewing?.leaveIfCovered()}
             catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(_:Exception){Logger.w("ADTASK","daily_official_notice_left_in_place")}
         }catch(e:kotlinx.coroutines.CancellationException){throw e}

@@ -467,10 +467,10 @@ object TomorrowReserveStep {
         // failure), is still the current run, on ANA's own page and with no safety hold, tidies up; an unfinished pass keeps
         // its scene for the lock-only exit.
         if (summary.ran && !summary.stoppedEarly && !port.failed && AutoAccessibilityService.currentRunId == run && AccountSafetyStore.pending(svc) == null && !engine.limitedAbort) {
-            // Codex review B10: a way back to 「今日」 that failed, threw or timed out is reported (never swallowed as done).
+            // A failed way back is only logged (12/17 22:32: every card was reserved): each run picks its own day tab.
             val back = runCatching { kotlinx.coroutines.withTimeoutOrNull(30_000L) { engine.tomorrowResetToToday() } }
                 .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; false } == true
-            if (!back) { Logger.w("TOMORROW", "run=$run back_to_today_not_verified"); summary = summary.copy(stoppedEarly = true) }
+            if (!back) { Logger.w("TOMORROW", "run=$run back_to_today_not_verified") }
         }
         summary = final(summary) // the way back to 「今日」 may itself be stopped
         // Codex review B10: the last check and the save under the lock requestStop takes; a save that did not reach the disk is
