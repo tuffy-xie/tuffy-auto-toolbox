@@ -33,19 +33,19 @@ class H14Round4RedactionAndWiringTest {
     /** Source-order check of the device-only wiring (these entries need AccessibilityService and are not JVM-runnable). */
     @Test fun everyAnaRestartEntryAsksTheSupervisorBeforeAnyRemovalOrReopen() {
         val src=source("StalledAdRestart.kt")
-        for(sig in listOf("suspend fun restartForRewardSheet(","suspend fun restartForRewardStuck(","suspend fun restartForUncountedDaily(")){
+        for(sig in listOf("suspend fun restartForRewardSheet(","suspend fun restartForRewardStuck(")){
             val b=body(src,sig);val gate=b.indexOf("AnaRestartSupervision.gate(")
             assertTrue("$sig has no supervisor gate",gate>=0)
             for(action in listOf("ManagedAppCleanup.run(","relaunchForReward(","launchApp(","p.edit().put"))
                 b.indexOf(action).takeIf{it>=0}?.let{assertTrue("$sig: $action before the gate",gate<it)}
         }
-        for(sig in listOf("@Synchronized private fun reserve(","@Synchronized private fun reserveAgain(")){
+        for(sig in listOf("@Synchronized private fun reserve(")){
             val b=body(src,sig)
             assertTrue("$sig: gate must precede its commit",b.indexOf("AnaRestartSupervision.gate(").let{it>=0&&it<b.indexOf(".commit()")})
         }
-        // Every other removal/reopen goes through reserve()/reserveAgain() first.
-        for(sig in listOf("private suspend fun removeTaskAndRelaunch(","suspend fun recoverBlankDaily(","suspend fun recover(")){
-            val b=body(src,sig);val reserve=Regex("reserve(Again)?\\(svc").find(b)?.range?.first?:-1
+        // Every other removal/reopen goes through reserve() first.
+        for(sig in listOf("private suspend fun removeTaskAndRelaunch(","suspend fun recover(")){
+            val b=body(src,sig);val reserve=Regex("reserve\\(svc").find(b)?.range?.first?:-1
             assertTrue("$sig reserves nothing",reserve>=0)
             for(action in listOf("ManagedAppCleanup.run(","startActivity("))
                 b.indexOf(action).takeIf{it>=0}?.let{assertTrue("$sig: $action before reserve",reserve<it)}

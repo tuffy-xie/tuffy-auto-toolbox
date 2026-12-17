@@ -160,6 +160,31 @@ class H14Round5bReserveBoostTest {
         assertEquals(at("2026-12-17 22:30"), TomorrowAlarm.againAt(at("2026-12-17 22:29"), noon, log(true)))
         assertEquals("no room left", at("2026-12-18 12:00"), TomorrowAlarm.againAt(at("2026-12-17 23:25"), noon, log(true)))
     }
+    @Test fun aSheetStillLoadingIsReadAgain() {
+        // 12/17 13:29-13:32 real run: key, period and title unread on three bike cards that were only still loading.
+        val full = TomorrowDetail(a.title, "2026/12/6", false, null, 1, true, "5ptに参加予約", true)
+        val reads = ArrayDeque(listOf(full.copy(title = null), full.copy(period = null), full.copy(videoReserve = false), full))
+        val port = object : Port(listOf(a), ArrayDeque(listOf(ReserveOutcome("RESERVED", "done", 5, true)))) {
+            override suspend fun detail() = reads.removeFirst()
+        }
+        val r = runBlocking { TomorrowReserveRunner(port, store(), settings(), runDay, "TM_1").run() }
+        assertEquals(1, r.reserved); assertTrue(r.complete)
+    }
+    @Test fun aCategoryWithEveryCardReservedIsDone() {
+        fun port(all: Boolean) = object : Port(listOf(a), ArrayDeque()) {
+            override suspend fun prepare(cat: Cat) = false
+            override fun allReserved(cat: Cat) = all
+        }
+        assertTrue(runBlocking { TomorrowReserveRunner(port(true), store(), settings(), runDay, "TM_1").run() }.complete)
+        assertFalse(runBlocking { TomorrowReserveRunner(port(false), store(), settings(), runDay, "TM_2").run() }.complete)
+    }
+    @Test fun theSameFailureWithoutProgressIsNotStartedAgain() {
+        val now = 1_797_480_000_000L; val noon = 12 * 60
+        fun log(reserved: Int, videos: Int) = JSONObject().put("at", now).put("stopped", false).put("complete", false).put("reserved", reserved).put("videos", videos)
+        assertEquals(TomorrowAlarm.nextAt(now, noon), TomorrowAlarm.againAt(now, noon, log(0, 0)))
+        // A pass that only began (crash, kill) has no result and is not repeated either.
+        assertEquals(TomorrowAlarm.nextAt(now, noon), TomorrowAlarm.againAt(now, noon, JSONObject().put("at", now).put("complete", false)))
+    }
     @Test fun aFullyReservedCategoryDoesNotHoldTheNextCard() {
         // 12/17 12:43 real run: all six MOV_ANY cards reserved, its icon grey; the closed 50km card then blocked the walk card.
         assertTrue(MaxBoostDialogPolicy.reservedCategoryGone(true, "MOV_ANY", "category_strip_no_movement_MOV_ANY"))

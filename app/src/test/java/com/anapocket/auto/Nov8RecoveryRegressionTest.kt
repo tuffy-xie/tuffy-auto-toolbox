@@ -141,17 +141,6 @@ class Nov8RecoveryRegressionTest {
         assertFalse(OpaqueRecoveryPolicy.stallSurface("x.Other",setOf("root")))
         assertFalse(OpaqueRecoveryPolicy.stallSurface("x.Other",setOf("interactive-html-stage")))
     }
-    @Test fun reviewNeedsClosedAdUnchangedCounterNoReceiptAndCooldown(){
-        val a=listOf(blank(1,0))
-        assertTrue(OfficialLoadFailurePolicy.mayReviewBlank(a,date,date,0,true,false,60_000,emptySet(),true))
-        // R4: a closed window and an unchanged counter without a verified freeze never free a new attempt.
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(a,date,date,0,true,false,60_000,emptySet(),false))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(a,date,date,0,false,false,60_000,emptySet(),true))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(a,date,date,1,true,false,60_000,emptySet(),true))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(a,date,date,0,true,true,60_000,emptySet(),true))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(a,date,date,0,true,false,59_999,emptySet(),true))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(a,date,"2026-11-09",0,true,false,60_000,emptySet(),true))
-    }
     @Test fun rewardObservedOrOtherFailuresAreNeverBlankStalls(){
         val a=blank(1,0)
         assertTrue(OfficialLoadFailurePolicy.blankStall(a))
@@ -160,48 +149,5 @@ class Nov8RecoveryRegressionTest {
         assertFalse(OfficialLoadFailurePolicy.blankStall(a.copy(adDepartureObserved=false)))
         assertFalse(OfficialLoadFailurePolicy.blankStall(a.copy(dispatchPhase="ARMED")))
         assertFalse(OfficialLoadFailurePolicy.blankStall(a.copy(finishedAt=0)))
-    }
-    @Test fun nov16QuietReturnFreesOneAttemptOnlyAfterThirtyQuietMinutes(){
-        val q=blank(15,14).copy(failureReason="completion_not_confirmed");val rows=(1..14).map{good(it,it-1)}+q
-        val m30=OfficialLoadFailurePolicy.QUIET_RETURN_MS
-        assertTrue(OfficialLoadFailurePolicy.quietReturn(q))
-        assertFalse(OfficialLoadFailurePolicy.blankStall(q))
-        // No frozen-ad proof is needed, but the full 30 minutes, a closed window, no receipt and an unchanged counter are.
-        assertTrue(OfficialLoadFailurePolicy.mayReviewBlank(rows,date,date,14,true,false,m30,emptySet(),false))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(rows,date,date,14,true,false,m30-1,emptySet(),false))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(rows,date,date,14,false,false,m30,emptySet(),false))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(rows,date,date,14,true,true,m30,emptySet(),false))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(rows,date,date,15,true,false,m30,emptySet(),false))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(rows,date,"2026-11-09",14,true,false,m30,emptySet(),false))
-        // Reward seen, reward-receipt-missing, never dispatched, or never left ANA: not a quiet return.
-        assertFalse(OfficialLoadFailurePolicy.quietReturn(q.copy(rewardConfirmed=true)))
-        assertFalse(OfficialLoadFailurePolicy.quietReturn(q.copy(completed=true,failureReason="reward_receipt_missing")))
-        assertFalse(OfficialLoadFailurePolicy.quietReturn(q.copy(dispatchPhase="ARMED")))
-        assertFalse(OfficialLoadFailurePolicy.quietReturn(q.copy(adDepartureObserved=false)))
-        // Once reviewed the original stays UNCONFIRMED but no longer blocks; one new start is allowed at the same counter.
-        val k=OfficialLoadFailurePolicy.key(q)
-        assertFalse(OfficialLoadFailurePolicy.canReserve(14,14,true,false,rows,emptySet()))
-        assertTrue(OfficialLoadFailurePolicy.canReserve(14,14,true,false,rows,setOf(k)))
-        assertEquals(AdState.UNCONFIRMED,rows.last().state)
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(rows,date,date,14,true,false,m30,setOf(k),false))
-    }
-    @Test fun unreviewedBlankKeepsBlockingAndReviewCapStaysFour(){
-        val a=blank(1,0);val k=OfficialLoadFailurePolicy.key(a)
-        assertFalse(OfficialLoadFailurePolicy.canReserve(0,0,true,false,listOf(a),emptySet()))
-        assertTrue(OfficialLoadFailurePolicy.canReserve(0,0,true,false,listOf(a),setOf(k)))
-        assertFalse(OfficialLoadFailurePolicy.canReserve(0,0,false,false,listOf(a),setOf(k)))
-        val r=(1..5).map{blank(it,0)};val keys=r.map{OfficialLoadFailurePolicy.key(it)}
-        // 11/19: the cap was raised from 2 to 4; the third and fourth reviews pass, the fifth does not.
-        assertTrue(OfficialLoadFailurePolicy.mayReviewBlank(r.take(3),date,date,0,true,false,60_000,keys.take(2).toSet(),true))
-        assertTrue(OfficialLoadFailurePolicy.mayReviewBlank(r.take(4),date,date,0,true,false,60_000,keys.take(3).toSet(),true))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(r,date,date,0,true,false,60_000,keys.take(4).toSet(),true))
-        assertFalse(OfficialLoadFailurePolicy.mayReviewBlank(listOf(a),date,date,0,true,false,60_000,setOf(k),true))
-    }
-    @Test fun laterAttemptAfterReviewedBlankResolvesNormally(){
-        val a=blank(1,0);val k=OfficialLoadFailurePolicy.key(a)
-        val rows=listOf(a,good(2,0))
-        assertTrue(rows.all{OfficialLoadFailurePolicy.resolved(it,setOf(k))})
-        assertTrue(OfficialLoadFailurePolicy.canReserve(1,1,true,false,rows,setOf(k)))
-        assertFalse(OfficialLoadFailurePolicy.resolved(a,emptySet()))
     }
 }

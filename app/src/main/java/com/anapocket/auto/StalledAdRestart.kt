@@ -20,8 +20,6 @@ object StalledAdRestart {
     private const val REVIEW_AREA="adStallReview"
     fun dailyKey(date:String,a:AdAttempt)="DAILY|"+date+"|"+a.runId+"|"+a.index+"|"+a.startedAt
     private fun reviewed(c:Context,date:String,key:String)=ReliableLedger.read(c,REVIEW_AREA,date,key){null}!=null
-    /** A verified no-progress review exists for this daily attempt (used by the blank-ad review, R4). */
-    fun dailyStallReviewed(c:Context,date:String,a:AdAttempt)=reviewed(c,date,dailyKey(date,a))
     /**
      * One read-only no-progress review for every destructive ad restart (R3). Segment timeouts need it; a review
      * already recorded for this attempt is reused. Canvas sample first, node-tree digest otherwise. Progress or no
@@ -97,26 +95,10 @@ object StalledAdRestart {
                 p.edit().putString(b.key,marker.toString()).putInt("count_"+date,p.getInt("count_"+date,0)+1).commit()
         }
     }
-    /** The second try after a removal that left the ANA task in place; it still counts toward the daily restart limit. */
-    @Synchronized private fun reserveAgain(c:Context,date:String,b:Bound,run:String,removalTry:Int):Boolean {
-        val p=prefs(c);val prior=p.getString(b.key,null)?.let{JSONObject(it)}?:return false
-        if(!StalledAdRestartPolicy.mayRetryDailyRemoval(prior.optString("state"),prior.optInt("removalTries",1)))return false
-        val marker=prior.put("controllerRun",run).put("requestedAt",System.currentTimeMillis()).put("state","REQUESTED").put("removalTries",removalTry)
-        return StalledAdRestartPolicy.reserve(false,p.getInt("count_"+date,0),StalledAdRestartPolicy.OPEN_AD_RESTART_LIMIT){
-            AnaRestartSupervision.gate(c,date,TaskSupervisor.ANA_RESTART,run,AnaRestartSupervision.routineProgress(c,date))&&
-                p.edit().putString(b.key,marker.toString()).putInt("count_"+date,p.getInt("count_"+date,0)+1).commit()
-        }
-    }
     /** A previous claim survives process/update interruptions; it never grants another stop attempt. */
     private fun mark(c:Context,b:Bound,state:String){val p=prefs(c);val o=JSONObject(p.getString(b.key,"{}")!!).put("state",state).put("updatedAt",System.currentTimeMillis());check(p.edit().putString(b.key,o.toString()).commit())}
     fun mayRelaunchLogin(c:Context,date:String):Boolean {
         val b=bound(c,date,"STARTUP")?:return false
-        val marker=prefs(c).getString(b.key,null)?.let{JSONObject(it)}?:return false
-        return StalledAdRestartPolicy.mayRelaunch(date,b.date,b.state,marker.optString("state"))
-    }
-    /** The open-ad restart already ran for this exact travel attempt, so ANA's unnamed resume prompt refers to it. */
-    fun relaunchedChallenge(c:Context,date:String):Boolean {
-        val b=bound(c,date,"CHALLENGES")?:return false
         val marker=prefs(c).getString(b.key,null)?.let{JSONObject(it)}?:return false
         return StalledAdRestartPolicy.mayRelaunch(date,b.date,b.state,marker.optString("state"))
     }
@@ -175,7 +157,6 @@ object StalledAdRestart {
         for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){Logger.i("REWARD","run=$run ana_relaunched");return true}}
         Logger.w("REWARD","run=$run ana_relaunch_not_observed");return false
     }
-    private fun uncountedKey(date:String,a:AdAttempt)="UNCOUNTED|"+dailyKey(date,a)
     /** The reservation path checks for competing dispatches without importing or updating today's journals. */
     fun reservationCanOwnForegroundAd(c:Context,day:String,started:Long):Boolean {
         val daily=OfficialAdStore.attempts(c,day,readOnly=true).lastOrNull()?.startedAt ?: 0L
@@ -191,111 +172,6 @@ object StalledAdRestart {
         return started>maxOf(daily,login,DailyViewingStore.pendingDispatchAt(c,day))&&!travel&&!LimitedVideoHold.active(c,day)
     }
 
-    /** ANA was removed from Recents and reopened for this very uncounted receipt. */
-    fun uncountedRelaunched(c:Context,date:String,a:AdAttempt)=
-        prefs(c).getString(uncountedKey(date,a),null)?.let{JSONObject(it).optString("state")}=="RELAUNCHED"
-    /**
-     * 11/25 (user): a daily receipt the official counter never took. ANA is removed from Recents and reopened once for that
-     * viewing before its counter is read again. Never over an ad window, an open login or travel ad; no ledger change here.
-     */
-    suspend fun restartForUncountedDaily(svc:AutoAccessibilityService,date:String,run:String,a:AdAttempt,
-                                         sameDailyPage:()->Boolean):Boolean {
-        val p=prefs(svc);val key=uncountedKey(date,a)
-        if(uncountedRelaunched(svc,date,a))return true
-        fun loginBlocks():Boolean {
-            val login=LoginBonusStore.read(svc,date)
-            return RewardClaimPolicy.loginHoldsRestart(login?.optString("state"),mayRelaunchLogin(svc,date))&&
-                !OfficialLoadFailurePolicy.loginEndedBeforeReceipt(login,date,a,OfficialAdStore.hasRecordedReceipt(svc,date,a))
-        }
-        fun mayRemove() = !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&
-            !LimitedVideoHold.active(svc,date)&&!TravelSelection.hasUnresolvedAd(svc,date)&&!loginBlocks()&&sameDailyPage()
-        if(p.contains(key)||!mayRemove()){
-            Logger.i("ADUNCOUNTED","run=$run restart_not_allowed used="+p.contains(key)+" login="+LoginBonusStore.read(svc,date)?.optString("state"));return false}
-        val ui=Ui(svc);val owner=CheckinRuntime.ownership.owner()
-        fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
-            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"uncounted_daily_restart")
-        if(!live()){Logger.w("ADUNCOUNTED","run=$run not_live");return false}
-        if(!AnaRestartSupervision.gate(svc,date,TaskSupervisor.ANA_RESTART,run,AnaRestartSupervision.routineProgress(svc,date)))return false
-        ui.refreshCache()
-        Evidence.write(svc,"uncounted_restart_"+run+"_before_"+System.currentTimeMillis()+".txt","identity="+dailyKey(date,a)+";before="+a.officialBefore+";JST="+TokyoDate.time()+";receipt_seen_counter_unchanged;no_new_viewing\n"+ui.dump())
-        val incident=FaultStore.recoveryId(a.runId,"daily_ads",a.index.toString())
-        FaultStore.beforeRecovery(svc,run,"daily_ads",a.index.toString(),incident,"restart")
-        if(!live()||!mayRemove())return false
-        check(p.edit().putString(key,JSONObject().put("date",date).put("identity",dailyKey(date,a)).put("controllerRun",run).put("state","REQUESTED").put("requestedAt",System.currentTimeMillis()).toString()).commit())
-        Logger.w("ADUNCOUNTED","run=$run removing_ana_task for uncounted receipt index="+a.index+" before="+a.officialBefore)
-        var openingRecents=true
-        val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->
-            if(!live()||owner==null||openingRecents&&!mayRemove())false
-            else CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){
-                if(live()){
-                    openingRecents=false
-                    block()
-                }
-            }
-        }, foregroundOnly=true)
-        val removed=cleanup.optBoolean("recentTaskRemoved")
-        FaultStore.recoveryEvent(run,incident,"restart",if(removed)"task_removed" else if(openingRecents)"not_sent" else "recents_sent_removal_unverified")
-        if(!removed){Logger.w("ADUNCOUNTED","run=$run task_removal_not_confirmed");return false}
-        delay(1500L)
-        if(!live()||!ui.launchApp(PKG))return false
-        for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
-            check(p.edit().putString(key,JSONObject(p.getString(key,"{}")!!).put("state","RELAUNCHED").put("relaunchedAt",System.currentTimeMillis()).toString()).commit())
-            FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
-            Logger.i("ADUNCOUNTED","run=$run ana_relaunched");return true}}
-        FaultStore.recoveryEvent(run,incident,"relaunch","foreground_not_observed")
-        if(live())Notifier.recoveryNeedsReview(svc,incident,"ADS")
-        Logger.w("ADUNCOUNTED","run=$run relaunch_not_observed");return false
-    }
-    /** User-directed for a timed-out daily ad: remove the observed ANA task and reopen. No ledger write, no new viewing. */
-    suspend fun recoverBlankDaily(svc:AutoAccessibilityService,date:String,run:String):Boolean {
-        // Codex B18b gate (1): an unproven limited video join may own the window; it is never removed as a daily ad's.
-        if(LimitedVideoHold.active(svc,date)){Logger.i("ADBLANK","run=$run limited_video_hold; daily restart held");return false}
-        val rows=OfficialAdStore.attempts(svc,date);val a=rows.lastOrNull()?:return false
-        if(!OfficialLoadFailurePolicy.blankStall(a)||OfficialLoadFailurePolicy.key(a) in OfficialAdStore.reviewedKeys(svc,date)||
-            OfficialAdStore.hasRecordedReceipt(svc,date,a))return false
-        if(StalledAdRestartPolicy.travelHoldsDailyRestart(a.startedAt,TravelSelection.unresolvedAdTimes(svc,date))){
-            Logger.i("ADBLANK","run=$run travel_ad_may_own_window; daily restart held");return false}
-        val b=bound(svc,date,"ADS")?:return false
-        val prior=prefs(svc).getString(b.key,null)?.let{JSONObject(it)}
-        val tries=prior?.optInt("removalTries",1)?:0
-        if(prior!=null&&!StalledAdRestartPolicy.mayRetryDailyRemoval(prior.optString("state"),tries))return false
-        if(System.currentTimeMillis()-a.startedAt<95_000L)return false
-        val ui=Ui(svc);val owner=CheckinRuntime.ownership.owner()
-        fun live()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.isConnected()&&AutoAccessibilityService.currentRunId==run&&TokyoDate.of()==date&&
-            owner!=null&&owner.app=="ANA"&&owner.run==run&&CheckinRuntime.ownership.valid(owner,SystemClock.elapsedRealtime())&&!(svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked&&AccountSafety.authorize(svc,"blank_ad_restart")
-        if(!live()){Logger.w("ADBLANK","run=$run not_live");return false}
-        ui.refreshCache()
-        if(!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
-            ui.launchApp(PKG)
-            for(i in 0 until 20){delay(400);if(AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))break}
-        }
-        delay(2500L)
-        // Already closed by a person or the system: nothing to remove, the daily review reads the fresh counter.
-        if(!live()||!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){Logger.i("ADBLANK","run=$run no_ad_window_to_close activity="+AutoAccessibilityService.foregroundActivity);return false}
-        if(!stallVerified(svc,date,run,b){live()})return false
-        Evidence.write(svc,"blank_restart_"+run+"_before.txt","identity="+b.key+";JST="+TokyoDate.time()+";timed_out_ad_still_open;no_new_viewing;no_reward_inferred\n"+ui.dump())
-        val incident=FaultStore.recoveryId(a.runId,"daily_ads",a.index.toString())
-        FaultStore.beforeRecovery(svc,run,"daily_ads",a.index.toString(),incident,"restart")
-        if(!live()||!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return false
-        if(!(if(prior==null)reserve(svc,date,b,run,tries+1) else reserveAgain(svc,date,b,run,tries+1)))return false
-        Logger.w("ADBLANK","run=$run bound="+b.key+" removing_timed_out_ana_task try="+(tries+1)+"; unknown preserved")
-        val cleanup=ManagedAppCleanup.run(svc,PKG,{live()},{block->live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}})
-        FaultStore.recoveryEvent(run,incident,"restart",if(cleanup.optBoolean("recentTaskRemoved"))"task_removed" else "removal_unverified")
-        if(!cleanup.optBoolean("recentTaskRemoved")){
-            mark(svc,b,if(tries+1<StalledAdRestartPolicy.DAILY_REMOVAL_TRIES)StalledAdRestartPolicy.REMOVAL_NOT_CONFIRMED else "BLOCKED_NO_REPEAT")
-            Logger.w("ADBLANK","run=$run task_removal_not_confirmed try="+(tries+1)+" cleanup="+cleanup);return false}
-        mark(svc,b,"BLANK_TASK_REMOVED")
-        delay(1500L)
-        if(!live()||!ui.launchApp(PKG))return false
-        for(i in 0 until 50){delay(400);ui.refreshCache();if(ui.currentPackage()==PKG&&!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)){
-            mark(svc,b,"BLANK_RELAUNCHED")
-            FaultStore.recoveryEvent(run,incident,"relaunch","foreground_observed")
-            Logger.i("ADBLANK","run=$run relaunched; official review still required");return true
-        }}
-        FaultStore.recoveryEvent(run,incident,"relaunch","foreground_not_observed")
-        if(live())Notifier.recoveryNeedsReview(svc,incident,"ADS")
-        Logger.w("ADBLANK","run=$run relaunch_not_observed");return false
-    }
     /** One attempt per bound ad: remove the ANA task and reopen it. No ledger change, no new viewing, no reward inferred. */
     private suspend fun removeTaskAndRelaunch(svc:AutoAccessibilityService,date:String,run:String,b:Bound,ui:Ui,owner:UiOwnership.Token?,live:()->Boolean):Boolean {
         Evidence.write(svc,"open_ad_restart_"+run+"_before.txt","identity="+b.key+";stage="+b.stage+";JST="+TokyoDate.time()+";timed_out_ad_still_open;no_new_viewing;no_reward_inferred\n"+ui.dump())

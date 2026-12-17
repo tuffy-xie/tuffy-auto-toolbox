@@ -20,7 +20,10 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         AutoAccessibilityService.currentRunId != run || AccountSafetyStore.pending(ctx) != null ||
         TokyoDate.of() != day || TomorrowClock.nowMinute() >= TomorrowWindowPolicy.STOP_MINUTE || !ReserveDay.mayDispatch(TomorrowClock.nowMinute())
     private suspend fun <T> guarded(tag: String, fallback: T, block: suspend () -> T): T = runCatching { block() }
-        .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; failed = true; Logger.w("TOMORROW", "$tag failed: " + it.message); fallback }
+        .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; failed = true; lastError = it.message; Logger.w("TOMORROW", "$tag failed: " + it.message); fallback }
+    private var lastError: String? = null
+    private var gone: Cat? = null
+    override fun allReserved(cat: Cat) = gone == cat
     /** Codex B18i-4: the foreground window is HyperOS's launcher (Recents), read from the live active root. */
     private fun launcherInFront(): Boolean { val r = ctx.rootInActiveWindow ?: return false; return r.packageName?.toString() == "com.miui.home" }
     private var promptRestarts = 0
@@ -36,7 +39,11 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     override suspend fun prepare(cat: Cat): Boolean {
         // Codex B18i-2: a blocked page that this restart recovers is not a failure; any earlier failure is kept.
         val failedBefore = failed
+        lastError = null; gone = null
         var ok = guarded("prepare $cat", false) { e.prepareTomorrowCategory(cat) }
+        if (!ok && MaxBoostDialogPolicy.reservedCategoryGone(true, cat.name, lastError) && TomorrowReserveStep.maxed(ctx, pass.target).any { it.optString("cat") == cat.name }) {
+            gone = cat; failed = failedBefore; return false
+        }
         if (!ok && !stopped() && guarded("prior reservation ad", false) { recoverPriorReservationAd() }) {
             ok = guarded("prepare $cat after prior ad restart", false) { e.prepareTomorrowCategory(cat) }
             if (ok) failed = failedBefore
@@ -369,6 +376,11 @@ object TomorrowReserveStep {
                 row.optJSONArray("ads")?.let{it.optJSONObject(it.length()-1)}?.let{ReservationStallRecovery.timedOut(it)}==true
         }
     }
+    /** Reservations for [target] with a confirmed 5/5. */
+    fun maxed(svc:AutoAccessibilityService,target:String):List<JSONObject> {
+        val rows=ReliableLedger.challengesForDisplay(svc,target)
+        return (0 until rows.length()).map{rows.getJSONObject(it)}.filter{TomorrowReserveOutcomePolicy.of(it,"",null).result=="RESERVED"}
+    }
     /** Clear the exact outstanding reservation panel before it blocks all of today's stages. */
     suspend fun resumeBeforeDaily(svc:AutoAccessibilityService,settings:AppSettings,day:String,run:String):Boolean {
         val minute=TomorrowClock.nowMinute()
@@ -425,7 +437,11 @@ object TomorrowReserveStep {
             begun = TomorrowReserveLog.begin(svc, day, pass.target, run)
             check(begun) { "tomorrow_log_begin_failed" }
             check(!MaxBoostCoordinator.visible(svc)) { "max_boost_dialog_open_before_tomorrow_pass" }
-            TomorrowReserveRunner(port, TomorrowReserveStore.of(svc), settings, day, run).run()
+            // No final dialog is open: a card whose 5/5 is in the ledger is settled, whatever an interrupted pass noted for it.
+            val store = TomorrowReserveStore.of(svc)
+            maxed(svc, pass.target).map { TomorrowReservePolicy.ledgerIdentity(it, pass.target) }.filter { store.cardState(pass.target, it) in TomorrowReserveStore.CARD_OPEN }
+                .forEach { store.card(pass.target, it, run, "RESERVED", "ledger:boost=5") }
+            TomorrowReserveRunner(port, store, settings, day, run).run()
         } finally {
             ReserveDay.end(pass)
         }

@@ -90,6 +90,8 @@ object TomorrowReservePolicy {
     fun target(today: String): String = LocalDate.parse(today).plusDays(1).toString()
     fun identity(c: TomorrowCard) = Dist.normalize(c.title).trim() + "|" + (day(c.period) ?: "?")
 
+    fun ledgerIdentity(row: org.json.JSONObject, target: String) = Dist.normalize(row.optString("title")).trim() + "|" + target
+
     /** The tab is still covered by ANA's lock layer. */
     fun locked(labels: List<String>): Boolean {
         val n = labels.map { Dist.normalize(it).trim() }
@@ -190,6 +192,8 @@ interface TomorrowPort {
     fun stopped(): Boolean
     /** List → 参加可能 → 明日 → this category's icon selected. */
     suspend fun prepare(cat: Cat): Boolean
+    /** After a refused [prepare]: ANA offers this category no more (its icon is grey) and its cards are already reserved. */
+    fun allReserved(cat: Cat): Boolean = false
     /** null when the page cannot be read. */
     suspend fun locked(): Boolean?
     suspend fun lockedAfterScan(cat: Cat): Boolean? = locked()
@@ -245,7 +249,9 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
         var reserves = 0; var stoppedEarly = false
         for (cat in Cat.values().filter { settings.catOn(it) && !it.longDistance }) {
             if (port.stopped()) { stoppedEarly = true; break }
-            if (!port.prepare(cat)) { pages.add(TomorrowPage(cat, "PREPARE_FAILED")); port.log("TOMORROW page=$cat prepare_failed"); continue }
+            if (!port.prepare(cat)) {
+                if (port.allReserved(cat)) { pages.add(TomorrowPage(cat, "NOTHING_TO_RESERVE")); port.log("TOMORROW page=$cat all_reserved"); continue }
+                pages.add(TomorrowPage(cat, "PREPARE_FAILED")); port.log("TOMORROW page=$cat prepare_failed"); continue }
             val lock = port.locked()
             if (lock == null) { pages.add(TomorrowPage(cat, "UNREADABLE")); continue }
             // The cards stay readable under the lock layer: no video is spent on a tab with nothing left to reserve.
@@ -330,7 +336,10 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 val prior = store.cardBlocks(target, id)  // SUBMITTED / UNCONFIRMED: read-only reconcile, never a second tap
                 if (!prior && reserves >= maxReserves) { record("DEFERRED", "reserve_budget"); continue }
                 if (!port.open(c)) { record("OPEN_FAILED", "card_not_opened"); port.close(); pageResult = "PARTIAL"; if (!port.prepare(cat)) break; continue }
-                val d = TomorrowReservePolicy.detail(c, port.detail(), target)
+                var d = TomorrowReservePolicy.detail(c, port.detail(), target)
+                // 12/17 13:29: three bike cards were skipped because the sheet was read while it was still loading.
+                for (i in 1..6) { if (d.kind != TomorrowKind.MISMATCH && d.kind != TomorrowKind.JOIN_UNCLEAR || port.stopped()) break
+                    kotlinx.coroutines.delay(700); d = TomorrowReservePolicy.detail(c, port.detail(), target) }
                 when {
                     // R5b review 3: a card this pass already tapped keeps its own state; a visible reservation mark never
                     // upgrades a PARTIAL / UNCONFIRMED one to ALREADY (its Boosts may not be 5/5).
