@@ -59,30 +59,6 @@ object RunStore {
     fun adDone(ctx: Context, date: String): Int =
         sp(ctx).getInt("ad_done_$date", 0)
 
-    fun setAdDone(ctx: Context, date: String, v: Int) {
-        sp(ctx).edit().putInt("ad_done_$date", v.coerceAtLeast(0)).apply()
-    }
-
-    fun bumpAdDone(ctx: Context, date: String): Int {
-        val v = adDone(ctx, date) + 1
-        setAdDone(ctx, date, v)
-        return v
-    }
-
-    fun saveQueue(ctx: Context, runId: String, tasks: List<AutoTask>) {
-        sp(ctx).edit()
-            .putString("queue_$runId", AutoTask.listToJson(tasks))
-            .putString("queue_last_id", runId)
-            .apply()
-    }
-
-    fun loadQueue(ctx: Context, runId: String): List<AutoTask> =
-        AutoTask.listFromJson(sp(ctx).getString("queue_$runId", null))
-
-    fun lastQueueId(ctx: Context): String? = sp(ctx).getString("queue_last_id", null)
-
-    fun lastRunAt(ctx: Context): Long = sp(ctx).getLong("last_run_at", 0L)
-
     fun setLastRunAt(ctx: Context, v: Long) {
         sp(ctx).edit().putLong("last_run_at", v).apply()
     }

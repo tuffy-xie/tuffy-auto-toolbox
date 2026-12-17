@@ -325,13 +325,6 @@ class Ui(private val svc: AutoAccessibilityService) {
         )
     }
 
-    /** 当前 active/focused 的最高层窗口；没有焦点信息时取 layer 最高者。 */
-    fun foregroundWindow(): DetailWindowData? {
-        val windows = detailWindows()
-        return windows.filter { it.active || it.focused }.maxByOrNull { it.layer }
-            ?: windows.maxByOrNull { it.layer }
-    }
-
     /** Exact active root; never fall back to a hidden window of the requested package. */
     fun foregroundNodes(): List<AccessibilityNodeInfo> {
         val out = ArrayList<AccessibilityNodeInfo>()
@@ -343,8 +336,6 @@ class Ui(private val svc: AutoAccessibilityService) {
         visit(root(), 0)
         return out
     }
-
-    fun foregroundLabels(): List<String> = foregroundWindow()?.labels ?: emptyList()
 
     fun label(n: AccessibilityNodeInfo): String {
         val t = n.text?.toString()?.trim().orEmpty()
@@ -385,18 +376,6 @@ class Ui(private val svc: AutoAccessibilityService) {
             if (hit != null) return hit
         }
         return null
-    }
-
-    fun findByRegex(pattern: Regex, minTop: Int = 0, maxTop: Int = Int.MAX_VALUE): AccessibilityNodeInfo? {
-        return snapshot().firstOrNull { n ->
-            val l = label(n)
-            if (l.isEmpty() || !pattern.containsMatchIn(l)) {
-                false
-            } else {
-                val r = boundsOf(n)
-                r.top >= minTop && r.top <= maxTop
-            }
-        }
     }
 
     /**
@@ -770,11 +749,6 @@ class Ui(private val svc: AutoAccessibilityService) {
         } ?: false
         Logger.i("UI", "swipeSlow ($x1,$y1)->($x2,$y2) ${durationMs}ms -> $ok")
         return ok
-    }
-
-    suspend fun clickText(candidates: List<String>, timeoutMs: Long = 3000L): Boolean {
-        val n = waitFor(candidates, timeoutMs) ?: return false
-        return click(n)
     }
 
     fun back(): Boolean = actionAllowed() && svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)

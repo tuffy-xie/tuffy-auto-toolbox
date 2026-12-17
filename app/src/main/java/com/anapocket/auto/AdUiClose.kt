@@ -4,9 +4,6 @@ package com.anapocket.auto
 class AdUiClose(private val svc: AutoAccessibilityService) {
     private val ui = Ui(svc)
     private val pkg = "us.ana_pocket.ANAPocket"
-    private fun closeNode() = ui.foregroundNodes().firstOrNull {
-        it.isVisibleToUser && it.isEnabled && AdSignals.closeLabel(ui.label(it))
-    }
     var observedStoreOverlay = false
     var observedTapOnly = false
     var verifiedFyberCorner:AdCloseControl?=null
@@ -145,6 +142,20 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         kotlinx.coroutines.delay(120)
         Evidence.capture(svc,ui,"ad_${AutoAccessibilityService.currentRunId}_${lastReveal}_controls_reveal_${revealCount}.png")
         return true
+    }
+    /** One turn on a video that is in front: keep watching, wait for its reward, or use its visible close. */
+    suspend fun watchTurn(mayResume:Boolean=true,reveal:Boolean=false) {
+        val shown=ui.foregroundNodes().filter{it.isVisibleToUser}
+        // 「続ける」 counts only inside ANA's own process, never in another app.
+        val resume=if(mayResume&&ui.currentPackage()==pkg)shown.filter{MedalVideoPolicy.resumeLabel(ui.label(it))}.singleOrNull() else null
+        if(resume!=null){ui.click(resume);kotlinx.coroutines.delay(1500);return}
+        if(MedalVideoPolicy.rewardPending(shown.map{ui.label(it)})){kotlinx.coroutines.delay(1500);return}
+        var x=identifyClose()
+        if(x==null&&reveal&&revealIfNeeded())x=identifyClose()
+        if(x==null){kotlinx.coroutines.delay(1500);return}
+        val r=controlBounds(x)
+        if(observedTapOnly&&r!=null&&r.width()>0&&r.height()>0)ui.tap(r.centerX(),r.centerY()) else ui.click(x)
+        kotlinx.coroutines.delay(2000)
     }
     /** A painted control uses its observed glyph bounds, never the entire canvas centre. */
     fun controlBounds(node: android.view.accessibility.AccessibilityNodeInfo): android.graphics.Rect? {

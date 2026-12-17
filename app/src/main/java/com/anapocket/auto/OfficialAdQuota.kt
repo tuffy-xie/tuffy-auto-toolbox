@@ -42,24 +42,6 @@ object OfficialAdStore {
             p.getString("key")
         };check(keys.distinct().size==keys.size){"duplicate_load_review"};return keys.toSet()
     }
-    @Synchronized fun reviewedKeys(c:Context,date:String)=reviewKeys(c,date,attempts(c,date))
-    /** Read-only check of the original durable receipt. Legacy counter-only UNKNOWN remains unresolved. */
-    @Synchronized fun hasRecordedReceipt(c:Context,date:String,a:AdAttempt):Boolean {
-        val saved=attempts(c,date).lastOrNull()?:return false
-        if(saved.runId!=a.runId||saved.index!=a.index||saved.startedAt!=a.startedAt||saved.date!=date||
-            saved.dispatchPhase!="DISPATCHED"||!saved.adDepartureObserved||saved.officialBinding.isBlank())return false
-        return runCatching{
-            val b=JSONObject(saved.officialBinding)
-            val raw=ReliableLedger.read(c,"dailyReceipt",date,a.runId+":"+a.index+":"+a.startedAt){null}?:return false
-            val receipt=JSONObject(raw)
-            b.getString("source")=="ANA_native_daily_counter_v1"&&b.getString("date")==date&&b.getString("runId")==a.runId&&
-                b.getInt("index")==a.index&&b.getLong("startedAt")==a.startedAt&&b.getInt("officialBefore")==saved.officialBefore&&
-                receipt.getString("date")==date&&receipt.getString("runId")==a.runId&&receipt.getInt("index")==a.index&&
-                receipt.getLong("startedAt")==a.startedAt&&receipt.getInt("before")==saved.officialBefore&&
-                saved.dispatchCompletedAt>0&&receipt.getLong("observedAt")>=saved.dispatchCompletedAt&&
-                (saved.finishedAt==0L||receipt.getLong("observedAt")<=saved.finishedAt)
-        }.getOrDefault(false)
-    }
     @Synchronized fun reconcileInterruptedDays(c:Context){(sp(c).all.keys.filter{it.startsWith("day_")}.map{it.removePrefix("day_")}+ReliableLedger.scopes(c,"officialAds")).distinct().forEach{reconcile(c,it)}}
     @Synchronized fun reconcile(c:Context,date:String){val old=attempts(c,date);val fresh=AdDayLogic.reconcileInterrupted(old,System.currentTimeMillis());if(old!=fresh)save(c,date,fresh)}
 }

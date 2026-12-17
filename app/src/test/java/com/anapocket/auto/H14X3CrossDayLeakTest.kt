@@ -41,7 +41,7 @@ class H14X3CrossDayLeakTest {
     @Test fun everyStartupEntryIsNavigationOnlyWhileAReservationPassIsActive() {
         val s = src("StartupFlow.kt")
         val entry = s.substringAfter("suspend fun prepare(").substringBefore("private suspend fun prepareGated(")
-        assertTrue(entry.contains("prepareGated(run,launch,allowLoginSubmission&&p==null,recordLogin&&p==null)"))
+        assertTrue(entry.contains("prepareGated(run,launch,allowLoginSubmission&&p==null,recordLogin&&p==null,steadyReads)"))
         assertTrue(entry.contains("ReserveDay.active"))
         // The only public entry is the gated one, so the home/relaunch recovery callers that omit the flags are covered too.
         assertEquals(1, Regex("fun prepare\\(").findAll(s).count())

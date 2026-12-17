@@ -25,7 +25,6 @@ object OfficialLoadFailurePolicy {
      */
     fun quietReturn(a:AdAttempt)=a.terminal&&a.state==AdState.UNCONFIRMED&&!a.completed&&!a.rewardConfirmed&&
         a.failureReason=="completion_not_confirmed"&&a.dispatchPhase=="DISPATCHED"&&a.adDepartureObserved&&a.officialBefore in 0..24
-    const val QUIET_RETURN_MS=30*60_000L
     /**
      * 11/19 09:57: attempt #28 was reserved and the run then failed before the ARMED fence was written, so no tap was ever
      * sent (the tap only follows a durable ARMED). On restart it is marked process_interrupted and nothing could free it.
@@ -42,8 +41,6 @@ object OfficialLoadFailurePolicy {
      */
     fun receiptUncounted(a:AdAttempt)=a.terminal&&a.state==AdState.UNCONFIRMED&&!a.completed&&a.rewardConfirmed&&
         a.failureReason=="completion_not_confirmed"&&a.dispatchPhase=="DISPATCHED"&&a.adDepartureObserved&&a.officialBefore in 0..24
-    /** At most this many uncounted receipts are let through a day; the next one stops the ads as before. */
-    const val MAX_UNCOUNTED=2
     const val UNCOUNTED_MIN_AGE_MS=3*60_000L
     fun reviewable(a:AdAttempt)=failedLoad(a)||blankStall(a)||quietReturn(a)||undispatched(a)||receiptUncounted(a)
     fun resolved(a:AdAttempt,reviewed:Set<String>)=

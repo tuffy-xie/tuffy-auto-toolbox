@@ -32,17 +32,6 @@ enum class Cat(val jp: String, val defaultKm: Int) {
     }
 }
 
-object Dates {
-    fun of(offset: Int): String {
-        val c = Calendar.getInstance()
-        c.add(Calendar.DAY_OF_YEAR, offset)
-        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(c.time)
-    }
-
-    fun today(): String = of(0)
-    fun tomorrow(): String = of(1)
-}
-
 /**
  * 全部用户设置。持久化在 DataStore（Preferences），
  * 不写死在 Kotlin 里：公里数、目标次数、日期选择都由 UI 配置。

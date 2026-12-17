@@ -567,7 +567,7 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
     private suspend fun watchAd(run:String,date:String):String {
         close.beginFlow()
         try{
-            val start=SystemClock.elapsedRealtime();var left=false;var lastClose=0L
+            val start=SystemClock.elapsedRealtime();var left=false
             while(SystemClock.elapsedRealtime()-start<300_000L){
                 if(stopped(date))return "STOPPED"
                 close.restoreAdAfterStore();ui.refreshCache()
@@ -582,19 +582,7 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
                     if(left&&SystemClock.elapsedRealtime()-start>8_000L&&(RewardClaimPolicy.choiceSheet(l)||byId("button_receive")!=null))return "RETURNED_WITHOUT_RECEIPT"
                     delay(1000);continue
                 }
-                val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
-                val resume=ui.foregroundNodes().firstOrNull{it.isVisibleToUser&&MedalVideoPolicy.resumeLabel(ui.label(it))}
-                if(resume!=null){ui.click(resume);delay(1500);continue}
-                if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
-                if(SystemClock.elapsedRealtime()-lastClose<2000L){delay(800);continue}
-                var x=close.identifyClose()
-                if(x==null&&close.revealIfNeeded())x=close.identifyClose()
-                if(x!=null){
-                    val r=close.controlBounds(x)
-                    Logger.i("REWARD","run=$run close bounds=$r")
-                    if(close.observedTapOnly&&r!=null&&r.width()>0&&r.height()>0)ui.tap(r.centerX(),r.centerY()) else ui.click(x)
-                    lastClose=SystemClock.elapsedRealtime();delay(2000)
-                }else delay(1200)
+                close.watchTurn(reveal=true)
             }
             return if(ui.currentPackage()!=pkg||close.isRecoverableSurface())"STUCK" else "RETURNED"
         }finally{close.releaseVisualCache()}

@@ -342,9 +342,6 @@ object DailyAdStore {
 
     fun haltReason(ctx: Context, date: String): String = sp(ctx).getString("halt_$date", "") ?: ""
     fun isHalted(ctx: Context, date: String): Boolean = sp(ctx).contains("halt_$date")
-    fun halt(ctx: Context, date: String, reason: String) {
-        check(sp(ctx).edit().putString("halt_$date", reason).commit()) { "halt_write_failed" }
-    }
     fun state(ctx: Context): String = if (sp(ctx).getString("state_date", "") == TokyoDate.of())
         sp(ctx).getString("current_state", "IDLE") ?: "IDLE" else "IDLE"
     fun setState(ctx: Context, state: AdState, date: String = TokyoDate.of()) {
@@ -360,9 +357,6 @@ object DailyAdStore {
     fun saveResult(ctx: Context, result: DailyAdResult) {
         check(sp(ctx).edit().putString(KEY_LAST_RESULT, result.toJson().toString()).commit()) { "result_write_failed" }
     }
-
-    fun lastResult(ctx: Context): DailyAdResult? =
-        DailyAdResult.fromJson(sp(ctx).getString(KEY_LAST_RESULT, null))
 
     fun history(ctx: Context, date: String, limit: Int = 30, readOnly:Boolean=false): List<AdAttempt> =
         allAttempts(ctx, date, readOnly).takeLast(limit).reversed()
@@ -383,9 +377,6 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
     private val observedStoreOverlay get() = closeDriver.observedStoreOverlay
     private var observedClose: android.view.accessibility.AccessibilityNodeInfo? = null
     private suspend fun identifyClose() = closeDriver.identifyClose()
-    private fun watchNode() = ui.foregroundNodes().firstOrNull {
-        it.isVisibleToUser && it.isEnabled && ui.label(it).trim() in Sel.WATCH_AD
-    }
     private fun blocked(): Boolean {
         val km = svc.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
         return !AutoAccessibilityService.isConnected() || km.isKeyguardLocked

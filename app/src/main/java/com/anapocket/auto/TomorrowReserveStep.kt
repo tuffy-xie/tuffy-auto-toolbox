@@ -111,13 +111,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             return again
         }
         resumed()?.let { return it }
-        // 12/17 13:47: the page was refused 0.2 s after ANA reopened, before its window and resume prompt had settled.
-        if (restartedAfterAd && !stopped()) {
-            kotlinx.coroutines.delay(3000)
-            if (guarded("prepare $cat after ad restart", false) { e.prepareTomorrowCategory(cat) }) { restartedAfterAd = false; failed = failedBefore; return true }
-            val settled = resumed(); restartedAfterAd = false
-            settled?.let { return it }
-        }
+        restartedAfterAd = false
         if (promptRestarts >= 1) return false
         val w1 = promptWindow() ?: return false
         kotlinx.coroutines.delay(800)

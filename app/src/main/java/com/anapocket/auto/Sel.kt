@@ -6,12 +6,6 @@ package com.anapocket.auto
  */
 object Sel {
     val BOTTOM_EARN = listOf("ためる")
-    val BOTTOM_HOME = listOf("ホーム")
-
-    val TAB_ADS = listOf("広告視聴")
-    val TAB_CHALLENGE = listOf("チャレンジ")
-    val TAB_SURVEY = listOf("アンケート")
-    val TAB_BONUS = listOf("ボーナス")
 
     // 注意：不能包含裸 "視聴"，否则会命中顶部标签 "広告視聴"
     val WATCH_AD = listOf(
@@ -30,6 +24,4 @@ object Sel {
     val OK = listOf("OK", "はい", "許可", "Allow", "同意")
     val JOIN = listOf("参加する", "参加", "エントリー", "応募する")
 
-    val POINT_LABEL = listOf("現在の所有ポイント", "所有ポイント")
-    val AD_HINT = listOf("広告", "Ad", "動画")
 }

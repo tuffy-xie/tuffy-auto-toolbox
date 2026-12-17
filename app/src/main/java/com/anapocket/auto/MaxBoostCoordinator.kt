@@ -401,9 +401,9 @@ object MaxBoostCoordinator {
                 while(true){
                     if(!allowed()||visible(svc))return false
                     attempt++
-                    // R5b: a reserved card's final OK returns to the same category on the 明日 page, re-verified there.
+                    // Today and 明日 alike: close the card's sheet, keep the list that is there, prepare the column only if it is not.
                     try{
-                        if(ReserveDay.reserving(binding.date))return engine.prepareTomorrowCategory(c)
+                        val reserving=ReserveDay.reserving(binding.date)
                         if(page==MaxBoostPage.DETAIL){
                             val actual=screen.capture(binding).frame
                             if(actual.page==MaxBoostPage.DETAIL&&actual.trusted){
@@ -415,7 +415,8 @@ object MaxBoostCoordinator {
                             }
                         }
                         if(!allowed()||visible(svc))return false
-                        return engine.keepTodayCategory(c)||engine.prepareFilteredCategory(c,allowLoginSubmission=false)
+                        if(engine.keepCategory(c,if(reserving)1 else 0))return true
+                        return if(reserving)engine.prepareTomorrowCategory(c) else engine.prepareFilteredCategory(c,allowLoginSubmission=false)
                     }
                     catch(t:MaxBoostCompletionFailure){throw t}
                     catch(t:Exception){

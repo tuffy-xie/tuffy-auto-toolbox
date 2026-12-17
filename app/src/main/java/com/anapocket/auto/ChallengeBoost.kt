@@ -1305,7 +1305,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             check(next == row.getInt("boost") + 1) { "boost_baseline_ordinal_mismatch" }
             val button = nodes().singleOrNull { ui.label(it).contains("動画を見て報酬をブースト") }
                 ?: error("observed_boost_button_missing")
-            delay(2500) // Let the SDK replenish after the previous verified receipt, without refreshing the page.
+            delay(1000) // Let the SDK replenish after the previous verified receipt (12/17: 2.5 s -> 1 s; load failures are watched).
             if(ReserveDay.reserving(date)&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute())){Logger.i("CHBOOST","run=$runId reserve_boost_window_closed_after_wait boost="+row.getInt("boost"));break}
             val adsBefore=row.getJSONArray("ads").length()
             val watched=watch(runId,date,row,button,false)
@@ -1642,17 +1642,6 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private suspend fun loadFailureCooldown(runId:String){
         evidence(runId, "official_load_failure_cooldown", "30000ms; no ad dispatch during cooldown")
         repeat(30) { check(!AutoAccessibilityService.stopRequested&&!blocked()) { "load_recovery_cooldown_stopped" }; delay(1000) }
-    }
-    private fun recordedOfficialRestart(row:JSONObject,ad:JSONObject,pending:Int):Boolean {
-        val owner=CheckinRuntime.ownership.owner()?:return false
-        if(owner.app!="ANA"||owner.run!=AutoAccessibilityService.currentRunId||
-            !CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime()))return false
-        val version=ad.optJSONObject("officialBinding")?.optLong("anaVersionCode")?:return false
-        if(version<=0||version!=svc.packageManager.getPackageInfo(pkg,0).longVersionCode)return false
-        return ChallengeRecoveryPolicy.recordedRestartNavigation(OfficialChallengeBinding.valid(row,ad),row.optString("date")==TokyoDate.of(),
-            pending,ad.optString("nativeRecoveryStage"),ad.optString("nativeRecoveryRunId")==ad.optString("runId"),
-            ad.optInt("officialPromptResumeRequests"),ad.optString("dispatchPhase")=="DISPATCHED"&&
-                (ad.optBoolean("adDepartureObserved")||loadFailed(ad)&&removalProved(ad)))
     }
     private fun loadFailed(ad:JSONObject)=ChallengeRecoveryPolicy.recordedLoadFailure(ad.optString("state"),ad.optString("reason"),
         ad.optString("recoveryTrigger"),ad.optString("dispatchPhase"),ad.optBoolean("initialJoin"),ad.optBoolean("confirmed"))

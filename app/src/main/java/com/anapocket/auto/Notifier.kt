@@ -87,25 +87,6 @@ object Notifier {
         if(canNotify(ctx))runCatching{NotificationManagerCompat.from(ctx).notify(9003,base(ctx,"需要人工处理",text).build())}
     }
 
-    fun summary(ctx: Context, o: RunOutcome) {
-        ensureChannel(ctx)
-        if (!canNotify(ctx)) return
-        val title = when {
-            o.success == 0 && o.failed == 0 && o.unconfirmed == 0 -> "本次无可执行任务"
-            o.partial -> "任务部分完成，需要人工确认"
-            else -> "所选任务已全部完成"
-        }
-        val text = "${o.short()}\n已参加/已预约 ${o.already} · 跳过 ${o.skipped}" +
-            (if (o.stopped) "\n（已按请求停止）" else "") +
-            "\n运行 ID: ${o.runId}"
-        try {
-            NotificationManagerCompat.from(ctx).notify(ID_SUMMARY, base(ctx, title, text).build())
-            Logger.i("NOTIFY", "summary posted: $title | ${o.short()}")
-        } catch (t: Throwable) {
-            Logger.w("NOTIFY", "post failed: ${t.message}")
-        }
-    }
-
     fun dailyAdSummary(ctx: Context, r: DailyAdResult) {
         DailyDigest.evaluate(ctx)
         ensureChannel(ctx)

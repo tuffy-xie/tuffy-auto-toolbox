@@ -7,28 +7,7 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.delay
 
-/** 广告单次观看的结果。严格区分，避免把「页面返回」当成「奖励到账」。 */
-enum class AdOutcome {
-    REWARD_CONFIRMED, // 积分/计数增长，奖励已独立确认
-    WATCH_COMPLETED,  // 观察到结束卡或播放超过阈值，界面已返回
-    PAGE_RETURNED,    // 仅界面返回，未观察到完整播放
-    TIMEOUT,          // 超时逃生
-    NOT_STARTED       // 广告未启动（无库存/已达上限）
-}
-
-private enum class ClaimResult { SUCCESS, ALREADY, UNCONFIRMED, FAIL }
-
-private data class CardHit(val cat: Cat, val km: Int, val node: AccessibilityNodeInfo)
-
-/**
- * v9 自动化引擎：消费任务队列，逐条更新状态。
- *
- * 设计原则（针对 v8 验收意见）：
- *  1. 挑战卡片必须先读到文本，或（可选的）位置猜测后在详情页强校验类别+公里数，才允许点击领取；
- *  2. 只有出现「参加予約ができました」等确认文案才记为 SUCCESS；
- *  3. 广告只有积分/计数增长才记为 REWARD_CONFIRMED，否则是 UNCONFIRMED；
- *  4. 任何一步失败都写入 task.error，不用「整体 OK」掩盖。
- */
+/** ANA 列表导航：切栏目、扫描、按标题和期限打开卡片。广告和记账在 ChallengeBoost、DailyAdTask。 */
 class AutomationEngine(
     private val svc: AutoAccessibilityService,
     private val st: AppSettings
@@ -44,82 +23,18 @@ class AutomationEngine(
     private var lastOpenError = "card_open_failed"
     private var lastDetailObservation: DetailObservation? = null
 
-    private val cardRe = Regex("(移動手段問わず|自転車|徒歩|車)\\s*で?\\s*(\\d+)\\s*km")
-    private val detailRe = Regex("(移動手段問わず|自転車|徒歩|車)\\s*で?\\s*(\\d+)\\s*km")
-
     private val stop: Boolean get() = AutoAccessibilityService.stopRequested
 
-    suspend fun execute(runId: String, queue: MutableList<AutoTask>): RunOutcome {
-        Logger.i("ENGINE", "run=$runId tasks=${queue.size} adTarget=${st.adTarget} today=${st.dayToday} tomorrow=${st.dayTomorrow}")
-        overlay.show()
-        try {
-            wakeScreen()
-            ensureForeground()
-            recoverToEarnTab()
 
-            val adTasks = queue.filter { it.kind == TaskKind.AD }
-            if (adTasks.isEmpty()) {
-                Logger.i("ENGINE", "ad section skipped (not selected or target reached at build time)")
-            } else {
-                runAds(adTasks)
-            }
-
-            for (off in listOf(0, 1)) {
-                if (stop) break
-                val group = queue.filter { it.kind == TaskKind.CHALLENGE && it.dayOffset == off }.toMutableList()
-                if (group.isEmpty()) continue
-                val produced = ArrayList<AutoTask>()
-                runChallengeDayV10(off, group, produced)
-                // 队列粒度：用「日期 × 分类 × 实际卡片」替换 scope 占位项
-                queue.removeAll(group)
-                queue.addAll(produced)
-            }
-        } catch (t: Throwable) {
-            Logger.e("ENGINE", "execute crashed: ${t.message}", t)
-        } finally {
-            overlay.hide()
-        }
-
-        val success = queue.count { it.state == TaskState.SUCCESS }
-        val failed = queue.count { it.state == TaskState.FAILED }
-        val unconfirmed = queue.count { it.state == TaskState.UNCONFIRMED }
-        val already = queue.count { it.state == TaskState.ALREADY_DONE }
-        val skipped = queue.count { it.state == TaskState.SKIPPED || it.state == TaskState.PENDING }
-
-        val detail = queue.joinToString("; ") { t ->
-            "${t.id}=${t.state}" + (if (t.error.isNotEmpty()) "(${t.error})" else "")
-        }
-        Logger.i("ENGINE", "queue result: $detail")
-        return RunOutcome(runId, success, failed, unconfirmed, already, skipped, stop, detail)
-    }
-
-
-    /** R39 reuses only R30/R32 discovery and target-validated opening; legacy ad/claim code is not called. */
-    suspend fun challengeCandidates(cat: Cat): List<ChallengeCard> {
-        wakeScreen()
-        ensureForeground()
-        if (!ensureListPage() || !ensureChallengeTab() || !ensureJoinableTab() || !selectDate(0)) return emptyList()
-        check(scrollToTop()) { "challenge_list_top_unavailable" }
-        val todayNode = ui.activeNodes(pkg = pkg).firstOrNull { ui.label(it) == "今日" } ?: return emptyList()
-        val dateBounds = Rect(); todayNode.getBoundsInScreen(dateBounds)
-        val (width, _) = screen()
-        repeat(4) { ui.swipe((width * .35).toInt(), dateBounds.centerY(), (width * .92).toInt(), dateBounds.centerY(), 450); delay(400) }
-        val all = ui.activeNodes(pkg = pkg).firstOrNull { ui.label(it) == "すべて" } ?: error("all_category_chip_not_observed")
-        val allBounds = Rect(); all.getBoundsInScreen(allBounds)
-        ui.tap(allBounds.centerX(), allBounds.centerY()); delay(1300)
-        return discoverAllCards().map { it.card }.filter { it.cat == cat }.distinctBy { it.key }
-    }
     suspend fun openChallenge(card: ChallengeCard): Boolean {
         val m = card.meters ?: return false
-        val fromCurrentScreen=continueInCategory==card.cat&&todayList(card.cat)!=null
+        val fromCurrentScreen=continueInCategory==card.cat&&dayList(card.cat,"今日")!=null
         continueInCategory=null
-        return openCardFromTop(card.cat, m, card.title, applyFilter = false, resetToTop = !fromCurrentScreen)
+        return openCardFromTop(card.cat, m, card.title, resetToTop = !fromCurrentScreen)
     }
 
     private var activeFilteredCategory: Cat? = null
     private var continueInCategory:Cat?=null
-    private data class PreparedTop(val category:Cat,val window:Int,val position:String)
-    private var preparedTomorrowTop:PreparedTop?=null
     private val skippedLogged = mutableSetOf<String>()
     private fun categoryRow(): AccessibilityNodeInfo? {
         ui.refreshCache()
@@ -270,37 +185,21 @@ class AutomationEngine(
         error("category_visual_obscured_timeout")
     }
     /** Scroll the observed Compose strip itself; never accept a parent-pager gesture as progress. */
-    private suspend fun scrollCategoryStrip(forward:Boolean,today:Boolean):Boolean {
+    private suspend fun scrollCategoryStrip(forward:Boolean):Boolean {
         awaitClearCategoryFrame()
         val row=categoryRow()?:return false
         val strip=Rect().also(row::getBoundsInScreen)
         val before=categoryStripSignature()
         val direct=if(forward)AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id
         val generic=if(forward)AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        val frame=ui.activeNodes(pkg=pkg,foregroundOnly=true)
-        val nodes=frame.filter{n->val b=Rect();n.getBoundsInScreen(b);n.isVisibleToUser&&strip.contains(b)&&b.width()>=strip.width()/2&&(n.isScrollable||n.actionList.any{it.id==direct||it.id==generic})}
+        val nodes=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{n->val b=Rect();n.getBoundsInScreen(b);n.isVisibleToUser&&strip.contains(b)&&b.width()>=strip.width()/2&&(n.isScrollable||n.actionList.any{it.id==direct||it.id==generic})}
         Evidence.write(svc,"category_strip_actions_"+System.currentTimeMillis()+".txt",nodes.joinToString("\n"){n->val b=Rect();n.getBoundsInScreen(b);n.className.toString()+" bounds="+b+" scrollable="+n.isScrollable+" actions="+n.actionList.map{it.id}})
-        // A scrollable strip can already be at its forward edge. It can still return left.
-        // No positive-direction input there: leave promo handling and the one reverse scan to the caller.
-        if(today&&forward&&nodes.size==1){
-            val host=frame.singleOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/category_filter_compose_view"}
-            val n=nodes.single()
-            if(host!=null&&host.isEnabled&&host.windowId==row.windowId&&n.windowId==row.windowId&&
-                n.isEnabled&&n.isScrollable&&Rect().also(host::getBoundsInScreen)==strip&&Rect().also(n::getBoundsInScreen)==strip){
-                val actions=n.actionList.map{it.id}
-                if(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id in actions&&
-                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD in actions&&direct !in actions&&generic !in actions)return false
-            }
-        }
         for(n in nodes){
             val action=if(n.actionList.any{it.id==direct})direct else generic
             if(n.performAction(action)){delay(700);ui.refreshCache();if(categoryStripSignature()!=before&&categoryStripSignature()!="missing"){Logger.i("CHSTRIP","native action moved forward="+forward);return true}}
         }
-        val plan=CategoryDragPlan.points(strip.left,strip.right,forward)?:return false
-        ui.swipeSlow(plan.first,strip.centerY(),plan.second,strip.centerY(),1400);delay(650);ui.refreshCache()
-        val after=categoryStripSignature();val moved=after!="missing"&&after!=before
-        Logger.i("CHSTRIP","slow drag forward="+forward+" moved="+moved)
-        return moved
+        // 12/17: a strip without this scroll action is at its edge; 314 drags sent there since 12/06 moved nothing.
+        return false
     }
     /** H14 R5c: action ids of the scrollable nodes filling the observed strip (read only, no gesture). */
     private fun categoryStripActions():List<List<Int>> {
@@ -321,7 +220,7 @@ class AutomationEngine(
     }
     /** H14 R5c: the 明日 page is trusted only on 明日, at the top, with a card list that does not belong to another category. */
     private suspend fun finishTomorrowCategory(cat:Cat,how:String):Boolean {
-        check(scrollToTop()){"filtered_list_top_not_verified_"+cat}
+        check(scrollToTop(confirm=true)){"filtered_list_top_not_verified_"+cat}
         delay(700)
         check(dateLabel()=="明日"){"tomorrow_date_lost_after_category"}
         ui.refreshCache();val(_,h)=screen()
@@ -330,21 +229,13 @@ class AutomationEngine(
         check(TomorrowCategoryStart.listAgrees(cat,parsed)){"tomorrow_category_list_mismatch_"+cat+"_"+parsed}
         seenDailyTitles.clear(); observedDailyTitles=0
         activeFilteredCategory=cat
-        preparedTomorrowTop=tomorrowTop(cat)
         dumpUi("category_"+cat.name+"_verified")
         Logger.i("CHQUEUE","category="+cat+" iconSelected=true tomorrow="+how+" listCats="+parsed)
         return true
     }
-    private fun tomorrowTop(cat:Cat):PreparedTop? {
-        val window=ui.root()?.takeIf{it.packageName?.toString()==pkg}?.windowId?:return null
-        if(dateControls().singleOrNull()?.let{ui.label(it)}!="明日"||nativeListAtTop()!=true||categoryRow()==null)return null
-        val position=dailyPositionSignature().takeIf{it.isNotEmpty()}?:return null
-        return PreparedTop(cat,window,position)
-    }
-
-    private fun todayList(cat:Cat):String?{
+    private fun dayList(cat:Cat,day:String):String?{
         if(stop||TokyoDate.of()!=scanDate||activeFilteredCategory!=cat||ui.currentPackage()!=pkg||
-            dateControls().singleOrNull()?.let{ui.label(it)}!="今日"||!listShown()||categoryRow()==null)return null
+            dateControls().singleOrNull()?.let{ui.label(it)}!=day||!listShown()||categoryRow()==null)return null
         if(MaxBoostCoordinator.visible(svc)||ui.activeNodes(pkg=pkg,foregroundOnly=true).any{
             it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/design_bottom_sheet"})return null
         return dailyPositionSignature().takeIf{it.isNotEmpty()}
@@ -448,14 +339,17 @@ class AutomationEngine(
     }
 
     /** Keep a proven native joinable list in place after closing the task's final Boost dialog. */
-    suspend fun keepTodayCategory(cat:Cat):Boolean {
-        val position=todayList(cat)?:return false
+    suspend fun keepCategory(cat:Cat,dayOffset:Int=0):Boolean {
+        val day=if(dayOffset==1)"明日" else "今日"
+        // Scrolled down, the list hides its date and category row: go back up once instead of preparing the column again.
+        if(activeFilteredCategory==cat&&listShown()&&categoryRow()==null&&!MaxBoostCoordinator.visible(svc)&&limitedSheetNodes().isEmpty())scrollToTop()
+        val position=dayList(cat,day)?:return false
         val selected=try{tomorrowTiles().second.filter{it.kind==TomorrowCategoryStart.Kind.SELECTED}}
         catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){return false}
-        if(selected.singleOrNull()?.cat!=cat||todayList(cat)!=position)return false
+        if(selected.singleOrNull()?.cat!=cat||dayList(cat,day)!=position)return false
         continueInCategory=cat
-        Logger.i("CHQUEUE","category=$cat reused_after_max=true")
+        Logger.i("CHQUEUE","category=$cat reused_after_max=true day=$day")
         return true
     }
     /** R40: actual icon selection inside the native strip; never fall back to all-category scanning. */
@@ -464,14 +358,15 @@ class AutomationEngine(
         recordLogin:Boolean=dayOffset==0): Boolean {
         check(dayOffset==0||dayOffset==1){"bad_day_offset"}
         continueInCategory=null
-        preparedTomorrowTop=null
         // H14 R5: the evening pass (dayOffset 1) only navigates; it never writes today's login record.
         wakeScreen(); ensureForeground()
         if(MaxBoostCoordinator.visible(svc))MaxBoostCoordinator.refuseGenericNavigation(svc)
+        // 12/17: already on ANA's challenge list (column to column): two steady reads, once. Fresh from home or a restart: as before.
+        val onList=ui.currentPackage()==pkg&&listShown()&&tabsVisible()&&hasJoinableTab()&&limitedSheetNodes().isEmpty()
         suspend fun prepareHere(tag:String):Boolean {
             val flow=StartupFlow(svc)
             val first=flow.prepare(tag+System.currentTimeMillis(),launch=false,
-                allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin)
+                allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin,steadyReads=if(onList)2 else 6)
             if(first.ok)return true
             Logger.w("CHQUEUE","category=$cat "+tag+" refused state="+first.loginState+" reason="+first.reason)
             val resume=resumeOnCategoryPopup
@@ -487,9 +382,11 @@ class AutomationEngine(
         clearCategoryOverlays()
         check(ensureListPage() && ensureChallengeTab()) { "filtered_list_unreachable" }
         clearCategoryOverlays()
-        val catNavReady=prepareHere("CATNAV")
-        if(deferredAfterResume?.invoke(cat)==true)return false
-        check(catNavReady){"category_popup_blocks_navigation"}
+        if(!onList){
+            val catNavReady=prepareHere("CATNAV")
+            if(deferredAfterResume?.invoke(cat)==true)return false
+            check(catNavReady){"category_popup_blocks_navigation"}
+        }
         // A selected joinable tab does not expand its collapsed header when tapped again.
         check(scrollToTop()) { "filtered_navigation_top_not_verified" }
         if(categoryRow()==null){
@@ -502,7 +399,7 @@ class AutomationEngine(
             val r=Rect();(categoryRow()?:error("category_strip_disappeared")).getBoundsInScreen(r)
             val allVisible=ui.activeNodes(pkg=pkg,foregroundOnly=true).any{n->val b=Rect();n.getBoundsInScreen(b);n.isVisibleToUser&&ui.label(n)=="すべて"&&r.contains(b)&&b.width()>0}
             if(allVisible)break
-            if(!scrollCategoryStrip(false,dayOffset==0))break
+            if(!scrollCategoryStrip(false))break
         }
         ui.refreshCache()
         val all = ui.activeNodes(pkg = pkg,foregroundOnly=true).firstOrNull { it.isVisibleToUser && ui.label(it) == "すべて" }
@@ -578,7 +475,7 @@ class AutomationEngine(
                     } }?:error("category_selected_screenshot_unavailable")
                     val cards = visibleDailyCards(cat)
                     if (isSelected) {
-                        check(scrollToTop()) { "filtered_list_top_not_verified_"+cat }
+                        check(scrollToTop(confirm=true)) { "filtered_list_top_not_verified_"+cat }
                         delay(700)
                         seenDailyTitles.clear(); observedDailyTitles=0
                         activeFilteredCategory = cat
@@ -590,7 +487,7 @@ class AutomationEngine(
                 }
                 error("category_selection_not_verified_" + cat)
             }
-            if(!scrollCategoryStrip(true,dayOffset==0)){
+            if(!scrollCategoryStrip(true)){
                 // A promo can cover the target and leave other chips visible. Re-read after a verified close.
                 if(scan<7&&!lateOverlayDismissed&&!stop&&TokyoDate.of()==scanDate&&dismissCategoryOverlay()){
                     lateOverlayDismissed=true
@@ -867,10 +764,8 @@ class AutomationEngine(
         // node, a stuck position that could still scroll, or the screen budget used up is a failed scan, not "these cards".
         fun partial(why:String):List<LimitedListCard> {check(!strict){"tomorrow_list_scan_incomplete_"+why};return emptyList()}
         check(activeFilteredCategory==cat&&ensureListPage()){"limited_category_context_lost"}
-        val prepared=preparedTomorrowTop
-        preparedTomorrowTop=null
-        if(strict&&prepared!=null&&prepared==tomorrowTop(cat))Logger.i("TOPSHADOW","category=$cat reused_prepared_top=true")
-        else check(scrollToTop()){"limited_top_not_verified"}
+        continueInCategory=null
+        check(scrollToTop()){"limited_top_not_verified"}
         val found=linkedMapOf<String,LimitedListCard>();var previous="";var stable=0
         repeat(40){
             check(!stop&&AutoAccessibilityService.isConnected()&&TokyoDate.of()==scanDate){"limited_scan_cancelled"}
@@ -903,9 +798,19 @@ class AutomationEngine(
     }
     /** Opens exactly the card with this title AND this period; two identical cards open nothing. */
     suspend fun openLimitedCard(card:LimitedListCard):Boolean {
-        if(activeFilteredCategory!=card.page||!ensureListPage()||!scrollToTop())return false
-        delay(1200);val(w,h)=screen()
-        repeat(40){
+        if(activeFilteredCategory!=card.page||!ensureListPage())return false
+        // The cards are taken in list order, so the next one is here or just below; the top is only the fallback.
+        val here=if(continueInCategory==card.page)findLimitedCard(card,8) else null
+        if(here!=null)Logger.i("CHAL","open from current position category=${card.page} title=${card.title} ok=$here")
+        else if(!scrollToTop())return false else delay(1200)
+        val opened=here?:(findLimitedCard(card,40)==true)
+        continueInCategory=card.page.takeIf{opened}
+        return opened
+    }
+    /** null: the card is not within [screens] screens of here. false: it was seen but must not or did not open. */
+    private suspend fun findLimitedCard(card:LimitedListCard,screens:Int):Boolean? {
+        val(w,h)=screen()
+        repeat(screens){
             if(stop||limitedAbort)return false
             ui.refreshCache()
             val hits=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{it.isVisibleToUser&&it.isEnabled&&it.viewIdResourceName=="$pkg:id/text_name"&&
@@ -921,12 +826,12 @@ class AutomationEngine(
                 }
                 ui.swipe((w*0.97).toInt(),(h*0.70).toInt(),(w*0.97).toInt(),(h*0.52).toInt(),400);delay(900);return@repeat
             }
-            val list=ui.activeNodes(pkg=pkg,foregroundOnly=true).firstOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}?:return false
+            val list=ui.activeNodes(pkg=pkg,foregroundOnly=true).firstOrNull{it.isVisibleToUser&&it.viewIdResourceName=="$pkg:id/list"}?:return null
             val signature=dailyPositionSignature()
-            if(!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)){val(ww,hh)=screen();swipeListWithFallback(ww,hh,false)}
-            delay(650);if(dailyPositionSignature()==signature)return false
+            if(!list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))swipeListWithFallback(w,h,false)
+            delay(650);if(dailyPositionSignature()==signature)return null
         }
-        return false
+        return null
     }
     /** What the open detail sheet itself shows; the two join controls' own texts are kept out of the condition text. */
     fun limitedDetail():LimitedDetail {
@@ -985,16 +890,7 @@ class AutomationEngine(
                 if(SystemClock.elapsedRealtime()>until-120_000L){Logger.w("LIMITED","video_join_never_started");dumpUi("limited_video_join_never_started");return VideoJoinTap.RETURNED}
                 delay(1000);continue
             }
-            val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
-            val resume=if(ui.currentPackage()==pkg)ui.foregroundNodes().filter{it.isVisibleToUser&&MedalVideoPolicy.resumeLabel(ui.label(it))}.singleOrNull() else null
-            if(resume!=null){ui.click(resume);delay(1500);continue}
-            if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
-            val x=close.identifyClose()
-            if(x!=null){
-                val cr=close.controlBounds(x)
-                if(close.observedTapOnly&&cr!=null&&cr.width()>0&&cr.height()>0)ui.tap(cr.centerX(),cr.centerY()) else ui.click(x)
-                delay(2000)
-            }else delay(1500)
+            close.watchTurn()
         }
         Logger.w("LIMITED","video_join_not_closed_in_180s")
         limitedAbort=true
@@ -1043,7 +939,8 @@ class AutomationEngine(
     suspend fun closeLimitedDetail(){
         if(limitedAbort||ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return
         val close=limitedSheetNodes().firstOrNull{it.viewIdResourceName=="$pkg:id/close"&&it.isClickable}
-        if(close!=null){val r=Rect();close.getBoundsInScreen(r);ui.tap(r.centerX(),r.centerY())}else if(limitedSheetNodes().isNotEmpty())ui.back()
+        if(close!=null){val r=Rect();close.getBoundsInScreen(r);ui.tap(r.centerX(),r.centerY())}
+        else if(limitedSheetNodes().isNotEmpty())ui.back() else return
         delay(1000)
     }
 
@@ -1112,19 +1009,8 @@ class AutomationEngine(
                     Logger.w("TOMORROW","unlock_video_never_started");tapLabel{it=="今はしない"};return UnlockTap.NOT_DISPATCHED}
                 delay(1000);continue
             }
-            val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
-            // R5b review: Google's keep-watching prompt lives in ANA's own process; never match 「続ける」 in another app,
-            // and never keep watching past the pass's own window.
-            val resume=if(ui.currentPackage()==pkg)ui.foregroundNodes().filter{it.isVisibleToUser&&MedalVideoPolicy.resumeLabel(ui.label(it))}.singleOrNull() else null
-            if(resume!=null&&ui.currentPackage()==pkg&&ReserveDay.active?.let{ReserveDay.live(it.target)}!=false){ui.click(resume);delay(1500);continue}
-            if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
-            // R5b review 2: no canvas probe touch on the unlock video either; only a visible close control is used.
-            val x=close.identifyClose()
-            if(x!=null){
-                val r=close.controlBounds(x)
-                if(close.observedTapOnly&&r!=null&&r.width()>0&&r.height()>0)ui.tap(r.centerX(),r.centerY()) else ui.click(x)
-                delay(2000)
-            }else delay(1500)
+            // R5b review: never keep watching past the pass's own window, and no canvas probe touch on the unlock video.
+            close.watchTurn(mayResume=ReserveDay.active?.let{ReserveDay.live(it.target)}!=false)
         }
         Logger.w("TOMORROW","unlock_video_not_closed_in_180s")
         return if(left)UnlockTap.STUCK else UnlockTap.NOT_DISPATCHED
@@ -1155,13 +1041,7 @@ class AutomationEngine(
             else->false}}.getOrElse{
             if(it is kotlinx.coroutines.CancellationException)throw it;false}
     }
-    @Volatile var tomorrowPage:Cat?=null;private set
-    suspend fun prepareTomorrowCategory(cat:Cat):Boolean {
-        tomorrowPage=null
-        val ok=prepareFilteredCategory(cat,allowLoginSubmission=false,dayOffset=1)&&dateLabel()=="明日"
-        if(ok)tomorrowPage=cat
-        return ok
-    }
+    suspend fun prepareTomorrowCategory(cat:Cat)=prepareFilteredCategory(cat,allowLoginSubmission=false,dayOffset=1)&&dateLabel()=="明日"
     suspend fun scanTomorrowCards(cat:Cat):List<TomorrowCard> = scanLimitedCards(cat,strict=true).map{TomorrowCard(cat,it.title,it.deadline)}
     suspend fun openTomorrowCard(card:TomorrowCard)=openLimitedCard(LimitedListCard(card.page,card.title,card.period))
 
@@ -1192,24 +1072,6 @@ class AutomationEngine(
         n.getBoundsInScreen(r)
         return r.top
     }
-
-    /**
-     * App 的奖励到账弹窗。
-     *
-     * 注意匹配必须收紧：真机里「参加中」列表有一条常驻提示
-     * 「11/14まで報酬を受け取りましょう！」，早期用 contains("報酬を受け取")
-     * 会把它当成奖励弹窗，导致「点了视频按钮 0.08 秒就报 reward confirmed」
-     * 的荒谬结果（R6 实测）。这里排除「ましょう」这类提示语。
-     */
-    private fun hasRewardPopup(labels: List<String>): Boolean =
-        labels.any {
-            val t = it.trim()
-            (t.contains("報酬をゲット") && !t.contains("報酬をゲットしよう")) ||
-                t.contains("報酬が確定") ||
-                t.contains("ポイントを獲得") ||
-                t.contains("報酬を受け取りました") ||
-                (t.contains("報酬を受け取") && !t.contains("ましょう"))
-        }
 
     private fun tabsVisible(): Boolean {
         val labels = ui.activeLabels(pkg = pkg)
@@ -1281,330 +1143,6 @@ class AutomationEngine(
         Logger.i("ENGINE", "recover done tabsVisible=${tabsVisible()}")
     }
 
-    /** 读取顶部积分，优先带千分位的数字。 */
-    private fun readPoints(): Int? {
-        var best: Int? = null
-        var bestScore = -1
-        for (n in ui.snapshot()) {
-            val t = n.text?.toString()?.trim() ?: continue
-            if (t.isEmpty() || topOf(n) > 320) continue
-            val digits = t.replace(",", "")
-            if (!digits.matches(Regex("\\d+"))) continue
-            val v = digits.toIntOrNull() ?: continue
-            val score = if (t.contains(",")) 1_000_000 + v else v
-            if (score > bestScore) {
-                bestScore = score
-                best = v
-            }
-        }
-        return best
-    }
-
-    /** 读取「今日の視聴済み回数 x/y」。读不到返回 null，由调用方决定降级策略。 */
-    private fun readAdDone(): Int? {
-        var fallback: Int? = null
-        for (n in ui.snapshot()) {
-            val l = ui.label(n)
-            if (l.isEmpty()) continue
-            val m = Regex("(\\d+)\\s*/\\s*(\\d+)").find(l) ?: continue
-            val a = m.groupValues[1].toIntOrNull() ?: continue
-            val b = m.groupValues[2].toIntOrNull() ?: continue
-            if (b in 1..100) {
-                if (b == 25) return a
-                if (fallback == null) fallback = a
-            }
-        }
-        return fallback
-    }
-
-    // ------------------------------------------------------------ 广告任务
-
-    private suspend fun openAdsTab(): Boolean {
-        val (w, h) = screen()
-        val tab = ui.find(Sel.TAB_ADS, maxTop = 300)
-        if (tab != null) ui.click(tab) else ui.tap((w * 0.583).toInt(), (h * 0.145).toInt())
-        delay(2200)
-        val ok = tabsVisible()
-        Logger.i("AD", "ads tab open=$ok")
-        return ok
-    }
-
-    private suspend fun startOneAd(): Boolean {
-        val (w, h) = screen()
-        val btn = ui.find(Sel.WATCH_AD, minTop = 300, maxTop = (h * 0.88).toInt())
-        if (btn != null) {
-            Logger.i("AD", "tap node '${ui.label(btn)}'")
-            ui.click(btn)
-        } else {
-            val x = w / 2
-            val y = (h * 0.6406).toInt()
-            Logger.i("AD", "no readable node, tap ($x,$y)")
-            ui.tap(x, y)
-        }
-        delay(3500)
-        if (tabsVisible()) {
-            Logger.w("AD", "still on ads page -> not started")
-            return false
-        }
-        Logger.i("AD", "ad activity detected")
-        return true
-    }
-
-    private suspend fun runAds(tasks: List<AutoTask>) {
-        if (!openAdsTab()) {
-            for (t in tasks) {
-                t.state = TaskState.FAILED
-                t.error = "ads_tab_unreachable"
-                t.finishedAt = System.currentTimeMillis()
-            }
-            return
-        }
-
-        val appDone = readAdDone()
-        val localDone = RunStore.adDone(svc, Dates.today())
-        val base = appDone ?: localDone
-        val toRun = (st.adTarget - base).coerceAtLeast(0)
-        Logger.i("AD", "done_app=${appDone ?: "unreadable"} done_local=$localDone base=$base target=${st.adTarget} toRun=$toRun")
-
-        if (toRun == 0) {
-            for (t in tasks) {
-                t.state = TaskState.SKIPPED
-                t.note = "目标已完成（base=$base target=${st.adTarget}）"
-                t.finishedAt = System.currentTimeMillis()
-            }
-            Logger.i("AD", "target already satisfied, nothing to do")
-            return
-        }
-
-        var pointsBefore = readPoints()
-        var ran = 0
-        var fails = 0
-
-        for (t in tasks) {
-            if (stop) {
-                t.state = TaskState.SKIPPED
-                t.note = "用户停止"
-                continue
-            }
-            if (ran >= toRun) {
-                t.state = TaskState.SKIPPED
-                t.note = "已达当日目标"
-                continue
-            }
-            ran++
-            t.startedAt = System.currentTimeMillis()
-            t.state = TaskState.RUNNING
-            if (!tabsVisible()) {
-                Logger.w("AD", "not on app tabs before ad -> recover")
-                recoverToEarnTab()
-                if (!openAdsTab()) {
-                    t.state = TaskState.FAILED
-                    t.error = "ads_tab_lost"
-                    t.finishedAt = System.currentTimeMillis()
-                    break
-                }
-            }
-
-            if (!startOneAd()) {
-                t.state = TaskState.FAILED
-                t.error = "ad_not_started"
-                t.finishedAt = System.currentTimeMillis()
-                fails++
-                if (fails >= 2) {
-                    Logger.w("AD", "two consecutive start failures, abort ad section")
-                    break
-                }
-                continue
-            }
-
-            val r = waitAdFinish()
-            val pts = readPoints()
-            val grew = pointsBefore != null && pts != null && pts > pointsBefore
-            t.state = when {
-                grew -> TaskState.SUCCESS
-                r == AdOutcome.REWARD_CONFIRMED -> TaskState.SUCCESS // App 自己弹了「報酬をゲット！」
-                r == AdOutcome.WATCH_COMPLETED -> TaskState.UNCONFIRMED
-                r == AdOutcome.PAGE_RETURNED -> TaskState.UNCONFIRMED
-                else -> TaskState.FAILED
-            }
-            t.note = "outcome=$r points=${pointsBefore ?: "?"}->${pts ?: "?"}"
-            t.error = when (t.state) {
-                TaskState.FAILED -> "outcome_$r"
-                TaskState.UNCONFIRMED -> "reward_unconfirmed"
-                else -> ""
-            }
-            t.finishedAt = System.currentTimeMillis()
-            Logger.i("AD", "task=${t.id} state=${t.state} ${t.note}")
-
-            if (grew) {
-                pointsBefore = pts
-                RunStore.bumpAdDone(svc, Dates.today())
-                fails = 0
-            } else if (r == AdOutcome.WATCH_COMPLETED || r == AdOutcome.PAGE_RETURNED) {
-                // App 已返回广告页，视为一次观看被记账（奖励另行确认）
-                RunStore.bumpAdDone(svc, Dates.today())
-                fails = 0
-            } else {
-                fails++
-            }
-
-            delay(1200)
-            if (!tabsVisible() && !openAdsTab()) break
-        }
-        Logger.i("AD", "section done ran=$ran confirmed=${tasks.count { it.state == TaskState.SUCCESS }}")
-    }
-
-    private suspend fun waitAdFinish(): AdOutcome {
-        val (w, h) = screen()
-        val start = System.currentTimeMillis()
-        var sawEndCard = false
-        var sawReward = false
-        var rewardDismissTries = 0
-        var closeAttempts = 0
-
-        while (System.currentTimeMillis() - start < 90_000) {
-            if (stop) {
-                Logger.w("AD", "stop requested during ad")
-                return AdOutcome.PAGE_RETURNED
-            }
-            val elapsed = System.currentTimeMillis() - start
-            val pkgNow = ui.currentPackage()
-
-            if (pkgNow != null && pkgNow != pkg) {
-                if (pkgNow == "com.android.vending") {
-                    // 广告 CTA 可能把 Play 商店整个拉起：先返回，仍在则点顶部关闭工作表
-                    Logger.i("AD", "play store -> back")
-                    ui.back()
-                    delay(1600)
-                    if (ui.currentPackage() == "com.android.vending") {
-                        Logger.i("AD", "still vending -> close sheet")
-                        ui.tap(w / 2, (h * 0.12).toInt())
-                    }
-                } else {
-                    Logger.i("AD", "external app $pkgNow -> back")
-                    ui.back()
-                }
-                delay(2000)
-                continue
-            }
-
-            val labels = ui.snapshot().map { ui.label(it) }.filter { it.isNotEmpty() }
-
-            if (labels.any { it.contains("看下一个") }) {
-                sawEndCard = true
-                Logger.i("AD", "tap 看下一个")
-                ui.find(listOf("看下一个"))?.let { ui.click(it) }
-                delay(3200)
-                continue
-            }
-            if (labels.any { it.contains("关闭工作表") }) {
-                Logger.i("AD", "close sheet node")
-                ui.tap(w / 2, (h * 0.12).toInt())
-                delay(1800)
-                continue
-            }
-            if (labels.any { it.contains("一探究竟") }) sawEndCard = true
-
-            if (hasBoostDialog(labels)) {
-                Logger.i("AD", "boost dialog visible -> join confirmed")
-                sawReward = true
-                return AdOutcome.REWARD_CONFIRMED
-            }
-
-            if (hasRewardPopup(labels)) {
-                if (!sawReward) Logger.i("AD", "reward popup detected -> reward confirmed by app UI")
-                sawReward = true
-                // 该弹窗在 WebView 里，节点不可点；最多试 2 次后直接用返回键退出，
-                // 否则会一直命中同一个弹窗空耗到 90s 超时。
-                if (rewardDismissTries < 2) {
-                    rewardDismissTries++
-                    val btn = ui.find(listOf("OK", "受け取る", "閉じる"))
-                    if (btn != null) ui.click(btn) else ui.tap(w / 2, (h * 0.60).toInt())
-                    delay(1200)
-                } else {
-                    Logger.i("AD", "reward popup persists -> back")
-                    ui.back()
-                    delay(1200)
-                    if (hasRewardPopup(ui.snapshot().map { ui.label(it) })) {
-                        ui.back()
-                        delay(1000)
-                    }
-                    return AdOutcome.REWARD_CONFIRMED
-                }
-                continue
-            }
-
-            if (tabsVisible()) {
-                val dur = System.currentTimeMillis() - start
-                // 广告刚关的瞬间 Boost 弹窗还没渲染出来，先等一拍再判断，
-                // 否则会把「参加确认弹窗」漏掉（R9 实测 rounds=1 joined=false）。
-                delay(2200)
-                if (hasBoostDialog(ui.snapshot().map { ui.label(it) })) {
-                    Logger.i("AD", "boost dialog appeared after ad -> join confirmed")
-                    return AdOutcome.REWARD_CONFIRMED
-                }
-                Logger.i("AD", "back on ads page after ${dur}ms endCard=$sawEndCard reward=$sawReward")
-                return when {
-                    sawReward -> AdOutcome.REWARD_CONFIRMED
-                    sawEndCard || dur >= 12_000 -> AdOutcome.WATCH_COMPLETED
-                    else -> AdOutcome.PAGE_RETURNED
-                }
-            }
-
-            if (elapsed > 40_000 && closeAttempts < 3) {
-                Logger.i("AD", "fallback close ${closeAttempts + 1} at ${elapsed}ms")
-                tapTopRightTwice()
-                closeAttempts++
-                delay(2200)
-                if (!tabsVisible()) {
-                    ui.back()
-                    delay(1000)
-                }
-                continue
-            }
-            delay(1800)
-        }
-
-        if (hasRewardPopup(ui.snapshot().map { ui.label(it) })) {
-            Logger.i("AD", "reward popup at timeout -> confirmed")
-            ui.find(listOf("OK", "受け取る"))?.let { ui.click(it) }
-            delay(1200)
-            return AdOutcome.REWARD_CONFIRMED
-        }
-        Logger.w("AD", "ad timeout 90s, escape")
-        ui.back()
-        delay(700)
-        ui.back()
-        return AdOutcome.TIMEOUT
-    }
-
-    /**
-     * 关闭广告。
-     *
-     * 各家广告的关闭按钮都在右上角但位置有差异：
-     * 五行广告实测 × 在 (0.94w, 0.051h)，Pangle 是「转圈→×」两步。
-     * 单点一个坐标经常点不中，导致广告关不掉、也回不到详情页触发 Boost 弹窗。
-     */
-    private suspend fun tapTopRightTwice() {
-        val (w, h) = screen()
-        val candidates = listOf(
-            (w * 0.94).toInt() to (h * 0.051).toInt(),
-            (w * 0.917).toInt() to (h * 0.076).toInt(),
-            (w * 0.88).toInt() to (h * 0.10).toInt()
-        )
-        for ((x, y) in candidates) {
-            ui.tap(x, y)
-            delay(1100)
-            val pkgNow = ui.currentPackage().orEmpty()
-            // 已经离开广告页就不用继续试
-            if (pkgNow.isNotEmpty() && !pkgNow.contains("ad") && pkgNow != "com.android.chrome") {
-                if (pkgNow == pkg) return
-            }
-        }
-        // 两步关闭（转圈变 × 的场景）
-        ui.tap(candidates[0].first, candidates[0].second)
-        delay(900)
-    }
 
     // -------------------------------------------------------- 挑战任务
 
@@ -1740,562 +1278,6 @@ class AutomationEngine(
         return false
     }
 
-    /** 明日列表首次需要看一条视频解锁；解锁失败则记录并继续（后续扫描会自然失败）。 */
-    private suspend fun dismissUnlock() {
-        val a = ui.find(listOf("解除する"))
-        val b = ui.find(listOf("動画を見てロックを解除"))
-        if (a == null && b == null) return
-        Logger.i("CHAL", "unlock overlay present")
-        a?.let { ui.click(it); delay(1600) }
-        ui.find(listOf("動画を見てロックを解除"))?.let { ui.click(it); delay(2600) }
-        val r = waitAdFinish()
-        Logger.i("CHAL", "unlock ad outcome=$r")
-        delay(1500)
-        ui.find(listOf("閉じる"))?.let { ui.click(it); delay(800) }
-    }
-
-    private fun readCards(): List<CardHit> {
-        val out = ArrayList<CardHit>()
-        val (_, h) = screen()
-        for (n in ui.snapshot()) {
-            val l = ui.label(n)
-            if (l.isEmpty()) continue
-            val m = cardRe.find(l) ?: continue
-            val cat = Cat.ofJp(m.groupValues[1]) ?: continue
-            val km = m.groupValues[2].toIntOrNull() ?: continue
-            val top = topOf(n)
-            // 排除顶部标签栏与底部广告条区域，避免点到广告
-            if (top < 300 || top > (h * 0.86).toInt()) continue
-            out.add(CardHit(cat, km, n))
-        }
-        if (out.isEmpty()) dumpUi("nocards")
-        return out
-    }
-
-    private fun detailMatch(): Pair<Cat, Int>? {
-        val (_, h) = screen()
-        val cands = ui.snapshot().mapNotNull { n ->
-            val l = ui.label(n)
-            if (l.isEmpty()) return@mapNotNull null
-            val m = detailRe.find(l) ?: return@mapNotNull null
-            val cat = Cat.ofJp(m.groupValues[1]) ?: return@mapNotNull null
-            val km = m.groupValues[2].toIntOrNull() ?: return@mapNotNull null
-            Triple(cat, km, topOf(n))
-        }.filter { it.third in 0..(h * 0.55).toInt() }
-        val first = cands.minByOrNull { it.third } ?: return null
-        return first.first to first.second
-    }
-
-    private suspend fun dismissOk() {
-        val (_, h) = screen()
-        ui.find(listOf("OK", "閉じる"), minTop = (h * 0.45).toInt())?.let {
-            ui.click(it)
-            delay(800)
-        }
-    }
-
-    /**
-     * 打开卡片并领取。只有详情页类别+公里数校验通过才允许点击「10pt に参加予約」，
-     * 只有出现预约成功文案才返回 SUCCESS。
-     */
-    private suspend fun claimCard(hit: CardHit): ClaimResult {
-        Logger.i("CHAL", "open ${hit.cat.jp} ${hit.km}km")
-        ui.click(hit.node)
-        delay(2400)
-
-        val d = detailMatch()
-        if (d == null) {
-            Logger.w("CHAL", "detail unverified -> abort (no blind claim)")
-            ui.back()
-            delay(1200)
-            return ClaimResult.FAIL
-        }
-        if (d.first != hit.cat || d.second != hit.km) {
-            Logger.w("CHAL", "detail mismatch want=${hit.cat.jp}${hit.km} got=${d.first.jp}${d.second}")
-            ui.back()
-            delay(1200)
-            return ClaimResult.FAIL
-        }
-        Logger.i("CHAL", "detail verified ${d.first.jp} ${d.second}km")
-
-        val labels = ui.snapshot().map { ui.label(it) }
-        if (labels.any { it.contains("参加予約日") || it.contains("参加済み") || it.contains("エントリー済み") || it.contains("参加中") }) {
-            Logger.i("CHAL", "already joined/reserved")
-            ui.back()
-            delay(1200)
-            return ClaimResult.ALREADY
-        }
-
-        val (w, h) = screen()
-        ui.swipe(w / 2, (h * 0.78).toInt(), w / 2, (h * 0.45).toInt(), 300)
-        delay(900)
-
-        var ten = findFreeJoinButton()
-        if (ten == null) {
-            // 免费入口可能在广告条下方：把弹层内容向上滚一屏再找
-            Logger.i("CHAL", "free join not visible -> scroll up inside sheet")
-            ui.swipe(w / 2, (h * 0.72).toInt(), w / 2, (h * 0.42).toInt(), 420)
-            delay(1100)
-            ten = findFreeJoinButton()
-        }
-        if (ten == null) {
-            Logger.w("CHAL", "free join button not found")
-            dumpUi("no10pt")
-            ui.back()
-            delay(1200)
-            return ClaimResult.FAIL
-        }
-        dumpUi("detail")
-        val label = ui.label(ten)
-        val (_, sh) = screen()
-        val tr = Rect()
-        ten.getBoundsInScreen(tr)
-        val tx = tr.centerX()
-        val ty = tr.centerY()
-        Logger.i("CHAL", "tap10pt label='$label' at ($tx,$ty) screenH=$sh")
-        // 坐标点击优先：WebView 虚拟节点的 ACTION_CLICK 可能上溯到卡片容器，触发广告
-        ui.tap(tx, ty)
-
-        var ok = false
-        var dup = false
-        var confirm = false
-        var intercepted = ""
-        for (i in 0 until 8) {
-            delay(900)
-            val pkgNow = ui.currentPackage()
-            if (pkgNow != null && pkgNow != pkg) {
-                intercepted = pkgNow
-                Logger.w("CHAL", "tap10pt intercepted by $pkgNow")
-                break
-            }
-            val after = ui.snapshot().map { ui.label(it) }
-            if (after.any {
-                    it.contains("参加予約ができました") || it.contains("参加が完了") ||
-                        it.contains("予約が完了") || it.contains("エントリーが完了") ||
-                        it.contains("参加登録が完了")
-                }) {
-                ok = true
-                break
-            }
-            if (after.any { it.contains("既に参加") || it.contains("参加済み") }) {
-                dup = true
-                break
-            }
-            if (!confirm) {
-                val btn = ui.find(listOf("参加する", "予約する", "エントリーする"), minTop = (sh * 0.40).toInt())
-                if (btn != null) {
-                    Logger.i("CHAL", "confirm dialog -> '${ui.label(btn)}'")
-                    ui.click(btn)
-                    confirm = true
-                }
-            }
-        }
-        if (intercepted.isNotEmpty()) {
-            dumpUi("intercepted")
-            ui.back()
-            delay(1200)
-            return ClaimResult.FAIL
-        }
-        if (ok) dumpUi("success")
-        dismissOk()
-        ui.back()
-        delay(1300)
-        return when {
-            ok -> ClaimResult.SUCCESS
-            dup -> ClaimResult.ALREADY
-            else -> ClaimResult.FAIL
-        }
-    }
-
-    /**
-     * 找「免费参加」入口（页面上的「または Npt に参加」）。
-     *
-     * 真机实测（2026-10-26，720x1650）：
-     *   1) 详情页底部常驻 [広告] 横幅，会盖住「10pt に参加」的可视区域；
-     *   2) 该弹层 WebView 节点极多，自建 snapshot 会被上限截断，
-     *      「または / 10pt」根本不在结果里 —— 必须用系统文本搜索。
-     */
-    private fun findFreeJoinButton(): AccessibilityNodeInfo? {
-        val (_, h) = screen()
-
-        // 双路取节点：系统文本搜索 + 自建遍历。二者在不同页面各有盲区，
-        // 真机实测 findByText 在部分 WebView 快照里返回空，必须互补。
-        fun nodesWith(text: String): List<AccessibilityNodeInfo> {
-            val a = ui.findByText(text)
-            if (a.isNotEmpty()) return a
-            return ui.snapshot().filter { ui.label(it).contains(text) }
-        }
-
-        // 取最靠下的「または」（报酬区也有一个，那在上半屏）
-        val orNode = nodesWith("または")
-            .filter { topOf(it) > (h * 0.45).toInt() }
-            .maxByOrNull { topOf(it) }
-
-        if (orNode != null) {
-            val oy = topOf(orNode)
-            val cands = nodesWith("pt").filter { n ->
-                val l = ui.label(n)
-                val t = topOf(n)
-                l.isNotEmpty() && !l.contains("動画") && !l.contains("広告") &&
-                    t > oy && t < oy + 320
-            }
-            cands.minByOrNull { topOf(it) }?.let {
-                Logger.i("CHAL", "free join via または: '${ui.label(it)}' @${topOf(it)}")
-                return it
-            }
-        }
-
-        // 兜底：直接找下半屏的「に参加」
-        return nodesWith("に参加")
-            .filter { n ->
-                val l = ui.label(n)
-                l.isNotEmpty() && !l.contains("動画") && !l.contains("広告") &&
-                    topOf(n) > (h * 0.45).toInt()
-            }
-            .minByOrNull { topOf(it) }
-    }
-
-    /** 参加后的 Boost 询问弹窗：「チャレンジをはじめました！N回目のブーストをしますか？」 */
-    private fun hasBoostDialog(labels: List<String>): Boolean =
-        labels.any { it.contains("チャレンジをはじめました") } ||
-            labels.any { it.contains("ブーストをしますか") }
-
-    /**
-     * 处理「参加成功 + Boost 询问」弹窗。
-     *
-     * 真机实测完整链路（2026-10-26 手动验证）：
-     *   详情页点「動画を見て Npt〜に参加」→ 播五行广告（约 40-45s，右上角 × 关闭）
-     *   → 弹「チャレンジをはじめました！1回目のブーストをしますか？」
-     *   → 点「ブーストしない」→ 弹「達成目指してがんばりましょう」+ 横幅广告 → 点 OK
-     *   → 卡片从「参加可能」列表消失（参加成功的唯一硬证据）
-     *
-     * @param doBoost 是否继续看广告刷 Boost（默认 false，符合「不做未授权广告」原则）
-     * @return true 表示看到「チャレンジをはじめました」，即参加已被 App 确认
-     */
-    private suspend fun handleBoostDialog(doBoost: Boolean): Boolean {
-        val (w, h) = screen()
-        var joined = false
-        var rounds = 0
-        var idle = 0
-
-        // 广告关闭后 Boost 弹窗有 1-3 秒延迟，必须等它出现再判断，
-        // 否则会像 R9 那样「rounds=1 joined=false」直接错过确认弹窗。
-        delay(2500)
-
-        while (rounds < 12) {
-            rounds++
-            val labels = ui.snapshot().map { ui.label(it) }
-            if (labels.any { it.contains("チャレンジをはじめました") }) joined = true
-
-            if (!hasBoostDialog(labels)) {
-                val okBtn = ui.find(listOf("OK"), exact = true)
-                if (okBtn == null) {
-                    idle++
-                    if (idle >= 3 && joined) break
-                    if (idle >= 5) break
-                    delay(1200)
-                    continue
-                }
-            }
-            idle = 0
-
-            if (hasBoostDialog(labels)) {
-                if (doBoost) {
-                    val boostBtn = ui.find(listOf("動画を見て報酬をブースト"))
-                    if (boostBtn != null) {
-                        Logger.i("CHAL", "boost: watch ad to boost")
-                        ui.click(boostBtn)
-                        delay(2500)
-                        val o = waitAdFinish()
-                        Logger.i("CHAL", "boost ad outcome=$o")
-                        continue
-                    }
-                }
-                val skip = ui.find(listOf("ブーストしない"))
-                if (skip != null) {
-                    Logger.i("CHAL", "boost: skip")
-                    ui.click(skip)
-                } else {
-                    Logger.w("CHAL", "boost: skip button missing -> tap fallback")
-                    ui.tap(w / 2, (h * 0.46).toInt())
-                }
-                delay(2200)
-                continue
-            }
-
-            // 「達成目指してがんばりましょう」这类确认弹窗
-            val ok = ui.find(listOf("OK"), exact = true)
-            if (ok != null) {
-                ui.click(ok)
-                delay(1400)
-                continue
-            }
-            break
-        }
-        Logger.i("CHAL", "boost dialog handled rounds=$rounds joined=$joined")
-        return joined
-    }
-
-    /**
-     * 点视频参加按钮「動画を見て Npt〜に参加」。
-     *
-     * 真机像素实测：蓝色主按钮在 y≈1225-1320（0.74h-0.80h），
-     * 位于底部广告横幅（y≈1420-1515）上方，不会被遮挡。
-     * 该按钮同时是「最高 Boost 档位」的入口（看广告参加高档位）。
-     */
-    private suspend fun tapVideoJoin(): Boolean {
-        val (w, h) = screen()
-        val n = ui.find(
-            listOf("動画を見て"),
-            minTop = (h * 0.60).toInt(),
-            maxTop = (h * 0.90).toInt()
-        )
-        if (n != null) {
-            val r = Rect()
-            n.getBoundsInScreen(r)
-            if (r.width() > 0 && r.height() > 0) {
-                Logger.i("CHAL", "tapVideoJoin via node '${ui.label(n)}' at (${r.centerX()},${r.centerY()})")
-                ui.tap(r.centerX(), r.centerY())
-                return true
-            }
-        }
-        // 兜底：固定比例（真机实测蓝色按钮中心 y≈0.771h）
-        val x = (w * 0.52).toInt()
-        val y = (h * 0.771).toInt()
-        Logger.i("CHAL", "tapVideoJoin via fixed ($x,$y)")
-        ui.tap(x, y)
-        return true
-    }
-
-    private fun bottomOf(n: AccessibilityNodeInfo): Int {
-        val r = Rect()
-        n.getBoundsInScreen(r)
-        return r.bottom
-    }
-
-    private suspend fun scrollTop() {
-        val (w, h) = screen()
-        repeat(3) {
-            ui.swipe(w / 2, (h * 0.30).toInt(), w / 2, (h * 0.85).toInt(), 220)
-            delay(400)
-        }
-        delay(400)
-    }
-
-    private suspend fun runChallengeDay(dayOffset: Int, tasks: List<AutoTask>) {
-        val label = if (dayOffset == 0) "今日" else "明日"
-        Logger.i("CHAL", "=== day=$label tasks=${tasks.map { "${it.cat?.name}<=${it.km}" }} ===")
-
-        if (!tabsVisible()) {
-            Logger.w("CHAL", "not on app tabs -> recover before challenge")
-            recoverToEarnTab()
-        }
-        if (!ensureChallengeTab()) {
-            failAll(tasks, "challenge_tab_unreachable")
-            return
-        }
-        if (!selectDate(dayOffset)) {
-            failAll(tasks, "date_select_failed")
-            return
-        }
-        ensureJoinableTab()
-        dismissUnlock()
-
-        val attempted = HashSet<String>()
-        val claimed = HashMap<String, Int>()
-        val errors = HashMap<String, String>()
-
-        var pass = 0
-        while (pass < 2 && !stop) {
-            pass++
-            scrollTop()
-            var screens = 0
-            while (screens < 12 && !stop) {
-                val pend = tasks.filter { (claimed[it.id] ?: 0) == 0 && it.state == TaskState.PENDING }
-                if (pend.isEmpty()) break
-
-                val cards = readCards()
-                val hit = cards.firstOrNull { c ->
-                    "${c.cat.name}|${c.km}" !in attempted &&
-                        pend.any { it.cat == c.cat && c.km <= (it.km ?: 0) }
-                }
-                if (hit == null) {
-                    val (w, h) = screen()
-                    ui.swipe(w / 2, (h * 0.80).toInt(), w / 2, (h * 0.32).toInt(), 320)
-                    delay(900)
-                    screens++
-                    continue
-                }
-
-                attempted.add("${hit.cat.name}|${hit.km}")
-                val owner = tasks.first { it.cat == hit.cat && hit.km <= (it.km ?: 0) }
-                val res = claimCard(hit)
-                when (res) {
-                    ClaimResult.SUCCESS -> claimed[owner.id] = (claimed[owner.id] ?: 0) + 1
-                    ClaimResult.UNCONFIRMED -> errors[owner.id] = "unconfirmed_${hit.km}km"
-                    ClaimResult.ALREADY -> {
-                        owner.state = TaskState.ALREADY_DONE
-                        owner.note = "已参加/已预约 ${hit.cat.jp} ${hit.km}km"
-                    }
-                    ClaimResult.FAIL -> errors[owner.id] = "claim_failed_${hit.km}km"
-                }
-                Logger.i("CHAL", "card ${hit.cat.jp}${hit.km}km -> $res")
-            }
-            if (tasks.none { (claimed[it.id] ?: 0) == 0 && it.state == TaskState.PENDING }) break
-        }
-
-        for (t in tasks) {
-            val c = claimed[t.id] ?: 0
-            when {
-                c > 0 -> {
-                    t.state = TaskState.SUCCESS
-                    t.note = "claimed=$c"
-                }
-                t.state == TaskState.ALREADY_DONE -> Unit
-                else -> {
-                    t.state = TaskState.FAILED
-                    t.error = errors[t.id] ?: "no_matching_card"
-                }
-            }
-            t.finishedAt = System.currentTimeMillis()
-            Logger.i("CHAL", "task=${t.id} state=${t.state} note=${t.note} err=${t.error}")
-        }
-    }
-
-    private fun failAll(tasks: List<AutoTask>, reason: String) {
-        for (t in tasks) {
-            t.state = TaskState.FAILED
-            t.error = reason
-            t.finishedAt = System.currentTimeMillis()
-            Logger.w("CHAL", "task=${t.id} failed: $reason")
-        }
-    }
-
-    // ================================================== v10 卡片级发现与领取
-
-    private data class FoundCard(val card: ChallengeCard, val screen: Int)
-
-    /** 从列表顶部逐屏扫描到末尾，收集所有可读挑战卡片（含所在屏序号）。 */
-    private suspend fun discoverAllCards(): List<FoundCard> {
-        val (w, h) = screen()
-        val out = ArrayList<FoundCard>()
-        val seen = HashSet<String>()
-        var screenIdx = 0
-        var emptyStreak = 0
-        var sameStreak = 0
-        var prevSig = ""
-
-        if (!ensureListPage()) {
-            Logger.w("CHAL", "discover: cannot reach list page")
-            return out
-        }
-        // 无障碍服务刚重连（例如刚装完 APK）时 rootInActiveWindow 可能为 null，
-        // snapshot 会返回空列表，扫描会在 8 秒内空转退出（R10 实测 discovered=0）。
-        var treeReady = false
-        for (i in 0 until 12) {
-            if (ui.activeNodes(pkg = pkg).isNotEmpty()) { treeReady = true; break }
-            delay(600)
-        }
-        if (!treeReady) {
-            Logger.w("CHAL", "discover: accessibility tree empty after 7s")
-            return out
-        }
-        scrollToTop()
-        // 回顶后列表可能还在 overscroll 回弹，立刻滑动会被回弹吃掉（R13 实测滚动全失效）
-        delay(1300)
-
-        while (screenIdx < 40 && !stop) {
-            // 只用前台窗口的节点：snapshot() 会把后台残留页面的节点也带进来
-            var nodes = ui.activeNodes(pkg = pkg)
-
-            var added = 0
-            for (n in nodes) {
-                val label = ui.label(n)
-                if (label.isEmpty()) continue
-                val top = topOf(n)
-                if (top < 300 || top > (h * 0.88).toInt()) continue
-                val card = Cards.fromTitle(label) ?: continue
-                if (seen.add(card.key)) {
-                    out.add(FoundCard(card, screenIdx))
-                    added++
-                }
-            }
-            val sig = nodes.joinToString("|") { ui.label(it) }
-            Logger.i(
-                "CHAL",
-                "scan[$screenIdx] nodes=${nodes.size} labels=${nodes.count { ui.label(it).isNotEmpty() }} " +
-                    "added=$added emptyStreak=$emptyStreak sigLen=${sig.length} same=${sig == prevSig}"
-            )
-            if (screenIdx == 0) {
-                // 首屏把 ANA 窗口里的文本打出来，便于判断到底停在哪
-                val sample = ui.activeLabels(pkg = pkg).take(24)
-                Logger.i("CHAL", "screen0 labels: " + sample.joinToString(" | "))
-            }
-            if (added == 0) emptyStreak++ else emptyStreak = 0
-            val same = sig == prevSig
-            prevSig = sig
-
-            // 到底判定不能只看「一屏没变化」：dispatchGesture 的滑动本身就不稳定，
-            // 实测会出现「1 次生效 1 次不生效」交替（R16: sigLen 1714→1714→1739→1739），
-            // 如果按 same 就 break，会停在第 3 屏而卡片其实在第 7-8 屏。
-            if (same) {
-                sameStreak++
-            } else {
-                sameStreak = 0
-            }
-            if (sameStreak >= 2) {
-                // 滚不动了：先确认是不是页面被切走了（而不是真的到底）
-                val pt = pageType()
-                if (pt != "CHALLENGE_LIST") {
-                    Logger.w("CHAL", "scan[$screenIdx]: stuck on $pt -> recover")
-                    if (!ensureListPage()) break
-                    ensureJoinableTab()
-                    sameStreak = 0
-                    delay(900)
-                    continue
-                }
-            }
-            if (sameStreak >= 4) {
-                Logger.i("CHAL", "scan: no movement for $sameStreak screens -> end")
-                break
-            }
-
-            // 滚动策略（真机实测 2026-10-26）：
-            //   - 短 duration 的 swipe（≈340ms）走右边距最可靠，WebView 会当成 fling；
-            //   - 700ms 的慢速拖动 WebView 完全不响应（bounds 一点不变）；
-            //   - scrollForward 返回 true 也可能没真滚，只作兜底。
-            val sx = (w * 0.97).toInt()
-            var moved = ui.swipe(sx, (h * 0.72).toInt(), sx, (h * 0.44).toInt(), 340)
-            if (!moved) {
-                delay(1200)
-                moved = ui.scrollForward(pkg = pkg)
-            }
-            delay(900)
-            screenIdx++
-
-            // 滑动偶尔会被 WebView 当成点击而打开详情页：发现就退回来
-            if (onDetailPage()) {
-                Logger.w("CHAL", "discover: stray detail page -> back")
-                ui.back()
-                delay(1300)
-            }
-        }
-        dumpUi("list_end")
-        return out
-    }
-
-    private fun cardsJson(list: List<ChallengeCard>): String {
-        val arr = org.json.JSONArray()
-        for (c in list) {
-            val o = org.json.JSONObject()
-            o.put("cat", c.cat.name)
-            o.put("title", c.title)
-            o.put("meters", c.meters ?: org.json.JSONObject.NULL)
-            o.put("distance", c.distanceLabel)
-            arr.put(o)
-        }
-        return arr.toString(2)
-    }
 
     private fun observeDetail(
         target: ChallengeCard? = null,
@@ -2303,28 +1285,6 @@ class AutomationEngine(
         elapsedMs: Long = 0
     ): DetailObservation {
         return detailEvaluator.evaluate(ui.detailWindows(), target, visual, elapsedMs)
-    }
-
-    /**
-     * 详情距离来自前台完整标题，而非假设「徒歩/1/km」在同一个节点。
-     * 真机已证明三者是独立 TextView，旧算法因此稳定返回 null。
-     */
-    private fun detailMeters(): Pair<Cat, Int>? {
-        val obs = observeDetail()
-        if (obs.state != DetailState.DETAIL_READY) return null
-        val card = obs.actualCard ?: return null
-        val meters = card.meters ?: return null
-        return card.cat to meters
-    }
-
-    /** 扫描/返回阶段只读窗口语义，不额外截图；OPENING 也视为详情仍在打开。 */
-    private fun onDetailPage(): Boolean {
-        return when (observeDetail().state) {
-            DetailState.DETAIL_OPENING,
-            DetailState.DETAIL_READY,
-            DetailState.DETAIL_VISIBLE_TREE_MISSING -> true
-            else -> false
-        }
     }
 
     /** 点击后的有界分阶段轮询，READY 需连续两次一致。 */
@@ -2506,61 +1466,6 @@ class AutomationEngine(
     }
 
     /**
-     * 按用户实际操作方式选择分类图标。
-     *
-     * 真机布局：分类行位于「今日」同一 y；图标无 text/desc。
-     * 归一化手势后（行回到最左，再左滑一次）实测坐标：
-     *   徒歩≈0.30w，自転車≈0.46w，車≈0.78w。
-     * 选择后必须用列表内容验证，失败返回 false 由调用方回退全列表扫描。
-     */
-    private suspend fun selectCategoryFilter(cat: Cat): Boolean {
-        val (w, _) = screen()
-        if (!scrollToTop()) {
-            Logger.w("CHAL", "category: scrollToTop failed")
-            return false
-        }
-        delay(600)
-        val today = ui.activeNodes(pkg = pkg).firstOrNull { ui.label(it) == "今日" } ?: run {
-            Logger.w("CHAL", "category: 今日 row not found")
-            return false
-        }
-        val r = Rect()
-        today.getBoundsInScreen(r)
-        val rowY = r.centerY()
-        // 行回到最左，并清除当前分类筛选。
-        repeat(2) {
-            ui.swipe((w * 0.20).toInt(), rowY, (w * 0.92).toInt(), rowY, 500)
-            delay(450)
-        }
-        ui.tap((w * 0.35).toInt(), rowY) // 「すべて」
-        delay(1400)
-
-        val x = when (cat) {
-            Cat.WALK -> (w * 0.30).toInt()
-            Cat.BIKE -> (w * 0.46).toInt()
-            Cat.CAR -> (w * 0.78).toInt()
-            else -> {
-                Logger.w("CHAL", "category: ${cat.name} chip mapping unsupported -> all-list fallback")
-                return false
-            }
-        }
-        ui.swipe((w * 0.92).toInt(), rowY, (w * 0.20).toInt(), rowY, 500)
-        delay(700)
-        ui.tap(x, rowY)
-        delay(1800)
-
-        val labels = ui.activeLabels(pkg = pkg)
-        val ok = when (cat) {
-            Cat.WALK -> labels.any { it.contains("徒歩") || it.contains("歩こう") }
-            Cat.BIKE -> labels.any { it.contains("自転車") }
-            Cat.CAR -> labels.any { it.contains("車、電車") || it.contains("車で") }
-            else -> false
-        }
-        Logger.i("CHAL", "category ${cat.name} select=$ok rowY=$rowY x=$x labels=${labels.take(18)}")
-        return ok
-    }
-
-    /**
      * 列表滚动：右边缘手势失效时用中心手势兜底，并用内容签名验证是否真的移动。
      *
      * R31 实测：ANA 搭乘/赞助区域对 x≈0.97w 的滑动无响应，
@@ -2597,9 +1502,12 @@ class AutomationEngine(
     }
 
     /** 回到列表顶部：内容连续两次不变才算到底，避免单次无效滑动误判。 */
-    private suspend fun scrollToTop(): Boolean {
-        // 12/06 user + Codex: measure before shortening. Shadow only: the native list's own "can scroll back" answer and the
-        // swipes this call spent are logged; the decision below is unchanged.
+    private suspend fun scrollToTop(confirm:Boolean=false): Boolean {
+        // 12/17: the list says it is at its top and the category row stands where a confirmed top left it: nothing to swipe.
+        // [confirm]: right after a category tap the list is still changing; the swipe check also gives it that time.
+        fun rowTop():Pair<String,Int>?{val day=dateControls().singleOrNull()?.let{ui.label(it)}?:return null
+            return day to topOf(categoryRow()?:return null)}
+        if(!confirm&&nativeListAtTop()==true&&rowTop()?.let{(day,y)->confirmedTop[day]==y}==true)return true
         val t0 = System.currentTimeMillis()
         val nativeTop = nativeListAtTop()
         var swipes = 0
@@ -2631,9 +1539,11 @@ class AutomationEngine(
             }
             false
         }
+        if(ok&&nativeListAtTop()==true)rowTop()?.let{(day,y)->confirmedTop[day]=y}
         Logger.i("TOPSHADOW", "nativeTop=$nativeTop pages=$pages swipes=$swipes ok=$ok ms=${System.currentTimeMillis() - t0}")
         return ok
     }
+    private val confirmedTop=mutableMapOf<String,Int>()
     /** null: no visible native list node; true: the list offers no backward scroll (it says it is at its top). */
     private fun nativeListAtTop(): Boolean? = runCatching {
         val list = ui.activeNodes(pkg = pkg, foregroundOnly = true).firstOrNull { it.isVisibleToUser && it.viewIdResourceName == "$pkg:id/list" } ?: return@runCatching null
@@ -2649,19 +1559,16 @@ class AutomationEngine(
      */
     /** 12/06 Codex review C + acceptance 1: the opener reads titles like the scan (fromTodayTitle) and matches the full normalized title. */
     /** Codex review round 3 (1B): on the today path the node's own deadline is part of the match, so tomorrow's twin is skipped. */
-    private fun sameCardTitle(n: AccessibilityNodeInfo, label: String, title: String, meters: Int, cat: Cat, applyFilter: Boolean): Boolean =
-        ListCardMatch.opens(label, title, meters, cat, applyFilter, scanDate) {
+    private fun sameCardTitle(n: AccessibilityNodeInfo, label: String, title: String, meters: Int, cat: Cat): Boolean =
+        ListCardMatch.opens(label, title, meters, cat, false, scanDate) {
             nativeCardFields(n).singleOrNull { it.viewIdResourceName == "$pkg:id/text_period" }?.let { ui.label(it) }
         }
-    private suspend fun openCardFromTop(cat: Cat, meters: Int, title: String, applyFilter: Boolean = true, resetToTop: Boolean = true): Boolean {
+    private suspend fun openCardFromTop(cat: Cat, meters: Int, title: String, resetToTop: Boolean = true): Boolean {
         val (w, h) = screen()
         lastOpenError = "card_open_failed"
         lastDetailObservation = null
         if (!ensureListPage()) return false
-        // 按用户实际操作先选分类图标，避免在 ANA 搭乘/赞助等无关区块反复滚动。
-        val filtered = if (applyFilter) selectCategoryFilter(cat) else activeFilteredCategory == cat
-        Logger.i("CHAL", "category filter ${cat.name} applied=$filtered")
-        if(!filtered)return false
+        if (activeFilteredCategory != cat) return false
         if (resetToTop) scrollToTop()
         // 回顶后列表仍有 overscroll 回弹；立即读到的 bounds 会随后移动
         // （R30 实测 1km 标题从 y=1077 回弹到 y=989，旧坐标点击未打开）。
@@ -2680,7 +1587,7 @@ class AutomationEngine(
                 if (l.isEmpty()) return@firstOrNull false
                 val t = topOf(n)
                 if (t < 300 || t > (h * 0.90).toInt()) return@firstOrNull false
-                sameCardTitle(n, l, title, meters, cat, applyFilter)
+                sameCardTitle(n, l, title, meters, cat)
             }
             if(tryCurrent){
                 tryCurrent=false
@@ -2706,7 +1613,7 @@ class AutomationEngine(
                             if (l.isEmpty()) return@firstOrNull false
                             val t = topOf(n)
                             if (t < 300 || t > (h * 0.90).toInt()) return@firstOrNull false
-                            sameCardTitle(n, l, title, meters, cat, applyFilter)
+                            sameCardTitle(n, l, title, meters, cat)
                         }
                         if (again != null) {
                             r = Rect()
@@ -2722,10 +1629,10 @@ class AutomationEngine(
                         ui.refreshCache()
                         val fresh = ui.activeNodes(pkg = pkg,foregroundOnly=true).firstOrNull { n ->
                             val l = ui.label(n)
-                            n.isVisibleToUser && n.isEnabled && l.isNotEmpty() && sameCardTitle(n, l, title, meters, cat, applyFilter)
+                            n.isVisibleToUser && n.isEnabled && l.isNotEmpty() && sameCardTitle(n, l, title, meters, cat)
                         }
                         if(fresh==null)return@repeat
-                        if(!applyFilter&&!DailyCardDeadline.matches(nativeCardFields(fresh).singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)},scanDate))return false
+                        if(!DailyCardDeadline.matches(nativeCardFields(fresh).singleOrNull{it.viewIdResourceName=="$pkg:id/text_period"}?.let{ui.label(it)},scanDate))return false
                         val fr=Rect();fresh.getBoundsInScreen(fr)
                         if(fr.width()<=0||fr.height()<=0)return@repeat
                         r=fr
@@ -2774,466 +1681,5 @@ class AutomationEngine(
         return false
     }
 
-    private var lastClaimError: String = ""
 
-    /** 已经打开详情页后的领取动作（含校验、点击、三结局判定）。 */
-    private suspend fun claimOpenedDetail(cat: Cat, meters: Int): ClaimResult {
-        lastClaimError = ""
-        val d = detailMeters()
-        if (d == null) {
-            lastClaimError = "detail_unverified"
-            Logger.w("CHAL", "detail unverified -> abort")
-            ui.back(); delay(1200)
-            return ClaimResult.FAIL
-        }
-        if (d.first != cat || d.second != meters) {
-            lastClaimError = "detail_mismatch_${d.first.name}_${d.second}m"
-            Logger.w("CHAL", "detail mismatch want=${cat.name}${meters}m got=${d.first.name}${d.second}m")
-            ui.back(); delay(1200)
-            return ClaimResult.FAIL
-        }
-        Logger.i("CHAL", "detail verified ${cat.name} ${Dist.label(meters)}")
-
-        val currentDetail = observeDetail()
-        if (currentDetail.alreadyJoined) {
-            Logger.i("CHAL", "already joined/reserved")
-            ui.back(); delay(1200)
-            return ClaimResult.ALREADY
-        }
-
-        val (w, h) = screen()
-        ui.swipe(w / 2, (h * 0.78).toInt(), w / 2, (h * 0.45).toInt(), 300)
-        delay(900)
-
-        // 免费入口「または Npt に参加」在真机上被底部广告横幅（实测 y≈1420-1515）
-        // 几乎完全覆盖，没有安全可点区域。先尝试把弹层向上滚，让它移出广告区。
-        var ten = findFreeJoinButton()
-        var tries = 0
-        while (ten == null && tries < 3) {
-            tries++
-            val ok = ui.swipeSlow(w / 2, (h * 0.66).toInt(), w / 2, (h * 0.40).toInt(), 1400)
-            Logger.i("CHAL", "free join hidden -> swipeSlow=$ok ($tries)")
-            if (!ok) ui.scrollForward(pkg = pkg)
-            delay(1200)
-            ten = findFreeJoinButton()
-        }
-
-        // 仍找不到 → 走视频入口（蓝色主按钮，未被遮挡）。
-        // 这条路线同时是「最高 Boost 档位」的正确入口：看广告参加 100pt 档。
-        if (ten == null) {
-            Logger.w("CHAL", "free join unavailable -> fall back to video join")
-            if (!tapVideoJoin()) {
-                lastClaimError = "video_join_button_not_found"
-                dumpUi("novideojoin")
-                ui.back(); delay(1200)
-                return ClaimResult.FAIL
-            }
-            val adOutcome = waitAdFinish()
-            Logger.i("CHAL", "video join ad outcome=$adOutcome")
-
-            // 广告关闭后会出现「チャレンジをはじめました！＋Boost 询问」，
-            // 这一步才是 App 对参加的正式确认（真机手动验证过）。
-            var joined = handleBoostDialog(doBoost = false)
-            if (!joined) {
-                for (i in 0 until 5) {
-                    delay(900)
-                    val labels = ui.snapshot().map { ui.label(it) }
-                    if (labels.any {
-                            it.contains("参加予約ができました") || it.contains("参加が完了") ||
-                                it.contains("予約が完了") || it.contains("エントリーが完了")
-                        }) { joined = true; break }
-                }
-            }
-            dismissOk()
-            // 重要：广告奖励确认 ≠ 挑战参加成功。
-            // 真机实测（2026-10-26）看到「報酬をゲット」后判 SUCCESS，
-            // 但卡片仍留在「参加可能」列表里 —— 说明只是看完了广告，没完成参加。
-            // 因此这里最多给 UNCONFIRMED，由一轮结束后的列表比对来定论。
-            return when {
-                joined -> ClaimResult.SUCCESS          // 页面明确回显「参加予約ができました」
-                adOutcome == AdOutcome.REWARD_CONFIRMED ||
-                    adOutcome == AdOutcome.WATCH_COMPLETED -> {
-                    lastClaimError = "join_unverified_after_ad_$adOutcome"
-                    ClaimResult.UNCONFIRMED
-                }
-                else -> { lastClaimError = "video_join_failed_$adOutcome"; ClaimResult.FAIL }
-            }
-        }
-        if (ten == null) {
-            lastClaimError = "free_join_not_found"
-            Logger.w("CHAL", "free join button not found")
-            dumpUi("nojoin")
-            ui.back(); delay(1200)
-            return ClaimResult.FAIL
-        }
-        dumpUi("detail")
-        val label = ui.label(ten)
-        val tr = Rect(); ten.getBoundsInScreen(tr)
-        val tx = tr.centerX(); val ty = tr.centerY()
-        Logger.i("CHAL", "tapJoin label='$label' at ($tx,$ty) h=${h}")
-
-        // 优先语义点击：免费入口常被底部广告横幅盖住（真机实测坐标点击会打开广告），
-        // performAction(ACTION_CLICK) 不经过屏幕坐标，可以绕过遮挡。
-        val semOk = ui.clickSemantic(ten)
-        Logger.i("CHAL", "tapJoin semantic=$semOk")
-        if (!semOk) {
-            Logger.w("CHAL", "semantic click failed -> coordinate tap")
-            ui.tap(tx, ty)
-        }
-
-        var ok = false; var dup = false; var confirm = false; var intercepted = ""
-        for (i in 0 until 8) {
-            delay(900)
-            val pkgNow = ui.currentPackage()
-            if (pkgNow != null && pkgNow != pkg) { intercepted = pkgNow; break }
-            val after = ui.snapshot().map { ui.label(it) }
-            if (after.any {
-                    it.contains("参加予約ができました") || it.contains("参加が完了") ||
-                        it.contains("予約が完了") || it.contains("エントリーが完了") ||
-                        it.contains("参加登録が完了")
-                }) { ok = true; break }
-            if (after.any { it.contains("既に参加") || it.contains("参加済み") }) { dup = true; break }
-            if (!confirm) {
-                val btn = ui.find(listOf("参加する", "予約する", "エントリーする"), minTop = (h * 0.40).toInt())
-                if (btn != null) { ui.click(btn); confirm = true }
-            }
-        }
-        if (intercepted.isNotEmpty()) {
-            lastClaimError = "intercepted_by_$intercepted"
-            Logger.w("CHAL", "join tap intercepted by $intercepted")
-            dumpUi("intercepted")
-            ui.back(); delay(1200)
-            return ClaimResult.FAIL
-        }
-        if (ok) dumpUi("success")
-        dismissOk()
-        ui.back(); delay(1300)
-        return when {
-            ok -> ClaimResult.SUCCESS
-            dup -> ClaimResult.ALREADY
-            else -> { lastClaimError = "no_confirm"; ClaimResult.FAIL }
-        }
-    }
-
-    /**
-     * 用「卡片是否仍出现在参加可能列表」做独立验证。
-     *
-     * 为什么必须有这一步：2026-10-26 真机实测，走视频入口看完广告后
-     * App 弹了「報酬をゲット！」，引擎据此判 SUCCESS，
-     * 但卡片仍留在「参加可能」列表里 —— 实际并没有完成参加。
-     * 因此「点击成功 / 广告播完 / 广告奖励弹窗」都不能作为参加成功的证据，
-     * 唯一可信的判据是：参加后卡片从「参加可能」列表消失。
-     */
-    private suspend fun verifyByListGone(dayOffset: Int, out: MutableList<AutoTask>) {
-        val targets = out.filter {
-            it.state == TaskState.UNCONFIRMED || it.state == TaskState.SUCCESS
-        }
-        if (targets.isEmpty()) return
-        Logger.i("CHAL", "=== verify by list-gone: ${targets.size} tasks ===")
-
-        if (!ensureListPage()) {
-            Logger.w("CHAL", "verify: list unreachable, keep UNCONFIRMED")
-            for (t in targets) if (t.state == TaskState.SUCCESS) {
-                t.state = TaskState.UNCONFIRMED
-                t.error = "verify_list_unreachable"
-            }
-            return
-        }
-        if (!ensureListPage()) {
-            Logger.w("CHAL", "verify: list page unreachable after scan")
-        }
-        if (!ensureJoinableTab()) {
-            Logger.w("CHAL", "verify: joinable tab unreachable")
-        }
-        val want = if (dayOffset == 0) "今日" else "明日"
-        val dl = dateLabel()
-        if (dl != null && dl != want) selectDate(dayOffset)
-
-        val (w, h) = screen()
-        val remaining = HashSet<String>()
-        scrollToTop()
-        var guard = 0
-        while (guard < 24 && !stop) {
-            for (n in ui.activeNodes(pkg = pkg)) {
-                val l = ui.label(n)
-                if (l.isEmpty()) continue
-                val c = Cards.fromTitle(l) ?: continue
-                remaining.add(c.title)
-            }
-            ui.swipe((w * 0.97).toInt(), (h * 0.78).toInt(), (w * 0.97).toInt(), (h * 0.36).toInt(), 320)
-            delay(900)
-            guard++
-            if (onDetailPage()) {
-                ui.back()
-                delay(1200)
-            }
-        }
-        Logger.i("CHAL", "verify: remaining cards=${remaining.size}")
-
-        for (t in targets) {
-            val still = remaining.contains(t.title)
-            if (still) {
-                if (t.state == TaskState.SUCCESS) {
-                    t.state = TaskState.UNCONFIRMED
-                    Logger.w("CHAL", "${t.id} DOWNGRADED: card still in list")
-                } else {
-                    Logger.w("CHAL", "${t.id} unconfirmed: card still in list")
-                }
-                t.error = "card_still_available"
-            } else {
-                t.state = TaskState.SUCCESS
-                t.error = ""
-                Logger.i("CHAL", "${t.id} CONFIRMED: card gone from list")
-            }
-        }
-        Evidence.write(
-            svc,
-            "verify_${System.currentTimeMillis()}.json",
-            cardsJson(targets.map { ChallengeCard(it.cat ?: Cat.WALK, it.title, it.meters, it.title) })
-        )
-    }
-
-    private suspend fun failScopes(scopes: List<AutoTask>, reason: String, out: MutableList<AutoTask>) {
-        for (s in scopes) {
-            out.add(
-                s.copy(
-                    id = s.id + "-x",
-                    state = TaskState.FAILED,
-                    error = reason,
-                    finishedAt = System.currentTimeMillis()
-                )
-            )
-            Logger.w("CHAL", "scope ${s.cat?.name} failed: $reason")
-        }
-    }
-
-    /**
-     * v10：按 scope（日期 × 分类）发现全部符合距离上限的卡片，
-     * 为每张卡片生成独立任务并逐个领取。
-     */
-    private suspend fun runChallengeDayV10(dayOffset: Int, scopes: List<AutoTask>, out: MutableList<AutoTask>) {
-        val label = if (dayOffset == 0) "今日" else "明日"
-        Logger.i("CHAL", "=== day=$label scopes=${scopes.map { "${it.cat?.name}<=${it.maxMeters}m" }} ===")
-        if (!tabsVisible()) recoverToEarnTab()
-        if (!ensureChallengeTab()) { failScopes(scopes, "challenge_tab_unreachable", out); return }
-        // 顺序很重要：日期行只在「参加可能」子标签下才有，
-        // 若停在「参加中/履歴」会读不到「今日」→ date_select_failed（R7 实测）。
-        if (!ensureJoinableTab()) { failScopes(scopes, "joinable_tab_unreachable", out); return }
-        if (!selectDate(dayOffset)) { failScopes(scopes, "date_select_failed", out); return }
-        dismissUnlock()
-
-        val found = discoverAllCards()
-        Logger.i("CHAL", "discovered=${found.size} :: " + found.joinToString { "${it.card.cat.name}:${it.card.distanceLabel}" })
-        Evidence.write(svc, "cards_${label}_${System.currentTimeMillis()}.json", cardsJson(found.map { it.card }))
-        if (found.isEmpty()) { failScopes(scopes, "list_unreadable", out); return }
-
-        val allCards = found.map { it.card }
-        for (scope in scopes) {
-            if (stop) break
-            val cat = scope.cat ?: continue
-            val sel = Cards.select(allCards, cat, scope.maxMeters)
-            val note = "discovered=${sel.discovered} matched=${sel.matched.size} over=${sel.overLimit.size} unknown=${sel.unknown.size}"
-            Logger.i("CHAL", "${cat.name} $note")
-            if (sel.matched.isEmpty()) {
-                out.add(
-                    scope.copy(
-                        id = "CH-$label-${cat.name}",
-                        state = TaskState.FAILED,
-                        error = if (sel.discovered == 0) "no_card_found" else "no_card_within_limit",
-                        note = note,
-                        finishedAt = System.currentTimeMillis()
-                    )
-                )
-                continue
-            }
-            var seq = 0
-            for (card in sel.matched) {
-                if (stop) break
-                seq++
-                val task = AutoTask(
-                    id = "CH-$label-${cat.name}-%02d".format(seq),
-                    kind = TaskKind.CHALLENGE,
-                    dayOffset = dayOffset,
-                    date = Dates.of(dayOffset),
-                    cat = cat,
-                    km = (card.meters ?: 0) / 1000,
-                    title = card.title,
-                    meters = card.meters ?: 0,
-                    maxMeters = scope.maxMeters,
-                    startedAt = System.currentTimeMillis()
-                )
-                task.state = TaskState.RUNNING
-
-                // 每张卡片前重新确认页面状态（可能被广告/弹窗打断）
-                if (!ensureListPage()) {
-                    if (!tabsVisible()) recoverToEarnTab()
-                    if (!ensureChallengeTab()) {
-                        task.state = TaskState.FAILED
-                        task.error = "challenge_tab_unreachable"
-                        task.finishedAt = System.currentTimeMillis()
-                        out.add(task)
-                        continue
-                    }
-                }
-                ensureJoinableTab()
-                val dl = dateLabel()
-                if (dl != null && dl != label) selectDate(dayOffset)
-
-                if (!openCardFromTop(cat, card.meters ?: 0, card.title)) {
-                    task.state = TaskState.FAILED
-                    task.error = lastOpenError
-                } else {
-                    when (claimOpenedDetail(cat, card.meters ?: 0)) {
-                        ClaimResult.SUCCESS -> task.state = TaskState.SUCCESS
-                        ClaimResult.ALREADY -> task.state = TaskState.ALREADY_DONE
-                        ClaimResult.UNCONFIRMED -> {
-                            task.state = TaskState.UNCONFIRMED
-                            task.error = lastClaimError
-                        }
-                        ClaimResult.FAIL -> { task.state = TaskState.FAILED; task.error = lastClaimError }
-                    }
-                }
-                task.finishedAt = System.currentTimeMillis()
-                out.add(task)
-                Logger.i("CHAL", "${task.id} ${card.distanceLabel} -> ${task.state} ${task.error}")
-            }
-        }
-
-        // 一轮结束：用列表比对做独立验证，把 UNCONFIRMED 收敛成 SUCCESS / 保持未确认
-        verifyByListGone(dayOffset, out)
-    }
-
-    // ================================================== 独立详情诊断（绝不领取）
-
-    suspend fun runDetailDiagnostic(runId: String, observeOnly: Boolean): String {
-        return if (observeOnly) observeDetailTransitions(runId) else runControlledDetailTrials(runId)
-    }
-
-    private fun detailJson(
-        runId: String,
-        elapsedMs: Long,
-        obs: DetailObservation,
-        screenshot: String,
-        target: ChallengeCard? = null,
-        success: Boolean? = null
-    ): org.json.JSONObject {
-        return org.json.JSONObject().apply {
-            put("runId", runId)
-            put("elapsedMs", elapsedMs)
-            put("state", obs.state.name)
-            put("reason", obs.reason)
-            put("targetTask", target?.title ?: "")
-            put("actualTitle", obs.detailTitle)
-            put("actualCat", obs.actualCard?.cat?.name ?: "")
-            put("actualMeters", obs.actualCard?.meters ?: org.json.JSONObject.NULL)
-            put("targetMatched", obs.targetMatched)
-            put("foregroundPackage", obs.foregroundPackage)
-            put("foregroundNodes", obs.foregroundNodes)
-            put("foregroundLayer", obs.foregroundLayer)
-            put("foregroundType", obs.foregroundType)
-            put("anaWindowCount", obs.anaWindowCount)
-            put("backgroundList", obs.backgroundList)
-            put("bannerVisible", obs.bannerVisible)
-            put("freeJoinNodeVisible", obs.freeJoinNodeVisible)
-            put("visualAvailable", obs.visual.available)
-            put("meanLuma", obs.visual.meanLuma)
-            put("topLuma", obs.visual.topLuma)
-            put("bottomLuma", obs.visual.bottomLuma)
-            put("dimmed", obs.visual.dimmed)
-            put("sheetVisible", obs.visual.sheetVisible)
-            put("windowEventAgeMs", obs.windowEventAgeMs)
-            put("contentEventAgeMs", obs.contentEventAgeMs)
-            put("screenshot", screenshot)
-            put("success", success)
-        }
-    }
-
-    /** 阶段一至四：程序不点击，人工操作，状态迁移逐条留证。 */
-    private suspend fun observeDetailTransitions(runId: String): String {
-        val start = System.currentTimeMillis()
-        val transitions = org.json.JSONArray()
-        var lastSignature = ""
-        var sequence = 0
-        var ready = 0
-        var list = 0
-        while (System.currentTimeMillis() - start < 60_000L && !stop) {
-            val elapsed = System.currentTimeMillis() - start
-            val visual = ui.captureVisual().visual
-            val obs = observeDetail(visual = visual, elapsedMs = elapsed)
-            Logger.i("DIAG", obs.logLine(elapsed))
-            val signature = "${obs.state}|${obs.detailTitle}|${obs.targetMatched}|${obs.reason}"
-            if (signature != lastSignature) {
-                lastSignature = signature
-                sequence++
-                val shot = dumpDetailEvidence("detail_${runId}_${sequence}_${obs.state.name}", obs)
-                transitions.put(detailJson(runId, elapsed, obs, shot))
-                Evidence.write(svc, "detail_${runId}_observations.json", transitions.toString(2))
-                if (obs.state == DetailState.DETAIL_READY) ready++
-                if (obs.state == DetailState.CHALLENGE_LIST) list++
-            }
-            delay(300)
-        }
-        return "observe transitions=$sequence ready=$ready list=$list"
-    }
-
-    private suspend fun awaitListForDiagnostic(runId: String): DetailObservation {
-        val start = System.currentTimeMillis()
-        var last = observeDetail()
-        while (System.currentTimeMillis() - start < 8_000L) {
-            val elapsed = System.currentTimeMillis() - start
-            last = observeDetail(elapsedMs = elapsed)
-            Logger.i("DIAG", "closeWait ${last.logLine(elapsed)}")
-            if (last.state == DetailState.CHALLENGE_LIST) return last
-            if (last.state == DetailState.WRONG_PAGE) return last
-            delay(300)
-        }
-        return last.copy(state = DetailState.UNKNOWN, reason = "closeToListTimeout:last=${last.state}")
-    }
-
-    /** 阶段五：固定断言为“目标准确 READY + 关闭返回 LIST”，失败即停止。 */
-    private suspend fun runControlledDetailTrials(runId: String): String {
-        wakeScreen()
-        ensureForeground()
-        recoverToEarnTab()
-        if (!ensureChallengeTab() || !ensureJoinableTab()) return "controlled blocked=listUnreachable"
-        val distances = listOf(1, 1, 1, 2, 2, 2, 3, 3, 4, 1)
-        val results = org.json.JSONArray()
-        var consecutive = 0
-        for ((index, km) in distances.withIndex()) {
-            if (stop) break
-            val cycle = index + 1
-            val title = "徒歩で${km}km移動しよう！"
-            val target = Cards.fromTitle(title) ?: return "controlled badTarget=$title"
-            val start = System.currentTimeMillis()
-            Logger.i("DIAG", "trial=$cycle target=$title begin")
-            val opened = openCardFromTop(target.cat, target.meters ?: 0, target.title)
-            val readyObs = lastDetailObservation ?: observeDetail(target)
-            val readyShot = dumpDetailEvidence("detail_${runId}_trial${cycle}_ready", readyObs)
-            var closeObs: DetailObservation? = null
-            var closeShot = ""
-            if (opened && readyObs.state == DetailState.DETAIL_READY) {
-                ui.back()
-                closeObs = awaitListForDiagnostic(runId)
-                closeShot = dumpDetailEvidence("detail_${runId}_trial${cycle}_closed", closeObs)
-            }
-            val elapsed = System.currentTimeMillis() - start
-            val success = opened && readyObs.state == DetailState.DETAIL_READY &&
-                readyObs.targetMatched == true && closeObs?.state == DetailState.CHALLENGE_LIST
-            val item = detailJson(runId, elapsed, readyObs, readyShot, target, success).apply {
-                put("trial", cycle)
-                put("closeState", closeObs?.state?.name ?: "NOT_REACHED")
-                put("closeReason", closeObs?.reason ?: "openFailed")
-                put("closeScreenshot", closeShot)
-                put("consecutiveBefore", consecutive)
-            }
-            results.put(item)
-            Evidence.write(svc, "detail_${runId}_trials.json", results.toString(2))
-            Logger.i("DIAG", "trial=$cycle success=$success elapsed=$elapsed close=${closeObs?.state}")
-            if (!success) {
-                return "controlled FAIL trial=$cycle consecutive=$consecutive state=${readyObs.state} close=${closeObs?.state}"
-            }
-            consecutive++
-        }
-        return "controlled PASS consecutive=$consecutive"
-    }
 }

@@ -93,11 +93,13 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
     private fun normal():Boolean=ui.currentPackage()==pkg && labels().let{ls->!StartupPolicy.loginContext(pkg,ls)&&
         (ls.any{it in setOf("ホーム","ためる","参加可能","広告視聴")} && !AdSignals.receipt(ls) || HomeNavigationPolicy.nativeDetail(ui.currentPackage(),ls,ids()))}
     /** [recordLogin]=false (H14 R5 evening pass): navigation only, today's login record is never written. */
-    suspend fun prepare(run:String, launch:Boolean=true,allowLoginSubmission:Boolean=true,recordLogin:Boolean=true):StartupResult =
+    suspend fun prepare(run:String, launch:Boolean=true,allowLoginSubmission:Boolean=true,recordLogin:Boolean=true,
+        /** Steady reads of an ordinary page before it counts as clear; fewer only where ANA is already being used. */
+        steadyReads:Int=6):StartupResult =
         // H14 X3 (Codex X1 review a1): while an evening reservation pass is active, every caller — including the home and
         // relaunch recovery paths that do not pass the flags — navigates only: no login submission, no login record.
-        ReserveDay.active.let{p->prepareGated(run,launch,allowLoginSubmission&&p==null,recordLogin&&p==null)}
-    private suspend fun prepareGated(run:String, launch:Boolean,allowLoginSubmission:Boolean,recordLogin:Boolean):StartupResult {
+        ReserveDay.active.let{p->prepareGated(run,launch,allowLoginSubmission&&p==null,recordLogin&&p==null,steadyReads)}
+    private suspend fun prepareGated(run:String, launch:Boolean,allowLoginSubmission:Boolean,recordLogin:Boolean,steadyReads:Int):StartupResult {
         val date=AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
         fun loginRow()=if(ReserveDay.active!=null)LoginBonusStore.readForDisplay(svc,date) else LoginBonusStore.read(svc,date)
         if(TokyoDate.of()!=date)return StartupResult(false,"BLOCKED",0,"手机日期已变化")
@@ -300,7 +302,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                     if(r.width()/d in 12f..64f && r.height()/d in 12f..64f){proof(run,"native_popup_before_close","observed_native_image_close");if(!tap(x))return StartupResult(false,"BLOCKED",closed,"宣传弹窗关闭失败");closed++;stable=0;delay(800);if(closed>=6)return StartupResult(false,"BLOCKED",closed,"启动弹窗超过有界关闭次数");continue}}
             }
             if(ui.currentPackage()==pkg && AdSignals.error(ls)){proof(run,"startup_error","official_error");return StartupResult(false,"BLOCKED",closed,"ANA Pocket显示网络或广告错误")}
-            if(normal()){stable++;if(stable>=6){
+            if(normal()){stable++;if(stable>=steadyReads){
                 val old=loginRow()
                 if(recordLogin&&(old==null||old.optString("state")=="NOT_PRESENT"))LoginBonusStore.save(svc,date,JSONObject().put("date",date).put("runId",run).put("state","NOT_PRESENT").put("checkedAt",System.currentTimeMillis()).put("completed",false).put("rewardConfirmed",false))
                 return StartupResult(true,loginRow()?.optString("state")?:"NOT_PRESENT",closed)

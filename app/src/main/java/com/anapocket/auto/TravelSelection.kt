@@ -28,7 +28,5 @@ object TravelSelection {
     fun unresolvedTravelAd(ad:org.json.JSONObject)=!ad.optBoolean("confirmed")&&!ad.optBoolean("officialNoGain")&&!ad.optBoolean("resumeAbandoned")&&
         ad.optString("state") in setOf("AD_OPENING","AD_PLAYING","AD_CLOSE_AVAILABLE","UNCONFIRMED")
     fun hasUnresolvedAd(ctx:Context,date:String):Boolean=unresolvedLast(ChallengeStore.rows(ctx,date)).isNotEmpty()
-    /** (startedAt, finishedAt) of each unresolved travel ad; finishedAt is 0 while that ad has not ended. */
-    fun unresolvedAdTimes(ctx:Context,date:String)=unresolvedLast(ChallengeStore.rows(ctx,date)).map{it.optLong("startedAt") to it.optLong("finishedAt")}
     fun hasSelectedPending(ctx:Context,date:String):Boolean {val rows=ChallengeStore.rows(ctx,date);return (0 until rows.length()).any{val r=rows.getJSONObject(it);Cat.ofName(r.optString("cat"))?.let{enabled(ctx,it)}==true&&r.optString("state") !in setOf("BOOST_MAX_CONFIRMED","BOOST_MAX_OBSERVED")&&!ReserveDay.handedOver(r)}}
 }

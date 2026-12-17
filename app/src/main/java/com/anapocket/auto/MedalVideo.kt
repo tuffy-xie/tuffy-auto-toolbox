@@ -139,17 +139,7 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
             if(!inAd&&left&&(MedalVideoPolicy.counter(l)!=null||MedalVideoPolicy.badgePage(l)))break
             // Close controls are looked for only on an ad or store surface, never on ANA's own pages.
             if(!inAd){delay(1000);continue}
-            val all=ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}
-            val resume=node{MedalVideoPolicy.resumeLabel(it)}
-            if(resume!=null){ui.click(resume);delay(1500);continue}
-            if(MedalVideoPolicy.rewardPending(all)){delay(1500);continue}
-            var x=close.identifyClose()
-            if(x==null&&close.revealIfNeeded())x=close.identifyClose()
-            if(x!=null){
-                val r=close.controlBounds(x)
-                if(close.observedTapOnly&&r!=null&&r.width()>0&&r.height()>0)ui.tap(r.centerX(),r.centerY()) else ui.click(x)
-                delay(2000)
-            }else delay(1500)
+            close.watchTurn(reveal=true)
         }
         // Read the result: the claimed text on the badge page, or the home chip one higher.
         var after:Int?=null;var claimedText=false

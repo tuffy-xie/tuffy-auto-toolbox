@@ -52,8 +52,6 @@ object Cards {
     val NON_DAILY = Regex("週間|毎週|毎月|[0-9]+[ヶか]月")
     /** A second mode or a total after the matched distance makes a compound card (「徒歩で5km・自転車で5km」). */
     private val compoundTail = Regex("徒歩|自転車|新幹線|飛行機|電車|移動手段|合計")
-    /** The leading tag of a normalized title, "" if none. */
-    fun leadingTag(title: String): String = leadingTags.find(Dist.normalize(title).trim())?.value.orEmpty()
     /**
      * 12/06 acceptance 1 + Codex review C: a list title opens a card only if it is the card's full normalized title. The
      * detail check already required that; the old substring tolerance could only open a neighbour (「…5km移動しよう！」 vs

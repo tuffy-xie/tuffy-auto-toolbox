@@ -294,6 +294,16 @@ class H14Round5bReserveBoostTest {
         val visible = File("src/main/java/com/anapocket/auto/ChallengeBoost.kt").readText().substringAfter("suspend fun resumeVisibleReservation(").substringBefore("suspend fun run(")
         assertTrue(visible.contains("MaxBoostCoordinator.visible(svc)")); assertTrue(visible.contains("sameParticipation(shown)"))
     }
+    /** 12/17: every reserved card's final OK prepared the whole column again (about 30 s each). */
+    @Test fun aReservedCardKeepsTheListThatIsAlreadyThereLikeATodayCard() {
+        val restore = File("src/main/java/com/anapocket/auto/MaxBoostCoordinator.kt").readText()
+            .substringAfter("override suspend fun restoreCategory(").substringBefore("override suspend fun deferClosedList(")
+        val keep = restore.indexOf("engine.keepCategory(c,if(reserving)1 else 0)")
+        assertTrue(keep > restore.indexOf("page==MaxBoostPage.DETAIL")); assertTrue(restore.indexOf("engine.prepareTomorrowCategory(c)") > keep)
+        val open = File("src/main/java/com/anapocket/auto/AutomationEngine.kt").readText()
+            .substringAfter("suspend fun openLimitedCard(").substringBefore("private suspend fun findLimitedCard(")
+        assertTrue(open.indexOf("findLimitedCard(card,8)") in 1 until open.indexOf("scrollToTop()"))
+    }
     @Test fun theHomeButtonRunsOnlyTheSameReservationPass() {
         val home = File("src/main/java/com/anapocket/auto/MainActivity.kt").readText().substringAfter("btn(R.id.btnRunTomorrow).setOnClickListener{").substringBefore("btn(R.id.btnRescanChallenges).setOnClickListener")
         assertTrue(home.contains("triggerTomorrow(\"manual\")")); assertTrue(home.contains("AutoAccessibilityService.isRunning"))
