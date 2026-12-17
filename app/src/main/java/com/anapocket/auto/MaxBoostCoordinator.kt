@@ -71,6 +71,11 @@ object MaxBoostCompletionStore {
             j.put("phase",MaxBoostDialogPolicy.CLOSED_UNROUTED).put("updatedAt",System.currentTimeMillis())
         }!=null
     }
+    /** The live page shows no final dialog: the journal of this confirmed 5/5 reservation is finished, so it owns no resume prompt. */
+    @Synchronized fun settleReservation(c:android.content.Context,date:String,key:String):Boolean=
+        phase(c,date,key).let{it!=null&&it!="ROUTED"}&&ReliableLedger.mutate(c,AREA,date,key){j->
+            if(j==null||j.optString("phase")=="ROUTED")null
+            else j.put("settledFrom",j.optString("phase")).put("phase","ROUTED").put("updatedAt",System.currentTimeMillis())}!=null
     @Synchronized fun begin(c:android.content.Context,v:MaxBoostBinding){
         check(valid(c,v)){"MAX_BOOST_DIALOG_DISMISS_FAILED:saved_task_binding_changed"}
         val previous=pending(c,v.date);check(previous==null||previous==v){"MAX_BOOST_DIALOG_DISMISS_FAILED:another_completion_pending"}

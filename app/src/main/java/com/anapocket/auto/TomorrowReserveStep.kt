@@ -26,6 +26,13 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     override fun allReserved(cat: Cat) = gone == cat
     /** Codex B18i-4: the foreground window is HyperOS's launcher (Recents), read from the live active root. */
     private fun launcherInFront(): Boolean { val r = ctx.rootInActiveWindow ?: return false; return r.packageName?.toString() == "com.miui.home" }
+    /**
+     * 12/17 13:51: two cards at 5/5 with a closed but unfinished final-dialog journal counted as possible owners of 「再開する」, so it was
+     * never tapped and every page failed. Called only where the page in front (list or resume prompt) proves no final dialog is open.
+     */
+    private fun settleMaxed() = runCatching { if (!MaxBoostCoordinator.visible(ctx)) TomorrowReserveStep.maxed(ctx, pass.target).forEach { val k = it.getString("key")
+        if (MaxBoostCompletionStore.settleReservation(ctx, pass.target, k)) Logger.i("TOMORROW", "run=$run final_dialog_journal_settled key=$k") } }
+        .onFailure { Logger.w("TOMORROW", "settle_maxed failed: " + it.message) }
     private var promptRestarts = 0
     private val inspectedResumeWindows = mutableMapOf<Int, Int>()
     private var restartedAfterAd = false
@@ -52,7 +59,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             ok = guarded("prepare $cat after visible reservation", false) { e.prepareTomorrowCategory(cat) }
             if (ok) failed = failedBefore
         }
-        if (ok) restartedAfterAd = false
+        if (ok) { restartedAfterAd = false; settleMaxed() }
         if (ok || stopped()) return ok
         val ui = Ui(ctx)
         // Codex B18i: package, window id, text and the button all come from one and the same active root.
@@ -79,6 +86,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             val prompt = ui.foregroundNodes().singleOrNull {
                 it.isVisibleToUser && it.viewIdResourceName == "android:id/message" && ui.label(it).trim() == RESUME_MESSAGE
             } ?: return null
+            settleMaxed()
             val resumeTries = (inspectedResumeWindows[prompt.windowId] ?: 0) + 1
             if (resumeTries > 2) return false
             inspectedResumeWindows[prompt.windowId] = resumeTries
@@ -104,6 +112,13 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             return again
         }
         resumed()?.let { return it }
+        // 12/17 13:47: the page was refused 0.2 s after ANA reopened, before its window and resume prompt had settled.
+        if (restartedAfterAd && !stopped()) {
+            kotlinx.coroutines.delay(3000)
+            if (guarded("prepare $cat after ad restart", false) { e.prepareTomorrowCategory(cat) }) { restartedAfterAd = false; failed = failedBefore; return true }
+            val settled = resumed(); restartedAfterAd = false
+            settled?.let { return it }
+        }
         if (promptRestarts >= 1) return false
         val w1 = promptWindow() ?: return false
         kotlinx.coroutines.delay(800)

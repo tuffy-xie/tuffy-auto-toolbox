@@ -473,6 +473,7 @@ class AutomationEngine(
             val first=flow.prepare(tag+System.currentTimeMillis(),launch=false,
                 allowLoginSubmission=allowLoginSubmission,recordLogin=recordLogin)
             if(first.ok)return true
+            Logger.w("CHQUEUE","category=$cat "+tag+" refused state="+first.loginState+" reason="+first.reason)
             val resume=resumeOnCategoryPopup
             return dayOffset==0&&first.reason==StartupAdSequence.CHALLENGE_RESUME&&resume!=null&&resume()&&deferredAfterResume?.invoke(cat)!=true&&
                 ParkedResumeStartup.recheckNavigationOnce {

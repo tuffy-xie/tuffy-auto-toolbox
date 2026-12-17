@@ -1787,7 +1787,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 latest.put("state",AdState.FAILED.name).put("confirmed",false).put("officialNoGain",true)
                     .put("reason","official_resumed_session_confirms_boost_not_applied")
             }
-            if(deferredAdvance!=null)latest.put("resumeAbandoned",false).put("resumeDeferredOutcomeObserved",outcome)
+            if(latest.has("resumeAbandoned"))latest.put("resumeAbandoned",false)
+            if(deferredAdvance!=null)latest.put("resumeDeferredOutcomeObserved",outcome)
             val finalParked=deferredAdvance!=null&&outcome=="ADVANCED"&&current.optInt("boost")==5
             current.put("state",if(finalParked)"BOOST_MAX_CONFIRMED" else "JOINED").remove("error")
             if(finalParked)current.put("maxFinalPending",true)
