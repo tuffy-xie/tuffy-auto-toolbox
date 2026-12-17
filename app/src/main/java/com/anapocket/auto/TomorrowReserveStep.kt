@@ -300,11 +300,13 @@ object TomorrowAlarm {
         return c.timeInMillis
     }
     /** 12/17: a pass that reserved or unlocked something (each at most once a day) but was cut short goes on 5 minutes after it ended, not only at 22:30. */
-    fun againAt(nowMs: Long, start: Int, log: JSONObject?): Long {
-        val slot = nextAt(nowMs, start)
-        if (log == null || log.optBoolean("complete") || log.optBoolean("stopped") || log.optInt("reserved") + log.optInt("videos") == 0) return slot
-        val at = maxOf(log.optLong("at") + 5 * 60_000L, nowMs + 60_000L)
-        return if (TomorrowWindowPolicy.hasRoom(TomorrowClock.nowMinute(at)) && TokyoDate.of(at) == TokyoDate.of(nowMs)) minOf(slot, at) else slot
+    fun againAt(nowMs: Long, start: Int, log: JSONObject?, recheck: Long = 0L): Long {
+        val again = if (log == null || log.optBoolean("complete") || log.optBoolean("stopped") || log.optInt("reserved") + log.optInt("videos") == 0) 0L
+            else log.optLong("at") + 5 * 60_000L
+        // [recheck]: a deferred pass's own time; a reconnect or reboot in between must not move it to the next slot.
+        return listOf(again, recheck).filter { TokyoDate.of(it) == TokyoDate.of(nowMs) }.map { maxOf(it, nowMs + 60_000L) }
+            .filter { TomorrowWindowPolicy.hasRoom(TomorrowClock.nowMinute(it)) && TokyoDate.of(it) == TokyoDate.of(nowMs) }
+            .plus(nextAt(nowMs, start)).min()
     }
 }
 

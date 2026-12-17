@@ -26,6 +26,18 @@ class DigestPolicyTest {
         assertEquals(22*60+30,DigestPolicy.deadlineMinutes(listOf(21*60+30)))
         assertEquals(23*60,DigestPolicy.deadlineMinutes(listOf(23*60+30)))
     }
+    @Test fun aDeferredReservationKeepsItsTimeAfterAReconnect(){
+        fun at(h:Int,m:Int)=java.time.LocalDateTime.of(2026,12,17,h,m).atZone(java.time.ZoneId.of("Asia/Tokyo")).toInstant().toEpochMilli()
+        val noon=12*60
+        assertEquals(at(22,45),TomorrowAlarm.againAt(at(22,33),noon,null,at(22,45)))
+        assertEquals("missed while off",at(22,51),TomorrowAlarm.againAt(at(22,50),noon,null,at(22,45)))
+        assertEquals("no recheck",at(22,30),TomorrowAlarm.againAt(at(12,5),noon,null))
+        assertEquals("yesterday's",at(12,0),TomorrowAlarm.againAt(at(9,0),noon,null,at(22,45)-86_400_000L))
+        assertEquals("no room left",at(12,0)+86_400_000L,TomorrowAlarm.againAt(at(23,28),noon,null,at(23,20)))
+    }
+    @Test fun onlyADailyRoutineTakesOverAQueuedRetry(){
+        assertTrue(RoutineRetryPolicy.leftToRun("RT1"));for(r in listOf("AD1","TM1","WAKE1","REVIEW1",""))assertFalse(RoutineRetryPolicy.leftToRun(r))
+    }
     @Test fun oneReportADayAtEight(){
         assertFalse(DigestPolicy.due(7*60+59,false,false));assertTrue(DigestPolicy.due(8*60,false,false))
         assertFalse("waits for the run",DigestPolicy.due(8*60,false,true));assertTrue("late is still sent",DigestPolicy.due(9*60+20,false,false))

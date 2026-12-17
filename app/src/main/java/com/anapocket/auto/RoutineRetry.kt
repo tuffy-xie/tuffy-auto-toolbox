@@ -15,6 +15,8 @@ object RoutineRetryPolicy {
     const val STALL_LIMIT=2
     /** H14 X3: the run began on [runDay] and is finishing on [today] (JST): it may not queue a retry for the new day. */
     fun crossedMidnight(runDay:String,today:String)=runDay!=today
+    /** Only another daily routine queues its own follow-up; any other run just delays the queued retry. */
+    fun leftToRun(activeRun:String)=activeRun.startsWith("RT")
     /** Faults only a person can clear; retrying cannot change them. */
     fun humanRequired(detail:String,safetyPending:Boolean)=safetyPending||
         Regex("account_safety|secure_lock|账号保护|安全锁屏|本人解锁").containsMatchIn(detail)
@@ -163,6 +165,15 @@ object RoutineRetry {
     fun pendingToday(c:Context)=sp(c).getString("pending_"+TokyoDate.of(),null)!=null
     fun startedToday(c:Context)=sp(c).getInt("count_"+TokyoDate.of(),0)
 
+    /** After a reboot the queued retry has no alarm left: set it again, or drop it so tomorrow's pass does not wait for it. */
+    @Synchronized fun rearm(c:Context){
+        val date=TokyoDate.of();val p=sp(c);val pending=p.getString("pending_$date",null)?:return
+        if(Scheduler.routineRetryArmed(c))return
+        val set=Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+10*60_000L,date,pending)
+        if(!set)check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit())
+        Logger.i("RETRY","rearmed=$set sourceRun=$pending")
+    }
+
     /** Turning the schedule off withdraws today's queued retry at once, so turning it back on cannot revive it. */
     @Synchronized fun revoke(c:Context,reason:String){
         val date=TokyoDate.of();val p=sp(c);val pending=p.getString("pending_$date",null)?:return
@@ -184,11 +195,11 @@ object RoutineRetry {
             if(Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+3*60_000L,date,sourceRun)){Logger.i("RETRY","tomorrow_pass_stopped retry_in=3min sourceRun=$pending");return}
             check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit());Logger.w("RETRY","tomorrow_pass_stopped alarm_not_set pending_withdrawn sourceRun=$pending");return
         }
-        if(AutoAccessibilityService.isRunning){Logger.i("RETRY","alarm_during_active_run left_to_active_run sourceRun=$pending");return}
+        if(AutoAccessibilityService.isRunning&&RoutineRetryPolicy.leftToRun(AutoAccessibilityService.currentRunId)){Logger.i("RETRY","alarm_during_active_run left_to_active_run sourceRun=$pending");return}
         val drop=RoutineRetryPolicy.dropReason(pending,Prefs.loadBlocking(c).enabled,AnaProcessRecovery.userStoppedRun(c),
             RoutineRetryPolicy.dayFinished(RoutineStore.read(c,date)?.optString("state"),p.getBoolean("nofill_$date",false)),nowMinute())
         if(drop!=null){p.edit().remove("pending_$date").commit();Logger.i("RETRY","dropped: $drop sourceRun=$pending");return}
-        if(CheckinRuntime.activeApp!=null||!AutoAccessibilityService.isConnected()){
+        if(AutoAccessibilityService.isRunning||CheckinRuntime.activeApp!=null||!AutoAccessibilityService.isConnected()){
             if(!Scheduler.scheduleRoutineRetry(c,System.currentTimeMillis()+10*60_000L,date,sourceRun)){
                 // Review R2: no pending retry is left without an alarm to fire it.
                 check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit())

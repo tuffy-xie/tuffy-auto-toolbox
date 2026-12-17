@@ -31,6 +31,7 @@ object Scheduler {
         runCatching{AnaProcessRecovery.resumePending(ctx)}
         val st = Prefs.loadBlocking(ctx)
         schedule(ctx, st.hour, st.minute)
+        runCatching { RoutineRetry.rearm(ctx) }.onFailure { Logger.w("SCHED", "retry rearm failed: ${it.message}") }
         runCatching { scheduleReport(ctx) }.onFailure { Logger.w("SCHED", "report alarm failed: ${it.message}") }
         runCatching { scheduleTomorrowAgain(ctx, st) }.onFailure { Logger.e("SCHED", "tomorrow alarm failed: ${it.message}", it) }
     }
@@ -60,11 +61,15 @@ object Scheduler {
 
     /** After a pass, a boot or an update: an unfinished pass that still made progress goes on soon. */
     fun scheduleTomorrowAgain(ctx: Context, st: AppSettings = Prefs.loadBlocking(ctx)) = scheduleTomorrow(ctx, st,
-        TomorrowAlarm.againAt(System.currentTimeMillis(), TomorrowWindowPolicy.start(st.tomorrowHour, st.tomorrowMinute), TomorrowReserveLog.last(ctx)))
+        TomorrowAlarm.againAt(System.currentTimeMillis(), TomorrowWindowPolicy.start(st.tomorrowHour, st.tomorrowMinute), TomorrowReserveLog.last(ctx),
+            schedulePrefs(ctx).getLong(TOMORROW_RECHECK, 0L)))
+    private const val TOMORROW_RECHECK = "tomorrow_recheck"
+    private fun schedulePrefs(ctx: Context) = ctx.getSharedPreferences("ana_ad_schedule", Context.MODE_PRIVATE)
 
     /** Gate for the evening pass. Today's work always wins; a deferred pass looks again in 15 minutes while there is room. */
     @Synchronized
     fun dispatchTomorrow(ctx: Context, reason: String) {
+        schedulePrefs(ctx).edit().remove(TOMORROW_RECHECK).commit()
         val st = Prefs.loadBlocking(ctx); val nowMs = System.currentTimeMillis(); val now = TomorrowClock.nowMinute(nowMs); val date = TokyoDate.of(nowMs)
         val start = TomorrowWindowPolicy.start(st.tomorrowHour, st.tomorrowMinute)
         // Review P2: a complete 19:00 pass skips only its own rechecks; the 22:30 slot always looks for cards added later.
@@ -90,7 +95,9 @@ object Scheduler {
     private fun recheckTomorrow(ctx: Context, st: AppSettings, now: Int, why: String) {
         if (TomorrowWindowPolicy.hasRoom(now + TomorrowWindowPolicy.RECHECK_MINUTES)) {
             Logger.i("TOMORROW", "gate defer $why recheck_in=${TomorrowWindowPolicy.RECHECK_MINUTES}min")
-            scheduleTomorrow(ctx, st, System.currentTimeMillis() + TomorrowWindowPolicy.RECHECK_MINUTES * 60_000L)
+            val at = System.currentTimeMillis() + TomorrowWindowPolicy.RECHECK_MINUTES * 60_000L
+            schedulePrefs(ctx).edit().putLong(TOMORROW_RECHECK, at).commit()
+            scheduleTomorrow(ctx, st, at)
         } else { Logger.i("TOMORROW", "gate defer $why no_room_left; left to 00:03"); scheduleTomorrow(ctx, st) }
     }
 
@@ -188,6 +195,10 @@ object Scheduler {
             false
         }
     }
+
+    /** A set alarm keeps its PendingIntent; a reboot drops both. */
+    fun routineRetryArmed(ctx: Context) = PendingIntent.getBroadcast(ctx, REQ_ROUTINE_RETRY, Intent(ctx, AlarmReceiver::class.java),
+        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE) != null
 
     fun nextTrigger(hour: Int, minute: Int): Long =
         DailySchedulePolicy.next(hour, minute, System.currentTimeMillis())
