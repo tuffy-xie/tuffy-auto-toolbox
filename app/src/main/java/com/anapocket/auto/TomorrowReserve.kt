@@ -353,8 +353,9 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                                 // go on; the card keeps its own state and is never tapped again (cardBlocks).
                                 // Codex B18h: only a card without a 5/5 (UNROUTED keeps its native dialog for the handover), and
                                 // the port restarts only over a live ANA ad window. After 23:23 it only clears that ad, then stops.
-                                val recovered = o.result != "RESERVED" && port.recoverUntrusted(c)
-                                if (recovered && !port.stopped() && port.prepare(cat)) { port.log("TOMORROW page=$cat recovered_after_untrusted"); continue }
+                                // 12/17: without an ad in front (an open Boost offer) prepare() itself finishes or clears it.
+                                if (o.result != "RESERVED") port.recoverUntrusted(c)
+                                if (o.result != "RESERVED" && !port.stopped() && port.prepare(cat)) { port.log("TOMORROW page=$cat recovered_after_untrusted"); continue }
                                 stoppedEarly = true; break
                             }
                         }

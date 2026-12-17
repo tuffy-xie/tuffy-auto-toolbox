@@ -1312,7 +1312,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             if(!TravelSelection.enabled(svc,selectedCat)){TravelSelection.audit(svc,date,runId,selectedCat);return}
             // R5b review 3: from 23:23 a reservation starts no Boost; nothing is recorded, and ANA's prompt is left below.
             if(ReserveDay.reserving(date)&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute())){Logger.i("CHBOOST","run=$runId reserve_boost_window_closed boost="+row.getInt("boost"));break}
-            val next = ChallengeSignals.nextBoost(labels())
+            // 12/17 12:15: read 0.1 s after a confirmed receipt, the closing ad window still hid the offer; look again for 8 s.
+            var next = ChallengeSignals.nextBoost(labels())
+            for (i in 1..16) { if (next == row.getInt("boost") + 1) break; delay(500); ui.refreshCache(); next = ChallengeSignals.nextBoost(labels()) }
             check(next == row.getInt("boost") + 1) { "boost_baseline_ordinal_mismatch" }
             val button = nodes().singleOrNull { ui.label(it).contains("動画を見て報酬をブースト") }
                 ?: error("observed_boost_button_missing")

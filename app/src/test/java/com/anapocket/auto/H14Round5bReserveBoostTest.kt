@@ -110,7 +110,7 @@ class H14Round5bReserveBoostTest {
     }
 
     // ---- runner with the production TomorrowReserveRunner and a scripted phone
-    private class Port(val cards: List<TomorrowCard>, val outcomes: ArrayDeque<ReserveOutcome>) : TomorrowPort {
+    private open class Port(val cards: List<TomorrowCard>, val outcomes: ArrayDeque<ReserveOutcome>) : TomorrowPort {
         val reserved = mutableListOf<String>(); var current: TomorrowCard? = null; var closes = 0
         override fun stopped() = false
         override suspend fun prepare(cat: Cat) = true
@@ -141,9 +141,31 @@ class H14Round5bReserveBoostTest {
         val r2 = runBlocking { TomorrowReserveRunner(again, st, settings(), runDay, "TM_2").run() }
         assertTrue(again.reserved.isEmpty()); assertEquals(2, r2.already)
     }
-    @Test fun aPartialBoostStopsThePassAndIsNeverReservedAgain() {
+    @Test fun aPartialBoostGoesOnOnceThePageIsBack() {
+        // 12/17 12:15 real run: one 50km card without an ad in front ended the pass; walk, bike and car were never reached.
         val st = store()
-        val port = Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("PARTIAL", "error:boost_not_confirmed", 3))))
+        val port = Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("PARTIAL", "error:boost_baseline_ordinal_mismatch", 1), ReserveOutcome("RESERVED", "done", 5, true))))
+        val r = runBlocking { TomorrowReserveRunner(port, st, settings(), runDay, "TM_1").run() }
+        assertEquals(2, port.reserved.size); assertFalse(r.stoppedEarly); assertFalse(r.complete); assertEquals(1, r.reserved); assertEquals(1, r.partial)
+    }
+    @Test fun anUnfinishedPassWithProgressGoesOnInFiveMinutes() {
+        val f = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm").apply { timeZone = java.util.TimeZone.getTimeZone("Asia/Tokyo") }
+        fun at(s: String) = f.parse(s)!!.time
+        val noon = 12 * 60; val end = at("2026-12-17 12:15")
+        fun log(again: Boolean) = JSONObject().put("at", end).put("again", again).put("reserved", 5).put("complete", false)
+        assertEquals(at("2026-12-17 12:20"), TomorrowAlarm.againAt(end, noon, log(true)))
+        assertEquals(at("2026-12-17 13:01"), TomorrowAlarm.againAt(at("2026-12-17 13:00"), noon, log(true)))
+        assertEquals(at("2026-12-17 22:30"), TomorrowAlarm.againAt(end, noon, log(false)))
+        assertEquals(at("2026-12-17 22:30"), TomorrowAlarm.againAt(end, noon, null))
+        assertEquals(at("2026-12-17 22:30"), TomorrowAlarm.againAt(at("2026-12-17 22:29"), noon, log(true)))
+        assertEquals("no room left", at("2026-12-18 12:00"), TomorrowAlarm.againAt(at("2026-12-17 23:25"), noon, log(true)))
+    }
+    @Test fun aPartialBoostWithoutThePageStopsThePassAndIsNeverReservedAgain() {
+        val st = store()
+        var prepares = 0
+        val port = object : Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("PARTIAL", "error:boost_not_confirmed", 3)))) {
+            override suspend fun prepare(cat: Cat) = prepares++ == 0
+        }
         val r = runBlocking { TomorrowReserveRunner(port, st, settings(), runDay, "TM_1").run() }
         assertEquals(1, port.reserved.size); assertTrue(r.stoppedEarly); assertFalse(r.complete); assertEquals(1, r.partial)
         assertEquals(0, port.closes)  // no UI action after an untrusted page
@@ -174,6 +196,8 @@ class H14Round5bReserveBoostTest {
         // A failed restart keeps the old stop.
         val st2 = TomorrowReserveStore(FileSharedPreferences(File(tmp.root, "r2.prefs")))
         val p2 = object : TomorrowPort by Port(listOf(a, b), ArrayDeque(listOf(ReserveOutcome("UNCONFIRMED", "error:ad_timeout", 0)))) {
+            var prepares = 0
+            override suspend fun prepare(cat: Cat) = prepares++ == 0
             override suspend fun recoverUntrusted(card: TomorrowCard) = false
         }
         assertTrue(runBlocking { TomorrowReserveRunner(p2, st2, settings(), runDay, "TM_1").run() }.stoppedEarly)

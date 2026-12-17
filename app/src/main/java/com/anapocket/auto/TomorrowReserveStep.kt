@@ -278,6 +278,13 @@ object TomorrowAlarm {
         c.set(Calendar.HOUR_OF_DAY, m / 60); c.set(Calendar.MINUTE, m % 60); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0)
         return c.timeInMillis
     }
+    /** 12/17: a pass that reserved something but was cut short goes on 5 minutes after it ended, not only at 22:30. */
+    fun againAt(nowMs: Long, start: Int, log: JSONObject?): Long {
+        val slot = nextAt(nowMs, start)
+        if (log == null || !log.optBoolean("again", !log.optBoolean("complete") && log.optInt("reserved") > 0)) return slot
+        val at = maxOf(log.optLong("at") + 5 * 60_000L, nowMs + 60_000L)
+        return if (TomorrowWindowPolicy.hasRoom(TomorrowClock.nowMinute(at)) && TokyoDate.of(at) == TokyoDate.of(nowMs)) minOf(slot, at) else slot
+    }
 }
 
 /** Last pass per JST day, for the home page and the records page. Today's routine rows are never written here. */
@@ -297,8 +304,10 @@ object TomorrowReserveLog {
         val owner = runOf(c, day)
         if (!TomorrowLogPolicy.mayWrite(owner, run)) { Logger.w("TOMORROW", "run=$run log_write_refused owner=$owner"); return false }
         return sp(c).edit().putString(day, JSONObject().put("run", run).put("target", s.target).put("line", s.line()).put("complete", s.complete)
+            .put("again", !s.complete && s.reserved > 0 && !AutoAccessibilityService.stopRequested)
             .put("reserved", s.reserved).put("videos", s.videos).put("at", System.currentTimeMillis()).toString()).commit()
     }
+    fun last(c: Context, day: String = TokyoDate.of()): JSONObject? = runCatching { sp(c).getString(day, null)?.let { JSONObject(it) } }.getOrNull()
     fun line(c: Context, day: String = TokyoDate.of()): String? = sp(c).getString(day, null)?.let { runCatching { JSONObject(it).optString("line") }.getOrNull() }
     /**
      * Display only (H14 R5b UI, Codex UI review 3): the preferences file parsed as it is on disk, without loading it through

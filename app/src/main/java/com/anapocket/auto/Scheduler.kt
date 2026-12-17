@@ -31,7 +31,7 @@ object Scheduler {
         runCatching{AnaProcessRecovery.resumePending(ctx)}
         val st = Prefs.loadBlocking(ctx)
         schedule(ctx, st.hour, st.minute)
-        runCatching { scheduleTomorrow(ctx, st) }.onFailure { Logger.e("SCHED", "tomorrow alarm failed: ${it.message}", it) }
+        runCatching { scheduleTomorrowAgain(ctx, st) }.onFailure { Logger.e("SCHED", "tomorrow alarm failed: ${it.message}", it) }
     }
 
     private const val REQ_TOMORROW = 1006
@@ -46,6 +46,10 @@ object Scheduler {
         else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
         Logger.i("SCHED", "tomorrow alarm -> ${fmt(at)}")
     }
+
+    /** After a pass, a boot or an update: an unfinished pass that still made progress goes on soon. */
+    fun scheduleTomorrowAgain(ctx: Context, st: AppSettings = Prefs.loadBlocking(ctx)) = scheduleTomorrow(ctx, st,
+        TomorrowAlarm.againAt(System.currentTimeMillis(), TomorrowWindowPolicy.start(st.tomorrowHour, st.tomorrowMinute), TomorrowReserveLog.last(ctx)))
 
     /** Gate for the evening pass. Today's work always wins; a deferred pass looks again in 15 minutes while there is room. */
     @Synchronized
