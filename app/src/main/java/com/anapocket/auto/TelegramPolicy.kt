@@ -51,6 +51,7 @@ object TelegramText {
         "fresh_official_counter_unavailable", "official_baseline_changed_before_start" -> "官方次数尚未稳定，未继续启动"
         "accessibility_or_keyguard" -> "无障碍未连接或手机锁屏"
         "unfinished_challenge_blocks_daily_navigation" -> "挑战尚未结束，未启动每日广告"
+        "daily_count_unreadable" -> "连续三次读不到官方次数，稍后再试"
         DailyViewing.STOP_REASON -> "官方次数连续没有增加，已暂停"
         "" -> "执行结束"
         else -> "执行中止，请查看手机记录"

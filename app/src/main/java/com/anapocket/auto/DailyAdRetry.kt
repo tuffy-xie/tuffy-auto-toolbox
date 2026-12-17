@@ -17,8 +17,8 @@ internal object DailyAdRetryPolicy {
     /** [misses] returns in a row without a higher official count; [at] the next alarm, 0 for none. */
     data class Day(val date:String,val starts:Int=0,val misses:Int=0,val countAtStart:Int=-1,val at:Long=0,val over:Boolean=false)
 
-    /** A return that raised the count begins the waits again at 10 minutes. */
-    fun ended(d:Day,count:Int?)=if(count!=null&&count>d.countAtStart)d.copy(misses=0) else d.copy(misses=d.misses+1)
+    /** A return that raised a known count begins the waits again at 10 minutes. */
+    fun ended(d:Day,count:Int?)=if(count!=null&&d.countAtStart>=0&&count>d.countAtStart)d.copy(misses=0) else d.copy(misses=d.misses+1)
     /** The next wait in minutes; null when the day's chances are used up. */
     fun delay(d:Day,nowMinute:Int):Int? =delaysMinutes.getOrNull(d.misses)
         ?.takeIf{d.starts<MAX_STARTS&&nowMinute+it<=RoutineRetryPolicy.LAST_START_MINUTE}
@@ -81,7 +81,8 @@ internal object DailyAdRetry {
         val d=read(c,date);if(d.at==0L)return
         val s=Prefs.loadBlocking(c);val now=DailyViewingStore.read(c,date)
         if(now.done||!s.enabled||!s.adEnabled||AccountSafetyStore.pending(c)!=null){save(c,d.copy(at=0));return}
-        if(minute()>RoutineRetryPolicy.LAST_START_MINUTE){giveUp(c,d,now.observed);return}
+        // A last return cut off by a process death is not repeated.
+        if(d.starts>=DailyAdRetryPolicy.MAX_STARTS||minute()>RoutineRetryPolicy.LAST_START_MINUTE){giveUp(c,d,now.observed);return}
         // `at` stays until the run ends, so a process death in between is picked up by [rearm].
         val started=!AutoAccessibilityService.isRunning&&CheckinRuntime.activeApp==null&&!CheckinRuntime.hasPending(c)&&
             AutoAccessibilityService.instance?.startDailyAds(REASON,resume=true)==true

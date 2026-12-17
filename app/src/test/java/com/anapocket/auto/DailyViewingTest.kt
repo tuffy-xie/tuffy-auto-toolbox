@@ -80,10 +80,14 @@ class DailyViewingTest {
     }
 
     @Test fun anUnreadableCountIsNotNoGrowthAndDoesNotStopTheNextAd() {
-        val p=Phone(View.Day(),listOf(page(14))+List(9){page(null)}+limit)
+        val p=Phone(View.Day(),listOf(page(14),page(null),page(null),page(15),page(null),page(null),page(16),limit))
         assertTrue(run(p).completed)
-        assertEquals(10,p.sent);assertEquals(0,p.restarts)
+        assertEquals(7,p.sent);assertEquals(0,p.restarts)
         assertEquals(0,p.saved.flat)
+        // Three in a row end the run, not the day.
+        val gone=Phone(View.Day(),listOf(page(14))+List(9){page(null)})
+        assertEquals("daily_count_unreadable",run(gone).why)
+        assertEquals(3,gone.sent);assertEquals(0,gone.saved.flat);assertFalse(gone.saved.stopped)
     }
 
     @Test fun anAdThatNeverComesBackReopensAnaAndTheNextAdGoesOn() {

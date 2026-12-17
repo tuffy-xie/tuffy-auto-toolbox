@@ -22,6 +22,7 @@ class DailyAdRetryTest {
     }
     @Test fun anUnreadableCountIsNoProofOfGrowth() {
         assertEquals(1,Retry.ended(day.copy(countAtStart=3),null).misses)
+        assertEquals(1,Retry.ended(day,3).misses) // unknown at the start, only read again
     }
     @Test fun nothingIsPlannedLateInTheEvening() {
         assertEquals(10,Retry.delay(day,22*60+50));assertNull(Retry.delay(day,22*60+51))

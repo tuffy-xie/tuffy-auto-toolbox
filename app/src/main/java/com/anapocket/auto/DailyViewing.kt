@@ -66,6 +66,7 @@ internal object DailyViewing {
         var returns=0
         var misses=0
         var viewed=false
+        var blind=0
         fun no(why:String)=Result(false,why,starts,returns)
         fun lost()=no(if(p.live())"daily_state_unavailable" else "daily_stopped")
         fun finish(old:Day):Result=if(p.save(old,old.copy(done=true,inFlight=false,reopenPending=false,dispatchAt=0)))
@@ -94,10 +95,12 @@ internal object DailyViewing {
                 val counted=count(day,page.count,viewed)
                 if(viewed)misses=0
                 viewed=false
+                blind=0
                 if(counted!=day&&!p.save(day,counted))return lost()
                 day=counted
                 if(day.stopped||day.reopenPending)continue
-            }
+            // Ads that return while the count stays unreadable prove nothing either way: leave it to a later return.
+            }else if(blind>=MISSES)return no("daily_count_unreadable")
             if(maxStarts!=null&&starts>=maxStarts)return no("daily_run_start_cap")
             val armed=day.copy(inFlight=true,dispatchAt=System.currentTimeMillis())
             if(!p.save(day,armed))return lost()
@@ -120,6 +123,7 @@ internal object DailyViewing {
                 Playback.ENDED->{
                     returns++
                     misses=0
+                    blind++
                     viewed=true
                     if(!p.retireDispatch(armed))return lost()
                 }
