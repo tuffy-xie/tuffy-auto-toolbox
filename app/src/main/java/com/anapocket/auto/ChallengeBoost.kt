@@ -2067,14 +2067,16 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             !LimitedVideoHold.active(svc,pass.runDay)&&!AutoAccessibilityService.stopRequested&&!blocked()&&
             AccountSafety.authorize(svc,"visible_reservation_boost")
         ui.refreshCache()
-        val next=ChallengeSignals.nextBoost(labels()) ?: return null
+        val next=ChallengeSignals.nextBoost(labels())
+        // 12/17 14:57: the fifth ad closed after its 95 s were up, so ANA's 5/5 panel is open while the ledger still says 4.
+        val maxed=next==null&&MaxBoostCoordinator.visible(svc)
         if(!live()||ui.currentPackage()!=pkg||closeDriver.isAdSurface()||officialResumePrompt()!=null||
-            next !in 1..5||nodes().none{ui.label(it).contains("動画を見て報酬をブースト")})return null
+            !maxed&&(next==null||next !in 1..5||nodes().none{ui.label(it).contains("動画を見て報酬をブースト")}))return null
         val shown=ui.officialChallengeIdentity() ?: run {
             Logger.i("TOMORROW","run=$runId visible_reservation_official_identity_unavailable")
             return null
         }
-        val boostCount=shown.boostCount?.takeIf{it in 0..4} ?: return null
+        val boostCount=shown.boostCount?.takeIf{it in 0..(if(maxed)5 else 4)} ?: return null
         val tomorrow=ReliableLedger.challengesForDisplay(svc,date)
         val row=(0 until tomorrow.length()).map{tomorrow.getJSONObject(it)}.singleOrNull{r->
             val ads=r.optJSONArray("ads")
@@ -2096,6 +2098,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(table==null||table.length()!=5||row.optInt("boost") !in 0..4)return null
         val steps=(0 until table.length()).map{table.getInt(it)}
         val settled=if(confirmed!=null){
+            if(maxed)return null
             fun offer()=JoinedChallengeResumePolicy.matches(true,ad.getInt("index"),ads.length(),
                 row.getInt("boost"),row.getInt("offeredReward"),steps,labels())
             if(boostCount!=row.getInt("boost")||!offer())return null

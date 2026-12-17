@@ -365,8 +365,10 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         val googleIds=if(google)activeNodes.filter{it.isVisibleToUser}.mapNotNull{it.viewIdResourceName}.toSet() else emptySet()
         fun labelledClose(n:android.view.accessibility.AccessibilityNodeInfo):Boolean {
             if(!n.isVisibleToUser||!n.isEnabled||!AdSignals.closeLabel(ui.label(n))||GoogleNativeClosePolicy.scrollPrompt(ui.label(n))||!unitySafe(n))return false
-            if(!google)return true
             val b=android.graphics.Rect();n.getBoundsInScreen(b)
+            // 12/17 13:45 and 14:53: the creative's own HTML close had no height and hid the SDK's real 「×」 in the corner.
+            if(b.width()<=0||b.height()<=0)return false
+            if(!google)return true
             return !GoogleDismissPolicy.creativeClose(true,googleIds,n.viewIdResourceName,b.top,svc.resources.displayMetrics.heightPixels)
         }
         // SDK stages precede generic HTML Close labels; an advance never confirms a reward.

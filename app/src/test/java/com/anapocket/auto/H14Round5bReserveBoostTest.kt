@@ -283,6 +283,17 @@ class H14Round5bReserveBoostTest {
         assertTrue(ch.contains("openUnassignedResume(runId, date, open, restartedAfterAd) { open }")); assertFalse(ch.contains("openResumeRows("))
         assertTrue(ch.contains("r.optString(\"reserveRunDay\")==pass.runDay")); assertTrue(ch.contains("ReserveDay.mayDispatch(TomorrowClock.nowMinute())"))
     }
+    @Test fun aCloseControlWithoutAreaNeverHidesTheSdksOwnClose() {
+        val close = File("src/main/java/com/anapocket/auto/AdUiClose.kt").readText().substringAfter("fun labelledClose(").substringBefore("// SDK stages precede")
+        assertTrue(close.indexOf("b.width()<=0||b.height()<=0") in 1 until close.indexOf("if(!google)return true"))
+    }
+    /** 12/17 14:57 CAR 40km: 250pt before the fifth ad, ANA's max panel says 300pt. */
+    @Test fun anasMaxPanelProvesALateFifthBoost() {
+        val labels = listOf("チャレンジ達成後の報酬が", "最大値に到達しました！", "現在のチャレンジ達成後の報酬：", "300pt", "1回", "+50pt", "2回", "+50pt", "3回", "+50pt", "4回", "+50pt", "5回", "+50pt", "OK")
+        assertEquals("ADVANCED", OpaqueRecoveryPolicy.outcome(4, 250, 300, listOf(50, 50, 50, 50, 50), labels))
+        val visible = File("src/main/java/com/anapocket/auto/ChallengeBoost.kt").readText().substringAfter("suspend fun resumeVisibleReservation(").substringBefore("suspend fun run(")
+        assertTrue(visible.contains("MaxBoostCoordinator.visible(svc)")); assertTrue(visible.contains("sameParticipation(shown)"))
+    }
     @Test fun theHomeButtonRunsOnlyTheSameReservationPass() {
         val home = File("src/main/java/com/anapocket/auto/MainActivity.kt").readText().substringAfter("btn(R.id.btnRunTomorrow).setOnClickListener{").substringBefore("btn(R.id.btnRescanChallenges).setOnClickListener")
         assertTrue(home.contains("triggerTomorrow(\"manual\")")); assertTrue(home.contains("AutoAccessibilityService.isRunning"))

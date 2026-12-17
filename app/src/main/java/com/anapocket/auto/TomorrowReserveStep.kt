@@ -451,6 +451,7 @@ object TomorrowReserveStep {
             check(AutoAccessibilityService.currentRunId == run) { "tomorrow_run_not_current" }
             begun = TomorrowReserveLog.begin(svc, day, pass.target, run)
             check(begun) { "tomorrow_log_begin_failed" }
+            if (MaxBoostCoordinator.visible(svc)) resumeVisible(svc, engine, pass)
             check(!MaxBoostCoordinator.visible(svc)) { "max_boost_dialog_open_before_tomorrow_pass" }
             // No final dialog is open: a card whose 5/5 is in the ledger is settled, whatever an interrupted pass noted for it.
             val store = TomorrowReserveStore.of(svc)
