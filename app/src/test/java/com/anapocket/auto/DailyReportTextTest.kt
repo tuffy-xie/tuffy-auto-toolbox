@@ -22,6 +22,11 @@ class DailyReportTextTest {
         assertTrue(t.contains("<b>📅 明日预约 · 12/18</b>"));assertTrue(t.contains("🎉 明日任务已全部预约完成"))
         assertEquals(3+1,lines.count{it==DailyReportText.RULE});assertTrue(t.length<TelegramPolicy.MAX_TEXT)
     }
+    @Test fun todayAloneIsAWholeReport(){
+        val t=DailyReportText.render(input.copy(tomorrow=null,apps=emptyList(),device=emptyList()))
+        assertTrue(t.contains("今日任务"));assertFalse(t.contains("明日预约"));assertFalse(t.contains("每日签到"));assertFalse(t.contains("设备状态"))
+        assertEquals(1,t.lines().count{it==DailyReportText.RULE});assertEquals(t.trim(),t)
+    }
     @Test fun neverClaimsMoreThanTheRecords(){
         assertEquals(ReportLine("🔴","自行车","3/3 张，未查完"),DailyReportText.column("自行车",3,3,false,true))
         assertEquals(ReportLine("🔴","汽车/电车","5/6 张"),DailyReportText.column("汽车/电车",5,6,true,true))

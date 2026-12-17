@@ -17,6 +17,9 @@ class AlarmReceiver : BroadcastReceiver() {
                 }else if(intent?.getBooleanExtra("tomorrowReserve",false)==true){
                     Logger.i("ALARM","tomorrow reserve fired")
                     Scheduler.dispatchTomorrow(context,"alarm")
+                }else if(intent?.getBooleanExtra("dailyReport",false)==true){
+                    Logger.i("ALARM","daily report fired")
+                    DailyDigest.evaluate(context);Scheduler.scheduleReport(context)
                 }else if(intent?.getBooleanExtra("readinessSelftest",false)==true){
                     Logger.i("ALARM","readiness selftest fired")
                     val svc=AutoAccessibilityService.instance

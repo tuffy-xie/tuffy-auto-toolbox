@@ -200,6 +200,21 @@
 <androidx.appcompat.widget.SwitchCompat android:id="@+id/swTelegram" android:layout_width="wrap_content" android:layout_height="wrap_content" android:contentDescription="Telegram结果通知"/>
 </LinearLayout>
 <View style="@style/Divider"/>
+<LinearLayout style="@style/Row">
+<TextView style="@style/RowTitle" android:text="日报附带明日预约"/>
+<androidx.appcompat.widget.SwitchCompat android:id="@+id/swReportTomorrow" android:layout_width="wrap_content" android:layout_height="wrap_content" android:contentDescription="日报附带明日预约"/>
+</LinearLayout>
+<View style="@style/Divider"/>
+<LinearLayout style="@style/Row">
+<TextView style="@style/RowTitle" android:text="日报附带每日签到"/>
+<androidx.appcompat.widget.SwitchCompat android:id="@+id/swReportCheckins" android:layout_width="wrap_content" android:layout_height="wrap_content" android:contentDescription="日报附带每日签到"/>
+</LinearLayout>
+<View style="@style/Divider"/>
+<LinearLayout style="@style/Row">
+<TextView style="@style/RowTitle" android:text="日报附带设备状态"/>
+<androidx.appcompat.widget.SwitchCompat android:id="@+id/swReportDevice" android:layout_width="wrap_content" android:layout_height="wrap_content" android:contentDescription="日报附带设备状态"/>
+</LinearLayout>
+<View style="@style/Divider"/>
 <EditText android:id="@+id/etTelegramName" style="@style/FlowInput" android:layout_width="match_parent" android:layout_height="48dp" android:hint="Bot 用户名（可选）" android:inputType="text"/>
 <View style="@style/Divider"/>
 <EditText android:id="@+id/etTelegramToken" style="@style/FlowInput" android:layout_width="match_parent" android:layout_height="48dp" android:hint="Token" android:inputType="textPassword" android:importantForAutofill="no" android:saveEnabled="false"/>
@@ -218,7 +233,7 @@
 <View style="@style/Divider"/>
 <Button android:id="@+id/btnTelegramClear" style="@style/RowDanger" android:text="清除通知配置"/>
 </LinearLayout>
-<TextView style="@style/SectionFooter" android:text="给机器人发 /start 后识别接收人。每天的任务和预约做完后自动发一次日报；「测试推送」会立刻发出当前结果。"/>
+<TextView style="@style/SectionFooter" android:text="给机器人发 /start 后识别接收人。每天早上 8:00 发一次「今日任务」，其他内容打开开关才附带；「测试推送」会立刻发出当前结果。"/>
 
 <TextView style="@style/SectionHeader" android:text="云端监督"/>
 <LinearLayout style="@style/Card">

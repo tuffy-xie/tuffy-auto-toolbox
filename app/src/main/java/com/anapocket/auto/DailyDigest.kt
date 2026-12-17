@@ -10,23 +10,19 @@ data class DigestAna(val done:Boolean,val challengesDone:Int,val challengesTotal
 data class DigestApp(val title:String,val finished:Boolean,val done:Int,val total:Int,val open:List<String>,val reward:String,val hold:Boolean)
 
 /**
- * One Telegram report per day instead of one per run ([DailyReport]). Automatic retries and resumed runs stay on the phone;
- * an updated report follows when today or tomorrow was still open in it and finishes later. Alerts that need a person are separate.
+ * One Telegram report per day, at 08:00 ([DailyReport]). Runs, retries and later results stay on the phone.
+ * Alerts that need a person are separate.
  */
 object DigestPolicy {
     const val DEADLINE_HOUR=10
     /** Codex review B9: the day's own final DONE, fully written (finishedAt last), for this date: anything else is not ✅. */
     fun routineFinished(routine:org.json.JSONObject?,date:String)=routine!=null&&routine.optString("state")=="DONE"&&
         routine.has("finishedAt")&&routine.optString("date")==date
-    fun ready(ana:DigestAna?,apps:List<DigestApp>)=(ana!=null||apps.isNotEmpty())&&(ana==null||ana.done)&&apps.all{it.finished}
     /** 10:00, or an hour after the latest enabled check-in when that is later; never after 23:00. */
     fun deadlineMinutes(checkinMinutes:List<Int>)=maxOf(DEADLINE_HOUR*60,(checkinMinutes.maxOrNull()?:0)+60).coerceAtMost(23*60)
-    /** With reservations on, the report waits for that pass too, at most 3.5 hours after its start. */
-    fun reportMinutes(checkinMinutes:List<Int>,tomorrowStart:Int?)=maxOf(deadlineMinutes(checkinMinutes),(tomorrowStart?:0)+210).coerceAtMost(23*60)
-    /** Today is over for the report: done, or ended ten minutes ago with no retry waiting. */
-    fun todaySettled(done:Boolean,finishedAt:Long,retryPending:Boolean,now:Long)=done||finishedAt>0&&!retryPending&&now-finishedAt>=10*60_000L
-    /** Parts open in the report that went out and finished now. */
-    fun closedSince(openThen:Set<String>,openNow:Set<String>)=openThen-openNow
+    /** User 12/17: one report a day, at 08:00. A run still going then is waited for. */
+    const val REPORT_HOUR=8
+    fun due(minute:Int,sent:Boolean,running:Boolean)=!sent&&!running&&minute>=REPORT_HOUR*60
     /** H14 X5: why a finished day is not ✅, from the shared verdict (first missing item, in the run's order). */
     fun openReason(v:DayCompletion.Verdict,limited:String?)=when{
         !v.safety->"账号保护待处理";!v.checkin->"签到结果未确认";!v.travel->"出行未完成："+v.travelOpen.take(3).joinToString("、")
@@ -102,32 +98,20 @@ object DailyDigest {
     private fun checkinMinutes(c:Context)=CheckinApp.entries.map{CheckinStore(c,it).config()}.filter{it.enabled}.map{it.hour*60+it.minute}
     /** Today's work is due: its report went out, or the check-ins' own deadline has passed. */
     fun sent(c:Context,date:String)=sp(c).contains("sent_$date")||date==TokyoDate.of()&&nowMinutes()>=DigestPolicy.deadlineMinutes(checkinMinutes(c))
-    /** Called after every ANA, reservation or check-in run and hourly; sends the day's report at most once. */
+    /** The report's optional parts, all off until switched on in the settings. */
+    enum class Part { TOMORROW, CHECKINS, DEVICE }
+    fun shows(c:Context,part:Part)=sp(c).getBoolean("show_"+part.name,false)
+    fun show(c:Context,part:Part,on:Boolean){sp(c).edit().putBoolean("show_"+part.name,on).apply()}
+    /** At 08:00, after every run and hourly; sends the day's report at most once. */
     @Synchronized fun evaluate(c:Context) {
         CloudStatus.check(c)
         try {
-            val date=TokyoDate.of();val ana=ana(c,date);val apps=CheckinApp.entries.mapNotNull{app(c,date,it)}
-            val settings=Prefs.loadBlocking(c);val tomorrowOn=settings.enabled&&settings.mode.tomorrow
-            if(ana==null&&apps.isEmpty()&&!tomorrowOn||AutoAccessibilityService.isRunning||CheckinRuntime.activeApp!=null)return
-            val open=setOfNotNull("today".takeIf{ana!=null&&!ana.done},"tomorrow".takeIf{tomorrowOn&&!TomorrowReserveLog.complete(c,date)})
-            val p=sp(c);val sentKey="sent_$date"
-            if(!p.contains(sentKey)){
-                val todaySettled=ana==null||DigestPolicy.todaySettled(ana.done,RoutineStore.read(c,date)?.optLong("finishedAt")?:0,RoutineRetry.pendingToday(c),System.currentTimeMillis())
-                val ready=todaySettled&&apps.all{it.finished}&&"tomorrow" !in open
-                val start=if(tomorrowOn)TomorrowWindowPolicy.start(settings.tomorrowHour,settings.tomorrowMinute) else null
-                if(!ready&&nowMinutes()<DigestPolicy.reportMinutes(checkinMinutes(c),start))return
-                val text=DailyReport.build(c,date)
-                check(p.edit().putBoolean(sentKey,open.isEmpty()).putStringSet("open_$date",open).commit())
-                TelegramNotifier.enqueue(c,"DIGEST_$date",text,html=true)
-                Logger.i("DIGEST","sent date=$date open=$open ready=$ready")
-            }else{
-                val before=p.getStringSet("open_$date",emptySet()).orEmpty().toSet();val closed=DigestPolicy.closedSince(before,open)
-                if(closed.isEmpty())return
-                val text=DailyReport.build(c,date)
-                check(p.edit().putStringSet("open_$date",before-closed).commit())
-                TelegramNotifier.enqueue(c,"DIGEST_"+closed.sorted().joinToString("_")+"_$date",text,html=true)
-                Logger.i("DIGEST","updated date=$date closed=$closed")
-            }
+            val date=TokyoDate.of();val p=sp(c);val sentKey="sent_$date"
+            if(!DigestPolicy.due(nowMinutes(),p.contains(sentKey),AutoAccessibilityService.isRunning))return
+            val text=DailyReport.build(c,date)?:return
+            check(p.edit().putBoolean(sentKey,true).commit())
+            TelegramNotifier.enqueue(c,"DIGEST_$date",text,html=true)
+            Logger.i("DIGEST","sent date=$date")
         }catch(e:Exception){Logger.w("DIGEST","check failed: "+e.javaClass.simpleName)}
     }
     /** Something only a person can fix; the delivery ledger keeps it to one message per kind per day. */

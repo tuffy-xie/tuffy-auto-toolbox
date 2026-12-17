@@ -49,7 +49,7 @@ object DailyReportText {
         r.tomorrow?.let{parts.add(section("📅 明日预约","预约完成",it))}
         if(r.apps.isNotEmpty())parts.add("<b>🎁 每日签到</b>\n\n"+r.apps.joinToString("\n"){line(it)}+
             (if(r.appNotes.isEmpty())"" else "\n\n"+notes(r.appNotes).joinToString("\n")))
-        parts.add("<b>📱 设备状态</b>\n\n"+r.device.joinToString("\n"){esc(it)})
+        if(r.device.isNotEmpty())parts.add("<b>📱 设备状态</b>\n\n"+r.device.joinToString("\n"){esc(it)})
         return parts.joinToString("\n\n$RULE\n")
     }
     fun column(title:String,done:Int,total:Int,complete:Boolean,begun:Boolean):ReportLine = when {
@@ -149,11 +149,14 @@ object DailyReport {
             "🛠 版本 "+BuildConfig.COMMIT.take(8).ifBlank{BuildConfig.VERSION_NAME})
     }
     private fun appTitle(a:CheckinApp)=when(a){CheckinApp.RAKUTEN->"楽天";CheckinApp.STEAK->"牛排";CheckinApp.TIKTOK->"TikTok Lite"}
-    fun build(c:Context,date:String=TokyoDate.of(),now:Long=System.currentTimeMillis()):String {
-        val s=Prefs.loadBlocking(c)
-        val apps=CheckinApp.entries.mapNotNull{a->DailyDigest.app(c,date,a)?.let{appTitle(a) to it}}
-        return DailyReportText.render(ReportInput(date,hm(now),today(c,date,s),tomorrow(c,date,s,now),
+    /** Null when nothing chosen has anything to say (today's ANA work off and the optional parts off). */
+    fun build(c:Context,date:String=TokyoDate.of(),now:Long=System.currentTimeMillis()):String? {
+        val s=Prefs.loadBlocking(c);fun shows(p:DailyDigest.Part)=DailyDigest.shows(c,p)
+        val apps=if(!shows(DailyDigest.Part.CHECKINS))emptyList() else CheckinApp.entries.mapNotNull{a->DailyDigest.app(c,date,a)?.let{appTitle(a) to it}}
+        val today=today(c,date,s);val tomorrow=if(shows(DailyDigest.Part.TOMORROW))tomorrow(c,date,s,now) else null
+        if(today==null&&tomorrow==null&&apps.isEmpty())return null
+        return DailyReportText.render(ReportInput(date,hm(now),today,tomorrow,
             apps.map{DailyReportText.app(it.first,it.second)},
-            apps.filter{it.second.finished&&!it.second.hold&&it.second.open.isNotEmpty()}.map{it.first+"："+it.second.open.joinToString("、")},device(c,date,s,now)))
+            apps.filter{it.second.finished&&!it.second.hold&&it.second.open.isNotEmpty()}.map{it.first+"："+it.second.open.joinToString("、")},if(shows(DailyDigest.Part.DEVICE))device(c,date,s,now) else emptyList()))
     }
 }

@@ -20,29 +20,16 @@ class DigestPolicyTest {
         assertFalse(t.contains("RUN_ID"));assertFalse(t.contains("manual"));assertFalse(Regex("[A-Z]{4,}_[A-Z]").containsMatchIn(t))
         assertTrue(t.length<1000)
     }
-    @Test fun waitsForAnaAndEveryEnabledCheckin(){
-        assertTrue(DigestPolicy.ready(anaDone,listOf(rakuten,steak)))
-        assertFalse(DigestPolicy.ready(anaDone.copy(done=false),listOf(steak)))
-        assertFalse(DigestPolicy.ready(anaDone,listOf(steak.copy(finished=false))))
-        assertTrue(DigestPolicy.ready(null,listOf(steak)))
-        assertFalse(DigestPolicy.ready(null,emptyList()))
-    }
     @Test fun deadlineFollowsTheLatestCheckin(){
         assertEquals(10*60,DigestPolicy.deadlineMinutes(listOf(7*60,7*60+15)))
         assertEquals(10*60,DigestPolicy.deadlineMinutes(emptyList()))
         assertEquals(22*60+30,DigestPolicy.deadlineMinutes(listOf(21*60+30)))
         assertEquals(23*60,DigestPolicy.deadlineMinutes(listOf(23*60+30)))
     }
-    @Test fun theReportWaitsForTheReservationButNotForever(){
-        assertEquals(15*60+30,DigestPolicy.reportMinutes(listOf(10*60),12*60))
-        assertEquals(11*60,DigestPolicy.reportMinutes(listOf(10*60),null))
-        assertEquals(23*60,DigestPolicy.reportMinutes(listOf(10*60),22*60))
-        val now=100*60_000L
-        assertTrue(DigestPolicy.todaySettled(true,0,false,now));assertFalse("not run",DigestPolicy.todaySettled(false,0,false,now))
-        assertFalse("just ended, a retry may follow",DigestPolicy.todaySettled(false,now-60_000,false,now))
-        assertTrue(DigestPolicy.todaySettled(false,now-600_000,false,now));assertFalse(DigestPolicy.todaySettled(false,now-600_000,true,now))
-        assertEquals(setOf("tomorrow"),DigestPolicy.closedSince(setOf("today","tomorrow"),setOf("today")))
-        assertTrue(DigestPolicy.closedSince(emptySet(),setOf("today")).isEmpty())
+    @Test fun oneReportADayAtEight(){
+        assertFalse(DigestPolicy.due(7*60+59,false,false));assertTrue(DigestPolicy.due(8*60,false,false))
+        assertFalse("waits for the run",DigestPolicy.due(8*60,false,true));assertTrue("late is still sent",DigestPolicy.due(9*60+20,false,false))
+        assertFalse("once",DigestPolicy.due(9*60,true,false))
     }
     @Test fun unfinishedDayAsksForActionOnce(){
         val stuck=anaDone.copy(done=false,challengesDone=10,officialLimit=false,reason="出行分类页未能打开，进度已保存")

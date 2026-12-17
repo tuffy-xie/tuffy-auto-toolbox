@@ -31,10 +31,21 @@ object Scheduler {
         runCatching{AnaProcessRecovery.resumePending(ctx)}
         val st = Prefs.loadBlocking(ctx)
         schedule(ctx, st.hour, st.minute)
+        runCatching { scheduleReport(ctx) }.onFailure { Logger.w("SCHED", "report alarm failed: ${it.message}") }
         runCatching { scheduleTomorrowAgain(ctx, st) }.onFailure { Logger.e("SCHED", "tomorrow alarm failed: ${it.message}", it) }
     }
 
     private const val REQ_TOMORROW = 1006
+    private const val REQ_REPORT = 1007
+
+    /** The day's Telegram report; the hourly digest check is the fallback. */
+    fun scheduleReport(ctx: Context) {
+        val at = nextTrigger(DigestPolicy.REPORT_HOUR, 0); val alm = am(ctx)
+        val pi = pending(ctx, REQ_REPORT, Intent(ctx, AlarmReceiver::class.java).putExtra("dailyReport", true))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alm.canScheduleExactAlarms()) alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        Logger.i("SCHED", "report alarm -> ${fmt(at)}")
+    }
 
     /** H14 R5: the evening pass's next slot (start, then 22:30); cancelled when the mode has no tomorrow part. */
     fun scheduleTomorrow(ctx: Context, st: AppSettings = Prefs.loadBlocking(ctx), atOverride: Long? = null) {

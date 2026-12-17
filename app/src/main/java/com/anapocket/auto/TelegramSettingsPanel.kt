@@ -34,6 +34,8 @@ class TelegramSettingsPanel(private val activity: AppCompatActivity, private val
         fun saved(c: TelegramConfig) {
             store.save(c); token.setText(""); token.hint = "Token已加密保存；留空保留"
         }
+        for ((id, part) in listOf(R.id.swReportTomorrow to DailyDigest.Part.TOMORROW, R.id.swReportCheckins to DailyDigest.Part.CHECKINS, R.id.swReportDevice to DailyDigest.Part.DEVICE))
+            activity.findViewById<SwitchCompat>(id).apply { isChecked = DailyDigest.shows(activity, part); setOnCheckedChangeListener { _, on -> DailyDigest.show(activity, part, on) } }
         var reverting = false
         enabled.setOnCheckedChangeListener { _, checked ->
             if (reverting) return@setOnCheckedChangeListener
@@ -73,6 +75,7 @@ class TelegramSettingsPanel(private val activity: AppCompatActivity, private val
                 try {
                     TelegramClient().identify(c)
                     val text = withContext(Dispatchers.IO) { DailyReport.build(activity.applicationContext) }
+                    if (text == null) { store.status("没有可发的内容：今日任务没有开启"); return@launch }
                     val r = TelegramClient().send(c, text, html = true)
                     store.status(if (r.ok) "测试推送成功 · " + TokyoDate.time() else if(r.uncertain) "测试结果未确认，请检查Telegram；未自动重发" else "测试失败，请检查Chat ID、机器人权限和网络")
                 } catch (_: Exception) { store.status("测试失败，请检查Token、Bot用户名和网络") }
