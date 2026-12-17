@@ -7,6 +7,7 @@ package com.anapocket.auto
  */
 internal object DailyViewing {
     const val STOP_REASON="daily_no_growth_after_reopen"
+    const val STOP_TEXT="每日广告连续两轮3次未增长\n已按3+3规则停止今日执行"
     const val LIMIT_MESSAGE = "1日の視聴回数の上限に達しています。"
     fun limit(labels: List<String>) = labels.any { it.trim() == LIMIT_MESSAGE }
     data class Day(val flat:Int=0,val reopened:Boolean=false,val stopped:Boolean=false,

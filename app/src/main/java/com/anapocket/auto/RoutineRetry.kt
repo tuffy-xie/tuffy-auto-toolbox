@@ -121,7 +121,9 @@ object RoutineRetry {
                     v.checkin&&v.travel&&v.reward&&v.limited&&v.safety
                 }.getOrDefault(false)
                 if(noOtherWork){
-                    Logger.i("RETRY","run=$run daily_ads_stopped_no_other_work; existing tickets unchanged")
+                    // A retry queued by an earlier run has nothing left to do; left behind, it would hold tomorrow's pass.
+                    check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit())
+                    Logger.i("RETRY","run=$run daily_ads_stopped_no_other_work")
                     return
                 }
             }
@@ -150,8 +152,8 @@ object RoutineRetry {
                 Logger.i("RETRY","run=$run run_day=$runDay crossed_midnight_before_alarm pending_withdrawn");return}
             val at=now+delay*60_000L
             if(!Scheduler.scheduleRoutineRetry(c,at,date,run)){
-                write(p,date,RoutineRetryPolicy.withdrawn(commit))
-                Logger.w("RETRY","run=$run alarm_not_set pending_withdrawn no_retry");return
+                // Kept: the hourly check sets it once more ([rearm]) or drops it.
+                Logger.w("RETRY","run=$run alarm_not_set pending_kept");return
             }
             Logger.i("RETRY","run=$run state=$state next_in=${delay}min attempt=${attempts+1} stalls=$stalls")
         }catch(e:Exception){Logger.w("RETRY","schedule failed: "+e.javaClass.simpleName)}
@@ -165,7 +167,7 @@ object RoutineRetry {
     fun pendingToday(c:Context)=sp(c).getString("pending_"+TokyoDate.of(),null)!=null
     fun startedToday(c:Context)=sp(c).getInt("count_"+TokyoDate.of(),0)
 
-    /** After a reboot the queued retry has no alarm left: set it again, or drop it so tomorrow's pass does not wait for it. */
+    /** After a reboot or a failed registration the queued retry has no alarm: set it again, or drop it so tomorrow's pass does not wait for it. */
     @Synchronized fun rearm(c:Context){
         val date=TokyoDate.of();val p=sp(c);val pending=p.getString("pending_$date",null)?:return
         if(Scheduler.routineRetryArmed(c))return

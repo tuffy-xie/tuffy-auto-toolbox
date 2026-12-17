@@ -123,5 +123,5 @@ object DailyDigest {
 }
 
 class DigestWorker(ctx:Context,params:WorkerParameters):Worker(ctx,params){
-    override fun doWork():Result{DailyDigest.evaluate(applicationContext);return Result.success()}
+    override fun doWork():Result{runCatching{RoutineRetry.rearm(applicationContext)};DailyDigest.evaluate(applicationContext);return Result.success()}
 }
