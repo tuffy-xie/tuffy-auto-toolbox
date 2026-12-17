@@ -279,8 +279,14 @@ class H14Round5bReserveBoostTest {
         assertTrue(p.contains("return resumed() == true"))
         val ch = File("src/main/java/com/anapocket/auto/ChallengeBoost.kt").readText()
             .substringAfter("suspend fun resumeReservedInterrupted(").substringBefore("suspend fun run(")
-        assertTrue(ch.contains("resumeOfficialInterruptedBoost(runId,date,row,last)")); assertTrue(ch.contains("open.singleOrNull()"))
+        // 12/17: one way only: tap, then ANA's own panel names the card. No ledger question stands before the tap.
+        assertTrue(ch.contains("openUnassignedResume(runId, date, open, restartedAfterAd) { open }")); assertFalse(ch.contains("openResumeRows("))
         assertTrue(ch.contains("r.optString(\"reserveRunDay\")==pass.runDay")); assertTrue(ch.contains("ReserveDay.mayDispatch(TomorrowClock.nowMinute())"))
+    }
+    @Test fun theHomeButtonRunsOnlyTheSameReservationPass() {
+        val home = File("src/main/java/com/anapocket/auto/MainActivity.kt").readText().substringAfter("btn(R.id.btnRunTomorrow).setOnClickListener{").substringBefore("btn(R.id.btnRescanChallenges).setOnClickListener")
+        assertTrue(home.contains("triggerTomorrow(\"manual\")")); assertTrue(home.contains("AutoAccessibilityService.isRunning"))
+        assertFalse(home.contains("startDailyRoutine")); assertFalse(home.contains("current.copy("))
     }
     @Test fun theReservationPassNoLongerRefusesTheApprovedSingleBack() {
         val src = File("src/main/java/com/anapocket/auto/ChallengeBoost.kt").readText()

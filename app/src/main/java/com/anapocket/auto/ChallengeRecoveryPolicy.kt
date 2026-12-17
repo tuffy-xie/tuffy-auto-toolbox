@@ -5,8 +5,8 @@ interface ResumeTapPort {
     /** Taps already counted for this interrupted attempt, read from the ledger: it survives ANA restarts and routine retries. */
     fun used():Int
     /**
-     * Codex review rounds 3–4: another card of today has an interruption that took 「再開する」 taps and is still open (set
-     * aside or not), so an anonymous prompt may be that card's: a tap here would be spent on its count, not this one's.
+     * Only what cannot be told from ANA's panel after the tap: an older attempt of this same card, or an unproven limited
+     * video join. Other cards' ledger state is no reason to leave the question unanswered (12/17).
      */
     fun otherOpen():Boolean=false
     /** A stop, a lock or a date change: the loop ends by throwing, never as a set-aside (Codex review round 3). */
@@ -35,7 +35,7 @@ interface ResumeTapPort {
 }
 /** [SET_ASIDE_NOT_RECORDED]: the set-aside could not be written; the caller reports it by name (Codex review round 3). */
 enum class ResumeEnd { RESOLVED, SET_ASIDE, SET_ASIDE_NOT_RECORDED }
-enum class ResumeTapResult { SENT, NOT_SENT, REFUSED_FOR_TODAY }
+enum class ResumeTapResult { SENT, NOT_SENT }
 enum class JoinedPromptAction { RESUME_BOUND, SET_ASIDE }
 /**
  * 12/06 02:30 user rule: tap ANA's own 「再開する」 directly, at most [ChallengeRecoveryPolicy.RESUME_TAP_LIMIT] times for one
@@ -69,7 +69,6 @@ object ResumeTapLoop {
             }
             when(p.tapResume()){
                 ResumeTapResult.SENT->if(p.resolved())return ResumeEnd.RESOLVED
-                ResumeTapResult.REFUSED_FOR_TODAY->return aside(false,"prompt_may_belong_to_another_open_interruption")
                 ResumeTapResult.NOT_SENT->Unit
             }
             if(used+1>=limit)return aside(true,"tap_limit_reached")

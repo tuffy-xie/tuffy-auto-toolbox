@@ -20,8 +20,7 @@ class ResumeTapLimitAcceptanceTest {
 
     class Port(val l:Ledger, val prompt:()->Boolean={true}, val resolvesAtTap:Int?=null, val restartOk:()->Boolean={true},
         val killAfterConsume:Boolean=false, val retryAtRestart:Int?=null, val otherWriter:((Ledger,Int)->Unit)?=null,
-        val other:()->Boolean={false}, val stop:()->Boolean={false}, val writeOk:Boolean=true,
-        val tapRefusedForToday:Boolean=false):ResumeTapPort {
+        val other:()->Boolean={false}, val stop:()->Boolean={false}, val writeOk:Boolean=true):ResumeTapPort {
         var restarts=0; var promptChecks=0; val notes=mutableListOf<String>()
         override fun used()=l.count
         override fun otherOpen()=other()
@@ -32,7 +31,6 @@ class ResumeTapLimitAcceptanceTest {
             l.count=used+1;return true}
         override suspend fun tapResume():ResumeTapResult{
             if(killAfterConsume)throw IllegalStateException("process_killed_between_count_and_tap")
-            if(tapRefusedForToday)return ResumeTapResult.REFUSED_FOR_TODAY
             // Every tap ANA receives was counted first, and never beyond the limit.
             assertTrue("tap ${l.tapsSent+1} was not counted first",l.tapsSent<l.count)
             assertTrue("sixth tap",l.tapsSent<5)
@@ -49,16 +47,14 @@ class ResumeTapLimitAcceptanceTest {
 
     @Test fun theLimitIsFive(){assertEquals(5,limit)}
 
-    @Test fun dispatchRefusedForTodayLeavesAnaAloneEvenAtTheFifthCount(){
-        for(initialCount in listOf(0,4)){
-            val ledger=Ledger().apply{count=initialCount}
-            val port=Port(ledger,tapRefusedForToday=true)
-            assertEquals(ResumeEnd.SET_ASIDE,run(port))
-            assertEquals(initialCount+1,ledger.count)
-            assertEquals(0,ledger.tapsSent)
-            assertEquals(0,port.restarts)
-            assertEquals(listOf(false to "prompt_may_belong_to_another_open_interruption"),ledger.asides)
-        }
+    /** 12/17 13:52: cards that look unfinished in the ledger left ANA's question unanswered and the whole pass blocked. */
+    @Test fun otherCardsInTheLedgerNeverStopTheTap(){
+        val src=java.io.File("src/main/java/com/anapocket/auto/ChallengeBoost.kt").readText()
+        val gate=src.substringAfter("private fun resumeTapRefused(").substringBefore("private fun reserveResumeClosed")
+        assertTrue(gate.contains("mayTapResume"));assertFalse(gate.contains("resumeOthersOpen"));assertFalse(gate.contains("openResumeRows"))
+        assertFalse(src.contains("todayMayOwnResumePrompt"))
+        // Still asked before ANA's prompt is ever closed.
+        assertTrue(src.substringAfter("private suspend fun abandonResume(").substringBefore("private suspend fun closeResumePrompt(").contains("resumeOthersOpen("))
     }
 
     @Test fun theCountSurvivesAnaRestartsAndWholeRunRetriesAndNeverReachesASixthTap(){

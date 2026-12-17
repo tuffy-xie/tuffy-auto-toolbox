@@ -89,6 +89,16 @@ class MainActivity:AppCompatActivity(){
    if(svc==null){toast("请在设置中开启无障碍服务");showPage(2);return@setOnClickListener}
    if(saveSettings(true))svc.startDailyRoutine("manual")
   }
+  // Tomorrow's reservations now: the same pass as the alarm's. Finished cards are skipped; the scheduled times stay.
+  btn(R.id.btnRunTomorrow).setOnClickListener{
+   if(AccountSafetyStore.pending(this)!=null){showSafety();return@setOnClickListener}
+   when{
+    !AutoAccessibilityService.isConnected()->{toast("请在设置中开启无障碍服务");showPage(2)}
+    AutoAccessibilityService.isRunning||CheckinRuntime.activeApp!=null->toast("有任务正在运行，请稍后再试")
+    !ReserveDay.mayDispatch(TomorrowClock.nowMinute()+TomorrowWindowPolicy.MIN_ROOM_MINUTES)->toast("今晚已接近截止时间，不再开始预约")
+    saveSettings(true)->if(!AutoAccessibilityService.triggerTomorrow("manual"))toast("未能启动，请稍后再试")
+   }
+  }
   btn(R.id.btnRescanChallenges).setOnClickListener{requestChallengeScan(false)}
   btn(R.id.btnTodayResults).setOnClickListener{showPage(1)}
   btn(R.id.btnResetChallengeScan).setOnClickListener{requestChallengeScan(true)}
@@ -127,7 +137,7 @@ class MainActivity:AppCompatActivity(){
  }
  /** The entries that open a settings dialog are enabled exactly when the saved settings are loaded (not tied to a refresh). */
  private fun setSettingsEntries(on:Boolean){
-  for(id in listOf(R.id.btnModeToday,R.id.btnModeTomorrow,R.id.btnModeBoth,R.id.btnAnaMode,R.id.btnTomorrowTime,R.id.btnTime,R.id.btnSave,R.id.btnResetLimits,R.id.btnRun))btn(id).isEnabled=on
+  for(id in listOf(R.id.btnModeToday,R.id.btnModeTomorrow,R.id.btnModeBoth,R.id.btnAnaMode,R.id.btnTomorrowTime,R.id.btnTime,R.id.btnSave,R.id.btnResetLimits,R.id.btnRun,R.id.btnRunTomorrow))btn(id).isEnabled=on
   for(id in listOf(R.id.swRoutineSchedule,R.id.swAd,R.id.swReward,R.id.cbLimited,R.id.homeRewardRow))findViewById<View>(id).isEnabled=on
   for(r in rows){r.input.isEnabled=on;r.toggle.isEnabled=on};for(t in tiles)t.card.isEnabled=on
   // First frame (Codex UI review 4): start and the two scans wait for the settings; a running routine keeps its stop.
@@ -381,7 +391,7 @@ class MainActivity:AppCompatActivity(){
   tv(R.id.tvHomeResult).text="任务账本暂不可用"
   tv(R.id.tvHomeReason).text="未提交新广告。请保留现场并重新打开应用；如仍失败，请导出诊断核对存储状态。"
   // Codex UI review 5: as installed (f7d8ce8) — with the ledger failed, a stop would itself write to it, so all three stay off.
-  btn(R.id.btnStartRoutine).isEnabled=false;btn(R.id.btnRescanChallenges).isEnabled=false;btn(R.id.btnResetChallengeScan).isEnabled=false
+  btn(R.id.btnStartRoutine).isEnabled=false;btn(R.id.btnRescanChallenges).isEnabled=false;btn(R.id.btnResetChallengeScan).isEnabled=false;btn(R.id.btnRunTomorrow).isEnabled=false
  }
  private fun applySnap(s:Snap,diagnostics:Boolean){val connected=AutoAccessibilityService.isConnected();val running=s.running;val routine=s.routine;val login=s.login;val safety=s.safety
   tv(R.id.tvPhoneDate).text=phoneDate(s.date);val finished=routine?.has("finishedAt")==true;tv(R.id.tvHomeTitle).text=if(finished)"今日结果" else "今日任务"
@@ -439,6 +449,7 @@ class MainActivity:AppCompatActivity(){
   }
   btn(R.id.btnRescanChallenges).isEnabled=!running&&!applying&&settingsReady;btn(R.id.btnRescanChallenges).alpha=if(running)0.4f else 1f
   btn(R.id.btnResetChallengeScan).isEnabled=!running&&!applying&&settingsReady
+  btn(R.id.btnRunTomorrow).isEnabled=!running&&!applying&&settingsReady;btn(R.id.btnRunTomorrow).alpha=if(running)0.4f else 1f
   btn(R.id.btnTime).text=String.format(Locale.US,"每日 %02d:%02d（手机 JST）",current.hour,current.minute)
   btn(R.id.btnAnaMode).text="ANA 任务："+current.mode.label
   btn(R.id.btnTomorrowTime).visibility=if(current.mode.tomorrow)View.VISIBLE else View.GONE

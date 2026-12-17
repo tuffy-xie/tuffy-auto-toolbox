@@ -27,8 +27,8 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     /** Codex B18i-4: the foreground window is HyperOS's launcher (Recents), read from the live active root. */
     private fun launcherInFront(): Boolean { val r = ctx.rootInActiveWindow ?: return false; return r.packageName?.toString() == "com.miui.home" }
     /**
-     * 12/17 13:51: two cards at 5/5 with a closed but unfinished final-dialog journal counted as possible owners of 「再開する」, so it was
-     * never tapped and every page failed. Called only where the page in front (list or resume prompt) proves no final dialog is open.
+     * 12/17: a 5/5 card whose final dialog is closed but whose journal was cut short is settled. Called only where the list in front
+     * proves no final dialog is open.
      */
     private fun settleMaxed() = runCatching { if (!MaxBoostCoordinator.visible(ctx)) TomorrowReserveStep.maxed(ctx, pass.target).forEach { val k = it.getString("key")
         if (MaxBoostCompletionStore.settleReservation(ctx, pass.target, k)) Logger.i("TOMORROW", "run=$run final_dialog_journal_settled key=$k") } }
@@ -86,7 +86,6 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             val prompt = ui.foregroundNodes().singleOrNull {
                 it.isVisibleToUser && it.viewIdResourceName == "android:id/message" && ui.label(it).trim() == RESUME_MESSAGE
             } ?: return null
-            settleMaxed()
             val resumeTries = (inspectedResumeWindows[prompt.windowId] ?: 0) + 1
             if (resumeTries > 2) return false
             inspectedResumeWindows[prompt.windowId] = resumeTries
@@ -244,7 +243,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
         val removed = recentsSent && !refused && out.optBoolean("recentTaskRemoved") && out.optBoolean("returnedHome")
         FaultStore.recoveryEvent(run,incident,"restart",if(removed)"task_removed" else "recents_sent_removal_unverified")
         if(!removed&&live())Notifier.recoveryNeedsReview(ctx,incident,"TOMORROW")
-        Logger.w("TOMORROW", "run=$run untrusted_restart n=${restartedAttempts.size} removed=$removed key="+row.getString("key")+" close=" + out.optString("closeState"))
+        Logger.w("TOMORROW", "run=$run untrusted_restart n=${restartedAttempts.size} removed=$removed key="+row.getString("key")+" close=" + out.optString("closeState") + " stage=" + out.optString("removalStage"))
         restartedAfterAd = removed
         if (removed) kotlinx.coroutines.delay(1500)
         removed
@@ -437,8 +436,9 @@ object TomorrowReserveStep {
         return true
     }
     /** One evening pass. Never changes today's routine rows, ledgers or the daily report's state. */
-    suspend fun run(svc: AutoAccessibilityService, run: String): TomorrowSummary {
-        val settings = Prefs.loadBlocking(svc); val day = TokyoDate.of()
+    suspend fun run(svc: AutoAccessibilityService, run: String, manual: Boolean = false): TomorrowSummary {
+        // The home button runs tomorrow's reservations whatever the scheduled range is; the saved setting is not changed.
+        val settings = Prefs.loadBlocking(svc).let { if (manual) it.copy(anaMode = AnaMode.BOTH.name) else it }; val day = TokyoDate.of()
         val engine = AutomationEngine(svc, settings)
         // R5b: [ReserveDay] lets the challenge flow record under the target day while every action is gated by today and 23:30.
         val pass = ReserveDay.begin(day, run)

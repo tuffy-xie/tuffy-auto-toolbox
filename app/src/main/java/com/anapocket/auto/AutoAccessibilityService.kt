@@ -193,7 +193,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 Logger.i("TOMORROW","START run=$run reason=$reason")
                 val ready=DeviceReady.ensure(this@AutoAccessibilityService,run);check(ready.ready){"device_not_ready:"+ready.reason}
                 check(AccountSafety.authorize(this@AutoAccessibilityService,"tomorrow_start")){"account_safety_blocked"}
-                val s=TomorrowReserveStep.run(this@AutoAccessibilityService,run)
+                val s=TomorrowReserveStep.run(this@AutoAccessibilityService,run,manual=reason=="manual")
                 lastSummary=s.line();RunStore.appendHistory(this@AutoAccessibilityService,run,s.line())
                 TaskExit.finish(this@AutoAccessibilityService,run,s.complete)
             }catch(e:kotlinx.coroutines.CancellationException){Logger.w("TOMORROW","run=$run cancelled reason="+stopReason.ifBlank{"lifecycle"})
