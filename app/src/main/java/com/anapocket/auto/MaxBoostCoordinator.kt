@@ -42,6 +42,7 @@ object MaxBoostCompletionStore {
                 check(j.optString("verifiedPage") in setOf("LIST","HOME")&&row.optString("reserveSource")!=ReserveDay.SOURCE&&
                     fromRow(row,date)==decode(j.getJSONObject("binding"))){"MAX_BOOST_DIALOG_DISMISS_FAILED:closed_binding_changed"}
             }
+            if(MaxBoostDialogPolicy.reservationClosed(row.optString("reserveSource")==ReserveDay.SOURCE,j.optString("verifiedPage")))continue
             if(!MaxBoostDialogPolicy.closedToday(phase))found.add(decode(j.getJSONObject("binding")))
         }
         check(found.size<=1){"MAX_BOOST_DIALOG_DISMISS_FAILED:multiple_pending_completions"}
@@ -416,7 +417,8 @@ object MaxBoostCoordinator {
                         if(t is kotlinx.coroutines.CancellationException)throw t
                         if(t.message=="category_strip_no_movement_"+cat)stalled++
                         Logger.w("MAXBOOST","category restore failed: "+t.message+" attempt=$attempt")
-                        if(!MaxBoostDialogPolicy.retryCategoryRestore(attempt,t.message))return false
+                        if(!MaxBoostDialogPolicy.retryCategoryRestore(attempt,t.message))
+                            return MaxBoostDialogPolicy.reservedCategoryGone(ReserveDay.reserving(binding.date),cat,t.message)
                         delay(1500)
                     }
                 }

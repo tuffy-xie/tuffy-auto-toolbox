@@ -21,6 +21,13 @@ object MaxBoostDialogPolicy {
     private val retryableCategory=Regex("^(category_selection_not_verified_|category_icon_not_found_|category_strip_|category_all_reset_not_observed|native_category_strip_not_observed)")
     fun retryCategoryRestore(attempt:Int,message:String?)=
         attempt<CATEGORY_RESTORE_ATTEMPTS&&message!=null&&retryableCategory.containsMatchIn(message)
+    /**
+     * 12/17 12:43: once a category has no card left for tomorrow ANA draws its icon grey, so it can no longer be selected.
+     * The reserved card's dialog was already verified closed; the pass opens its next card by title and needs no such filter.
+     */
+    fun reservedCategoryGone(reserving:Boolean,cat:String,message:String?)=reserving&&message=="category_strip_no_movement_"+cat
+    /** A reservation whose final dialog was verified closed holds no later card, whatever its category route did. */
+    fun reservationClosed(reserved:Boolean,verifiedPage:String)=reserved&&verifiedPage.isNotEmpty()
     const val RESUME_COPY="ブーストが中断されているチャレンジが存在します。ブーストを再開しますか？"
     fun nativeHost(eventClass:String)=eventClass in setOf(ACTIVITY,"androidx.activity.ComponentDialog","android.app.AlertDialog","androidx.appcompat.app.AlertDialog")
     fun resumeShape(pkg:String?,activity:String,foreground:Boolean,ids:Set<String>,labels:List<String>)=

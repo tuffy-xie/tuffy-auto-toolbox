@@ -152,13 +152,22 @@ class H14Round5bReserveBoostTest {
         val f = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm").apply { timeZone = java.util.TimeZone.getTimeZone("Asia/Tokyo") }
         fun at(s: String) = f.parse(s)!!.time
         val noon = 12 * 60; val end = at("2026-12-17 12:15")
-        fun log(again: Boolean) = JSONObject().put("at", end).put("again", again).put("reserved", 5).put("complete", false)
+        fun log(again: Boolean) = JSONObject().put("at", end).put("stopped", !again).put("reserved", 0).put("videos", 1).put("complete", false)
         assertEquals(at("2026-12-17 12:20"), TomorrowAlarm.againAt(end, noon, log(true)))
         assertEquals(at("2026-12-17 13:01"), TomorrowAlarm.againAt(at("2026-12-17 13:00"), noon, log(true)))
         assertEquals(at("2026-12-17 22:30"), TomorrowAlarm.againAt(end, noon, log(false)))
         assertEquals(at("2026-12-17 22:30"), TomorrowAlarm.againAt(end, noon, null))
         assertEquals(at("2026-12-17 22:30"), TomorrowAlarm.againAt(at("2026-12-17 22:29"), noon, log(true)))
         assertEquals("no room left", at("2026-12-18 12:00"), TomorrowAlarm.againAt(at("2026-12-17 23:25"), noon, log(true)))
+    }
+    @Test fun aFullyReservedCategoryDoesNotHoldTheNextCard() {
+        // 12/17 12:43 real run: all six MOV_ANY cards reserved, its icon grey; the closed 50km card then blocked the walk card.
+        assertTrue(MaxBoostDialogPolicy.reservedCategoryGone(true, "MOV_ANY", "category_strip_no_movement_MOV_ANY"))
+        assertFalse(MaxBoostDialogPolicy.reservedCategoryGone(false, "MOV_ANY", "category_strip_no_movement_MOV_ANY"))
+        assertFalse(MaxBoostDialogPolicy.reservedCategoryGone(true, "MOV_ANY", "startup_popup_blocks_category_navigation"))
+        assertTrue(MaxBoostDialogPolicy.reservationClosed(true, "DETAIL"))
+        assertFalse("not closed yet", MaxBoostDialogPolicy.reservationClosed(true, ""))
+        assertFalse("today's own card", MaxBoostDialogPolicy.reservationClosed(false, "DETAIL"))
     }
     @Test fun aPartialBoostWithoutThePageStopsThePassAndIsNeverReservedAgain() {
         val st = store()
