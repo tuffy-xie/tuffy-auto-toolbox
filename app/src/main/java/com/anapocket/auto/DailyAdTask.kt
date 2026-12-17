@@ -459,6 +459,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         private val currentOwner=CheckinRuntime.ownership.owner()
         private var pageOwned=false
         private var returning=false
+        /** The first ad screen of this viewing, for comparing paid and unpaid ads (#9). */
+        private var adScreen=""
         private val now get()=android.os.SystemClock.elapsedRealtime()
         private fun ownsDay()=currentOwner?.let{it.app=="ANA"&&it.run==AutoAccessibilityService.currentRunId&&
             CheckinRuntime.ownership.valid(it,now)}==true&&TokyoDate.of()==day&&ReserveDay.active==null
@@ -600,6 +602,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     val id=window()
                     if(id!=null&&cleanDaily(id))return AdFrame(true,true,blocked=blocked())
                     if(ours&&AdSignals.error(ls))return AdFrame(true,false,error=true)
+                    if(adScreen.isEmpty()&&AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
+                        adScreen=AutoAccessibilityService.foregroundActivity
                     observedClose=identifyClose()
                     if(observedClose==null&&closeDriver.revealIfNeeded())observedClose=identifyClose()
                     return AdFrame(ours,false,closeAvailable=observedClose!=null,blocked=blocked(),
@@ -621,6 +625,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 override suspend fun progress(part:AdPart){Logger.i("ADPART","run=$runId part="+part.current+"/"+part.total)}
             }
             try {
+                adScreen="";val from=now
                 val receipt=AdInteraction(port).awaitReceipt(-1,normalReturnOnly=true)
                 val outcome=when {
                     receipt.state==AdState.LIMIT_REACHED->DailyViewing.Playback.OFFICIAL_LIMIT
@@ -628,7 +633,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     receipt.reason in setOf("native_normal_return","daily_playback_end_unverified")->DailyViewing.Playback.ENDED
                     else->DailyViewing.Playback.NOT_BACK
                 }
-                Logger.i("ADTASK","run=$runId daily_ad="+outcome.name+" "+receipt.reason)
+                Logger.i("ADTASK","run=$runId daily_ad="+outcome.name+" "+receipt.reason+" seconds="+(now-from)/1000+" screen="+adScreen)
                 // No receipt although the ad ended: keep what ANA showed then (12/17: six in a row, count unchanged, cause unknown).
                 if(receipt.reason=="daily_playback_end_unverified")
                     Evidence.write(svc,"daily_no_receipt_"+runId+"_"+System.currentTimeMillis()+".txt",labels().joinToString("\n"))
@@ -649,8 +654,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         }
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    suspend fun run(runId:String,reason:String,maxAttempts:Int=DAILY_AD_LIMIT,manualNew:Boolean=false):DailyAdResult{
+    /** [resume]: a person or [DailyAdRetry] asks for another try after a pause. */
+    suspend fun run(runId:String,maxAttempts:Int=DAILY_AD_LIMIT,resume:Boolean=false):DailyAdResult{
         val date=AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
         fun failed(why:String)=DailyViewing.Result(false,why)
         var result=failed("daily_unavailable")
@@ -674,6 +679,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     else->{
                         val p=ViewingPort(runId,date)
                         completedViewing=p
+                        if(resume&&saved.stopped)check(p.save(saved,DailyViewing.resumed(saved))){"daily_resume_not_saved"}
                         DailyViewing.run(p,if(maxAttempts==DAILY_AD_LIMIT)null else maxAttempts.coerceIn(0,DAILY_AD_LIMIT))
                     }
                 }

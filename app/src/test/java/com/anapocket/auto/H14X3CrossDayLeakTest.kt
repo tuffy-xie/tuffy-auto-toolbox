@@ -32,7 +32,7 @@ class H14X3CrossDayLeakTest {
         assertTrue(routine.contains("runDay:String=TokyoDate.of()"))
         assertEquals(3, Regex("controllerFinished\\([^)]*,runDay\\)").findAll(routine).count())
         assertFalse(Regex("controllerFinished\\(this@AutoAccessibilityService,\"?\\w+\"?\\)").containsMatchIn(routine))
-        assertTrue(routine.contains("RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay,"))
+        assertTrue(routine.contains("RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)"))
         val rec = src("AnaProcessRecovery.kt").substringAfter("fun controllerFinished(").substringBefore("fun defer(")
         assertTrue(rec.startsWith("c:Context,state:String,date:String=TokyoDate.of())"))
         assertFalse(rec.contains("val date=TokyoDate.of()"))

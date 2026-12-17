@@ -5,7 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import com.anapocket.auto.DailyViewing as View
 
-/** User rule 12/16: the official limit message and 3+3 are the only things that end the daily ads. */
+/** User rule 12/16: the official limit message ends the daily ads; ads without growth only pause them (12/17). */
 class DailyViewingTest {
     private val limit=View.Page(null,limit=true,watchAvailable=false)
     private fun page(n:Int?,watch:Boolean=true)=View.Page(n,watchAvailable=watch)
@@ -45,12 +45,32 @@ class DailyViewingTest {
         assertEquals(2,p.sent);assertEquals(1,r.started);assertEquals(1,r.returned)
     }
 
-    @Test fun threeThenReopenThenThreeThenStop() {
+    @Test fun threeThenReopenThenOneThenPause() {
         val p=Phone(View.Day(),List(8){page(14)})
         val r=run(p)
         assertEquals(View.STOP_REASON,r.why);assertFalse(r.completed)
-        assertEquals(6,p.sent);assertEquals(1,p.restarts);assertTrue(p.saved.stopped)
-        assertEquals(View.STOP_REASON,run(p).why);assertEquals(6,p.sent)
+        assertEquals(4,p.sent);assertEquals(1,p.restarts);assertTrue(p.saved.stopped)
+        assertEquals(View.STOP_REASON,run(p).why);assertEquals(4,p.sent)
+    }
+
+    @Test fun growthAfterTheReopenStartsAfreshLikeAd6Of1217() {
+        // 2 paid, 3 not, reopen, 1 paid, 3 not: 12/17 stopped here for the day. Now: reopen again and go on.
+        val p=Phone(View.Day(),listOf(page(0),page(1),page(2),page(2),page(2),page(2),page(2),page(3),page(3),page(3),page(3),page(3),page(4),limit))
+        assertTrue(run(p).completed)
+        assertEquals(2,p.restarts);assertEquals(11,p.sent)
+    }
+
+    @Test fun aReturnAfterAPauseReopensAndTriesOneAd() {
+        val paused=View.Day(flat=1,reopened=true,stopped=true,observed=14)
+        val still=Phone(View.resumed(paused),listOf(page(14),page(14)))
+        assertEquals(View.STOP_REASON,run(still).why)
+        assertEquals(1,still.sent);assertEquals(1,still.restarts);assertTrue(still.saved.stopped)
+        val well=Phone(View.resumed(paused),listOf(page(14),page(15),page(15),page(15),page(16),limit))
+        assertTrue(run(well).completed);assertEquals(1,well.restarts);assertEquals(5,well.sent)
+        // The count already rose while the ads were paused: an ordinary start, with its three chances.
+        val late=Phone(View.resumed(paused),listOf(page(16),page(16),page(16),page(17),limit))
+        assertTrue(run(late).completed);assertEquals(1,late.restarts)
+        assertEquals(View.Day(observed=3),View.resumed(View.Day(observed=3)))
     }
 
     @Test fun growthClearsTheNoGrowthCount() {
@@ -72,10 +92,10 @@ class DailyViewingTest {
         assertTrue(r.completed);assertEquals(3,p.sent);assertEquals(2,r.returned);assertEquals(1,p.restarts)
     }
 
-    @Test fun adsThatNeverComeBackAreStillBoundedByThreePlusThree() {
+    @Test fun adsThatNeverComeBackAreBoundedTheSameWay() {
         val p=Phone(View.Day(),List(20){page(14)},List(20){View.Playback.NOT_BACK})
         assertEquals(View.STOP_REASON,run(p).why)
-        assertEquals(6,p.sent)
+        assertEquals(4,p.sent)
     }
 
     @Test fun adsThatNeverComeBackWithoutAnyCountEndTheRunButNotTheDay() {

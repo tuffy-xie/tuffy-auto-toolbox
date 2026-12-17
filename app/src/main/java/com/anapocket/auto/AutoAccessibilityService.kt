@@ -57,11 +57,7 @@ class AutoAccessibilityService : AccessibilityService() {
 
         fun triggerTomorrow(reason:String):Boolean { val s=instance?:return false; return s.startTomorrowReserve(reason) }
 
-        fun triggerDailyAds(reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false): Boolean {
-            val s = instance ?: return false
-            s.startDailyAds(reason, maxAttempts, manualNew)
-            return true
-        }
+        fun triggerDailyAds(reason: String): Boolean = instance?.startDailyAds(reason, resume = true) == true
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -325,7 +321,7 @@ class AutoAccessibilityService : AccessibilityService() {
         // writes the next day's retry state or cancels the next day's recovery.
         currentRun=ActiveRun(run,runDay);stopRequested=false;stopReason="";isRunning=true
         val main=scope.launch{
-            var endState="BLOCKED";var endDetail="";var cancelled=false;var adsStoppedForDay=false
+            var endState="BLOCKED";var endDetail="";var cancelled=false
             var completedSummary:String?=null
             try{
                 AnaProcessRecovery.controllerStarting(this@AutoAccessibilityService,run,mode,runDay)
@@ -339,7 +335,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 scope.launch{while(isRunning&&currentRunId==run){MemoryTrace.record(this@AutoAccessibilityService,"routine_active");kotlinx.coroutines.delay(60_000)}}
                 val routine=DailyRoutineController(this@AutoAccessibilityService)
                 val (outcome,summary)=routine.run(run,mode.manual,mode.challengesOnly,runDay)
-                endState=outcome.state;endDetail=outcome.detail;adsStoppedForDay=routine.adsStoppedForDay
+                endState=outcome.state;endDetail=outcome.detail
                 AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,outcome.state,runDay)
                 completedSummary=summary
                 Logger.i("ROUTINE","END run=$run state="+outcome.state)
@@ -366,7 +362,7 @@ class AutoAccessibilityService : AccessibilityService() {
                     Notifier.routineSummary(this@AutoAccessibilityService,run,message)
                 }.onFailure{Logger.w("ROUTINE","run=$run summary_publish_failed "+it.javaClass.simpleName)}}
                 Logger.i("ROUTINE","run=$run terminal=$finalState reported=$endState cancelled=$cancelled")
-                RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay,adsStoppedForDay=adsStoppedForDay)
+                RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)
                 DailyDigest.evaluate(this@AutoAccessibilityService)
             }
         }
@@ -387,19 +383,21 @@ class AutoAccessibilityService : AccessibilityService() {
      * 同一时刻只允许一个广告任务实例。
      */
     @Synchronized
-    fun startDailyAds(reason: String, maxAttempts: Int = DAILY_AD_LIMIT, manualNew: Boolean = false) {
+    fun startDailyAds(reason: String, maxAttempts: Int = DAILY_AD_LIMIT, resume: Boolean = false): Boolean {
         if (isRunning) {
             Logger.w("ADTASK", "already running, ignore trigger: $reason")
-            return
+            return false
         }
         val st = Prefs.loadBlocking(this)
         if (!st.adEnabled) {
             Logger.i("ADTASK", "ad task disabled, skip trigger: $reason")
-            return
+            return false
         }
         val runId = "AD" + java.util.UUID.randomUUID().toString()
+        val day = TokyoDate.of()
         currentRun=ActiveRun(runId)
         stopRequested = false
+        stopReason = ""
         isRunning = true
         scope.launch {
             var result: DailyAdResult? = null
@@ -407,7 +405,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"广告任务 $runId")){"foreground_execution_unavailable"}
                 Logger.i("ADTASK", "=== $runId START reason=$reason ===")
                 val controller=DailyAdTaskController(this@AutoAccessibilityService)
-                val r=controller.run(runId,reason,maxAttempts,manualNew)
+                val r=controller.run(runId,maxAttempts,resume)
                 result = r
                 DailyAdStore.saveResult(this@AutoAccessibilityService, r)
                 Logger.i("ADTASK", "=== $runId END ${r.line()} detail=${r.detail} ===")
@@ -418,6 +416,7 @@ class AutoAccessibilityService : AccessibilityService() {
             } catch (t: Throwable) {
                 Logger.e("ADTASK", "run crashed: ${t.message}", t)
             } finally {
+                val userStopped = currentRunId == runId && stopReason == "user"
                 if (currentRunId == runId) {
                     isRunning = false
                     stopRequested = false
@@ -436,8 +435,13 @@ class AutoAccessibilityService : AccessibilityService() {
                     } else Notifier.storageBlocked(this@AutoAccessibilityService)
                 }
                 RunForegroundService.stop(this@AutoAccessibilityService)
+                runCatching {
+                    DailyAdRetry.after(this@AutoAccessibilityService, day, reason == DailyAdRetry.REASON, userStopped)
+                    DailyAdRetry.settleRoutine(this@AutoAccessibilityService, day)
+                }.onFailure { Logger.w("ADRETRY", "after run failed " + it.javaClass.simpleName) }
             }
         }
+        return true
     }
 
     @Synchronized

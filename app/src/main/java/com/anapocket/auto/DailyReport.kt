@@ -110,7 +110,7 @@ object DailyReport {
         AccountSafetyStore.pending(c)?.let{notes.add("ANA 账号保护："+it.optString("title")+"，请在手机上处理")}
         if(AutoAccessibilityService.isRunning&&ReserveDay.active==null)notes.add("任务仍在执行")
         verdict.travelOpen.take(3).forEach{notes.add(it)}
-        if(daily.stopped)notes.add(DailyViewing.STOP_TEXT)
+        DailyAdRetry.note(c,date)?.let{notes.add(it)}
         val state=routine?.optString("state").orEmpty()
         if(notes.isEmpty()&&!verdict.complete&&state in setOf("BLOCKED","STOPPED","PARTIALLY_COMPLETED"))notes.add(TaskFailureText.short(routine!!.optString("detail")))
         return ReportSection(date,before,ReportTravel(lines,rows.count{it.optBoolean("joined")||done(it)},rows.count(::done),rows.size),after,notes,

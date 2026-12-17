@@ -114,7 +114,7 @@ class DebugReceiver : BroadcastReceiver() {
                 "ads-close-only" -> Logger.i("DEBUG", "close-only=" + DailyAdTaskController(svc).closeObservedOnly("CLOSE" + System.currentTimeMillis()))
                 "ads-nav" -> DebugAdProbe.navigate(svc)
                 "ads-dump" -> DebugAdProbe.dump(svc)
-                "ads-single" -> svc.startDailyAds("manual-single-test", 1, manualNew = true)
+                "ads-single" -> svc.startDailyAds("manual-single-test", 1, resume = true)
                 "stop" -> svc.requestStop()
                 "challenge-ledger-snapshot" -> {
                     check(!AutoAccessibilityService.isRunning) { "readonly_export_requires_idle_controller" }

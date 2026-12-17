@@ -126,7 +126,7 @@ class H14X5DayEvidenceTest {
                 "deferUnstarted(this@AutoAccessibilityService,run,runDay)",
                 "val routine=DailyRoutineController(this@AutoAccessibilityService)",
                 "routine.run(run,mode.manual,mode.challengesOnly,runDay)",
-                "RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay,adsStoppedForDay=adsStoppedForDay)"))
+                "RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)"))
             assertTrue(call, routine.contains(call))
         assertTrue(svc.contains("stoppedRun.routineDay?.let{AnaProcessRecovery.markUserStop(this,stoppedRun.id,it)}"))
         // Inside the recovery store and the main run, these entries take the frozen day instead of re-reading the clock.

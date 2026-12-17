@@ -1,15 +1,16 @@
 package com.anapocket.auto
 
 /**
- * Daily ads, user rule 12/16: only two things decide. ANA's own limit message means done; three known no-growth viewings
- * reopen ANA once and three more stop the day. Anything else (an ad that never came back, a missing button, an unreadable
- * count) reopens ANA at most and goes on with the next official button.
+ * Daily ads, user rules 12/16 and 12/17. ANA's own limit message means done. Three known no-growth viewings reopen ANA and
+ * one more ad is tried: growth starts everything afresh, no growth pauses the ads until [DailyAdRetry] comes back. Anything
+ * else (an ad that never came back, a missing button, an unreadable count) reopens ANA at most and goes on with the next
+ * official button.
  */
 internal object DailyViewing {
     const val STOP_REASON="daily_no_growth_after_reopen"
-    const val STOP_TEXT="每日广告连续两轮3次未增长\n已按3+3规则停止今日执行"
     const val LIMIT_MESSAGE = "1日の視聴回数の上限に達しています。"
     fun limit(labels: List<String>) = labels.any { it.trim() == LIMIT_MESSAGE }
+    /** [reopened]: ANA was reopened and no ad has raised the count since. [stopped]: paused until [resumed]. */
     data class Day(val flat:Int=0,val reopened:Boolean=false,val stopped:Boolean=false,
                    val done:Boolean=false,val inFlight:Boolean=false,val reopenPending:Boolean=false,
                    val observed:Int?=null,val dispatchAt:Long=0)
@@ -34,14 +35,17 @@ internal object DailyViewing {
     /** [viewed]: at least one ad was issued since the last known count. An unreadable count changes nothing. */
     fun count(day:Day,n:Int,viewed:Boolean):Day {
         val seen=day.observed
-        val flat=if(seen!=null&&n>seen)0 else if(viewed&&n==seen)day.flat+1 else day.flat
-        val next=day.copy(observed=n,flat=flat)
+        val grown=seen!=null&&n>seen
+        val flat=if(grown)0 else if(viewed&&n==seen)day.flat+1 else day.flat
+        val next=day.copy(observed=n,flat=flat,reopened=day.reopened&&!grown)
         return when{
+            next.reopened&&flat>0->next.copy(stopped=true)
             flat<STALL->next
-            day.reopened->next.copy(flat=STALL,stopped=true)
             else->next.copy(flat=0,reopened=true,reopenPending=true)
         }
     }
+    /** A later return: ANA is reopened, its page read, and one ad decides whether to go on. */
+    fun resumed(day:Day)=if(!day.stopped)day else day.copy(flat=0,reopened=true,stopped=false,reopenPending=true,inFlight=false,dispatchAt=0)
 
     interface Port {
         fun live():Boolean
@@ -72,7 +76,7 @@ internal object DailyViewing {
             if(p.limitVisible())return finish(day)
             if(day.stopped)return no(STOP_REASON)
             if(day.inFlight||day.reopenPending){
-                // An ad that never came back (this run or an earlier one), or the one reopen of the 3+3 rule.
+                // An ad that never came back (this run or an earlier one), or the reopen after ads without growth.
                 viewed=viewed||day.inFlight
                 p.restart()
                 if(!p.save(day,day.copy(inFlight=false,reopenPending=false,dispatchAt=0)))return lost()

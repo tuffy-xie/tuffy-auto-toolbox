@@ -110,20 +110,23 @@ object RoutineRetry {
     }
 
     /** Called when a routine run ends; schedules the next retry or records why there is none. */
-    @Synchronized fun afterRun(c:Context,run:String,state:String,detail:String,runDay:String=TokyoDate.of(),adsStoppedForDay:Boolean=false) {
+    @Synchronized fun afterRun(c:Context,run:String,state:String,detail:String,runDay:String=TokyoDate.of()) {
         try {
             // H14 X3 (Codex X1 review a4): the run's own day; a run that ended after midnight closes its own day's keys and
             // never queues a retry, which would fire as the next day's run (RoutineRetryPolicy.crossedMidnight).
             val date=runDay;val p=sp(c);val crossed=RoutineRetryPolicy.crossedMidnight(runDay,TokyoDate.of())
-            if(!crossed&&state=="BLOCKED"&&adsStoppedForDay&&DailyViewingStore.read(c,date).stopped){
-                val noOtherWork=runCatching{
+            val userStopped=AnaProcessRecovery.userStoppedRun(c)==run
+            if(!crossed&&state=="BLOCKED"&&!userStopped&&!RoutineRetryPolicy.maintenance(detail)){
+                val adsOnly=runCatching{
                     val v=DayCompletion.judge(DayCompletion.facts(c,date,Prefs.loadBlocking(c)))
-                    v.checkin&&v.travel&&v.reward&&v.limited&&v.safety
+                    !v.counter&&v.checkin&&v.travel&&v.reward&&v.limited&&v.safety
                 }.getOrDefault(false)
-                if(noOtherWork){
+                // The daily ads come back on their own; the routine is retried only for other work.
+                if(adsOnly||DailyViewingStore.read(c,date).stopped)DailyAdRetry.after(c,date)
+                if(adsOnly){
                     // A retry queued by an earlier run has nothing left to do; left behind, it would hold tomorrow's pass.
                     check(p.edit().remove("pending_$date").putBoolean("nofill_$date",false).commit())
-                    Logger.i("RETRY","run=$run daily_ads_stopped_no_other_work")
+                    Logger.i("RETRY","run=$run only_daily_ads_left")
                     return
                 }
             }
@@ -133,7 +136,7 @@ object RoutineRetry {
             // The first stop of the day has nothing to compare with; later ones count only when nothing moved.
             // Maintenance never counts as a stall, and resets the run of stalls before it.
             val stalls=if(maintenance)0 else if(last!=null&&last==fp)p.getInt("stall_$date",0)+1 else 0
-            val safety=AccountSafetyStore.pending(c)!=null;val on=Prefs.loadBlocking(c).enabled;val userStopped=AnaProcessRecovery.userStoppedRun(c)==run
+            val safety=AccountSafetyStore.pending(c)!=null;val on=Prefs.loadBlocking(c).enabled
             val normal=RoutineRetryPolicy.nextDelay(state,detail,watchdogRun==run,attempts,stalls,nowMinute(),safety,on,userStopped)
             val reward=RewardClaimStore.read(c,date)
             val noFill=if(normal!=null)null else RoutineRetryPolicy.rewardNoFillDelay(state,reward?.optString("state"),

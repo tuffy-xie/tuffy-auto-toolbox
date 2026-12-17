@@ -42,8 +42,6 @@ object RoutineStore {
 
 class DailyRoutineController(private val svc:AutoAccessibilityService){
     private var pendingDailyExit:(()->Boolean)?=null
-    internal var adsStoppedForDay=false
-        private set
     internal fun adAllowsCleanup()=pendingDailyExit?.invoke()!=true
     /** H14 X5: [date] is the routine's frozen run day (the caller's); `sameDate()` still stops the run at midnight. */
     suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false,date:String=TokyoDate.of()):Pair<RoutineOutcome,String>{
@@ -219,16 +217,16 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     return RoutineStepResult("BLOCKED","限定任务留下的广告界面仍在前台，本轮不进每日广告；未重播",false)
                 if(DailyViewingStore.read(svc,date).done)
                     return RoutineStepResult("ALREADY_DONE","ANA 官方已提示今日达到观看上限")
+                if(!manual&&DailyViewingStore.read(svc,date).stopped)
+                    return RoutineStepResult("BLOCKED","每日广告暂停中，稍后单独再试")
                 if(!DailyViewingStore.couldBeInFlight(svc,date)){
                     val gate=StartupFlow(svc).prepare(run+"_before_ads",launch=false)
                     if(!gate.ok)return RoutineStepResult("BLOCKED",gate.reason,false)
                 }
                 val child="AD"+java.util.UUID.randomUUID().toString()
                 val controller=DailyAdTaskController(svc)
-                val r=controller.run(child,if(manual)"routine-manual" else "routine-schedule",manualNew=manual)
+                val r=controller.run(child,resume=manual)
                 DailyAdStore.saveResult(svc,r)
-                val facts=DailyViewingStore.read(svc,date)
-                adsStoppedForDay=r.detail==DailyViewing.STOP_REASON&&facts.stopped
                 if(r.limitReached){
                     cappedHandoff={controller.mayLeaveQuota(child)}
                     pendingDailyExit={controller.viewingLimitStillVisible()&&!controller.mayLeaveQuota(child)}

@@ -102,7 +102,7 @@ class MainActivity:AppCompatActivity(){
   btn(R.id.btnRescanChallenges).setOnClickListener{requestChallengeScan(false)}
   btn(R.id.btnTodayResults).setOnClickListener{showPage(1)}
   btn(R.id.btnResetChallengeScan).setOnClickListener{requestChallengeScan(true)}
-  btn(R.id.btnRun).setOnClickListener{if(!AutoAccessibilityService.isConnected())toast("请先开启无障碍服务") else if(!AutoAccessibilityService.isRunning&&saveSettings(true))AutoAccessibilityService.triggerDailyAds("manual",manualNew=true)}
+  btn(R.id.btnRun).setOnClickListener{if(!AutoAccessibilityService.isConnected())toast("请先开启无障碍服务") else if(!AutoAccessibilityService.isRunning&&saveSettings(true))AutoAccessibilityService.triggerDailyAds("manual")}
   btn(R.id.btnChallenges).setOnClickListener{showChallenges()};tv(R.id.tvChalSummary).setOnClickListener{showChallenges()};btn(R.id.btnAdHistory).setOnClickListener{showAdHistory()}
   btn(R.id.btnSave).setOnClickListener{saveSettings()}
   findViewById<android.widget.CheckBox>(R.id.cbLimited).setOnCheckedChangeListener{_,_->if(!applying&&!saveSettings(true))restoreSwitches()}
@@ -242,7 +242,7 @@ class MainActivity:AppCompatActivity(){
   // Codex UI review 4: the evening alarm is re-armed only when its own inputs change, so re-confirming the same mode or saving
   // an unrelated setting never moves a pending 15-minute recheck.
   // Codex UI review 5: likewise the daily alarm, so an unrelated save never replaces a 00:03 alarm not yet delivered.
-  val old=current;current=next;if(!current.enabled)RoutineRetry.revoke(this,"schedule_disabled")
+  val old=current;current=next;if(!current.enabled){RoutineRetry.revoke(this,"schedule_disabled");DailyAdRetry.revoke(this)}
   if(old.enabled!=next.enabled||old.hour!=next.hour||old.minute!=next.minute)Scheduler.schedule(this,current.hour,current.minute)
   if(old.enabled!=next.enabled||old.mode!=next.mode||old.tomorrowHour!=next.tomorrowHour||old.tomorrowMinute!=next.tomorrowMinute)runCatching{Scheduler.scheduleTomorrow(this,current)}
   if(old.enabled!=next.enabled||old.hour!=next.hour||old.minute!=next.minute){
@@ -343,8 +343,8 @@ class MainActivity:AppCompatActivity(){
   val travelIncomplete:Boolean,val travelOpen:List<String>,
   /** H14 X6: DayCompletion's evidence verdict (account safety included). */
   val evidenceComplete:Boolean,
-  /** Only the daily ads are open, ended by the 3+3 rule: a normal end, not a fault. */
-  val adsStopped:Boolean)
+  /** Only the daily ads are open: when they come back, or that the day's chances are gone. */
+  val adsNote:String?)
  private fun snapshot(s:AppSettings,records:Boolean,settings:Boolean,diagnostics:Boolean):Snap{
   val date=TokyoDate.of();val running=AutoAccessibilityService.isRunning
   val a=ReliableLedger.challengesForDisplay(this,date);val items=(0 until a.length()).map{a.getJSONObject(it)};val routine=RoutineStore.read(this,date);val login=LoginBonusStore.readForDisplay(this,date)?.optString("state").orEmpty()
@@ -376,7 +376,7 @@ class MainActivity:AppCompatActivity(){
   return Snap(date,running,facts.officialAdLimitObserved,tiles,login,routine,AccountSafetyStore.pending(this),AnaProcessRecovery.describe(this,date),incomplete,hasTodayWork,
    if(records)ChallengeStore.summary(this,date,a) else null,history,if(diagnostics)"下次计划："+Scheduler.describeNext(s.hour,s.minute) else null,if(settings)TelegramSettingsStore(this).status() else null,
    RewardClaimStore.label(this,date,s),tomorrowTarget,passToday,passYesterday,tomorrowRecord,!verdict.travel,travelOpen,verdict.complete,
-   verdict.checkin&&verdict.travel&&verdict.reward&&verdict.limited&&verdict.safety&&DailyViewingStore.read(this,date).stopped)
+   if(verdict.checkin&&verdict.travel&&verdict.reward&&verdict.limited&&verdict.safety)DailyAdRetry.note(this,date) else null)
  }
  private fun refresh(){
   if(isFinishing)return
@@ -427,8 +427,8 @@ class MainActivity:AppCompatActivity(){
   val failed=!running&&routine?.optString("state") in setOf("BLOCKED","STOPPED")
   btn(R.id.btnSafety).text=if(safety==null)"账号保护：正常" else "账号保护：需要人工处理"
   findViewById<View>(R.id.homeNotice).visibility=if(!running&&(safety!=null||failed||s.incomplete))View.VISIBLE else View.GONE
-  tv(R.id.tvHomeResult).text=if(safety!=null)"账号保护已暂停任务" else if(failed&&s.adsStopped)"每日广告未完成" else if(failed&&routine?.optString("state")=="BLOCKED")"任务受阻（BLOCKED）" else if(failed)"本次执行已停止" else "部分任务未完成"
-  tv(R.id.tvHomeReason).text=if(safety!=null)safety.optString("title") else if(failed&&s.adsStopped)DailyViewing.STOP_TEXT else if(failed)TaskFailureText.short(routine?.optString("detail").orEmpty()) else s.recovery?:if(!s.adLimitObserved&&adsOn)"每日广告尚未完成官方核对" else "未完成项目保留，可继续处理"
+  tv(R.id.tvHomeResult).text=if(safety!=null)"账号保护已暂停任务" else if(failed&&s.adsNote!=null)"每日广告未完成" else if(failed&&routine?.optString("state")=="BLOCKED")"任务受阻（BLOCKED）" else if(failed)"本次执行已停止" else "部分任务未完成"
+  tv(R.id.tvHomeReason).text=if(safety!=null)safety.optString("title") else if(failed&&s.adsNote!=null)s.adsNote else if(failed)TaskFailureText.short(routine?.optString("detail").orEmpty()) else s.recovery?:if(!s.adLimitObserved&&adsOn)"每日广告尚未完成官方核对" else "未完成项目保留，可继续处理"
   // H14 X6 (Codex X5 review a3): 「全部完成」 is the shared threshold — evidence, this day's own final DONE, nothing running —
   // the same one the routine summary title and the digest use. A PARTIALLY_COMPLETED day is never shown complete.
   showResultsOnly=DayCompletion.shownComplete(s.evidenceComplete,routine?.optString("state"),finished&&routine?.optString("date")==s.date,running)

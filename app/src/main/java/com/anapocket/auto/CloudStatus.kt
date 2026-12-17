@@ -135,7 +135,7 @@ object CloudStatus {
         val busy=run.isNotBlank();val tasks=tasks(c,date,now)
         val found=if(test)listOf(CloudProblem("TEST","手机测试上报，不是真实故障")) else CloudStatusPolicy.problems(
             AutoAccessibilityService.isConnected(),safety,busy,routine?.optString("state"),
-            TaskFailureText.short(routine?.optString("detail").orEmpty()),RoutineRetry.pendingToday(c),RoutineRetry.startedToday(c),
+            TaskFailureText.short(routine?.optString("detail").orEmpty()),RoutineRetry.pendingToday(c)||DailyAdRetry.waiting(c,date),RoutineRetry.startedToday(c),
             routine!=null&&AnaProcessRecovery.userStoppedRun(c)==routine.optString("runId"),DailyDigest.sent(c,date),ana,apps,tasks,now)
         val print=listOf(date,run,routine?.optString("runId"),routine?.optString("state"),DailyDigest.sent(c,date),ana?.done,found).joinToString("|")
         if(!test&&!CloudStatusPolicy.due(print,p.getString("print",null),p.getLong("next",0),now))return@withContext true

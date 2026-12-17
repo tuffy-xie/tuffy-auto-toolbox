@@ -32,12 +32,23 @@ object Scheduler {
         val st = Prefs.loadBlocking(ctx)
         schedule(ctx, st.hour, st.minute)
         runCatching { RoutineRetry.rearm(ctx) }.onFailure { Logger.w("SCHED", "retry rearm failed: ${it.message}") }
+        runCatching { DailyAdRetry.rearm(ctx) }.onFailure { Logger.w("SCHED", "daily ad rearm failed: ${it.message}") }
         runCatching { scheduleReport(ctx) }.onFailure { Logger.w("SCHED", "report alarm failed: ${it.message}") }
         runCatching { scheduleTomorrowAgain(ctx, st) }.onFailure { Logger.e("SCHED", "tomorrow alarm failed: ${it.message}", it) }
     }
 
     private const val REQ_TOMORROW = 1006
     private const val REQ_REPORT = 1007
+    private const val REQ_DAILY_ADS = 1008
+
+    /** The daily ads alone, after a pause ([DailyAdRetry]). */
+    fun scheduleDailyAdRetry(ctx: Context, at: Long, date: String) {
+        val alm = am(ctx)
+        val pi = pending(ctx, REQ_DAILY_ADS, Intent(ctx, AlarmReceiver::class.java).putExtra("dailyAdRetry", true).putExtra("retryDay", date))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alm.canScheduleExactAlarms()) alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        Logger.i("SCHED", "daily ad retry alarm -> ${fmt(at)}")
+    }
 
     /** The day's Telegram report; the hourly digest check is the fallback. */
     fun scheduleReport(ctx: Context) {
