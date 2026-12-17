@@ -33,7 +33,7 @@ object DigestPolicy {
         if(a.challengesTotal>0)parts.add("挑战 ${a.challengesDone}/${a.challengesTotal}")
         if(a.adsOn)parts.add(HomeStatusPolicy.dailyAdsLabel(true,a.officialLimit))
         parts.add(a.login)
-        a.medal?.let{parts.add(it)}
+        a.medal?.let{parts.add("奖章"+it)}
         if(a.travelUnknown>0)parts.add("出行 ${a.travelUnknown} 次结果未确认")
         return (if(a.done)"✅" else "⚠️")+" ANA："+parts.joinToString(" · ")+(if(!a.done&&a.reason.isNotBlank())"\n　"+a.reason else "")
     }

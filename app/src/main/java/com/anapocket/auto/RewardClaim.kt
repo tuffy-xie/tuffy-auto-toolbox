@@ -360,7 +360,10 @@ class RewardClaimTask(private val svc:AutoAccessibilityService) {
             if(stopped(date)){Logger.i("REWARD","list_open attempt=$attempt stopped stopReq=${AutoAccessibilityService.stopRequested} connected=${AutoAccessibilityService.isConnected()}");return false}
             if(attempt>0)Logger.i("REWARD","list_open attempt=$attempt pkg=${ui.currentPackage()} onList=${onChallengeList()} chip=${unclaimedChip()!=null} list=${list()!=null}")
             ui.refreshCache()
-            if(ui.currentPackage()!=pkg){ui.launchApp(pkg);waitFor(8000,date){ui.currentPackage()==pkg};delay(1500);ui.refreshCache()}
+            // 12/18 01:14: the daily ads now end with ANA closed; Back on its splash screen sent this step home every time.
+            if(ui.currentPackage()!=pkg){ui.launchApp(pkg);waitFor(8000,date){ui.currentPackage()==pkg}
+                val gate=StartupFlow(svc).prepare("REWARD"+System.currentTimeMillis(),launch=false,allowLoginSubmission=restartAllowsLogin(date))
+                Logger.i("REWARD","list_open fresh_launch startup ok="+gate.ok+" "+gate.reason);ui.refreshCache()}
             // A sheet or dialog left from an earlier card.
             if(byId("close_button")!=null||byId("button_receive")!=null||byId("text_attended")!=null||RewardClaimPolicy.choiceSheet(labels())){
                 leaveToList(date);ui.refreshCache()

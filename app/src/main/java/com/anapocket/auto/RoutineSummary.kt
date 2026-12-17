@@ -47,6 +47,7 @@ object RoutineSummary {
   if(safety!=null)unknown.add(safety.optString("title"))
   val ls=LoginBonusStore.read(c,date)?.optString("state");val login=when(ls){"REWARD_CONFIRMED"->"已领取";"NOT_PRESENT"->"本次未出现弹窗";"UNCONFIRMED","FAILED"->"领奖结果待核对";else->"未检查"}
   if(ls=="REWARD_CONFIRMED")done.add(0,"签到") else if(ls in setOf("UNCONFIRMED","FAILED"))unknown.add("签到")
+  when(MedalVideoStore.label(c,date)){null->{};"未领取"->pending.add("奖章");"待核对"->unknown.add("奖章");else->done.add("奖章")}
   if(!s.adEnabled)disabled.add("每日广告") else if(!facts.officialAdLimitObserved)pending.add("每日广告")
   val ads=HomeStatusPolicy.dailyAdsLabel(s.adEnabled,facts.officialAdLimitObserved)
   if(!s.rewardEnabled)disabled.add("领取报酬") else {

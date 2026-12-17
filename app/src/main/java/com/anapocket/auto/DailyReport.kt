@@ -95,7 +95,8 @@ object DailyReport {
         fun done(r:JSONObject)=HomeStatusPolicy.rowDone(r,date)
         val before=listOf(when(facts.login){
             "REWARD_CONFIRMED"->ReportLine("✅","ANA签到","已领取");"NOT_PRESENT"->ReportLine("✅","ANA签到","无弹窗")
-            ""->ReportLine("⚪","ANA签到","未检查");else->ReportLine("🔴","ANA签到","待核对")})
+            ""->ReportLine("⚪","ANA签到","未检查");else->ReportLine("🔴","ANA签到","待核对")})+
+            listOfNotNull(MedalVideoStore.label(c,date)?.let{ReportLine(if(it in setOf("未领取","待核对"))"🔴" else "✅","ANA奖章",it)})
         val cats=order.filter{k->s.catOn(k)||rows.any{it.optString("cat")==k.name}}
         val lines=cats.map{k->val rr=rows.filter{it.optString("cat")==k.name}
             DailyReportText.column(title(k),rr.count(::done),rr.size,facts.columns[k.name]!=false,begun)}

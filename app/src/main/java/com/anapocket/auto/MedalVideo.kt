@@ -26,7 +26,11 @@ object MedalVideoPolicy {
     /** The button's two text runs when ANA exposes them separately (Nov 9). */
     fun offerParts(first:String,second:String)=normalize(first)=="動画を見て"&&normalize(second)=="1点"
     /** 「動画視聴で、昨日の●1点を獲得しました！」 replaces the button once claimed. */
-    fun claimed(labels:List<String>)=labels.any{val t=normalize(it);t.contains("動画視聴で")&&t.contains("獲得しました")}
+    fun claimed(labels:List<String>)=normalize(labels.joinToString("")).contains(Regex("動画視聴で、昨日の.{0,3}1点を獲得しました"))
+    /** Shown on the home page, in the run report and in the Telegram report; null when the step never ran. */
+    fun label(state:String?,detail:String)=when(state){
+        null,""->null;"CONFIRMED","ALREADY_CLAIMED"->"已领取";"DISPATCHED","UNCONFIRMED"->"待核对"
+        else->if(detail=="badge_already_50")"本月已满" else "未领取"}
     /** A visible reward countdown: an X shown now would give up the reward. */
     fun rewardPending(labels:List<String>)=labels.any{Regex("Reward\\s+in\\s+\\d+|報酬(獲得)?まで|秒後に(報酬|特典)",RegexOption.IGNORE_CASE).containsMatchIn(it)}
     /** Google's "close and lose the reward?" prompt: keep watching instead. */
@@ -45,10 +49,7 @@ object MedalVideoStore {
         check(sp(c).edit().putString(date,row.toString()).commit()){"medal_state_write_failed"}
         Logger.i("MEDAL","date=$date state=$state before=$before after=$after $detail")
     }
-    /** For the daily report: null when the step never ran. */
-    fun label(c:Context,date:String)=when(read(c,date)?.optString("state")){
-        "CONFIRMED","ALREADY_CLAIMED"->"奖牌已领";"UNCONFIRMED"->"奖牌结果未确认";"DISPATCHED"->"奖牌结果未确认"
-        "NOT_OFFERED"->null;null->null;else->"奖牌未领"}
+    fun label(c:Context,date:String)=read(c,date).let{MedalVideoPolicy.label(it?.optString("state"),it?.optString("detail").orEmpty())}
 }
 
 class MedalVideoTask(private val svc:AutoAccessibilityService) {
@@ -91,7 +92,7 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
     private suspend fun backToHome(){
         repeat(4){
             ui.refreshCache()
-            if(ui.currentPackage()==pkg&&MedalVideoPolicy.counter(labels())!=null)return
+            // Home's chip stays readable under the badge page, so the page itself is looked for (12/18: ANA was left on it).
             if(ui.currentPackage()!=pkg)ui.launchApp(pkg) else if(MedalVideoPolicy.badgePage(labels()))ui.back() else return
             delay(1500)
         }
@@ -110,21 +111,31 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
         val chip=node{MedalVideoPolicy.chipLabel(it)}
         if(before==null||chip==null){MedalVideoStore.write(svc,date,"FAILED_BEFORE_TAP","home_badge_chip_not_found",run=run);evidence(run,"no_chip");return}
         if(before!!>=50){MedalVideoStore.write(svc,date,"NOT_OFFERED","badge_already_50",before,run=run);return}
-        tapNode(chip);delay(2500)
+        // 12/18 00:45: a floating home notice took every tap, and the button was then looked for on home. Close it, then tap
+        // until the badge page is up.
+        fun onPage()=MedalVideoPolicy.badgePage(labels())
+        repeat(3){if(!onPage()){
+            node{it.trim()=="Close Icon"}?.let{tapNode(it);delay(1000);ui.refreshCache()}
+            node{MedalVideoPolicy.chipLabel(it)}?.let{tapNode(it)}
+            repeat(4){if(!onPage()){delay(1000);ui.refreshCache()}}
+        }}
+        if(!onPage()){MedalVideoStore.write(svc,date,"FAILED_BEFORE_TAP","badge_page_not_opened",before,run=run);evidence(run,"no_page");return}
+        // Seen 12/18: the page loads behind a spinner and the button is just below the first screen. One slow drag shows it;
+        // the former fast swipe carried on past it to the old badges. A second drag covers one the spinner swallowed.
+        repeat(8){if(labels().none{it.trim()=="今月のバッジ"}){delay(1000);ui.refreshCache()}}
+        delay(1000)
         var button:android.view.accessibility.AccessibilityNodeInfo?=null
-        repeat(8){i->
+        repeat(10){i->
             if(button!=null)return@repeat
-            ui.refreshCache();val l=labels()
-            if(MedalVideoPolicy.claimed(l)){MedalVideoStore.write(svc,date,"ALREADY_CLAIMED","claimed_text_on_badge_page",before,run=run);return}
+            if(i==0||i==5){val (w,h)=ui.screenSize();ui.swipe(w/2,(h*0.7).toInt(),w/2,(h*0.4).toInt(),1200)}
+            delay(1000);ui.refreshCache()
+            if(MedalVideoPolicy.claimed(labels())){MedalVideoStore.write(svc,date,"ALREADY_CLAIMED","claimed_text_on_badge_page",before,run=run);return}
             button=node{MedalVideoPolicy.offerButton(it)}?:ui.foregroundNodes().filter{it.isVisibleToUser&&ui.label(it).isNotBlank()}
                 .zipWithNext().firstOrNull{(a,b)->MedalVideoPolicy.offerParts(ui.label(a),ui.label(b))}?.first
-            if(button==null){
-                if(i==0&&!MedalVideoPolicy.badgePage(l)){delay(1500);return@repeat}
-                val (w,h)=ui.screenSize();ui.swipe(w/2,(h*0.7).toInt(),w/2,(h*0.35).toInt(),400);delay(1200)
-            }
         }
         val b=button
-        if(b==null){MedalVideoStore.write(svc,date,"NOT_OFFERED","video_button_not_found",before,run=run);evidence(run,"no_button");return}
+        // Reported as not claimed; the end-of-run chance tries again.
+        if(b==null){MedalVideoStore.write(svc,date,"FAILED_BEFORE_TAP","video_button_not_found",before,run=run);evidence(run,"no_button");return}
         // Recorded before the tap: from here an unconfirmed result is kept, never replayed.
         MedalVideoStore.write(svc,date,"DISPATCHED","video_button_tapped",before,run=run)
         if(!tapNode(b)){MedalVideoStore.write(svc,date,"FAILED_BEFORE_TAP","tap_not_dispatched",before,run=run);return}

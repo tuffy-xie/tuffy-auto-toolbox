@@ -24,6 +24,7 @@ class MedalVideoPolicyTest {
         assertTrue(MedalVideoPolicy.offerButton("動画を見て１点"))
         assertFalse(MedalVideoPolicy.offerButton("動画を見て、昨日の1点を獲得しましょう。"))
         assertTrue(MedalVideoPolicy.claimed(listOf("動画視聴で、昨日の●1点を獲得しました！")))
+        assertTrue(MedalVideoPolicy.claimed(listOf("直近の点数","動画視聴で、昨日の","1点を獲得しました！")))
         assertFalse(MedalVideoPolicy.claimed(listOf("動画を見て、昨日の1点を獲得しましょう。")))
     }
     @Test fun findsTheButtonWhenItsTextIsSplit(){
@@ -52,7 +53,10 @@ class MedalVideoPolicyTest {
         assertFalse(MedalVideoPolicy.confirmed(null,14,false))
     }
     @Test fun reportNamesTheMedal(){
-        val a=DigestAna(true,24,24,true,"签到已领",0,"","奖牌已领",officialLimit=true)
-        assertEquals("✅ ANA：挑战 24/24 · 每日广告已完成 · 签到已领 · 奖牌已领",DigestPolicy.anaLine(a))
+        val a=DigestAna(true,24,24,true,"签到已领",0,"","已领取",officialLimit=true)
+        assertEquals("✅ ANA：挑战 24/24 · 每日广告已完成 · 签到已领 · 奖章已领取",DigestPolicy.anaLine(a))
+        assertEquals("未领取",MedalVideoPolicy.label("NOT_OFFERED","video_button_not_found"))
+        assertEquals("本月已满",MedalVideoPolicy.label("NOT_OFFERED","badge_already_50"))
+        assertNull(MedalVideoPolicy.label(null,""))
     }
 }

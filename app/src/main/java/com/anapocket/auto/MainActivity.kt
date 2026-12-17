@@ -344,7 +344,7 @@ class MainActivity:AppCompatActivity(){
   /** H14 X6: DayCompletion's evidence verdict (account safety included). */
   val evidenceComplete:Boolean,
   /** Only the daily ads are open: when they come back, or that the day's chances are gone. */
-  val adsNote:String?)
+  val adsNote:String?,val medal:String?)
  private fun snapshot(s:AppSettings,records:Boolean,settings:Boolean,diagnostics:Boolean):Snap{
   val date=TokyoDate.of();val running=AutoAccessibilityService.isRunning
   val a=ReliableLedger.challengesForDisplay(this,date);val items=(0 until a.length()).map{a.getJSONObject(it)};val routine=RoutineStore.read(this,date);val login=LoginBonusStore.readForDisplay(this,date)?.optString("state").orEmpty()
@@ -376,7 +376,7 @@ class MainActivity:AppCompatActivity(){
   return Snap(date,running,facts.officialAdLimitObserved,tiles,login,routine,AccountSafetyStore.pending(this),AnaProcessRecovery.describe(this,date),incomplete,hasTodayWork,
    if(records)ChallengeStore.summary(this,date,a) else null,history,if(diagnostics)"下次计划："+Scheduler.describeNext(s.hour,s.minute) else null,if(settings)TelegramSettingsStore(this).status() else null,
    RewardClaimStore.label(this,date,s),tomorrowTarget,passToday,passYesterday,tomorrowRecord,!verdict.travel,travelOpen,verdict.complete,
-   if(verdict.checkin&&verdict.travel&&verdict.reward&&verdict.limited&&verdict.safety)DailyAdRetry.note(this,date) else null)
+   if(verdict.checkin&&verdict.travel&&verdict.reward&&verdict.limited&&verdict.safety)DailyAdRetry.note(this,date) else null,MedalVideoStore.label(this,date))
  }
  private fun refresh(){
   if(isFinishing)return
@@ -421,7 +421,7 @@ class MainActivity:AppCompatActivity(){
   val loginText=when(login){"REWARD_CONFIRMED"->"已领取";"UNCONFIRMED","FAILED"->"需核对";"NOT_PRESENT"->"无弹窗";else->"待检查"}
   tv(R.id.tvRingLogin).text=loginText
   findViewById<View>(R.id.ringLegend).contentDescription="出行 "+tv(R.id.tvRingTravel).text+"，广告 "+tv(R.id.tvRingAds).text+"，签到 "+loginText
-  tv(R.id.tvHomeLogin).text=when(login){"REWARD_CONFIRMED"->"已领取";"UNCONFIRMED","FAILED"->"需核对";"NOT_PRESENT"->"未出现弹窗";else->"待检查"}
+  tv(R.id.tvHomeLogin).text=when(login){"REWARD_CONFIRMED"->"已领取";"UNCONFIRMED","FAILED"->"需核对";"NOT_PRESENT"->"未出现弹窗";else->"待检查"}+(s.medal?.let{" · 奖章"+it}?:"")
   tv(R.id.tvHomeAds).text=HomeStatusPolicy.dailyAdsLabel(adsOn,s.adLimitObserved)
   tv(R.id.tvHomeReward).text=s.reward
   val failed=!running&&routine?.optString("state") in setOf("BLOCKED","STOPPED")
