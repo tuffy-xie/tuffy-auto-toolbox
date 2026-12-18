@@ -46,8 +46,8 @@ object StalledAdRestartPolicy {
         now:Long,confirmed:Boolean,used:Boolean,dailyRestarts:Int,live:Boolean,sdk:Boolean,limit:Int=3):Boolean =
         live && sdk && date==recordedDate && stage in setOf("STARTUP","CHALLENGES","ADS") &&
         state=="UNCONFIRMED" && !confirmed && !used && dailyRestarts<limit && startedAt>0 &&
-        now>=startedAt && now-startedAt>=(if(stage=="STARTUP")300_000L else 95_000L) &&
-        reason in setOf("startup_ad_timeout_300s","ad_timeout_95s","ad_part_timeout_95s","ad_timeout_300s","completion_not_confirmed")
+        now>=startedAt && now-startedAt>=(if(stage=="STARTUP"&&reason!=StartupAdSequence.STALLED)300_000L else 95_000L) &&
+        reason in setOf("startup_ad_timeout_300s",StartupAdSequence.STALLED,"ad_timeout_95s","ad_part_timeout_95s","ad_timeout_300s","completion_not_confirmed")
     /**
      * 11/18 00:05 (and 11/10): the login video was watched and closed, ANA's dialog still offered 「動画を見てさらに100ptGET」
      * and the whole run stopped until the 00:15 retry, which then got the 100pt. The user asked (11/18) to restart ANA at

@@ -124,7 +124,8 @@ interface AdInteractionPort {
 
 class AdInteraction(private val port: AdInteractionPort) {
     companion object {
-        const val STALL_WATCH_FROM_MS = OpaqueRecoveryPolicy.STALL_BACK_MIN_PLAY_MS - OpaqueRecoveryPolicy.STALL_QUIET_MS
+        /** Agreed rule: stillness is watched only after 65 s of play, so the single Back comes at about 95 s. */
+        const val STALL_WATCH_FROM_MS = OpaqueRecoveryPolicy.STALL_BACK_MIN_PLAY_MS
         const val NO_PROBE_LIMIT_MS = 95_000L
     }
     suspend fun awaitReceipt(before: Int, previousDepartureObserved:Boolean=false,normalReturnOnly:Boolean=false): AdReceipt {
@@ -188,9 +189,9 @@ class AdInteraction(private val port: AdInteractionPort) {
                     port.progress(progress)
                 }
             }
-            // 12/18 (REQUIREMENTS): one stall rule for every ad. Stillness is watched from 35 s of play, so 65 s of play with
-            // 30 s unchanged gives the single Back; still in front 10 s later, the attempt ends for the restart. Without any
-            // stillness probe the segment ends at 95 s. The former 300 s budget for Pangle/Unity is gone.
+            // REQUIREMENTS: one stall rule for every ad. Stillness is watched from 65 s of play; 30 s without progress gives
+            // the single Back at about 95 s; still in front 10 s later, the attempt ends for the restart. Without any
+            // stillness probe the segment ends at 95 s. 300 s stays the final cap. No separate budget for Pangle/Unity.
             val played = port.now() - partStartedAt
             // After the single Back: give ANA's own return/receipt path the floor, and never call a native page a stalled ad.
             val backPending=backUsed&&reviewBeforeBack!=null&&(port.now()<backGraceUntil||!f.adSurface)

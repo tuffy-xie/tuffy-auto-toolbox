@@ -4,7 +4,7 @@ object TaskFailureText {
   raw.contains(RewardClaimPolicy.NO_FILL_REASON) -> "报酬广告暂时没有可播放的，稍后自动再领"
   raw.contains(RewardClaimPolicy.LIST_UNREACHABLE_REASON) -> "报酬未领取列表暂时打不开，稍后自动再领"
   raw.contains("recorded_daily_receipt_")||raw.contains("原每日广告") -> "每日广告受阻：原观看的官方结果仍待确认；UNKNOWN保留，已停止且未重播"
-  raw.contains("login_blank_or_original_scene_unconfirmed_no_replay")||raw.contains("startup_ad_timeout_300s") -> "签到广告黑屏或原现场未确认，记录已保留，未重复观看"
+  raw.contains("login_blank_or_original_scene_unconfirmed_no_replay")||raw.contains("startup_ad_timeout_300s")||raw.contains("startup_ad_stalled") -> "签到广告黑屏或原现场未确认，记录已保留，未重复观看"
   raw.contains("existing_login_task_unavailable_no_replay") -> "原签到任务未能恢复，记录已保留，未重复观看"
   raw.contains("原广告界面") -> raw.substringAfterLast("；").let{if(it.contains("原广告界面"))it else raw}.take(150)
   raw.contains("无障碍服务已断开")||raw.contains("accessibility_disconnected") -> "无障碍服务已断开，进度已保存，请正常开启服务后核对"

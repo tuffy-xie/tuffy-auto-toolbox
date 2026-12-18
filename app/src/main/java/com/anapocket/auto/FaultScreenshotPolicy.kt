@@ -7,7 +7,7 @@ package com.anapocket.auto
  */
 object FaultScreenshotPolicy {
     const val MAX_BYTES=3*1024*1024
-    private val adEnd=setOf("ad_timeout_95s","ad_part_timeout_95s","ad_timeout_300s","startup_ad_timeout_300s","completion_not_confirmed")
+    private val adEnd=setOf("ad_timeout_95s","ad_part_timeout_95s","ad_timeout_300s","startup_ad_timeout_300s","startup_ad_stalled","completion_not_confirmed")
     fun always(module:String,reason:String):Boolean = reason in adEnd || module=="login_ad"&&reason=="before_close"
     fun omission(reserved:Boolean,size:Int?,required:Boolean,charged:Boolean):String? = when {
         !reserved->"diagnostic_capture_not_reserved"

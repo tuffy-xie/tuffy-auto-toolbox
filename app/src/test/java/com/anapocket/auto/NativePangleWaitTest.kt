@@ -3,7 +3,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
-/** 12/18: one stall rule for every ad (REQUIREMENTS): 65 s of play + 30 s unchanged -> one Back -> still there -> restart. */
+/** 12/18: one stall rule for every ad (REQUIREMENTS): watched from 65 s, 30 s unchanged -> one Back at ~95 s -> still there -> restart. */
 class NativePangleWaitTest {
     private class Port(val moving: Boolean?, val closeAt: Long = Long.MAX_VALUE, val backReturns: Boolean = false,
                        val stopAt: Long = Long.MAX_VALUE) : AdInteractionPort {
@@ -25,14 +25,14 @@ class NativePangleWaitTest {
         val p = Port(moving = true, closeAt = 110_000); val r = AdInteraction(p).awaitReceipt(0)
         assertTrue(r.reward); assertEquals(1, p.closes); assertEquals(-1L, p.backAt); assertTrue(p.time >= 110_000)
     }
-    @Test fun aStillAdGetsOneBackAtSixtyFiveSecondsThenTheRestart() = runBlocking {
+    @Test fun aStillAdGetsOneBackAtNinetyFiveSecondsThenTheRestart() = runBlocking {
         val p = Port(moving = false); val r = AdInteraction(p).awaitReceipt(0)
-        assertTrue(p.backAt in 65_000..67_000)
-        assertEquals("ad_timeout_95s", r.reason); assertFalse(r.reward); assertTrue(p.time in 75_000..80_000)
+        assertTrue(p.backAt in 95_000..97_000)
+        assertEquals("ad_timeout_95s", r.reason); assertFalse(r.reward); assertTrue(p.time in 105_000..110_000)
     }
     @Test fun theBackThatWorksEndsInTheReceipt() = runBlocking {
         val p = Port(moving = false, backReturns = true); val r = AdInteraction(p).awaitReceipt(0)
-        assertTrue(r.reward); assertTrue(p.backAt in 65_000..67_000)
+        assertTrue(r.reward); assertTrue(p.backAt in 95_000..97_000)
     }
     @Test fun withoutAnyProbeTheAttemptEndsAtNinetyFiveSeconds() = runBlocking {
         val p = Port(moving = null); val r = AdInteraction(p).awaitReceipt(0)

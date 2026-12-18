@@ -53,7 +53,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         lastReveal = -100_000L; canvasControlBounds = null; canvasControlProof = "";stallSample=null;scrollToCloseSwipes=0;unityStoreSkips=0;unityStoreSeenAt=0L
     }
     fun releaseVisualCache(){canvasControlBounds=null;flowOwner=null;stallSample=null}
-    /** Stillness probe, used from 35 s of play by the single stall rule; normal identification never calls this. */
+    /** Stillness probe, used from 65 s of play by the single stall rule; normal identification never calls this. */
     suspend fun stallProgressKey():String? {
         fun unavailable(reason:String):String? {Logger.w("ADSTALL","run="+AutoAccessibilityService.currentRunId+" probe_unavailable="+reason+"; original UNKNOWN kept");return null}
         ui.refreshCache()
@@ -202,11 +202,10 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             CheckinRuntime.ownership.valid(token,android.os.SystemClock.elapsedRealtime())&&
             AutoAccessibilityService.currentRunId==flowRun&&AutoAccessibilityService.isRunning&&
             !AutoAccessibilityService.stopRequested&&TokyoDate.of()==flowDate
-        // 12/18 14:43: a Pangle ad opened Chrome, then the Xiaomi store, and the Boost waited out 300 s outside ANA. Any other
-        // app in front during an ad flow (browser, store, Google page, launcher) for 3 s: bring ANA's own task back.
+        // An ad that jumped from ANA to a browser, app store or Google's page for 3 s: bring ANA's own task back (AdLeftAnaPolicy).
         val front=ui.currentPackage()
         val locked=(svc.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
-        if(leftAna.shouldReturn(now,AdLeftAnaPolicy.foreign(front,pkg,locked),live())){
+        if(leftAna.shouldReturn(now,AdLeftAnaPolicy.front(front,pkg,locked),live())){
             var returned=false
             if(token!=null)CheckinRuntime.ownership.action(token,android.os.SystemClock.elapsedRealtime(),false){
                 if(live()&&ui.currentPackage()==front)returned=ui.launchApp(pkg)

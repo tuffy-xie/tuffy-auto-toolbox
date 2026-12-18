@@ -36,7 +36,7 @@ class AdStallReviewTest {
     @Test fun quietCanvasNeedsAnotherThirtySecondsAndDurableProofRemainsUnknown()=runBlocking {
         val p=Port();val r=AdInteraction(p).awaitReceipt(0)
         assertEquals(AdState.UNCONFIRMED,r.state);assertFalse(r.reward||r.completed)
-        assertTrue(p.time>=65_000&&p.time<67_000);assertEquals(1,p.proofWrites)
+        assertTrue(p.time>=95_000&&p.time<97_000);assertEquals(1,p.proofWrites)
         assertTrue(p.file.readText().startsWith("original-task|2026-11-03|CH-original|5|1793675873846|DISPATCHED|UNKNOWN|"))
         assertFalse(p.committed);assertFalse("AD_FINISHED" in p.events)
     }
@@ -63,7 +63,7 @@ class AdStallReviewTest {
         assertTrue(reloaded[7].toLong()>=30_000);assertEquals(1,p.proofWrites);assertFalse(p.committed)
     }
     @Test fun stopDuringReviewCannotProduceStallPermissionOrReceipt()=runBlocking {
-        val p=Port(stopAt=50_000);val r=AdInteraction(p).awaitReceipt(0)
+        val p=Port(stopAt=80_000);val r=AdInteraction(p).awaitReceipt(0)
         assertEquals("user_stopped",r.reason);assertEquals(0,p.proofWrites);assertFalse(r.reward)
     }
 }

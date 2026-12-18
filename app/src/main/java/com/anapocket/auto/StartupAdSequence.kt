@@ -15,6 +15,10 @@ interface StartupAdPort {
     suspend fun observedAd()
     suspend fun confirmedReceipt() {}
     suspend fun pause(ms:Long){delay(ms)}
+    /** Same stillness probe as the other ad flows; null when it cannot be read. */
+    suspend fun stallKey():String?=null
+    /** The single Back of the stall rule; true only when it was sent. */
+    suspend fun stallBack():Boolean=false
 }
 /** Startup dismissal is navigation evidence only; a login reward needs a new official receipt after an observed ad. */
 class StartupAdSequence(private val p:StartupAdPort){
@@ -29,11 +33,18 @@ class StartupAdSequence(private val p:StartupAdPort){
         const val NEVER_OPENED_MS=45_000L
         const val NEVER_OPENED="login_ad_never_opened"
         const val CHALLENGE_RESUME="startup_challenge_resume_pending"
+        /**
+         * 12/18: the agreed stall rule, as in every other ad flow. 12/10 (Fyber) and 12/12 (AdMob) the login video showed no
+         * close we could find and waited the full 300 s before the restart. Watched from 65 s of play, 30 s without
+         * progress gives one Back; still in front 10 s later, the attempt ends and the existing restart takes over.
+         */
+        const val STALLED="startup_ad_stalled"
     }
     suspend fun run(requireReward:Boolean):StartupAdOutcome{
         val diagnostic=DiagnosticCapturePolicy()
         val start=p.now();var departed=false;var nativeClosed=0;var advanceClosed=0;var storeClosed=0;var lastClose=-100_000L
         var part:AdPart?=null;var returned:Long?=null;var stable=0;var popupCloses=0;var adSince:Long?=null;var idleSince:Long?=null
+        var stallKey:String?=null;var quietSince=0L;var backAt:Long?=null
         while(p.now()-start<300_000L){
             if(p.stopped())return StartupAdOutcome("UNCONFIRMED","user_stopped")
             if(!p.sameDate())return StartupAdOutcome("UNCONFIRMED","phone_date_changed")
@@ -71,6 +82,15 @@ class StartupAdSequence(private val p:StartupAdPort){
             if(f.close&&(!requireReward||adNow||f.store)&&!early&&!f.login&&!f.receipt&&p.now()-lastClose>=2000L&&(if(f.store)storeClosed<2 else if(f.advanceControl)advanceClosed<3 else nativeClosed<3)){
                 if(f.store)storeClosed++ else if(f.advanceControl)advanceClosed++ else nativeClosed++
                 lastClose=p.now();p.close()
+            }else if(adNow&&!f.store&&!f.receipt&&adSince!=null&&p.now()-adSince!!>=OpaqueRecoveryPolicy.STALL_BACK_MIN_PLAY_MS){
+                val sent=backAt
+                if(sent!=null){
+                    if(p.now()-sent>=10_000L)return StartupAdOutcome("UNCONFIRMED",STALLED)
+                }else{
+                    val key=p.stallKey()
+                    if(key!=null&&key!=stallKey){stallKey=key;quietSince=p.now()}
+                    if(key!=null&&p.now()-quietSince>=OpaqueRecoveryPolicy.STALL_QUIET_MS){backAt=p.now();p.stallBack()}
+                }
             }
             p.pause(750)
         }

@@ -448,6 +448,13 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                 if(row!=null&&!row.optBoolean("closeSceneSaved")){row.put("closeSceneSaved",true);FaultStore.capture(svc,run,"login_ad","before_close",row.optString("startedAt"))}
                 ui.tap(b.centerX(),b.centerY())
             }
+            override suspend fun stallKey()=(if(close.isStallReviewSurface())close.stallProgressKey() else null)?:close.stallTreeKey()
+            override suspend fun stallBack():Boolean{
+                if(blocked()||ui.currentPackage()!=pkg||!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return false
+                Logger.i("STARTAD","run=$run "+(if(row==null)"startup" else "login")+" stall_back activity="+AutoAccessibilityService.foregroundActivity)
+                FaultStore.capture(svc,run,"startup","stall_back",row?.optString("startedAt").orEmpty())
+                return ui.back()
+            }
         }
         return try{StartupAdSequence(port).run(row!=null)}finally{closeNode=null;close.releaseVisualCache()}
     }
