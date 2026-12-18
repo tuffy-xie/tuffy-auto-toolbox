@@ -117,6 +117,17 @@ class AutoAccessibilityService : AccessibilityService() {
                 AdSdkWindows.contains(component)) { foregroundActivity = component
                 foregroundStamp = Triple(component, event.packageName?.toString().orEmpty(), event.windowId) }
         }
+        // 12/18 (ANA 2.3.9): closing some ads (Ogury) sends ANA no new window-state event, so the ad's class stayed the
+        // "foreground" over ANA's own Boost/5-of-5 dialogs and every native check refused them. Once that ad window is gone
+        // and ANA's own window is the active one, the class is ANA's host activity again.
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED && AdSdkWindows.contains(foregroundActivity)) runCatching {
+            val stamp = foregroundStamp; val root = rootInActiveWindow
+            if (StaleSdkWindow.cleared(stamp.second, stamp.third, windows.map { it.id }, root?.packageName?.toString(), root?.windowId)) {
+                Logger.i("A11Y", "stale_sdk_window_cleared was=${foregroundActivity.substringAfterLast('.')}")
+                foregroundActivity = MaxBoostDialogPolicy.ACTIVITY
+                foregroundStamp = Triple(MaxBoostDialogPolicy.ACTIVITY, MaxBoostDialogPolicy.PACKAGE, root!!.windowId)
+            }
+        }
         if(isRunning && android.os.SystemClock.elapsedRealtime()-lastSafetyScan>500 && safetyScanBusy.compareAndSet(false,true)){
             lastSafetyScan=android.os.SystemClock.elapsedRealtime()
             scope.launch{try{runCatching{AccountSafety.authorize(this@AutoAccessibilityService,"accessibility_event")}.onFailure{requestStop("safety_check_failed")}}finally{safetyScanBusy.set(false)}}
