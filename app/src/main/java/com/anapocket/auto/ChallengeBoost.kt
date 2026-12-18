@@ -2088,6 +2088,12 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val today=ReliableLedger.challengesForDisplay(svc,pass.runDay)
         if((0 until today.length()).any{i->val r=today.getJSONObject(i);val ads=r.optJSONArray("ads");val last=ads?.optJSONObject(ads.length()-1)
                 last!=null&&OfficialChallengeBinding.participation(r,last)?.sameParticipation(shown)==true})return null
+        // 12/18 13:42: all five Boosts were in the ledger but closing the 5/5 panel had failed; only close that panel.
+        if(maxed&&boostCount==5&&row.optInt("boost")==5){
+            Logger.i("TOMORROW","run=$runId resume_visible_max_close key="+row.getString("key"))
+            MaxBoostCoordinator.finish(svc,engine,runId,row)
+            return ChallengeStore.find(svc,date,row.getString("key"))
+        }
         val ads=row.getJSONArray("ads")
         val ad=ads.getJSONObject(ads.length()-1)
         val confirmed=JoinedChallengeResumePolicy.confirmedOffer(row,ad)
