@@ -676,27 +676,33 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
      * returns that fresh, single control (the video reserve key, or the one Boost key), else null (nothing is tapped).
      */
     private suspend fun reserveFreshKey(date:String,row:JSONObject,a:JSONObject,initial:Boolean,previous:Int,rewardBefore:Int?):AccessibilityNodeInfo? {
-        if(!ReserveDay.reserving(date))return null
+        // 12/18: each refusal names its reason; a bare "not reverified" stopped the 12:00 pass with no clue.
+        fun no(reason:String):AccessibilityNodeInfo?{Logger.i("CHBOOST","reserve_key_refused reason=$reason initial=$initial");return null}
+        if(!ReserveDay.reserving(date))return no("not_reserving")
         // An ad (300 s observation cap) started now must have its receipt before 23:30, so no dialog outlives the pass.
-        if(!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))return null
+        if(!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))return no("window_closed")
         // R5b review 3: the same card, read again in the same ANA window: ANA's own ids first (dumpsys), then a fresh tree.
-        val bound=a.optJSONObject("officialBinding")?:return null
-        val official=ui.officialChallengeIdentity()?:return null
-        if(official.missionId!=bound.optLong("missionId"))return null
-        if(initial){if(official.participationId!=null)return null}
-        else if(official.participationId==null||official.participationId!=bound.optLong("participationId",-1L))return null
+        val bound=a.optJSONObject("officialBinding")?:return no("binding_missing")
+        val official=ui.officialChallengeIdentity()?:return no("identity_unavailable")
+        if(official.missionId!=bound.optLong("missionId"))return no("mission_changed")
+        if(initial){if(official.participationId!=null)return no("already_participating")}
+        else if(official.participationId==null||official.participationId!=bound.optLong("participationId",-1L))return no("participation_changed")
         ui.refreshCache()
-        if(ui.currentPackage()!=pkg||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)||!ReserveDay.live(date))return null
+        // The identity read above already proved ANA's resumed native panel; an ad SDK name left over from the last
+        // ad's window events is not a reason to refuse (12/18 12:00: every Boost after an ad was refused this way).
+        if(ui.currentPackage()!=pkg)return no("not_ana")
+        if(!ReserveDay.live(date))return no("pass_not_live")
         // R5b review 4: the id read above may have crossed 23:23.
-        if(!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))return null
+        if(!ReserveDay.mayDispatch(TomorrowClock.nowMinute()))return no("window_closed_after_read")
         return if(initial){
             val same=byId("text_name")?.let{ui.label(it)}==row.optString("title")&&
                 ReserveDay.detailDate(byId("text_date")?.let{ui.label(it)},labels(),date)&&byId("text_attended")==null&&joinKeyMatches(date)
-            if(same)byId("button_join_boost")?.takeIf{it.isEnabled&&it.isClickable} else null
+            if(same)byId("button_join_boost")?.takeIf{it.isEnabled&&it.isClickable}?:no("join_button_missing") else no("detail_changed")
         }else{
             val ls=labels()
-            if(ChallengeSignals.nextBoost(ls)!=previous||ChallengeSignals.offeredReward(ls)!=rewardBefore)null
-            else nodes().filter{ui.label(it).contains("動画を見て報酬をブースト")}.singleOrNull()
+            val next=ChallengeSignals.nextBoost(ls);val offered=ChallengeSignals.offeredReward(ls)
+            if(next!=previous||offered!=rewardBefore)no("dialog_changed next=$next/$previous offered=$offered/$rewardBefore")
+            else nodes().filter{ui.label(it).contains("動画を見て報酬をブースト")}.singleOrNull()?:no("boost_button_not_single")
         }
     }
 
@@ -709,7 +715,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         if(!ReserveDay.reserving(date)||!ReserveDay.live(date)||!ReserveDay.mayTap(TomorrowClock.nowMinute()))return null
         ui.refreshCache()
         val root=svc.rootInActiveWindow?:return null
-        if(root.packageName?.toString()!=pkg||root.windowId!=windowId||AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))return null
+        // The verified window itself, still active and still carrying the dialog's own labels below, is the proof; a stale
+        // ad SDK activity name from the last ad's events is not (12/18 12:00).
+        if(root.packageName?.toString()!=pkg||root.windowId!=windowId)return null
         if(svc.windows.none{it.id==windowId&&(it.isActive||it.isFocused)})return null
         val ns=nodes().filter{it.windowId==windowId};val ls=ns.map{ui.label(it)}.filter{it.isNotBlank()}
         fun one(id:String)=ns.singleOrNull{it.isEnabled&&it.viewIdResourceName=="$pkg:id/$id"}
@@ -1305,7 +1313,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             check(next == row.getInt("boost") + 1) { "boost_baseline_ordinal_mismatch" }
             val button = nodes().singleOrNull { ui.label(it).contains("動画を見て報酬をブースト") }
                 ?: error("observed_boost_button_missing")
-            delay(1000) // Let the SDK replenish after the previous verified receipt (12/17: 2.5 s -> 1 s; load failures are watched).
+            delay(2500) // Let the SDK replenish after the previous verified receipt (12/18: back to 2.5 s after the 12:00 pass stalled).
             if(ReserveDay.reserving(date)&&!ReserveDay.mayDispatch(TomorrowClock.nowMinute())){Logger.i("CHBOOST","run=$runId reserve_boost_window_closed_after_wait boost="+row.getInt("boost"));break}
             val adsBefore=row.getJSONArray("ads").length()
             val watched=watch(runId,date,row,button,false)
