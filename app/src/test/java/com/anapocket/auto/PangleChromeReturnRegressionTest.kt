@@ -15,6 +15,36 @@ class PangleChromeReturnRegressionTest {
         assertTrue(p.shouldReturn(3_500, Front.AD_DESTINATION, true))
         assertEquals(1, p.returns)
     }
+    /** Real usagestats 12/18: Pangle 14:43:15, Chrome 14:43:31-35, system chooser (android) 14:43:35-36, Xiaomi store to 14:48:16. */
+    private fun replay(chromeMs: Long): Long? {
+        val p = AdLeftAnaPolicy(); var t = 0L
+        fun pkg(t: Long) = when {
+            t < 16_000 -> ana
+            t < 16_000 + chromeMs -> "com.android.chrome"
+            t < 17_000 + chromeMs -> "android"
+            else -> "com.xiaomi.mipicks"
+        }
+        while (t < 300_000) {
+            val front = pkg(t)
+            if (p.shouldReturn(t, AdLeftAnaPolicy.front(front, ana, false), true)) return t
+            t += 1_000
+        }
+        return null
+    }
+    @Test fun dec18RealPathIsBroughtBackWhileChromeIsStillInFront() {
+        val at = replay(4_000)!!; assertTrue("$at", at in 19_000L..20_000L)
+    }
+    @Test fun dec18PathWithAShortChromeIsBroughtBackOverTheStore() {
+        for (chrome in listOf(500L, 1_000L, 2_000L)) {
+            val at = replay(chrome)!!
+            assertTrue("chrome=$chrome at=$at", at >= 16_000 + chrome + 1_000 && at <= 16_000 + chrome + 4_000)
+        }
+    }
+    @Test fun theSystemChooserAloneNeverBringsAnaBack() {
+        val p = AdLeftAnaPolicy()
+        assertEquals(Front.PASSING, AdLeftAnaPolicy.front("android", ana, false))
+        for (t in 0L..20_000L step 1_000L) assertFalse(p.shouldReturn(t, Front.PASSING, true))
+    }
     @Test fun atMostThreeReturnsPerAd() {
         val p = AdLeftAnaPolicy(); var t = 0L; var n = 0
         repeat(40) { if (p.shouldReturn(t, Front.AD_DESTINATION, true)) n++; t += 1_000 }

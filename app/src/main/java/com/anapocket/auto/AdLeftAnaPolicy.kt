@@ -7,7 +7,9 @@ package com.anapocket.auto
  * call, a system dialog, any other app) means the user or the system has the phone: nothing is done until ANA is back.
  */
 class AdLeftAnaPolicy {
-    enum class Front { ANA, AD_DESTINATION, OTHER }
+    /** PASSING: the system "open with" chooser (package android) seen 14:43:35 between Chrome and the store; it neither
+     *  stops nor fires the return, so the 3 s keep running and ANA is brought back only over the ad destination. */
+    enum class Front { ANA, AD_DESTINATION, PASSING, OTHER }
     private var armed = true
     private var since: Long? = null
     var returns = 0
@@ -17,6 +19,7 @@ class AdLeftAnaPolicy {
         when (front) {
             Front.ANA -> { armed = true; since = null; return false }
             Front.OTHER -> { armed = false; since = null; return false }
+            Front.PASSING -> return false
             Front.AD_DESTINATION -> {}
         }
         if (!armed || returns >= MAX_RETURNS) return false
@@ -35,6 +38,7 @@ class AdLeftAnaPolicy {
         fun front(pkg: String?, ana: String, locked: Boolean) = when {
             pkg == ana -> Front.ANA
             !locked && pkg in DESTINATIONS -> Front.AD_DESTINATION
+            !locked && pkg == "android" -> Front.PASSING
             else -> Front.OTHER
         }
     }
