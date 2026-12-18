@@ -41,7 +41,10 @@ object NativeChallengeReceiptPolicy {
     fun panel(pkg:String?,ids:Set<String>,labels:List<String>):Boolean = pkg==PKG &&
         listOf("title_count","current_point","boost_list").all{PKG+":id/"+it in ids} &&
         ids.none{it=="__root_view__"||it.endsWith(":id/ia_endcard_video_overlay")||it.contains(":id/mbridge_")} &&
-        ChallengeSignals.dialog(labels) && ChallengeSignals.offeredReward(labels)!=null && ChallengeSignals.increments(labels).size==5
+        // 12/18: the fifth Boost's own receipt is the 5/5 panel (「…最大値に到達しました！」, same ids and table); without it a
+        // stale ad SDK name left that receipt unproven and the reservation pass stopped on a card that was already 5/5.
+        (ChallengeSignals.dialog(labels)||labels.any{it.contains("最大値に到達しました")}) &&
+        ChallengeSignals.offeredReward(labels)!=null && ChallengeSignals.increments(labels).size==5
     fun originalStartFields(text:String,title:String,date:String,reward:Int):Boolean {
         val lines=text.substringAfter("NODE_DETAILS","").lineSequence().filter{it.contains("visible=true")}.toList()
         fun field(id:String)=lines.filter{it.contains("id="+PKG+":id/"+id+" ")}.singleOrNull()?.substringAfterLast("label=")
