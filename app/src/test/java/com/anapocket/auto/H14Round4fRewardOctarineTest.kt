@@ -64,37 +64,9 @@ class H14Round4fRewardOctarineTest {
         assertEquals(0, RewardClaimPolicy.noFillStreak(3, "CLAIMED_AD", 5))
     }
 
-    @Test fun googlePageAfterAdGetsOneBoundedBack() {
-        val p = GoogleAdPageReturnPolicy()
-        assertFalse(p.shouldBack(0, true, false, true))        // ad / store sheet on screen
-        assertFalse(p.shouldBack(1_500, false, true, true))    // Google page appears
-        assertFalse(p.shouldBack(2_500, false, true, true))    // stood 1 s
-        assertTrue(p.shouldBack(3_600, false, true, true))     // stood 2.1 s -> Back
-        assertEquals(1, p.backs)
-        assertFalse(p.shouldBack(4_000, false, true, true))    // still there: dwell again
-        assertTrue(p.shouldBack(6_100, false, true, true))     // second Back
-        assertFalse(p.shouldBack(9_000, false, true, true))
-        assertFalse(p.shouldBack(60_000, false, true, true))   // never a third
-        assertEquals(2, p.backs)
+    @Test fun googlePageIsStillRecognisedForStartup() {
         assertTrue(GoogleAdPageReturnPolicy.page("com.google.android.gms", "com.google.android.gms.octarine.ui.OctarineActivity"))
         assertFalse(GoogleAdPageReturnPolicy.page("com.google.android.gms", "com.google.android.gms.ads.AdActivity"))
         assertFalse(GoogleAdPageReturnPolicy.page("us.ana_pocket.ANAPocket", "com.google.android.gms.octarine.ui.OctarineActivity"))
-    }
-
-    @Test fun googlePageWithoutRecentAdOrFlowIsLeftAlone() {
-        val noAd = GoogleAdPageReturnPolicy()
-        for (t in 0L..60_000L step 1_000L) assertFalse(noAd.shouldBack(t, false, true, true))
-        val old = GoogleAdPageReturnPolicy()
-        assertFalse(old.shouldBack(0, true, false, true))
-        assertFalse(old.shouldBack(25_000, false, true, true))  // ad seen 25 s ago
-        assertFalse(old.shouldBack(30_000, false, true, true))
-        val dead = GoogleAdPageReturnPolicy()
-        assertFalse(dead.shouldBack(0, true, false, true))
-        assertFalse(dead.shouldBack(1_000, false, true, false)) // flow no longer live
-        assertFalse(dead.shouldBack(5_000, false, true, true))
-        val other = GoogleAdPageReturnPolicy()
-        assertFalse(other.shouldBack(0, true, false, true))
-        assertFalse(other.shouldBack(1_000, false, false, true)) // something else in between
-        assertFalse(other.shouldBack(25_000, false, true, true))
     }
 }

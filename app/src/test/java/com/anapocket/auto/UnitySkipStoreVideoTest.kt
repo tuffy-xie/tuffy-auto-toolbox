@@ -30,43 +30,38 @@ class UnitySkipStoreVideoTest {
         assertFalse(UnityClosePolicy.skipStoreVideo(UnityClosePolicy.ACTIVITY,listOf("Skip 打开商店")))
     }
 
-    /** Video ends by itself at [endAt]; the Play sheet then needs one close, the receipt follows. */
-    private class Port(val unity:Boolean,val endAt:Long,val stopAt:Long=Long.MAX_VALUE,val blocked:Boolean=false):AdInteractionPort {
-        var time=0L;var closes=0;var budget=0L;var source=""
+    /** Video ends by itself at [endAt]; the Play sheet then needs one close, the receipt follows. The canvas keeps moving. */
+    private class Port(val endAt:Long,val stopAt:Long=Long.MAX_VALUE,val blocked:Boolean=false):AdInteractionPort {
+        var time=0L;var closes=0;var probes=0;var backs=0
         override fun now()=time
         override fun stopped()=time>=stopAt
         override suspend fun pause(ms:Long){time+=ms}
         override suspend fun state(state:AdState){}
-        override suspend fun observationBudgetChanged(ms:Long){budget=ms}
-        override suspend fun extendedObservationSource(source:String){this.source=source}
+        override suspend fun stallProgressKey():String?="frame${probes++}"
+        override suspend fun stallBack(animated:Boolean):Boolean{backs++;return true}
         override suspend fun frame()=when{
             closes>0->AdFrame(true,true,1,receipt=true)
             time>=endAt->AdFrame(true,false,closeAvailable=true,adSurface=true,storeOverlay=true)
-            else->AdFrame(true,false,adSurface=true,unitySkipStoreVideo=unity,blocked=blocked)
+            else->AdFrame(true,false,adSurface=true,blocked=blocked)
         }
         override suspend fun close():Boolean{closes++;return true}
         override suspend fun dismissReceipt(){}
     }
-    @Test fun longUnityVideoIsWatchedPastNinetyFiveSecondsAndItsSheetClosed()=runBlocking {
-        val p=Port(true,endAt=130_000);val r=AdInteraction(p).awaitReceipt(0)
-        assertTrue(r.reward);assertEquals(AdState.REWARD_CONFIRMED,r.state);assertEquals(1,p.closes)
-        assertEquals(300_000L,p.budget);assertEquals("unity_skip_store_video",p.source);assertTrue(p.time>=130_000)
+    @Test fun aLongPlayingUnityVideoIsWatchedPastNinetyFiveSecondsAndItsSheetClosed()=runBlocking {
+        val p=Port(endAt=130_000);val r=AdInteraction(p).awaitReceipt(0)
+        assertTrue(r.reward);assertEquals(AdState.REWARD_CONFIRMED,r.state);assertEquals(1,p.closes);assertEquals(0,p.backs)
+        assertTrue(p.time>=130_000)
     }
-    @Test fun unrecognisedVideoKeepsNinetyFiveSecondTimeout()=runBlocking {
-        val p=Port(false,endAt=130_000);val r=AdInteraction(p).awaitReceipt(0)
-        assertEquals("ad_timeout_95s",r.reason);assertFalse(r.reward);assertEquals(0,p.closes);assertEquals(0L,p.budget)
-        assertTrue(p.time in 95_000..100_000)
-    }
-    @Test fun unityVideoStillHasAbsoluteThreeHundredSecondCap()=runBlocking {
-        val p=Port(true,endAt=Long.MAX_VALUE);val r=AdInteraction(p).awaitReceipt(0)
+    @Test fun aVideoThatNeverEndsStillStopsAtTheAbsoluteCap()=runBlocking {
+        val p=Port(endAt=Long.MAX_VALUE);val r=AdInteraction(p).awaitReceipt(0)
         assertEquals("ad_timeout_300s",r.reason);assertFalse(r.reward);assertEquals(0,p.closes);assertTrue(p.time in 300_000..302_000)
     }
-    @Test fun blockedScreenCannotGrantExtendedBudget()=runBlocking {
-        val p=Port(true,endAt=Long.MAX_VALUE,blocked=true);val r=AdInteraction(p).awaitReceipt(0)
-        assertEquals("accessibility_or_keyguard",r.reason);assertEquals(0L,p.budget)
+    @Test fun blockedScreenEndsTheWait()=runBlocking {
+        val p=Port(endAt=Long.MAX_VALUE,blocked=true);val r=AdInteraction(p).awaitReceipt(0)
+        assertEquals("accessibility_or_keyguard",r.reason)
     }
-    @Test fun stoppingDuringExtendedWaitCreatesNoReceipt()=runBlocking {
-        val p=Port(true,endAt=250_000,stopAt=130_000);val r=AdInteraction(p).awaitReceipt(0)
+    @Test fun stoppingDuringTheVideoCreatesNoReceipt()=runBlocking {
+        val p=Port(endAt=250_000,stopAt=130_000);val r=AdInteraction(p).awaitReceipt(0)
         assertEquals("user_stopped",r.reason);assertFalse(r.reward);assertEquals(0,p.closes)
     }
 }

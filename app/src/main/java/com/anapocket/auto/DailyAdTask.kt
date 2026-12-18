@@ -590,8 +590,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     if(observedClose==null&&closeDriver.revealIfNeeded())observedClose=identifyClose()
                     return AdFrame(ours,false,closeAvailable=observedClose!=null,blocked=blocked(),
                         adSurface=ours&&(closeDriver.isAdSurface()||AdSignals.part(ls)!=null||ls.any{it.contains("Skip Ad")}),
-                        part=AdSignals.part(ls),storeOverlay=observedStoreOverlay,nativePangleRender=closeDriver.isNativePangleRender(),
-                        unitySkipStoreVideo=ours&&UnityClosePolicy.skipStoreVideo(AutoAccessibilityService.foregroundActivity,ls),
+                        part=AdSignals.part(ls),storeOverlay=observedStoreOverlay,
+                        
                         advanceControl=closeDriver.observedAdvanceControl)
                 }
                 override suspend fun close():Boolean{

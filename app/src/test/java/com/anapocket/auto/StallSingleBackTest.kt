@@ -33,8 +33,8 @@ class StallSingleBackTest {
         val p=Port("ignored",moving=true,animated=true);val r=AdInteraction(p).awaitReceipt(0)
         assertEquals("ad_timeout_95s",r.reason);assertEquals(AdState.UNCONFIRMED,r.state)
         assertEquals(1,p.backs);assertEquals(1,p.animatedBacks);assertEquals(1,p.proofWrites)
-        // At the 95 s segment check, then the 10 s grace: far before the 300 s cap.
-        assertTrue(p.time in 95_000..110_000)
+        // 12/18: Back at 65 s of play, then the 10 s grace: far before the 300 s cap.
+        assertTrue(p.time in 65_000..80_000)
         assertFalse(r.reward||r.completed)
     }
     @Test fun animatedPlayableBackThatLeadsToTheReceiptConfirms()=runBlocking {
@@ -86,8 +86,8 @@ class StallSingleBackTest {
         val p=Port("ignored");val r=AdInteraction(p).awaitReceipt(0)
         assertEquals("ad_timeout_95s",r.reason);assertEquals(AdState.UNCONFIRMED,r.state)
         assertEquals(1,p.backs);assertEquals(1,p.proofWrites)
-        // 95 s budget + 30 s quiet, then at most the 10 s grace before the restart path takes over.
-        assertTrue(p.time in 125_000..137_000)
+        // 12/18: stillness watched from 35 s, Back at 65 s, then at most the 10 s grace before the restart path takes over.
+        assertTrue(p.time in 65_000..80_000)
         assertFalse(r.reward||r.completed)
     }
     @Test fun backThatLeadsToTheOfficialReceiptConfirmsWithoutRestart()=runBlocking {
@@ -103,7 +103,7 @@ class StallSingleBackTest {
     @Test fun refusedBackKeepsThePreviousBehaviour()=runBlocking {
         val p=Port(dispatch=false);val r=AdInteraction(p).awaitReceipt(0)
         assertEquals("ad_timeout_95s",r.reason);assertEquals(1,p.backs);assertEquals(1,p.proofWrites)
-        assertTrue(p.time in 125_000..130_000)
+        assertTrue(p.time in 65_000..67_000)
     }
     @Test fun movingAdvertisementIsNeverSentBack()=runBlocking {
         val p=Port(moving=true);val r=AdInteraction(p).awaitReceipt(0)

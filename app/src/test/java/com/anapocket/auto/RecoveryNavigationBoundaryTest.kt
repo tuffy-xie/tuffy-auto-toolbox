@@ -117,7 +117,7 @@ class RecoveryNavigationBoundaryTest {
         }
         val r=AdInteraction(port).awaitReceipt(5)
         assertTrue(probes>0);assertEquals(0,tooSoon);assertFalse(receipt||r.reward||r.completed)
-        assertEquals(AdState.UNCONFIRMED,r.state);assertTrue(time>=125000&&time<130000)
+        assertEquals(AdState.UNCONFIRMED,r.state);assertTrue(time>=65000&&time<68000)
         assertEquals("CH-original|6|1793834260580|DISPATCHED|UNKNOWN",proof)
         assertEquals(0L,OpaqueRecoveryPolicy.stallCaptureDelay(0,95000))
         assertEquals(0L,OpaqueRecoveryPolicy.stallCaptureDelay(94000,95000))

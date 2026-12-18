@@ -12,8 +12,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     private var storeBacks = 0
     private var playbackContinueRequests=0
     private var pangleReplay = PangleStoreReplayPolicy()
-    private var chromeReturn=PangleChromeReturnPolicy()
-    private var googlePageReturn=GoogleAdPageReturnPolicy()
+    private var leftAna=AdLeftAnaPolicy()
     private var flowOwner:UiOwnership.Token?=null
     private var flowRun=""
     private var flowDate=""
@@ -49,12 +48,12 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     fun beginFlow(knownStoreSheet: Boolean = false) {
         seenStoreSheet = knownStoreSheet; storeBacks = 0; opaqueSince = 0; revealCount = 0; playbackContinueRequests=0
         pangleReplay = PangleStoreReplayPolicy()
-        chromeReturn=PangleChromeReturnPolicy();googlePageReturn=GoogleAdPageReturnPolicy();flowOwner=CheckinRuntime.ownership.owner()
+        leftAna=AdLeftAnaPolicy();flowOwner=CheckinRuntime.ownership.owner()
         flowRun=AutoAccessibilityService.currentRunId;flowDate=TokyoDate.of()
         lastReveal = -100_000L; canvasControlBounds = null; canvasControlProof = "";stallSample=null;scrollToCloseSwipes=0;unityStoreSkips=0;unityStoreSeenAt=0L
     }
     fun releaseVisualCache(){canvasControlBounds=null;flowOwner=null;stallSample=null}
-    /** Called only after the existing segment timeout; normal identification never calls this. */
+    /** Stillness probe, used from 35 s of play by the single stall rule; normal identification never calls this. */
     suspend fun stallProgressKey():String? {
         fun unavailable(reason:String):String? {Logger.w("ADSTALL","run="+AutoAccessibilityService.currentRunId+" probe_unavailable="+reason+"; original UNKNOWN kept");return null}
         ui.refreshCache()
@@ -203,32 +202,16 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             CheckinRuntime.ownership.valid(token,android.os.SystemClock.elapsedRealtime())&&
             AutoAccessibilityService.currentRunId==flowRun&&AutoAccessibilityService.isRunning&&
             !AutoAccessibilityService.stopRequested&&TokyoDate.of()==flowDate
-        val activity=AutoAccessibilityService.foregroundActivity
-        val nativePangle=ui.currentPackage()==pkg&&AdSdkWindows.contains(activity)&&
-            activity.startsWith("com.bytedance.sdk.openadsdk.activity.")
-        val chromePage=ui.currentPackage()=="com.android.chrome"&&
-            activity=="org.chromium.chrome.browser.ChromeTabbedActivity"
-        if(chromeReturn.shouldBack(now,nativePangle,chromePage,live())){
-            Evidence.write(svc,"ad_"+flowRun+"_chrome_return_"+System.currentTimeMillis()+".txt",
-                "Same observed Pangle ad -> ChromeTabbedActivity; one bounded Back. No new ad or reward inferred.")
+        // 12/18 14:43: a Pangle ad opened Chrome, then the Xiaomi store, and the Boost waited out 300 s outside ANA. Any other
+        // app in front during an ad flow (browser, store, Google page, launcher) for 3 s: bring ANA's own task back.
+        val front=ui.currentPackage()
+        val locked=(svc.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
+        if(leftAna.shouldReturn(now,AdLeftAnaPolicy.foreign(front,pkg,locked),live())){
             var returned=false
             if(token!=null)CheckinRuntime.ownership.action(token,android.os.SystemClock.elapsedRealtime(),false){
-                if(live()&&ui.currentPackage()=="com.android.chrome"&&
-                    AutoAccessibilityService.foregroundActivity=="org.chromium.chrome.browser.ChromeTabbedActivity")returned=ui.back()
+                if(live()&&ui.currentPackage()==front)returned=ui.launchApp(pkg)
             }
-            Logger.i("ADBROWSER","bound Pangle Chrome return Back attempts=1 dispatched="+returned)
-            kotlinx.coroutines.delay(900);ui.refreshCache();return
-        }
-        // H14 R4f: Google's own page reached from this ad flow (see GoogleAdPageReturnPolicy); bounded Back only.
-        val googlePage=GoogleAdPageReturnPolicy.page(ui.currentPackage(),activity)
-        if(googlePageReturn.shouldBack(now,!googlePage&&isRecoverableSurface(),googlePage,live())){
-            Evidence.write(svc,"ad_"+flowRun+"_google_page_return_"+System.currentTimeMillis()+".txt",
-                "Observed ad/store surface -> "+activity+"; one bounded Back ("+googlePageReturn.backs+"/"+GoogleAdPageReturnPolicy.MAX_BACKS+"). No reward inferred.")
-            var returned=false
-            if(token!=null)CheckinRuntime.ownership.action(token,android.os.SystemClock.elapsedRealtime(),false){
-                if(live()&&GoogleAdPageReturnPolicy.page(ui.currentPackage(),AutoAccessibilityService.foregroundActivity))returned=ui.back()
-            }
-            Logger.i("ADGOOGLEPAGE","run="+flowRun+" Back from "+activity+" request="+googlePageReturn.backs+" dispatched="+returned)
+            Logger.i("ADLEFT","run="+flowRun+" ad left ANA to "+front+"; ANA brought back="+returned+" ("+leftAna.returns+"/"+AdLeftAnaPolicy.MAX_RETURNS+")")
             kotlinx.coroutines.delay(1200);ui.refreshCache();return
         }
         val l = ui.foregroundNodes().filter { it.isVisibleToUser }.map { ui.label(it) }
@@ -285,9 +268,6 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         ui.foregroundNodes().filter { it.isVisibleToUser }.map { ui.label(it) }) ||
         seenStoreSheet && (AdSignals.playHome(ui.currentPackage(), ui.foregroundNodes().map { ui.label(it) }) ||
             PlayStoreReturnPolicy.notificationIntro(ui.currentPackage(),ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}))
-    fun isNativePangleRender(): Boolean = pangleSurface() && ui.foregroundNodes().any {
-        it.isVisibleToUser && it.className?.toString() == "android.view.ViewGroup" && ui.label(it) == "virtualNode"
-    }
     var observedAdvanceControl=false
         private set
     suspend fun identifyClose(): android.view.accessibility.AccessibilityNodeInfo? {

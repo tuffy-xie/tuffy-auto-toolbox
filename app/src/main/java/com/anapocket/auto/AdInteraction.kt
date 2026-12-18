@@ -87,8 +87,6 @@ data class AdFrame(
     val adSurface: Boolean = false,
     val part: AdPart? = null,
     val storeOverlay: Boolean = false,
-    val nativePangleRender: Boolean = false,
-    val unitySkipStoreVideo: Boolean = false,
     val manualRequired:Boolean=false,
     val advanceControl:Boolean=false,
     /** AppLovin playable with its corner video (ids playable/application-canvas/ad_video, a 「Close video」 button). */
@@ -116,9 +114,6 @@ interface AdInteractionPort {
     suspend fun pause(ms: Long) { delay(ms) }
     suspend fun state(state: AdState)
     suspend fun progress(part: AdPart) {}
-    suspend fun observationBudgetChanged(ms: Long) {}
-    /** Which observed format granted the extended budget ("native_pangle" or "unity_skip_store_video"). */
-    suspend fun extendedObservationSource(source: String) {}
     /** Optional, exception-only probe. Null means no reliable stall proof, not permission to restart. */
     suspend fun stallProgressKey():String? = null
     suspend fun stallReviewed(quietMs:Long,key:String) {}
@@ -128,6 +123,10 @@ interface AdInteractionPort {
 }
 
 class AdInteraction(private val port: AdInteractionPort) {
+    companion object {
+        const val STALL_WATCH_FROM_MS = OpaqueRecoveryPolicy.STALL_BACK_MIN_PLAY_MS - OpaqueRecoveryPolicy.STALL_QUIET_MS
+        const val NO_PROBE_LIMIT_MS = 95_000L
+    }
     suspend fun awaitReceipt(before: Int, previousDepartureObserved:Boolean=false,normalReturnOnly:Boolean=false): AdReceipt {
         val start = port.now()
         val diagnostic = DiagnosticCapturePolicy()
@@ -145,7 +144,6 @@ class AdInteraction(private val port: AdInteractionPort) {
         var storeCloseTries = 0
         var partStartedAt = start
         var observedPart: AdPart? = null
-        var nativePangleWait = false
         var stallKey:String? = null
         var stallQuietSince=0L
         var backUsed=false
@@ -190,16 +188,13 @@ class AdInteraction(private val port: AdInteractionPort) {
                     port.progress(progress)
                 }
             }
-            if (!nativePangleWait && observedPart == null && f.anaForeground && f.adSurface && !f.blocked && !f.error &&
-                (f.nativePangleRender || f.unitySkipStoreVideo)) {
-                nativePangleWait = true
-                port.extendedObservationSource(if (f.nativePangleRender) "native_pangle" else "unity_skip_store_video")
-                port.observationBudgetChanged(300_000L)
-            }
-            val segmentBudget = if (nativePangleWait && observedPart == null) 300_000L else 95_000L
+            // 12/18 (REQUIREMENTS): one stall rule for every ad. Stillness is watched from 35 s of play, so 65 s of play with
+            // 30 s unchanged gives the single Back; still in front 10 s later, the attempt ends for the restart. Without any
+            // stillness probe the segment ends at 95 s. The former 300 s budget for Pangle/Unity is gone.
+            val played = port.now() - partStartedAt
             // After the single Back: give ANA's own return/receipt path the floor, and never call a native page a stalled ad.
             val backPending=backUsed&&reviewBeforeBack!=null&&(port.now()<backGraceUntil||!f.adSurface)
-            if (!backPending && port.now() - partStartedAt >= segmentBudget &&
+            if (!backPending && played >= STALL_WATCH_FROM_MS &&
                 !(leftEntry&&f.anaForeground&&f.entry&&!f.blocked&&!f.error&&reward&&(normalReturnOnly||f.watched==before+1))) {
                 reviewBeforeBack?.let{(quiet,key)->
                     // The Back was ignored: the ad is still in front, so the proof taken before it stands for the restart.
@@ -235,7 +230,7 @@ class AdInteraction(private val port: AdInteractionPort) {
                         port.stallReviewed(quiet,key)
                         return AdReceipt(AdState.UNCONFIRMED,reward=reward,reason="ad_timeout_95s")
                     }
-                }else return AdReceipt(AdState.UNCONFIRMED,reward=reward,
+                }else if(played>=NO_PROBE_LIMIT_MS)return AdReceipt(AdState.UNCONFIRMED,reward=reward,
                     reason=if(observedPart==null||observedPart!!.total==1)"ad_timeout_95s" else "ad_part_timeout_95s")
             }
             if (f.blocked) return AdReceipt(AdState.BLOCKED, reward = reward, reason = "accessibility_or_keyguard")

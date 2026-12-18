@@ -1,49 +1,40 @@
 package com.anapocket.auto
+
 import org.junit.Assert.*
 import org.junit.Test
 
+/** 12/18 14:43: the Pangle ad went to Chrome, then the Xiaomi store; ANA must come back after 3 s, not after 300 s. */
 class PangleChromeReturnRegressionTest {
-    @Test fun returnsOnlyAfterRecentPangleAndStableChrome(){
-        val p=PangleChromeReturnPolicy()
-        assertFalse(p.shouldBack(0,true,false,true))
-        assertFalse(p.shouldBack(800,false,true,true))
-        assertTrue(p.shouldBack(2800,false,true,true))
+    private val ana = "us.ana_pocket.ANAPocket"
+    @Test fun anotherAppForThreeSecondsBringsAnaBack() {
+        val p = AdLeftAnaPolicy()
+        assertFalse(p.shouldReturn(0, true, true))
+        assertFalse(p.shouldReturn(2_900, true, true))
+        assertTrue(p.shouldReturn(3_000, true, true))
+        assertEquals(1, p.returns)
     }
-    @Test fun unrelatedChromeNeverAuthorizesBack(){
-        val p=PangleChromeReturnPolicy()
-        assertFalse(p.shouldBack(0,false,true,true))
-        assertFalse(p.shouldBack(9000,false,true,true))
+    @Test fun atMostThreeReturnsPerFlow() {
+        val p = AdLeftAnaPolicy(); var t = 0L; var n = 0
+        repeat(40) { if (p.shouldReturn(t, true, true)) n++; t += 1_000 }
+        assertEquals(AdLeftAnaPolicy.MAX_RETURNS, n)
     }
-    @Test fun anotherAppBreaksTheObservedChain(){
-        val p=PangleChromeReturnPolicy()
-        p.shouldBack(0,true,false,true);p.shouldBack(300,false,false,true)
-        assertFalse(p.shouldBack(800,false,true,true))
-        assertFalse(p.shouldBack(2800,false,true,true))
+    @Test fun backInAnaOrFlowEndedResetsTheDwell() {
+        val p = AdLeftAnaPolicy()
+        assertFalse(p.shouldReturn(0, true, true))
+        assertFalse(p.shouldReturn(2_000, false, true))
+        assertFalse(p.shouldReturn(4_000, true, true))
+        assertFalse(p.shouldReturn(6_000, true, false))
+        assertFalse(p.shouldReturn(8_000, true, true))
     }
-    @Test fun stalePangleDoesNotAdoptLaterBrowser(){
-        val p=PangleChromeReturnPolicy()
-        p.shouldBack(0,true,false,true)
-        assertFalse(p.shouldBack(5001,false,true,true))
-        assertFalse(p.shouldBack(8000,false,true,true))
-    }
-    @Test fun cancelledOrRevokedLeaseCannotReturn(){
-        val p=PangleChromeReturnPolicy()
-        p.shouldBack(0,true,false,true);p.shouldBack(800,false,true,true)
-        assertFalse(p.shouldBack(2800,false,true,false))
-        assertFalse(p.shouldBack(4000,false,true,true))
-    }
-    @Test fun onlyOneBackEvenAfterNativeReappears(){
-        val p=PangleChromeReturnPolicy()
-        p.shouldBack(0,true,false,true);p.shouldBack(800,false,true,true)
-        assertTrue(p.shouldBack(2800,false,true,true))
-        p.shouldBack(3000,true,false,true);p.shouldBack(3800,false,true,true)
-        assertFalse(p.shouldBack(5800,false,true,true))
-    }
-    @Test fun excessiveWaitAndReverseClockDoNotDispatch(){
-        val p=PangleChromeReturnPolicy()
-        p.shouldBack(0,true,false,true);p.shouldBack(800,false,true,true)
-        assertFalse(p.shouldBack(31000,false,true,true))
-        val q=PangleChromeReturnPolicy();q.shouldBack(1000,true,false,true)
-        assertFalse(q.shouldBack(500,false,true,true))
+    @Test fun onlyRealOtherAppsCount() {
+        assertTrue(AdLeftAnaPolicy.foreign("com.android.chrome", ana, false))
+        assertTrue(AdLeftAnaPolicy.foreign("com.xiaomi.mipicks", ana, false))
+        assertTrue(AdLeftAnaPolicy.foreign("com.google.android.gms", ana, false))
+        assertTrue(AdLeftAnaPolicy.foreign("com.miui.home", ana, false))
+        assertFalse(AdLeftAnaPolicy.foreign(ana, ana, false))
+        assertFalse(AdLeftAnaPolicy.foreign("com.anapocket.auto", ana, false))
+        assertFalse(AdLeftAnaPolicy.foreign("com.android.systemui", ana, false))
+        assertFalse(AdLeftAnaPolicy.foreign("com.android.chrome", ana, true))
+        assertFalse(AdLeftAnaPolicy.foreign(null, ana, false))
     }
 }
