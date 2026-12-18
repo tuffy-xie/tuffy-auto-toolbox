@@ -53,9 +53,28 @@ object Logger {
             while (lines.size > MEMORY_LINES) lines.removeFirst()
         }
         try {
-            file?.appendText(line + "\n")
+            file?.let { f ->
+                f.appendText(line + "\n")
+                if (++writesSinceCheck >= ROTATE_CHECK_EVERY) { writesSinceCheck = 0; rotateIfLarge(f) }
+            }
         } catch (_: Throwable) {
             // 忽略磁盘写入异常，logcat 仍然可用
+        }
+    }
+
+    /**
+     * The file grew without bound: 92 MB from 10/27 to 12/19. Past [MAX_BYTES] it becomes `ana_auto.1.log` (the previous one
+     * is dropped), so the phone keeps at most two files and several weeks of history.
+     */
+    private const val MAX_BYTES = 24L * 1024 * 1024
+    private const val ROTATE_CHECK_EVERY = 200
+    private var writesSinceCheck = 0
+
+    @Synchronized private fun rotateIfLarge(f: File) {
+        if (f.length() >= MAX_BYTES) {
+            val old = File(f.parentFile, "ana_auto.1.log")
+            old.delete()
+            f.renameTo(old)
         }
     }
 

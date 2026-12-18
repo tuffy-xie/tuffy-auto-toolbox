@@ -25,12 +25,19 @@ object MedalVideoPolicy {
     fun offerButton(label:String)=normalize(label)=="動画を見て1点"
     /** The button's two text runs when ANA exposes them separately (Nov 9). */
     fun offerParts(first:String,second:String)=normalize(first)=="動画を見て"&&normalize(second)=="1点"
+    /**
+     * The button sits between 「直近の点数」 and 「配布終了のバッジ」. With both on screen and no button, ANA offers no video
+     * today: 11/09–12/19 it was missing exactly on the mornings the counter had risen by 2 overnight, i.e. yesterday's
+     * point was already earned. That is not a missed claim (#23).
+     */
+    fun offerAreaShown(labels:List<String>)=labels.map{normalize(it)}.let{"直近の点数" in it&&"配布終了のバッジ" in it}
+    const val NOT_OFFERED_TODAY="video_not_offered_today"
     /** 「動画視聴で、昨日の●1点を獲得しました！」 replaces the button once claimed. */
     fun claimed(labels:List<String>)=normalize(labels.joinToString("")).contains(Regex("動画視聴で、昨日の.{0,3}1点を獲得しました"))
     /** Shown on the home page, in the run report and in the Telegram report; null when the step never ran. */
     fun label(state:String?,detail:String)=when(state){
         null,""->null;"CONFIRMED","ALREADY_CLAIMED"->"已领取";"DISPATCHED","UNCONFIRMED"->"待核对"
-        else->if(detail=="badge_already_50")"本月已满" else "未领取"}
+        else->when(detail){"badge_already_50"->"本月已满";NOT_OFFERED_TODAY->"今日无视频";else->"未领取"}}
     /** A visible reward countdown: an X shown now would give up the reward. */
     fun rewardPending(labels:List<String>)=labels.any{Regex("Reward\\s+in\\s+\\d+|報酬(獲得)?まで|秒後に(報酬|特典)",RegexOption.IGNORE_CASE).containsMatchIn(it)}
     /** Google's "close and lose the reward?" prompt: keep watching instead. */
@@ -134,8 +141,12 @@ class MedalVideoTask(private val svc:AutoAccessibilityService) {
                 .zipWithNext().firstOrNull{(a,b)->MedalVideoPolicy.offerParts(ui.label(a),ui.label(b))}?.first
         }
         val b=button
-        // Reported as not claimed; the end-of-run chance tries again.
-        if(b==null){MedalVideoStore.write(svc,date,"FAILED_BEFORE_TAP","video_button_not_found",before,run=run);evidence(run,"no_button");return}
+        // Either way the end-of-run chance looks once more (ANA has shown the button later in the day: 11/15, 11/20, 11/22).
+        if(b==null){
+            if(MedalVideoPolicy.offerAreaShown(labels()))MedalVideoStore.write(svc,date,"NOT_OFFERED",MedalVideoPolicy.NOT_OFFERED_TODAY,before,run=run)
+            else MedalVideoStore.write(svc,date,"FAILED_BEFORE_TAP","video_button_not_found",before,run=run)
+            evidence(run,"no_button");return
+        }
         // Recorded before the tap: from here an unconfirmed result is kept, never replayed.
         MedalVideoStore.write(svc,date,"DISPATCHED","video_button_tapped",before,run=run)
         if(!tapNode(b)){MedalVideoStore.write(svc,date,"FAILED_BEFORE_TAP","tap_not_dispatched",before,run=run);return}

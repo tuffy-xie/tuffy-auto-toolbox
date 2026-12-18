@@ -83,9 +83,9 @@ object Scheduler {
         schedulePrefs(ctx).edit().remove(TOMORROW_RECHECK).commit()
         val st = Prefs.loadBlocking(ctx); val nowMs = System.currentTimeMillis(); val now = TomorrowClock.nowMinute(nowMs); val date = TokyoDate.of(nowMs)
         val start = TomorrowWindowPolicy.start(st.tomorrowHour, st.tomorrowMinute)
-        // Review P2: a complete 19:00 pass skips only its own rechecks; the 22:30 slot always looks for cards added later.
-        // Codex review B12: the file is read only while the answer matters (before 22:30).
-        if (now < TomorrowWindowPolicy.RESCAN_MINUTE && TomorrowReserveLog.complete(ctx, date)) { Logger.i("TOMORROW", "skip already_complete $date before rescan"); scheduleTomorrow(ctx, st); return }
+        // REQUIREMENTS: 22:30 runs only when the day's reservation is not done. A complete day is never swept again: the 12/17
+        // and 12/18 22:30 sweeps found nothing new, and a card ANA might add later is still joined by the next 00:45 routine.
+        if (TomorrowReserveLog.complete(ctx, date)) { Logger.i("TOMORROW", "skip already_complete $date"); scheduleTomorrow(ctx, st); return }
         val dispatched = ctx.getSharedPreferences("ana_ad_schedule", Context.MODE_PRIVATE).getString("dispatched_date", "") == date
         val settled = TomorrowGate.todaySettled(dispatched, runCatching { RoutineStore.read(ctx, date)?.optString("state") }.getOrNull())
         // Review P1-3: a check-in that is running OR still pending today keeps the phone.

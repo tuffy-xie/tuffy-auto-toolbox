@@ -131,7 +131,9 @@ def main(a):
         show(state())
     elif a[:1] == ["log"] and len(a) <= 2:
         day = sh("date +%m-%d").strip()
-        for line in sh(f"cat {LOG}").splitlines():
+        # The app rotates the log at 24 MB to ana_auto.1.log; today's first lines may be in that file.
+        old = LOG.replace("ana_auto.log", "ana_auto.1.log")
+        for line in sh(f"cat {old} {LOG} 2>/dev/null; true").splitlines():
             if line.startswith(day) and (len(a) == 1 or a[1] in line):
                 print(line)
     elif a[:1] == ["check-backup"] and len(a) == 2:

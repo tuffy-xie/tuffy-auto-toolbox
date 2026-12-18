@@ -5,7 +5,9 @@ class DiagnosticCapturePolicy {
     private var captures = 0
     private var last = -100_000L
     fun shouldCapture(elapsed: Long, adSurface: Boolean, waiting: Boolean): Boolean {
-        if (!waiting || captures >= 3 || elapsed < (if (adSurface) 45_000L else 15_000L) || elapsed-last < 30_000L) return false
+        // An ad surface is "slow" only from 65 s, where the stall rule starts watching: at 45 s it fired on ordinary
+        // 45–60 s ads, 124 captures in 12/12–12/19, each blocking the ad loop for a screenshot and a log copy.
+        if (!waiting || captures >= 3 || elapsed < (if (adSurface) 65_000L else 15_000L) || elapsed-last < 30_000L) return false
         captures++; last=elapsed; return true
     }
 }

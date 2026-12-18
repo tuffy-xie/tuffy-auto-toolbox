@@ -27,7 +27,7 @@ enum class AnaMode(val label: String, val today: Boolean, val tomorrow: Boolean)
 object TomorrowWindowPolicy {
     const val DEFAULT_HOUR = 19
     const val DEFAULT_MINUTE = 0
-    /** Second sweep for cards ANA adds later in the evening; done steps are skipped, so it costs no extra video. */
+    /** Second chance for a pass that did not finish (a complete day is skipped in [Scheduler.dispatchTomorrow]). */
     const val RESCAN_MINUTE = 22 * 60 + 30
     /** Nothing new is started after this; 23:58 protection and the 00:03 run must find the phone free. */
     const val STOP_MINUTE = 23 * 60 + 30

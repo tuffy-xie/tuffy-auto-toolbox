@@ -185,19 +185,6 @@ object AdDayLogic {
     fun canStart(attempts: List<AdAttempt>): Boolean = attempts.size < DAILY_AD_LIMIT &&
         attempts.none { !it.terminal || it.state == AdState.UNCONFIRMED || it.state == AdState.BLOCKED }
 
-    /** A deliberate new manual run may reserve one NEW attempt; never retry an old RUN_ID. */
-    fun canStartFreshManual(attempts: List<AdAttempt>, runId: String, haltReason: String): Boolean =
-        attempts.size < DAILY_AD_LIMIT && attempts.any { it.state == AdState.UNCONFIRMED } &&
-        attempts.all { it.terminal && it.runId != runId && it.state in setOf(AdState.UNCONFIRMED, AdState.REWARD_CONFIRMED, AdState.AD_FINISHED) } &&
-        haltReason in setOf("", "ad_timeout_95s", "ad_part_timeout_95s", "ad_timeout_300s", "completion_not_confirmed", "reward_receipt_missing", "user_stopped", "interrupted_attempt")
-
-    /** Explicitly authorized batch: old unknown records remain immutable; this run only advances after proven success. */
-    fun canContinueManualBatch(attempts: List<AdAttempt>, runId: String, haltReason: String): Boolean =
-        attempts.size < DAILY_AD_LIMIT && haltReason in setOf("", "ad_timeout_95s", "ad_part_timeout_95s", "ad_timeout_300s", "completion_not_confirmed", "reward_receipt_missing", "user_stopped", "interrupted_attempt") &&
-        attempts.all { it.terminal && if (it.runId == runId)
-            it.state == AdState.REWARD_CONFIRMED && it.completed && it.rewardConfirmed
-        else it.state in setOf(AdState.UNCONFIRMED, AdState.REWARD_CONFIRMED, AdState.AD_FINISHED) }
-
     fun forDate(date: String, attempts: List<AdAttempt>): List<AdAttempt> = attempts.filter { it.date == date }
 
     /** 进程被杀时，未终结的尝试只能记 UNCONFIRMED，不能自动当成完成或重复提交。 */
@@ -340,7 +327,6 @@ object DailyAdStore {
         save(ctx, date, list)
     }
 
-    fun haltReason(ctx: Context, date: String): String = sp(ctx).getString("halt_$date", "") ?: ""
     fun isHalted(ctx: Context, date: String): Boolean = sp(ctx).contains("halt_$date")
     fun state(ctx: Context): String = if (sp(ctx).getString("state_date", "") == TokyoDate.of())
         sp(ctx).getString("current_state", "IDLE") ?: "IDLE" else "IDLE"
