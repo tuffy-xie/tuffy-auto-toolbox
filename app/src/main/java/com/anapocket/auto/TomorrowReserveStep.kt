@@ -447,6 +447,11 @@ object TomorrowReserveStep {
             check(AutoAccessibilityService.currentRunId == run) { "tomorrow_run_not_current" }
             begun = TomorrowReserveLog.begin(svc, day, pass.target, run)
             check(begun) { "tomorrow_log_begin_failed" }
+            // 12/18: started from our own home button, ANA (with a 5/5 panel left by the last pass) is still behind us, so
+            // the panel was only seen later, by navigation, which refused. Bring ANA's task up first and give it 4 s.
+            val ui = Ui(svc)
+            if (ui.currentPackage() != StartupPolicy.ANA && ui.launchApp(StartupPolicy.ANA))
+                kotlinx.coroutines.withTimeoutOrNull(4_000L) { while (!MaxBoostCoordinator.visible(svc)) { kotlinx.coroutines.delay(400); ui.refreshCache() } }
             if (MaxBoostCoordinator.visible(svc)) resumeVisible(svc, engine, pass)
             check(!MaxBoostCoordinator.visible(svc)) { "max_boost_dialog_open_before_tomorrow_pass" }
             // No final dialog is open: a card whose 5/5 is in the ledger is settled, whatever an interrupted pass noted for it.
