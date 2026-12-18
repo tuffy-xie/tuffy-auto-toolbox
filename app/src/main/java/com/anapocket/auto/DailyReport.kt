@@ -35,8 +35,8 @@ object DailyReportText {
         return "📅 ${d.monthValue}月${d.dayOfMonth}日（周"+"一二三四五六日"[d.dayOfWeek.value-1]+"） "+time
     }
     private fun notes(all:List<String>)=all.take(5).map{"⚠️ "+esc(it.take(90)).replace("\n","\n　 ")}
-    private fun section(title:String,verb:String,s:ReportSection):String {
-        val parts=mutableListOf("<b>$title · ${day(s.date)}</b>",(s.before+s.travel.lines+s.after).joinToString("\n"){line(it)})
+    private fun section(title:String,verb:String,s:ReportSection,dated:Boolean=true):String {
+        val parts=mutableListOf("<b>$title"+(if(dated)" · ${day(s.date)}" else "")+"</b>",(s.before+s.travel.lines+s.after).joinToString("\n"){line(it)})
         if(s.travel.total>0)parts.add("🎯 $verb <b>${s.travel.joined}/${s.travel.total}</b> 张\n⚡ Boost 满级 <b>${s.travel.maxed}/${s.travel.total}</b> 张")
         if(s.notes.isNotEmpty())parts.add(notes(s.notes).joinToString("\n"))
         if(s.closing.isNotBlank())parts.add(esc(s.closing))
@@ -45,7 +45,7 @@ object DailyReportText {
     fun render(r:ReportInput):String {
         val first="🐈\u200D⬛ <b>Tuffy · 每日任务简报</b>\n$RULE\n"+heading(r.date,r.time)
         val parts=mutableListOf<String>()
-        parts.add(first+(r.today?.let{"\n\n"+section("☀️ 今日任务","出行完成",it)}.orEmpty()))
+        parts.add(first+(r.today?.let{"\n\n"+section("☀️ 今日任务","出行完成",it,dated=false)}.orEmpty()))
         r.tomorrow?.let{parts.add(section("📅 明日预约","预约完成",it))}
         if(r.apps.isNotEmpty())parts.add("<b>🎁 每日签到</b>\n\n"+r.apps.joinToString("\n"){line(it)}+
             (if(r.appNotes.isEmpty())"" else "\n\n"+notes(r.appNotes).joinToString("\n")))

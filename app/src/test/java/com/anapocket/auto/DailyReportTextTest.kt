@@ -17,7 +17,7 @@ class DailyReportTextTest {
         val t=DailyReportText.render(input);val lines=t.lines()
         assertEquals("🐈\u200D⬛ <b>Tuffy · 每日任务简报</b>",lines[0])
         assertEquals("📅 12月17日（周四） 15:30",lines[2])
-        assertEquals("<b>☀️ 今日任务 · 12/17</b>",lines[4])
+        assertEquals("<b>☀️ 今日任务</b>",lines[4])
         assertTrue(t.contains("🔴 每日广告\u3000\u30003/25"));assertTrue(t.contains("🎯 出行完成 <b>26/26</b> 张\n⚡ Boost 满级 <b>26/26</b> 张"))
         assertTrue(t.contains("<b>📅 明日预约 · 12/18</b>"));assertTrue(t.contains("🎉 明日任务已全部预约完成"))
         assertEquals(3+1,lines.count{it==DailyReportText.RULE});assertTrue(t.length<TelegramPolicy.MAX_TEXT)
