@@ -3,6 +3,15 @@
 新的在上面，一次装机一条，写清结果。11/05 之后 `versionName` 一直是 22.0.14-R47、`versionCode` 一直是 44，所以用**提交号**区分版本。
 正文提到的旧报告都在 [docs/archive/](docs/archive/)。
 
+## 分支 `claude/retry-redesign-27`（12/19，#27 ①②，你已同意；未装机，等下次集中安装）
+
+10/27–12/19 自动链放弃的 73 次里，最常见的情况是：出行步骤撞上同一条没结清的观看就整轮停下，日广、限定任务、领报酬都不跑；没装新版直接重跑的 20 次一次也没做完。
+
+- **① 没结清的记录只影响它那张卡。**
+  - 当轮：出行步骤因为没结清的观看停下时，先用现有的隔离办法（`isolateForIndependentDaily`：ANA 干净原生页面稳定 15 秒，只读扫描官方「参加中」，不点参加或 Boost）核对一次。核对得上，日广、限定任务、领报酬在同一轮照常进行；出行这一步仍记为 BLOCKED，当天不算做完。新日志：`ROUTINE … travel_blocked_isolated other_tasks_continue`。
+  - 跨轮：隔离不了、且同一条 Boost 观看连续两轮（跑过出行步骤并以 BLOCKED 结束）都没结清的，下一轮开始前标成「结果不明」（`resumeAbandonReason=held_two_runs`）。和 12/06 再開 5 次用完后放在一边是同一个标记：不算成功，不写回执，不加 Boost 次数，这张卡当天不再自动处理，日报里显示为没做完。已隔离的观看不计数；初次接取的观看不在此列。新日志：`HELD … open_after_unfinished_run`、`HELD … set_aside result=UNKNOWN`。
+- **② 只在现场卡死时才关 ANA。** `auto_retry` 那一轮开始前先看屏幕：ANA 自己的页面、再開提示、Boost 对话框、桌面或其他 App，照常接续，不关；只有没关掉的广告（在 ANA 里），或者广告跳去的浏览器、应用商店、系统选择页，隔 0.8 秒连续两次看到，才从最近任务关掉 ANA，再从首页开始。限定任务的广告参加没确认收尾时不关。每次关闭都经过重启管理器（范围 `retry_clean_start`）。新日志：`RETRY … clean_start not_needed` / `clean_start why=… removed=…`。
+- 不变：重试次数、间隔、两次没进展就停（#27 第 ③ 步待你定）。
 ## 分支 `claude/arch-review-r3`（12/19，未装机，等下次集中安装）
 
 - 明日预约里卡住的广告：重启判断前，如果前台是浏览器、应用商店或系统选择页，先把 ANA 调回来一次，再按原来的两次探测决定。12/19 12:40 那条 Pangle 广告超时时停在小米商店的选择页，判断为「广告不在」而跳过重启；下一步把 ANA 调回来，广告还在，汽车一张没约，12:46 的重跑也被挡住，直到 13:05 人工从后台关掉 ANA。新日志：`untrusted_restart ad_left_ana front=… ANA brought back=…`。

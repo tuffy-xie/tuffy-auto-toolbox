@@ -44,7 +44,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
     private var pendingDailyExit:(()->Boolean)?=null
     internal fun adAllowsCleanup()=pendingDailyExit?.invoke()!=true
     /** H14 X5: [date] is the routine's frozen run day (the caller's); `sameDate()` still stops the run at midnight. */
-    suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false,date:String=TokyoDate.of()):Pair<RoutineOutcome,String>{
+    suspend fun run(run:String,manual:Boolean,challengesOnly:Boolean=false,date:String=TokyoDate.of(),trigger:String=""):Pair<RoutineOutcome,String>{
         val settings=Prefs.loadBlocking(svc)
         val overlay=OverlayKeeper(svc)
         var limitedTried=false
@@ -172,9 +172,18 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     return RoutineStepResult("BLOCKED",ParkedResumeStartup.WAIT_REASON,false)
                 val maxBoost=MaxBoostDialogPolicy.blocksRoutine(result.detail,MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc))
                 val independent=ChallengeStore.blocksIndependentNavigation(svc,date)
-                if(!result.continueRun||independent||maxBoost)
-                    return RoutineStepResult("BLOCKED",result.detail,
-                        RoutinePolicy.adsAfterBlockedTravel(TravelSelection.hasUnresolvedAd(svc,date),independent,maxBoost,latest.adEnabled))
+                if(!result.continueRun||independent||maxBoost){
+                    val open=TravelSelection.hasUnresolvedAd(svc,date)
+                    val others=RoutinePolicy.adsAfterBlockedTravel(open,independent,maxBoost,latest.adEnabled)
+                    // #27 ① (user 12/19): an open travel attempt holds only its own card when ANA's own 参加中 list, read on a
+                    // clean native page, can isolate it; the travel step stays BLOCKED and the other tasks of this run go on.
+                    val isolated=HeldTravelAdPolicy.tryIsolation(maxBoost,challengesOnly,open||independent,others)&&
+                        try{ChallengeTaskController(svc).isolateForIndependentDaily(run+"_travel_blocked",date)}
+                        catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(e:Exception){Logger.w("ROUTINE","run=$run travel_blocked_isolation_failed "+e.javaClass.simpleName);false}
+                    if(isolated)Logger.i("ROUTINE","run=$run travel_blocked_isolated other_tasks_continue")
+                    return RoutineStepResult("BLOCKED",result.detail,others||isolated)
+                }
                 return includeHandover(if(partialReuse&&result.state in setOf("DONE","ALREADY_DONE"))
                     result.copy(state="PARTIALLY_COMPLETED") else result)
 
@@ -293,6 +302,11 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             val readiness=if(safety==null)DeviceReady.ensure(svc,run) else DeviceReadyResult(false,"account_safety_human_required")
             if(!readiness.ready)result=RoutineOutcome("BLOCKED",if(safety!=null)AccountSafety.message(svc) else readiness.reason,emptyMap())
             else {
+                // #27 ② then ① (user 12/19): an automatic retry starts from a closed ANA; a Boost attempt open through two
+                // unfinished runs is set aside as result unknown before any step reads the ledger.
+                try{RetryCleanStart.run(svc,trigger,run,date)}catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){Logger.w("RETRY","run=$run clean_start_failed "+e.javaClass.simpleName)}
+                try{HeldTravelAds.release(svc,date,run)}catch(e:Exception){Logger.w("HELD","run=$run release_failed "+e.javaClass.simpleName)}
                 /* No multi-hour wake hold: native readiness and active UI ownership remain bounded. */
                 var outcome=RoutineSequence(port).run();var restarts=0
                 // 11/19 (Gemini review H): each pass needs its own reserved restart of a distinct attempt (daily cap 12),
@@ -342,6 +356,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             summary=if(saved.state==settled.state)built else RoutineFinalPolicy.changedSummary(saved)
             RoutineStore.finish(svc,date,run,saved,summary,evidenceComplete=!challengesOnly&&verdict.complete)
         }
+        try{HeldTravelAds.afterRun(svc,date,run,saved.state,saved.steps.containsKey("CHALLENGES"))}catch(e:Exception){Logger.w("HELD","run=$run count_failed "+e.javaClass.simpleName)}
         Evidence.write(svc,"routine_"+run+"_result.json",RoutineStore.read(svc,date).toString())
         return saved to summary
     }

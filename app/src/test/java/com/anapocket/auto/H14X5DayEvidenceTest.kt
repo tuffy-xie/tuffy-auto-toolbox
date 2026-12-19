@@ -125,7 +125,8 @@ class H14X5DayEvidenceTest {
                 "defer(this@AutoAccessibilityService,\"foreground_start_temporarily_disallowed\",runDay)",
                 "deferUnstarted(this@AutoAccessibilityService,run,runDay)",
                 "val routine=DailyRoutineController(this@AutoAccessibilityService)",
-                "routine.run(run,mode.manual,mode.challengesOnly,runDay)",
+                // #27 ② adds the trigger after the frozen day; the day is still the run's own.
+                "routine.run(run,mode.manual,mode.challengesOnly,runDay",
                 "RoutineRetry.afterRun(this@AutoAccessibilityService,run,finalState,endDetail,runDay)"))
             assertTrue(call, routine.contains(call))
         assertTrue(svc.contains("stoppedRun.routineDay?.let{AnaProcessRecovery.markUserStop(this,stoppedRun.id,it)}"))

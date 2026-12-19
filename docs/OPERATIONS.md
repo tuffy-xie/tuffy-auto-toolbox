@@ -90,6 +90,10 @@ python tools/device.py log ROUTINE
 | `STORAGE evidence removed=…` | 每天一次的自动清理；带 `unfinished` 表示被任务打断，下个小时接着做 |
 | `untrusted_restart ad_left_ana front=…` | 明日预约里卡住的广告跳到了浏览器、应用商店或选择页，重启判断前先把 ANA 调回来 |
 | `prior_reservation_ad_not_recovered why=…` | 上一轮留下的广告还在前台，但没有接手重启，`why` 是原因 |
+| `RETRY … clean_start why=… removed=true` | 自动重试开始时现场卡死（广告没关掉、跳到浏览器/商店/选择页），已从最近任务关掉 ANA；`not_needed` 是现场正常照常接续，`skipped=…` 是没看的原因 |
+| `ROUTINE … travel_blocked_isolated` | 出行因没结清的观看停下，但已用「参加中」隔离，日广等其他任务这一轮照常 |
+| `HELD … open_after_unfinished_run KEY=n` | 这条 Boost 观看已经连续 n 轮没结清 |
+| `HELD … set_aside result=UNKNOWN` | 连续两轮没结清又隔离不了，已放在一边：不算成功、不写回执，这张卡今天不再自动处理 |
 | `TOMORROW skip already_complete` | 12:00 已全部约完，22:30 不再补跑 |
 | `ANA version 2.3.9/… was=…` | ANA 自己升级了。之后出现新的卡住，先怀疑 ANA 改了画面 |
 
