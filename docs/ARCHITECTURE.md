@@ -60,7 +60,7 @@ RoutineRetry 决定是否再试；Notifier、DailyDigest、TelegramNotify 报告
 - `ChallengeBoost.kt`（约 220 KB）和 `AutomationEngine.kt`（约 170 KB）太大。只在修相关问题时顺手拆小，不要为了好看整体重写。
 - 恢复机制有三套，各有闹钟和计数：整轮自动重试（`RoutineRetry`）、领报酬没广告的重试、每日广告恢复（`DailyAdRetry`）。没做完的运行会保留现场，下一次重试把 ANA 原样拉回来接着做。合并方案见 #27。
 - 出行任务核对不了接取或 Boost 结果时会停下整个步骤。11/08–12/19 共 230 次卡住，60% 属于这类。每日广告 12/17 起改成以官方页面为准后，没再因为核对停过。出行也该改成对照官方页面，见 #27。
-- `OfficialAdQuota.kt` 里的 `OfficialAdStore` 现在只读旧的每日广告记录，供启动、重启和诊断判断使用，不再写新的看广告记录。`StalledAdRestart` 里还有几个无人调用的每日广告函数，待清理（#8）。
+- `OfficialAdQuota.kt` 里的 `OfficialAdStore` 现在只读旧的每日广告记录，供启动、重启和诊断判断使用，不再写新的看广告记录。`DailyAdStore.beginAttempt/finishAttempt` 只剩设备测试 `AdTestInstrumentation` 在用。另有约 20 个纯判断函数只有单元测试调用（#8 留言有清单），这些测试通过并不说明手机上的流程没问题。
 
 ## 测试
 
