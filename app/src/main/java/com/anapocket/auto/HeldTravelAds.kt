@@ -21,18 +21,25 @@ object HeldTravelAdPolicy {
         !InitialRejoinPolicy.resolved(ad)&&!ad.optBoolean("resumeAbandoned")
     fun id(key:String,ad:JSONObject)=key+"#"+ad.optInt("index")+"@"+ad.optLong("startedAt")
     /**
-     * In the run (user 12/19: an open record holds only its own task): a travel stop that left open attempts and no Max
-     * dialog tries the existing isolation once, unless the other tasks may go on anyway.
+     * In the run (user 12/19: an open record holds only its own task): a travel stop whose open attempts block the other
+     * tasks ([ChallengeStore.blocksIndependentNavigation]) and no Max dialog tries the existing isolation once, unless the
+     * other tasks may go on anyway. With nothing blocking there is nothing to isolate.
      */
-    fun tryIsolation(maxBoost:Boolean,challengesOnly:Boolean,openAttempt:Boolean,othersAllowed:Boolean)=
-        !maxBoost&&!challengesOnly&&openAttempt&&!othersAllowed
+    fun tryIsolation(maxBoost:Boolean,challengesOnly:Boolean,blocking:Boolean,othersAllowed:Boolean)=
+        !maxBoost&&!challengesOnly&&blocking&&!othersAllowed
+    /** A row the official detail already showed at 5/5 is settled; its open attempt is not held. */
+    private val MAX=setOf("BOOST_MAX_OBSERVED","BOOST_MAX_CONFIRMED")
     /** [aside]: a row already isolated or held aside holds only its own card and is not counted. */
-    fun holders(rows:List<JSONObject>,date:String,aside:(JSONObject)->Boolean={false}):Set<String> = rows.filterNot{ReserveDay.handedOver(it,date)||aside(it)}.flatMap{row->
+    fun holders(rows:List<JSONObject>,date:String,aside:(JSONObject)->Boolean={false}):Set<String> = rows.filterNot{ReserveDay.handedOver(it,date)||it.optString("state") in MAX||aside(it)}.flatMap{row->
         val ads=row.optJSONArray("ads")?:return@flatMap emptyList<String>()
         (0 until ads.length()).map{ads.getJSONObject(it)}.filter{holds(it)}.map{id(row.optString("key"),it)}
     }.toSet()
-    /** Only a run that ended unfinished after its travel step ran counts; any other run leaves the counts as they are. */
+    /**
+     * Only a run that ended unfinished after its travel step ran counts. A run that ended otherwise (done, partly done,
+     * stopped) breaks the row and starts the counts again; a BLOCKED run that never reached travel leaves them as they are.
+     */
     fun counts(state:String,travelRan:Boolean)=state=="BLOCKED"&&travelRan
+    fun resets(state:String)=state!="BLOCKED"
     /** Runs in a row each attempt stayed open: one more for each one still open; one that is gone drops out. */
     fun counted(prev:Map<String,Int>,now:Set<String>)=now.associateWith{(prev[it]?:0)+1}
     fun due(counts:Map<String,Int>,now:Set<String>)=now.filter{(counts[it]?:0)>=HOLD_RUNS}.toSet()
@@ -42,6 +49,7 @@ object HeldTravelAdPolicy {
      */
     fun markAside(row:JSONObject,due:Set<String>,run:String,now:Long):Boolean {
         val ads=row.optJSONArray("ads")?:return false
+        if(row.optString("state") in MAX)return false
         var marked=false
         for(i in 0 until ads.length()){
             val ad=ads.getJSONObject(i)
@@ -66,8 +74,9 @@ object HeldTravelAds {
 
     /** At the end of a routine run: one more run for every Boost attempt still open, when this run counts. */
     @Synchronized fun afterRun(c:Context,date:String,run:String,state:String,travelRan:Boolean){
-        if(!HeldTravelAdPolicy.counts(state,travelRan))return
         val p=sp(c)
+        if(HeldTravelAdPolicy.resets(state)){if(p.contains("held_$date"))check(p.edit().remove("held_$date").commit());return}
+        if(!HeldTravelAdPolicy.counts(state,travelRan))return
         if(p.getString("run_$date",null)==run)return
         val next=HeldTravelAdPolicy.counted(read(c,date),HeldTravelAdPolicy.holders(rows(c,date),date,aside(date)))
         val e=p.edit()
@@ -78,6 +87,7 @@ object HeldTravelAds {
 
     /** Before a routine run's first step: sets aside what stayed open through [HeldTravelAdPolicy.HOLD_RUNS] runs. */
     @Synchronized fun release(c:Context,date:String,run:String):Int {
+        if(TokyoDate.of()!=date)return 0
         val all=rows(c,date)
         val due=HeldTravelAdPolicy.due(read(c,date),HeldTravelAdPolicy.holders(all,date,aside(date)))
         if(due.isEmpty())return 0
@@ -86,7 +96,7 @@ object HeldTravelAds {
             val key=row.optString("key")
             if(due.none{it.startsWith("$key#")})continue
             val saved=ReliableLedger.updateChallenge(c,date,key){current->
-                if(AutoAccessibilityService.stopRequested)return@updateChallenge null
+                if(AutoAccessibilityService.stopRequested||TokyoDate.of()!=date)return@updateChallenge null
                 if(HeldTravelAdPolicy.markAside(current,due,run,System.currentTimeMillis()))current else null
             }
             if(saved!=null){released++

@@ -86,28 +86,53 @@ class RetryRedesign27Test {
     }
 
     @Test fun aTravelStopTriesTheIsolationOnlyWhenItWouldOtherwiseHoldTheOthers() {
-        assertTrue(HeldTravelAdPolicy.tryIsolation(maxBoost=false,challengesOnly=false,openAttempt=true,othersAllowed=false))
+        assertTrue(HeldTravelAdPolicy.tryIsolation(maxBoost=false,challengesOnly=false,blocking=true,othersAllowed=false))
         assertFalse("others go on anyway",HeldTravelAdPolicy.tryIsolation(false,false,true,othersAllowed=true))
-        assertFalse("nothing open to isolate",HeldTravelAdPolicy.tryIsolation(false,false,openAttempt=false,othersAllowed=false))
+        assertFalse("nothing blocking, nothing to isolate",HeldTravelAdPolicy.tryIsolation(false,false,blocking=false,othersAllowed=false))
         assertFalse("a Max dialog keeps the run",HeldTravelAdPolicy.tryIsolation(maxBoost=true,false,true,false))
         assertFalse("travel-only run",HeldTravelAdPolicy.tryIsolation(false,challengesOnly=true,true,false))
     }
 
-    @Test fun onlyAStuckSceneIsRestarted() {
+    @Test fun anIsolatedTravelStopLetsTheLimitedTasksRun() {
+        assertFalse(LimitedStepGate.mayRun("BLOCKED",false,true,true))
+        assertTrue(LimitedStepGate.mayRun("BLOCKED",false,true,true,travelIsolated=true))
+        assertFalse("only a BLOCKED travel step",LimitedStepGate.mayRun("DEFERRED",false,true,true,travelIsolated=true))
+        assertFalse("a stop still wins",LimitedStepGate.mayRun("BLOCKED",true,true,true,travelIsolated=true))
+        assertTrue(LimitedStepGate.mayRun("DONE",false,true,true))
+    }
+
+    @Test fun aRunThatEndedOtherwiseStartsTheCountAgain() {
+        assertTrue(HeldTravelAdPolicy.resets("PARTIALLY_COMPLETED"))
+        assertTrue(HeldTravelAdPolicy.resets("DONE"))
+        assertTrue(HeldTravelAdPolicy.resets("STOPPED"))
+        assertFalse("a BLOCKED run that never reached travel leaves the count",HeldTravelAdPolicy.resets("BLOCKED"))
+    }
+
+    @Test fun aRowTheOfficialDetailShowedAtMaxIsNotHeld() {
+        val r=row("CAR|a","BOOST_MAX_OBSERVED",4,ad(1,1,"initialJoin" to true,"confirmed" to true),ad(5,5))
+        assertTrue(HeldTravelAdPolicy.holders(listOf(r),day).isEmpty())
+        assertFalse(HeldTravelAdPolicy.markAside(r,setOf(HeldTravelAdPolicy.id("CAR|a",r.getJSONArray("ads").getJSONObject(1))),"R",1L))
+    }
+
+    @Test fun onlyAnAdWindowLeftInAnaIsRestarted() {
         val ana=StartupPolicy.ANA
-        // 12/19 12:40: the reservation ad on Xiaomi's store page, or its chooser.
-        assertEquals("ad_outside_ana",RetryCleanStartPolicy.stuck("com.xiaomi.mipicks",ana,adSurface=false,nativePage=false))
-        assertEquals("ad_outside_ana",RetryCleanStartPolicy.stuck("com.android.chrome",ana,false,false))
-        assertEquals("ad_outside_ana",RetryCleanStartPolicy.stuck("android",ana,false,false))
-        assertEquals("ad_left_in_ana",RetryCleanStartPolicy.stuck(ana,ana,adSurface=true,nativePage=false))
-        // ANA's own pages (its 再開 prompt, a Boost dialog, home) continue normally; a stale ad reading over them too.
-        assertNull(RetryCleanStartPolicy.stuck(ana,ana,adSurface=false,nativePage=true))
-        assertNull(RetryCleanStartPolicy.stuck(ana,ana,adSurface=false,nativePage=false))
-        assertNull(RetryCleanStartPolicy.stuck(ana,ana,adSurface=true,nativePage=true))
-        // The launcher, Tuffy or another app: the startup opens ANA as usual.
-        assertNull(RetryCleanStartPolicy.stuck("com.miui.home",ana,false,false))
-        assertNull(RetryCleanStartPolicy.stuck("com.anapocket.auto",ana,false,false))
-        assertNull(RetryCleanStartPolicy.stuck(null,ana,false,false))
+        assertTrue(RetryCleanStartPolicy.stuck(ana,ana,adWindow=true,nativePage=false))
+        // ANA's own pages (its 再開 prompt, a Boost dialog, home) continue normally, a stale ad reading over them too.
+        assertFalse(RetryCleanStartPolicy.stuck(ana,ana,adWindow=false,nativePage=true))
+        assertFalse(RetryCleanStartPolicy.stuck(ana,ana,adWindow=false,nativePage=false))
+        assertFalse(RetryCleanStartPolicy.stuck(ana,ana,adWindow=true,nativePage=true))
+        // Never closed from another app in front: a store, browser or chooser first brings ANA back (12/19 12:40).
+        assertFalse(RetryCleanStartPolicy.stuck("com.xiaomi.mipicks",ana,true,false))
+        assertTrue(RetryCleanStartPolicy.bringBack("com.xiaomi.mipicks",ana))
+        assertTrue(RetryCleanStartPolicy.bringBack("com.android.chrome",ana))
+        assertTrue(RetryCleanStartPolicy.bringBack("android",ana))
+        assertFalse(RetryCleanStartPolicy.bringBack(ana,ana))
+        assertFalse(RetryCleanStartPolicy.bringBack("com.miui.home",ana))
+        // Tuffy's unlock page or the system UI right after the unlock is looked at again.
+        assertTrue(RetryCleanStartPolicy.settling("com.anapocket.auto","com.anapocket.auto"))
+        assertTrue(RetryCleanStartPolicy.settling("com.android.systemui","com.anapocket.auto"))
+        assertTrue(RetryCleanStartPolicy.settling(null,"com.anapocket.auto"))
+        assertFalse(RetryCleanStartPolicy.settling(ana,"com.anapocket.auto"))
     }
 
     @Test fun onlyAnAutomaticRetryStartsFromAClosedAna() {
@@ -117,5 +142,8 @@ class RetryRedesign27Test {
         assertEquals("not_an_automatic_retry",RetryCleanStartPolicy.skip("low_memory_reconnect",false,false))
         assertEquals("limited_video_hold",RetryCleanStartPolicy.skip("auto_retry",limitedHold=true,safety=false))
         assertEquals("account_safety",RetryCleanStartPolicy.skip("auto_retry",limitedHold=true,safety=true))
+        // An ad another step may still adopt or settle is never closed under it.
+        assertEquals("ad_attempt_in_flight",RetryCleanStartPolicy.skip("auto_retry",false,false,adInFlight=true))
+        assertEquals("max_dialog_pending",RetryCleanStartPolicy.skip("auto_retry",false,false,maxPending=true))
     }
 }

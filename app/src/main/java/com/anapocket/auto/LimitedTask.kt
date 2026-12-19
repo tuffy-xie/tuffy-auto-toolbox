@@ -116,8 +116,10 @@ object LimitedVideoHold {
 
 /** When the limited step may start (R4h: right after travel): ticked, travel settled (not blocked), not stopping, same business day. */
 object LimitedStepGate {
-    fun mayRun(travelState: String, stopRequested: Boolean, sameDay: Boolean, ticked: Boolean) =
-        ticked && !stopRequested && sameDay && travelState in setOf("DONE", "PARTIALLY_COMPLETED", "ALREADY_DONE")
+    /** #27 ① (12/19): a travel step BLOCKED only by attempts isolated on ANA's clean native page this run lets it go on. */
+    fun mayRun(travelState: String, stopRequested: Boolean, sameDay: Boolean, ticked: Boolean, travelIsolated: Boolean = false) =
+        ticked && !stopRequested && sameDay &&
+            (travelState in setOf("DONE", "PARTIALLY_COMPLETED", "ALREADY_DONE") || travelIsolated && travelState == "BLOCKED")
 }
 
 interface LimitedPort {
