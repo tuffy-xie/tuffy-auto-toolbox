@@ -60,6 +60,7 @@ RoutineRetry 决定是否再试；Notifier、DailyDigest、TelegramNotify 报告
 - `ChallengeBoost.kt`（约 220 KB）和 `AutomationEngine.kt`（约 170 KB）太大。只在修相关问题时顺手拆小，不要为了好看整体重写。
 - 恢复机制有三套，各有闹钟和计数：整轮自动重试（`RoutineRetry`）、领报酬没广告的重试、每日广告恢复（`DailyAdRetry`）。没做完的运行会保留现场，下一次重试把 ANA 原样拉回来接着做。合并方案见 #27。
 - 出行任务核对不了接取或 Boost 结果时会停下整个步骤。11/08–12/19 共 230 次卡住，60% 属于这类。每日广告 12/17 起改成以官方页面为准后，没再因为核对停过。出行也该改成对照官方页面，见 #27。
+- 「现在前台是谁」靠窗口事件缓存（`AutoAccessibilityService.foregroundActivity/foregroundStamp`，15 个文件里引用 114 次）。广告关掉后 ANA 不一定发新事件，缓存就一直停在广告上，已为此打过几次补丁（12/18 的 `229cdba8`、`stale_sdk_window_cleared`、MaxBoost 的例外）。另外，「广告还在不在」有两套判断，结论可能相反：12/19 12:40 广告跳到小米商店超时后，恢复流程认为广告已不在前台、跳过重启，导航检查却认为广告还在、拒绝进入分类，汽车一张没约。以后应以当前窗口（`rootInActiveWindow` 和窗口列表）为准，缓存只用来记日志。
 - `OfficialAdQuota.kt` 里的 `OfficialAdStore` 现在只读旧的每日广告记录，供启动、重启和诊断判断使用，不再写新的看广告记录。`DailyAdStore.beginAttempt/finishAttempt` 只剩设备测试 `AdTestInstrumentation` 在用。另有约 20 个纯判断函数只有单元测试调用（#8 留言有清单），这些测试通过并不说明手机上的流程没问题。
 
 ## 测试
