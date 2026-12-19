@@ -88,6 +88,8 @@ python tools/device.py log ROUTINE
 | `RETRY` | 下一次自动重试的时间，或不再重试的原因 |
 | `lockConfirmed=true` | 已锁屏收尾 |
 | `STORAGE evidence removed=…` | 每天一次的自动清理；带 `unfinished` 表示被任务打断，下个小时接着做 |
+| `untrusted_restart ad_left_ana front=…` | 明日预约里卡住的广告跳到了浏览器、应用商店或选择页，重启判断前先把 ANA 调回来 |
+| `prior_reservation_ad_not_recovered why=…` | 上一轮留下的广告还在前台，但没有接手重启，`why` 是原因 |
 | `TOMORROW skip already_complete` | 12:00 已全部约完，22:30 不再补跑 |
 | `ANA version 2.3.9/… was=…` | ANA 自己升级了。之后出现新的卡住，先怀疑 ANA 改了画面 |
 
