@@ -197,7 +197,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 wake.acquire(untilStop)
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"预约明日任务")){"foreground_execution_unavailable"}
                 overlay.show()
-                Logger.i("TOMORROW","START run=$run reason=$reason")
+                Logger.i("TOMORROW","START run=$run reason=$reason");AnaVersion.note(this@AutoAccessibilityService)
                 val ready=DeviceReady.ensure(this@AutoAccessibilityService,run);check(ready.ready){"device_not_ready:"+ready.reason}
                 check(AccountSafety.authorize(this@AutoAccessibilityService,"tomorrow_start")){"account_safety_blocked"}
                 val s=TomorrowReserveStep.run(this@AutoAccessibilityService,run,manual=reason=="manual")
@@ -348,7 +348,7 @@ class AutoAccessibilityService : AccessibilityService() {
                     else AnaProcessRecovery.deferUnstarted(this@AutoAccessibilityService,run,runDay)
                     return@launch
                 }
-                Logger.i("ROUTINE","START run=$run reason=$reason")
+                Logger.i("ROUTINE","START run=$run reason=$reason");AnaVersion.note(this@AutoAccessibilityService)
                 scope.launch{while(isRunning&&currentRunId==run){MemoryTrace.record(this@AutoAccessibilityService,"routine_active");kotlinx.coroutines.delay(60_000)}}
                 val routine=DailyRoutineController(this@AutoAccessibilityService)
                 val (outcome,summary)=routine.run(run,mode.manual,mode.challengesOnly,runDay)

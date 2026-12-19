@@ -47,16 +47,19 @@ RoutineRetry 决定是否再试；Notifier、DailyDigest、TelegramNotify 报告
 - 设置：DataStore `ana_settings_v9`。签到设置和 Telegram 设置各自独立，Token 经 AndroidKeyStore 加密。
 - 任务记录：SharedPreferences 的当天视图，加上 SQLite 日志 `ReliableLedger`。点按钮前先落盘，进程被杀后能看出点过没有。
 - 所有记录按**日本日期**分开。明日预约的记录写在目标日期名下，第二天由 `ReserveHandover` 接续。
-- 日志、故障截图、导出包在手机的 `/sdcard/Android/data/com.anapocket.auto/files/` 下，含个人使用记录，不得上传。
+- 日志、故障截图、导出包在手机的 `/sdcard/Android/data/com.anapocket.auto/files/` 下，含个人使用记录，不得上传。日志到 24 MB 换新文件，只留一份旧的；`evidence/`、`faults_h14/`、`faults/` 留 14 天，`exports/` 留最新 30 个，由 `StorageJanitor` 每天清一次。
 
 ## 系统闹钟编号
 
-`1001` 主任务，`1002` 定时自检，`1003` 调度重试，`1004` 锁屏检查，`1005` 主任务自动重试，`1006` 明日预约。签到使用单独的编号。
+`1001` 主任务，`1002` 定时自检，`1003` 调度重试，`1004` 锁屏检查，`1005` 主任务自动重试，`1006` 明日预约，`1007` 日报，`1008` 每日广告恢复。签到使用单独的编号。
+另有 WorkManager：每小时一次的 `DigestWorker`（日报判断、重新挂闹钟、每天一次的存储清理 `StorageJanitor`），以及 24 小时一次的兜底 `DailyWorker`。
 覆盖安装后闹钟应保留，但**强行停止 App 会清掉全部闹钟**，必须重新打开 Tuffy 才会重建。
 
 ## 已知的结构问题
 
 - `ChallengeBoost.kt`（约 220 KB）和 `AutomationEngine.kt`（约 170 KB）太大。只在修相关问题时顺手拆小，不要为了好看整体重写。
+- 恢复机制有三套，各有闹钟和计数：整轮自动重试（`RoutineRetry`）、领报酬没广告的重试、每日广告恢复（`DailyAdRetry`）。没做完的运行会保留现场，下一次重试把 ANA 原样拉回来接着做。合并方案见 #27。
+- 出行任务核对不了接取或 Boost 结果时会停下整个步骤。11/08–12/19 共 230 次卡住，60% 属于这类。每日广告 12/17 起改成以官方页面为准后，没再因为核对停过。出行也该改成对照官方页面，见 #27。
 - `OfficialAdQuota.kt` 里的 `OfficialAdStore` 现在只读旧的每日广告记录，供启动、重启和诊断判断使用，不再写新的看广告记录。`StalledAdRestart` 里还有几个无人调用的每日广告函数，待清理（#8）。
 
 ## 测试

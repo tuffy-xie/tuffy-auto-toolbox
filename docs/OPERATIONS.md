@@ -89,6 +89,7 @@ python tools/device.py log ROUTINE
 | `lockConfirmed=true` | 已锁屏收尾 |
 | `STORAGE evidence removed=…` | 每天一次的自动清理；带 `unfinished` 表示被任务打断，下个小时接着做 |
 | `TOMORROW skip already_complete` | 12:00 已全部约完，22:30 不再补跑 |
+| `ANA version 2.3.9/… was=…` | ANA 自己升级了。之后出现新的卡住，先怀疑 ANA 改了画面 |
 
 每天看三个时间点：主任务结束、上午签到结束、12:00 预约结束。超过 12 分钟没有新日志再去查是否卡住。
 
