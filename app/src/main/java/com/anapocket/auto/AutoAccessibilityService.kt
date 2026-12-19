@@ -351,7 +351,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 Logger.i("ROUTINE","START run=$run reason=$reason");AnaVersion.note(this@AutoAccessibilityService)
                 scope.launch{while(isRunning&&currentRunId==run){MemoryTrace.record(this@AutoAccessibilityService,"routine_active");kotlinx.coroutines.delay(60_000)}}
                 val routine=DailyRoutineController(this@AutoAccessibilityService)
-                val (outcome,summary)=routine.run(run,mode.manual,mode.challengesOnly,runDay)
+                val (outcome,summary)=routine.run(run,mode.manual,mode.challengesOnly,runDay,trigger=reason)
                 endState=outcome.state;endDetail=outcome.detail
                 AnaProcessRecovery.controllerFinished(this@AutoAccessibilityService,outcome.state,runDay)
                 completedSummary=summary
