@@ -93,6 +93,19 @@ object ChallengeStore {
     }
 }
 
+/** Head of a step description kept in the log; the evidence file has all of it. */
+internal const val LOG_DESCRIPTION_CHARS = 240
+
+/** One short log line for a Boost step: a row's key fields, or the head of any other text. */
+object ChallengeLogLine {
+    private val fields = listOf("key", "date", "joined", "boost", "state", "error")
+    fun of(description: String): String {
+        if (!description.startsWith("{")) return description.take(LOG_DESCRIPTION_CHARS)
+        val o = runCatching { org.json.JSONObject(description) }.getOrNull() ?: return description.take(LOG_DESCRIPTION_CHARS)
+        return fields.filter { o.has(it) }.joinToString(" ") { it + "=" + o.opt(it) } + " ads=" + (o.optJSONArray("ads")?.length() ?: 0)
+    }
+}
+
 class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     private fun startLimit(row: JSONObject): Int {
         val a = row.getJSONArray("ads")
@@ -414,7 +427,9 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         }
         Evidence.write(svc, "$name.txt", "$description\nJST=${TokyoDate.time()}\n${ui.dump()}\nNODE_DETAILS\n$detail")
         Evidence.capture(svc,ui,"$name.png")
-        Logger.i("CHBOOST", "run=$runId $tag $description")
+        // The evidence file keeps the whole row; the log keeps what monitoring reads. The full JSON on every Boost step was
+        // 76 of the log's 92 MB (11/01–12/19).
+        Logger.i("CHBOOST", "run=$runId $tag ${ChallengeLogLine.of(description)}")
     }
 
     /** Per-card binding is established before the first ad; anonymous dialogs are never adopted after restart. */

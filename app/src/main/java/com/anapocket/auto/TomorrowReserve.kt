@@ -27,7 +27,7 @@ enum class AnaMode(val label: String, val today: Boolean, val tomorrow: Boolean)
 object TomorrowWindowPolicy {
     const val DEFAULT_HOUR = 19
     const val DEFAULT_MINUTE = 0
-    /** Second sweep for cards ANA adds later in the evening; done steps are skipped, so it costs no extra video. */
+    /** Second chance for a pass that did not finish (a complete day is skipped in [Scheduler.dispatchTomorrow]). */
     const val RESCAN_MINUTE = 22 * 60 + 30
     /** Nothing new is started after this; 23:58 protection and the 00:03 run must find the phone free. */
     const val STOP_MINUTE = 23 * 60 + 30
@@ -225,7 +225,9 @@ data class TomorrowPage(val cat: Cat, val result: String, val videos: Int = 0)
 data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List<TomorrowPage>, val outcomes: List<TomorrowOutcome>,
                            val stoppedEarly: Boolean = false,
                            /** Target-day ledger cards still SUBMITTED / UNCONFIRMED / PARTIAL, listed or not. */
-                           val held: Int = 0) {
+                           val held: Int = 0,
+                           /** [TomorrowLogPolicy.scope] of the settings this pass ran with. */
+                           val scope: String = "") {
     val reserved get() = outcomes.count { it.result == "RESERVED" }
     val already get() = outcomes.count { it.result in setOf("ALREADY_RESERVED", "ALREADY_HANDLED") }
     /** Prior taps whose reservation is still not visible: never tapped again, but the day is not "done" either. */

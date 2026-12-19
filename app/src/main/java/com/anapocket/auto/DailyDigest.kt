@@ -123,5 +123,8 @@ object DailyDigest {
 }
 
 class DigestWorker(ctx:Context,params:WorkerParameters):Worker(ctx,params){
-    override fun doWork():Result{runCatching{RoutineRetry.rearm(applicationContext);DailyAdRetry.rearm(applicationContext)};DailyDigest.evaluate(applicationContext);return Result.success()}
+    override fun doWork():Result{runCatching{RoutineRetry.rearm(applicationContext);DailyAdRetry.rearm(applicationContext)}
+        // #28: the cleanup never depends on the digest succeeding; a digest failure still fails the work as before.
+        try{DailyDigest.evaluate(applicationContext)}finally{StorageJanitor.daily(applicationContext)}
+        return Result.success()}
 }

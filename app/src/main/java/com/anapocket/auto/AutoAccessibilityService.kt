@@ -197,10 +197,16 @@ class AutoAccessibilityService : AccessibilityService() {
                 wake.acquire(untilStop)
                 check(RunForegroundService.ensure(this@AutoAccessibilityService,"预约明日任务")){"foreground_execution_unavailable"}
                 overlay.show()
-                Logger.i("TOMORROW","START run=$run reason=$reason")
+                Logger.i("TOMORROW","START run=$run reason=$reason");AnaVersion.note(this@AutoAccessibilityService)
                 val ready=DeviceReady.ensure(this@AutoAccessibilityService,run);check(ready.ready){"device_not_ready:"+ready.reason}
                 check(AccountSafety.authorize(this@AutoAccessibilityService,"tomorrow_start")){"account_safety_blocked"}
                 val s=TomorrowReserveStep.run(this@AutoAccessibilityService,run,manual=reason=="manual")
+                // #23 (12/19 user): reservations first; then, with no badge point yet today, one more look at the badge page.
+                // A pass that stopped early keeps its scene for the exit below and is left alone.
+                val day=TokyoDate.of()
+                if(s.ran&&!s.stoppedEarly&&!stopRequested&&currentRunId==run&&AccountSafetyStore.pending(this@AutoAccessibilityService)==null&&TomorrowClock.nowMinute()<23*60&&
+                    MedalVideoStore.extraCheckDue(this@AutoAccessibilityService,day)&&MedalVideoStore.markExtraCheck(this@AutoAccessibilityService,day,run))
+                    MedalVideoTask(this@AutoAccessibilityService).runOnce(run)
                 lastSummary=s.line();RunStore.appendHistory(this@AutoAccessibilityService,run,s.line())
                 TaskExit.finish(this@AutoAccessibilityService,run,s.complete)
             }catch(e:kotlinx.coroutines.CancellationException){Logger.w("TOMORROW","run=$run cancelled reason="+stopReason.ifBlank{"lifecycle"})
@@ -342,7 +348,7 @@ class AutoAccessibilityService : AccessibilityService() {
                     else AnaProcessRecovery.deferUnstarted(this@AutoAccessibilityService,run,runDay)
                     return@launch
                 }
-                Logger.i("ROUTINE","START run=$run reason=$reason")
+                Logger.i("ROUTINE","START run=$run reason=$reason");AnaVersion.note(this@AutoAccessibilityService)
                 scope.launch{while(isRunning&&currentRunId==run){MemoryTrace.record(this@AutoAccessibilityService,"routine_active");kotlinx.coroutines.delay(60_000)}}
                 val routine=DailyRoutineController(this@AutoAccessibilityService)
                 val (outcome,summary)=routine.run(run,mode.manual,mode.challengesOnly,runDay)

@@ -2,14 +2,9 @@ package com.anapocket.auto
 
 /** User-authorized recovery of one timed-out viewing; never authorizes a new viewing. */
 object StalledAdRestartPolicy {
-    /** Persistence acknowledgment is the fence before any system-stop action. */
     /** Removing the ANA task only ends one timed-out ad, once per attempt; Nov 9 needed three before the travel list was done. */
     const val OPEN_AD_RESTART_LIMIT=12
     fun reserve(used:Boolean,dailyRestarts:Int,limit:Int=3,commit:()->Boolean)=!used&&dailyRestarts in 0 until limit&&commit()
-    /**
-     * What stops a restart before [eligible] looks at it. A login or travel ad that timed out and is still open is what
-     * this restart is for, so those stages pass; [eligible] then limits it to that one attempt. A daily ad has its own path.
-     */
     /**
      * 11/11: one daily ad ended UNCONFIRMED at 03:07 and from then on every stuck travel Boost ad was refused its restart,
      * so each retry stopped in front of the same open ad. A finished (terminal) daily record is not touched by
@@ -17,15 +12,6 @@ object StalledAdRestartPolicy {
      */
     fun dailyHolds(stage:String,openDailyAd:Boolean,terminalUnconfirmedDailyAd:Boolean)=
         openDailyAd||(terminalUnconfirmedDailyAd&&stage!="CHALLENGES")
-    /**
-     * 11/22 03:31: daily ad #2 (an AppLovin end card) timed out and stayed open. Travel Boosts earlier that night had ended
-     * UNCONFIRMED long before it started, and any such row refused the blank-daily restart, so every retry stopped in front
-     * of the daily ad until the day was given up at 04:01 with 1/25. The window in front belongs to the last ad dispatched:
-     * only a travel ad that has not ended, or that started or ended after this daily ad started, holds the restart.
-     * Finished earlier travel unknowns stay UNKNOWN and are not touched by removing the daily ad's task.
-     */
-    fun travelHoldsDailyRestart(dailyStartedAt:Long,travel:List<Pair<Long,Long>>)=
-        dailyStartedAt<=0L||travel.any{(started,finished)->started<=0L||finished<=0L||started>=dailyStartedAt||finished>=dailyStartedAt}
     fun refused(stage:String,sdkWindowOpen:Boolean,unresolvedTravelAd:Boolean,unresolvedDailyAd:Boolean)=
         unresolvedDailyAd||(sdkWindowOpen&&stage !in setOf("STARTUP","CHALLENGES"))||(unresolvedTravelAd&&stage!="CHALLENGES")
     /**
@@ -59,17 +45,6 @@ object StalledAdRestartPolicy {
         used:Boolean,dailyRestarts:Int,live:Boolean,anaForeground:Boolean,sdk:Boolean,limit:Int=OPEN_AD_RESTART_LIMIT)=
         live&&anaForeground&&!sdk&&stage=="STARTUP"&&date==recordedDate&&state=="UNCONFIRMED"&&reason==LOGIN_OFFER_RETURN&&
             !confirmed&&!used&&dailyRestarts in 0 until limit
-    /**
-     * 11/23 03:00: daily ad #7 (AppLovin) was still open 12 min after it started. Its ANA task was to be removed, but the
-     * recents card was never swiped (the task stayed, the ad stayed in front), and the attempt was marked BLOCKED_NO_REPEAT,
-     * which held the daily ads at 6/25 for every later retry. A removal that left the task in place removed nothing, so the
-     * same timed-out daily ad may be tried once more; the open-ad window, the cap and the daily restart limit still apply.
-     * A marker written before this change carries no count and counts as the first try.
-     */
-    const val DAILY_REMOVAL_TRIES=2
-    const val REMOVAL_NOT_CONFIRMED="REMOVAL_NOT_CONFIRMED"
-    fun mayRetryDailyRemoval(markerState:String?,tries:Int)=
-        markerState in setOf(REMOVAL_NOT_CONFIRMED,"BLOCKED_NO_REPEAT")&&tries in 1 until DAILY_REMOVAL_TRIES
     fun mayRelaunch(date:String,recordedDate:String,state:String,marker:String) =
         date==recordedDate && state=="UNCONFIRMED" && marker in setOf("SYSTEM_STOP_CONFIRMED","RELAUNCHED_REVIEW_REQUIRED")
     fun appInfo(pkg:String,activity:String,labels:List<String>) =

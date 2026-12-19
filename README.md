@@ -115,7 +115,7 @@
 Tuffy 记录官方页面和回执观察。到账时间以对应 App 为准，已显示抽奖结果或奖励提示的项目仍可能等待最终入账。
 
 **日志在哪？**
-`/sdcard/Android/data/com.anapocket.auto/files/logs/ana_auto.log`；设置页「运行诊断与导出」→「导出故障包（截图与日志）」可以打一个 zip 包。导出包里有你的账号使用记录，分享前请自己检查。
+`/sdcard/Android/data/com.anapocket.auto/files/logs/ana_auto.log`（到 24 MB 时改名为 `ana_auto.1.log`，只保留这一份旧日志）；设置页「运行诊断与导出」→「导出故障包（截图与日志）」可以打一个 zip 包。导出包里有你的账号使用记录，分享前请自己检查。
 
 **能推送到 Telegram 吗？**
 可以，可选。设置页「Telegram 通知」填入自己的 Bot Token 和 Chat ID，详见 [docs/TELEGRAM_SETUP.md](docs/TELEGRAM_SETUP.md)。Token 加密保存在手机上。

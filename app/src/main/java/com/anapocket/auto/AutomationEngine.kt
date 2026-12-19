@@ -193,7 +193,6 @@ class AutomationEngine(
         val direct=if(forward)AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id
         val generic=if(forward)AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
         val nodes=ui.activeNodes(pkg=pkg,foregroundOnly=true).filter{n->val b=Rect();n.getBoundsInScreen(b);n.isVisibleToUser&&strip.contains(b)&&b.width()>=strip.width()/2&&(n.isScrollable||n.actionList.any{it.id==direct||it.id==generic})}
-        Evidence.write(svc,"category_strip_actions_"+System.currentTimeMillis()+".txt",nodes.joinToString("\n"){n->val b=Rect();n.getBoundsInScreen(b);n.className.toString()+" bounds="+b+" scrollable="+n.isScrollable+" actions="+n.actionList.map{it.id}})
         for(n in nodes){
             val action=if(n.actionList.any{it.id==direct})direct else generic
             if(n.performAction(action)){delay(700);ui.refreshCache();if(categoryStripSignature()!=before&&categoryStripSignature()!="missing"){Logger.i("CHSTRIP","native action moved forward="+forward);return true}}
@@ -229,7 +228,6 @@ class AutomationEngine(
         check(TomorrowCategoryStart.listAgrees(cat,parsed)){"tomorrow_category_list_mismatch_"+cat+"_"+parsed}
         seenDailyTitles.clear(); observedDailyTitles=0
         activeFilteredCategory=cat
-        dumpUi("category_"+cat.name+"_verified")
         Logger.i("CHQUEUE","category="+cat+" iconSelected=true tomorrow="+how+" listCats="+parsed)
         return true
     }
@@ -438,7 +436,6 @@ class AutomationEngine(
                         val target=nodes[d.index];val tapped=Rect();target.getBoundsInScreen(tapped)
                         check(target.isEnabled&&target.isClickable){"tomorrow_category_target_not_clickable"}
                         check(dateLabel()=="明日"){"tomorrow_date_lost_before_tap"}
-                        dumpUi("category_"+cat.name+"_observed_before")
                         Logger.i("CHQUEUE","category="+cat+" tomorrowTap bounds="+tapped+" scan="+scan)
                         check(ui.clickSemantic(target)){"category_icon_semantic_dispatch_failed"}; delay(900)
                         repeat(10){
@@ -461,7 +458,6 @@ class AutomationEngine(
             check(matches.size <= 1) { "category_icon_ambiguous_" + cat }
             if (matches.size == 1) {
                 val b = Rect(); matches.single().getBoundsInScreen(b)
-                dumpUi("category_" + cat.name + "_observed_before")
                 Logger.i("CHQUEUE", "category=" + cat + " actualIconBounds=" + b + " strip=" + strip + " scan=" + scan)
                 check(ui.clickSemantic(matches.single())){"category_icon_semantic_dispatch_failed"}; delay(900)
                 repeat(10) {
@@ -479,7 +475,6 @@ class AutomationEngine(
                         delay(700)
                         seenDailyTitles.clear(); observedDailyTitles=0
                         activeFilteredCategory = cat
-                        dumpUi("category_" + cat.name + "_verified")
                         Logger.i("CHQUEUE", "category=" + cat + " iconSelected=true visibleDaily=" + cards.map { it.title })
                         return true
                     }
@@ -584,7 +579,6 @@ class AutomationEngine(
                 if(reviewed.containsAll(requiredKeys))return found.values.toList()
                 return@repeat
             }
-            dumpUi("participating_in_progress_"+run+"_"+page)
             val signature=dailyPositionSignature()
             stable=if(signature==previous)stable+1 else 0;previous=signature
             // Codex review B5: only an end ANA itself shows (no forward scroll, nothing loading) proves the list was read whole;

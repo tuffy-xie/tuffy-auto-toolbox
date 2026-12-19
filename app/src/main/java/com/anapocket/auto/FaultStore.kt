@@ -143,7 +143,7 @@ object FaultStore {
                 add((if(inside(f,base))"faults_h14/"+f.relativeTo(base).invariantSeparatorsPath else "faults/"+f.relativeTo(legacy).invariantSeparatorsPath),data)
             }
         }
-        // Never rotate or delete the user's earlier diagnostic exports automatically.
+        // #28 (12/19 user): StorageJanitor keeps the newest 30 readable exports; nothing is removed here.
         return dst
     }
 }

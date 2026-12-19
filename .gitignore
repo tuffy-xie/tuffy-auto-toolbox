@@ -1,5 +1,7 @@
 # Android / Gradle build output
 *.iml
+__pycache__/
+*.pyc
 .gradle/
 local.properties
 .idea/

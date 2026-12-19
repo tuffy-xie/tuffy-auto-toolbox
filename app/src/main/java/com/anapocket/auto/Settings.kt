@@ -28,7 +28,6 @@ enum class Cat(val jp: String, val defaultKm: Int) {
 
     companion object {
         fun ofName(n: String?): Cat? = values().firstOrNull { it.name == n }
-        fun ofJp(s: String?): Cat? = values().firstOrNull { it.jp == s }
     }
 }
 
@@ -164,12 +163,6 @@ object Prefs {
     }
 
     internal suspend fun loadFromStore(store:DataStore<Preferences>)=AppSettings.fromJson(store.data.first()[KEY])
-    suspend fun setCategory(ctx:Context,cat:Cat,on:Boolean):AppSettings {
-        val result=setCategoryInStore(ctx.settingStore,cat,on)
-        Evidence.write(ctx,"settings_snapshot.json",result.toJson())
-        Logger.i("SELECTION","cat=$cat selected=$on km="+result.kmOf(cat))
-        return result
-    }
     suspend fun toggleCategory(ctx:Context,cat:Cat):AppSettings {
         val result=toggleCategoryInStore(ctx.settingStore,cat)
         Evidence.write(ctx,"settings_snapshot.json",result.toJson())

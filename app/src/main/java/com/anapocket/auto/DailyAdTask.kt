@@ -185,19 +185,6 @@ object AdDayLogic {
     fun canStart(attempts: List<AdAttempt>): Boolean = attempts.size < DAILY_AD_LIMIT &&
         attempts.none { !it.terminal || it.state == AdState.UNCONFIRMED || it.state == AdState.BLOCKED }
 
-    /** A deliberate new manual run may reserve one NEW attempt; never retry an old RUN_ID. */
-    fun canStartFreshManual(attempts: List<AdAttempt>, runId: String, haltReason: String): Boolean =
-        attempts.size < DAILY_AD_LIMIT && attempts.any { it.state == AdState.UNCONFIRMED } &&
-        attempts.all { it.terminal && it.runId != runId && it.state in setOf(AdState.UNCONFIRMED, AdState.REWARD_CONFIRMED, AdState.AD_FINISHED) } &&
-        haltReason in setOf("", "ad_timeout_95s", "ad_part_timeout_95s", "ad_timeout_300s", "completion_not_confirmed", "reward_receipt_missing", "user_stopped", "interrupted_attempt")
-
-    /** Explicitly authorized batch: old unknown records remain immutable; this run only advances after proven success. */
-    fun canContinueManualBatch(attempts: List<AdAttempt>, runId: String, haltReason: String): Boolean =
-        attempts.size < DAILY_AD_LIMIT && haltReason in setOf("", "ad_timeout_95s", "ad_part_timeout_95s", "ad_timeout_300s", "completion_not_confirmed", "reward_receipt_missing", "user_stopped", "interrupted_attempt") &&
-        attempts.all { it.terminal && if (it.runId == runId)
-            it.state == AdState.REWARD_CONFIRMED && it.completed && it.rewardConfirmed
-        else it.state in setOf(AdState.UNCONFIRMED, AdState.REWARD_CONFIRMED, AdState.AD_FINISHED) }
-
     fun forDate(date: String, attempts: List<AdAttempt>): List<AdAttempt> = attempts.filter { it.date == date }
 
     /** 进程被杀时，未终结的尝试只能记 UNCONFIRMED，不能自动当成完成或重复提交。 */
@@ -340,7 +327,6 @@ object DailyAdStore {
         save(ctx, date, list)
     }
 
-    fun haltReason(ctx: Context, date: String): String = sp(ctx).getString("halt_$date", "") ?: ""
     fun isHalted(ctx: Context, date: String): Boolean = sp(ctx).contains("halt_$date")
     fun state(ctx: Context): String = if (sp(ctx).getString("state_date", "") == TokyoDate.of())
         sp(ctx).getString("current_state", "IDLE") ?: "IDLE" else "IDLE"
@@ -461,6 +447,8 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         private var returning=false
         /** The first ad screen of this viewing, for comparing paid and unpaid ads (#9). */
         private var adScreen=""
+        /** #9: the first readable ad text of this playback (advertiser, title), so uncounted ads can be compared with counted ones. */
+        private var adSeen=""
         private val now get()=android.os.SystemClock.elapsedRealtime()
         private fun ownsDay()=currentOwner?.let{it.app=="ANA"&&it.run==AutoAccessibilityService.currentRunId&&
             CheckinRuntime.ownership.valid(it,now)}==true&&TokyoDate.of()==day&&ReserveDay.active==null
@@ -588,8 +576,10 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                         adScreen=AutoAccessibilityService.foregroundActivity
                     observedClose=identifyClose()
                     if(observedClose==null&&closeDriver.revealIfNeeded())observedClose=identifyClose()
+                    val surface=ours&&(closeDriver.isAdSurface()||AdSignals.part(ls)!=null||ls.any{it.contains("Skip Ad")})
+                    if(surface&&adSeen.isEmpty())adSeen=ls.filter{it.length in 2..40&&AdSignals.part(listOf(it))==null}.take(3).joinToString("/")
                     return AdFrame(ours,false,closeAvailable=observedClose!=null,blocked=blocked(),
-                        adSurface=ours&&(closeDriver.isAdSurface()||AdSignals.part(ls)!=null||ls.any{it.contains("Skip Ad")}),
+                        adSurface=surface,
                         part=AdSignals.part(ls),storeOverlay=observedStoreOverlay,
                         
                         advanceControl=closeDriver.observedAdvanceControl)
@@ -607,7 +597,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                 override suspend fun progress(part:AdPart){Logger.i("ADPART","run=$runId part="+part.current+"/"+part.total)}
             }
             try {
-                adScreen="";val from=now
+                adScreen="";adSeen="";val from=now
                 val receipt=AdInteraction(port).awaitReceipt(-1,normalReturnOnly=true)
                 val outcome=when {
                     receipt.state==AdState.LIMIT_REACHED->DailyViewing.Playback.OFFICIAL_LIMIT
@@ -615,7 +605,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                     receipt.reason in setOf("native_normal_return","daily_playback_end_unverified")->DailyViewing.Playback.ENDED
                     else->DailyViewing.Playback.NOT_BACK
                 }
-                Logger.i("ADTASK","run=$runId daily_ad="+outcome.name+" "+receipt.reason+" seconds="+(now-from)/1000+" screen="+adScreen)
+                Logger.i("ADTASK","run=$runId daily_ad="+outcome.name+" "+receipt.reason+" seconds="+(now-from)/1000+" screen="+adScreen+" ad="+adSeen)
                 // No receipt although the ad ended: keep what ANA showed then (12/17: six in a row, count unchanged, cause unknown).
                 if(receipt.reason=="daily_playback_end_unverified")
                     Evidence.write(svc,"daily_no_receipt_"+runId+"_"+System.currentTimeMillis()+".txt",labels().joinToString("\n"))

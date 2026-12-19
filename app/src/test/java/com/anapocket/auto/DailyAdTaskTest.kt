@@ -2,7 +2,6 @@ package com.anapocket.auto
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 
@@ -86,20 +85,7 @@ class DailyAdTaskTest {
     @Test fun unknownStillBlocksAutomaticStart() {
         val old = listOf(attempt(1, AdState.UNCONFIRMED, false, false))
         assertFalse(AdDayLogic.canStart(old))
-        assertTrue(AdDayLogic.canStartFreshManual(old, "NEW", ""))
         assertEquals(0, AdDayLogic.counters("2026-10-27", old).completed)
-    }
-    @Test fun manualRecoveryCannotReuseRunOrInflightAttempt() {
-        val old = listOf(attempt(1, AdState.UNCONFIRMED, false, false))
-        assertFalse(AdDayLogic.canStartFreshManual(old, "R1", ""))
-        assertFalse(AdDayLogic.canStartFreshManual(old + attempt(2, AdState.AD_PLAYING, false, false).copy(finishedAt = 0), "NEW", ""))
-    }
-    @Test fun manualRecoveryCannotBypassLimitOrOfficialFailure() {
-        val old = (1..25).map { attempt(it, AdState.UNCONFIRMED, false, false) }
-        assertFalse(AdDayLogic.canStartFreshManual(old, "NEW", ""))
-        for (reason in listOf("official_limit", "official_error_dialog", "counter_jump_ambiguous", "unknown_halt")) {
-            assertFalse(reason, AdDayLogic.canStartFreshManual(old.take(1), "NEW", reason))
-        }
     }
     @Test fun finishingNewAttemptPreservesUnknownAndDoesNotReopenAutomaticRun() {
         val unknown = attempt(1, AdState.UNCONFIRMED, false, false)
@@ -110,34 +96,5 @@ class DailyAdTaskTest {
         assertEquals(1, AdDayLogic.counters("2026-10-27", out).unconfirmed)
         assertEquals(1, AdDayLogic.counters("2026-10-27", out).rewardConfirmed)
         assertFalse(AdDayLogic.canStart(out))
-    }
-
-    @Test fun explicitManualBatchAdvancesNewAttemptsWhileKeepingOldUnknownRecords() {
-        val old = listOf(attempt(1), attempt(2, AdState.UNCONFIRMED, false, false),
-            attempt(3, AdState.UNCONFIRMED, false, false), attempt(4, AdState.UNCONFIRMED, false, false),
-            attempt(5, AdState.UNCONFIRMED, false, false))
-        var rows = old
-        assertTrue(AdDayLogic.canStartFreshManual(rows, "BATCH", "ad_timeout_95s"))
-        repeat(30) {
-            if (AdDayLogic.canContinueManualBatch(rows, "BATCH", "ad_timeout_95s")) {
-                val a = AdAttempt("BATCH", "2026-10-27", rows.size + 1, 1000)
-                rows = AdDayLogic.finish(rows + a, "BATCH", a.index, AdState.REWARD_CONFIRMED, true, true,
-                    "", a.index - 1, a.index, "proof", 2000)
-            }
-        }
-        assertEquals(old, rows.take(5))
-        assertEquals(25, rows.size)
-        val c = AdDayLogic.counters("2026-10-27", rows)
-        assertEquals(21, c.completed); assertEquals(21, c.rewardConfirmed); assertEquals(4, c.unconfirmed)
-        assertFalse(AdDayLogic.canContinueManualBatch(rows, "BATCH", "ad_timeout_95s"))
-        assertFalse(AdDayLogic.canStart(rows))
-    }
-    @Test fun manualBatchCannotContinuePastItsOwnUnconfirmedOrInflightAttempt() {
-        val old = listOf(attempt(1, AdState.UNCONFIRMED, false, false))
-        val ownUnknown = attempt(2, AdState.UNCONFIRMED, false, false).copy(runId = "BATCH")
-        assertFalse(AdDayLogic.canContinueManualBatch(old + ownUnknown, "BATCH", "ad_timeout_95s"))
-        assertFalse(AdDayLogic.canContinueManualBatch(old + ownUnknown.copy(finishedAt = 0), "BATCH", ""))
-        assertFalse(AdDayLogic.canContinueManualBatch(old, "BATCH", "official_error_dialog"))
-        assertFalse(AdDayLogic.canContinueManualBatch(old, "BATCH", "official_limit"))
     }
 }

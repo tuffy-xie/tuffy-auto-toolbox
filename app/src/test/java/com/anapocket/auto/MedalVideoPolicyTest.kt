@@ -45,6 +45,16 @@ class MedalVideoPolicyTest {
         assertTrue(MedalVideoPolicy.mayStart("NOT_OFFERED"))
         for(s in listOf("DISPATCHED","UNCONFIRMED","CONFIRMED","ALREADY_CLAIMED","FAILED"))assertFalse(s,MedalVideoPolicy.mayStart(s))
     }
+    /** #23: the evening pass looks once more only when no point was taken yet, once a day, never on a full badge. */
+    @Test fun eveningPassLooksOnceMoreOnlyWhenNothingWasTaken(){
+        assertTrue(MedalVideoPolicy.extraCheck("NOT_OFFERED",MedalVideoPolicy.NOT_OFFERED_TODAY,false))
+        assertTrue(MedalVideoPolicy.extraCheck("FAILED_BEFORE_TAP","home_badge_chip_not_found",false))
+        assertTrue(MedalVideoPolicy.extraCheck(null,"",false))
+        assertTrue(MedalVideoPolicy.extraCheck("","",false))                                   // a row holding only the mark
+        assertFalse(MedalVideoPolicy.extraCheck("NOT_OFFERED",MedalVideoPolicy.NOT_OFFERED_TODAY,true))  // already looked
+        assertFalse(MedalVideoPolicy.extraCheck("NOT_OFFERED","badge_already_50",false))
+        for(s in listOf("DISPATCHED","UNCONFIRMED","CONFIRMED","ALREADY_CLAIMED"))assertFalse(s,MedalVideoPolicy.extraCheck(s,"",false))
+    }
     @Test fun rewardNeedsTheChipToMoveByOneOrTheClaimedText(){
         assertTrue(MedalVideoPolicy.confirmed(13,14,false))
         assertTrue(MedalVideoPolicy.confirmed(13,null,true))
@@ -58,5 +68,14 @@ class MedalVideoPolicyTest {
         assertEquals("未领取",MedalVideoPolicy.label("NOT_OFFERED","video_button_not_found"))
         assertEquals("本月已满",MedalVideoPolicy.label("NOT_OFFERED","badge_already_50"))
         assertNull(MedalVideoPolicy.label(null,""))
+        assertEquals("今日无视频",MedalVideoPolicy.label("NOT_OFFERED",MedalVideoPolicy.NOT_OFFERED_TODAY))
+    }
+    /** 12/19 00:48 on the phone: the badge page fully drawn, 36/50, no 「動画を見て1点」 (counter +2 overnight). */
+    @Test fun loadedPageWithoutButtonIsNotOffered(){
+        val page=listOf("今月のバッジ","2026/12 マンスリーバッジ","50点貯めて\nバッジを獲得","36","/","50","直近の点数","水","木","16","17","配布終了のバッジ","2026/11\n限定")
+        assertTrue(MedalVideoPolicy.offerAreaShown(page))
+        // Still behind the spinner, or scrolled so that the area is cut off: not proven, so it stays a failure.
+        assertFalse(MedalVideoPolicy.offerAreaShown(listOf("マンスリーバッジ","今月のバッジ")))
+        assertFalse(MedalVideoPolicy.offerAreaShown(listOf("配布終了のバッジ","2026/11\n限定")))
     }
 }

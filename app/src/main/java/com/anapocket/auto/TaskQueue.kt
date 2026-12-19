@@ -1,7 +1,6 @@
 package com.anapocket.auto
 
 import android.content.Context
-import org.json.JSONArray
 import org.json.JSONObject
 
 enum class TaskKind { AD, CHALLENGE, BOOST, CLAIM }
@@ -75,23 +74,5 @@ data class AutoTask(
             error = o.optString("error"),
             note = o.optString("note")
         )
-
-        fun listToJson(list: List<AutoTask>): String {
-            val a = JSONArray()
-            for (t in list) a.put(t.toJson())
-            return a.toString()
-        }
-
-        fun listFromJson(s: String?): List<AutoTask> {
-            if (s.isNullOrBlank()) return emptyList()
-            return try {
-                val a = JSONArray(s)
-                val out = ArrayList<AutoTask>(a.length())
-                for (i in 0 until a.length()) out.add(fromJson(a.getJSONObject(i)))
-                out
-            } catch (t: Throwable) {
-                emptyList()
-            }
-        }
     }
 }

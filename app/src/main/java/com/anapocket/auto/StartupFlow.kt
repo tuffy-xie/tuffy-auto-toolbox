@@ -437,7 +437,6 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                 if(row!=null){row.put("adDepartureObserved",true).put("state","AD_PLAYING").put("adActivity",AutoAccessibilityService.foregroundActivity);LoginBonusStore.save(svc,date,row)}
                 // Which SDK window the login video really was; the text dump alone could not tell on 11/13 and 11/14.
                 Logger.i("STARTAD","run=$run "+(if(row==null)"startup" else "login")+" ad_observed activity="+AutoAccessibilityService.foregroundActivity+" pkg="+ui.currentPackage())
-                if(row!=null)FaultStore.capture(svc,run,"login_ad","ad_observed",row.optString("startedAt"))
                 proof(run,if(row==null)"startup_ad_playing" else "login_ad_playing",row?.toString()?:"navigation_blocker_only")
             }
             override suspend fun close(){
