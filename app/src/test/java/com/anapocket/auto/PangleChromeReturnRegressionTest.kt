@@ -74,4 +74,15 @@ class PangleChromeReturnRegressionTest {
             assertEquals(pkg.toString(), Front.OTHER, AdLeftAnaPolicy.front(pkg, ana, false))
         assertEquals(Front.OTHER, AdLeftAnaPolicy.front("com.android.chrome", ana, true))
     }
+    @Test fun dec19StuckAdRestartLooksAtAnaBeforeDecidingTheAdIsGone() {
+        // 12:40:12 the timed-out BIKE 2km ad (Pangle) was on the Xiaomi store's chooser: restart skipped, ad left in ANA.
+        assertTrue(AdLeftAnaPolicy.lookAtAnaFirst("com.xiaomi.mipicks", ana, false))
+        assertTrue(AdLeftAnaPolicy.lookAtAnaFirst("com.android.chrome", ana, false))
+        assertTrue(AdLeftAnaPolicy.lookAtAnaFirst("android", ana, false))
+        // ANA itself in front: the probes decide as before. Anything else (home, a call, another app, locked): hands off.
+        assertFalse(AdLeftAnaPolicy.lookAtAnaFirst(ana, ana, false))
+        for (pkg in listOf("com.miui.home", "com.android.incallui", "com.android.systemui", "jp.naver.line.android", null))
+            assertFalse(pkg.toString(), AdLeftAnaPolicy.lookAtAnaFirst(pkg, ana, false))
+        assertFalse(AdLeftAnaPolicy.lookAtAnaFirst("com.xiaomi.mipicks", ana, true))
+    }
 }

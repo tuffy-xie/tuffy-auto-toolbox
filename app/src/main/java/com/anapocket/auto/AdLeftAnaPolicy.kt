@@ -41,5 +41,12 @@ class AdLeftAnaPolicy {
             !locked && pkg == "android" -> Front.PASSING
             else -> Front.OTHER
         }
+        /**
+         * 12/19 12:40: a timed-out Boost ad had moved on to the Xiaomi store's chooser when the stuck-ad restart looked for it,
+         * so it saw no ANA ad window and skipped; the next step brought ANA back with the ad still in it. Before deciding an ad
+         * is gone, ANA's task is brought back once when an ad destination (or the system chooser) is what covers it.
+         */
+        fun lookAtAnaFirst(pkg: String?, ana: String, locked: Boolean) =
+            front(pkg, ana, locked).let { it == Front.AD_DESTINATION || it == Front.PASSING }
     }
 }

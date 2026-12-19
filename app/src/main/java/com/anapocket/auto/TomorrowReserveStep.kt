@@ -174,13 +174,17 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
      * A different SDK, a changed screen or a more recent submission leaves it untouched.
      */
     private suspend fun recoverPriorReservationAd(): Boolean {
-        if (!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity) || LimitedVideoHold.active(ctx, day)) return false
-        val (row, ad) = latestReservationAd() ?: return false
-        if (!StalledAdRestart.reservationCanOwnForegroundAd(ctx, day, ad.optLong("startedAt")) ||
-            !OfficialChallengeBinding.valid(row, ad) || ad.optJSONObject("officialBinding")?.optString("controllerRun") == run) return false
+        if (!AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)) return false
+        // 12/19 12:46: an ad was left in front and every category was refused, yet nothing said why this recovery stayed out.
+        fun no(why: String): Boolean { Logger.i("TOMORROW", "run=$run prior_reservation_ad_not_recovered why=$why"); return false }
+        if (LimitedVideoHold.active(ctx, day)) return no("limited_video_hold")
+        val (row, ad) = latestReservationAd() ?: return no("no_reservation_ad_today")
+        if (!StalledAdRestart.reservationCanOwnForegroundAd(ctx, day, ad.optLong("startedAt"))) return no("not_owner_of_foreground_ad")
+        if (!OfficialChallengeBinding.valid(row, ad)) return no("binding_invalid")
+        if (ad.optJSONObject("officialBinding")?.optString("controllerRun") == run) return no("same_run")
         val driver = AdUiClose(ctx)
         fun sameScene() = ReservationStallRecovery.matches(ad, AutoAccessibilityService.foregroundActivity, driver.stallTreeKey())
-        if (!sameScene()) return false
+        if (!sameScene()) return no("scene_changed")
         val removed = recoverReservationAd(row, ad, ::sameScene)
         Logger.i("TOMORROW", "run=$run prior_reservation_stalled_ad key="+row.getString("key")+" removed=$removed")
         return removed
@@ -209,6 +213,18 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             return try { val (cls, pkg, wid) = AutoAccessibilityService.foregroundStamp
                 if (r.packageName?.toString() == StartupPolicy.ANA && pkg == StartupPolicy.ANA && AdSdkWindows.contains(cls) && wid == r.windowId) r.windowId else null }
             finally { runCatching { @Suppress("DEPRECATION") r.recycle() } } }
+        // 12/19 12:40: the ad had moved on to the Xiaomi store's chooser, this probe saw no ANA ad window and the restart was
+        // skipped; the next step brought ANA back, the ad was still in it, and every category was refused (the 12:46 retry
+        // too, until ANA was closed by hand at 13:05). Look at ANA itself first, then the same two probes decide.
+        if (live()) {
+            val r = ctx.rootInActiveWindow
+            val front = try { r?.packageName?.toString() } finally { runCatching { @Suppress("DEPRECATION") r?.recycle() } }
+            if (AdLeftAnaPolicy.lookAtAnaFirst(front, StartupPolicy.ANA, false)) {
+                val back = Ui(ctx).launchApp(StartupPolicy.ANA)
+                Logger.i("TOMORROW", "untrusted_restart ad_left_ana front=$front ANA brought back=$back")
+                if (back) kotlinx.coroutines.delay(1_500L)
+            }
+        }
         val w1 = probe()
         val adInFront = w1 != null && run { kotlinx.coroutines.delay(800); probe() == w1 }
         if (!live() || !adInFront || !sameScene()) { Logger.i("TOMORROW", "untrusted_restart_skipped live=${live()} adInFront=$adInFront"); return@guarded false }
