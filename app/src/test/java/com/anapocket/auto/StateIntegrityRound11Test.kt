@@ -39,6 +39,24 @@ class StateIntegrityRound11Test {
         assertFalse(TomorrowLogPolicy.completeOnDisk(mapOf("2026-12-05" to done),day)) // another day never counts
     }
 
+    /** 12/19: 22:30 is skipped only for a complete pass that covered the categories and km limits set now. */
+    @Test fun completionCountsOnlyForTheSameTravelRange(){
+        val day="2026-12-19"
+        fun s(walkKm:Int,bikeOn:Boolean)=AppSettings(catEnabled=Cat.values().associate{it.name to (it!=Cat.BIKE||bikeOn)},
+            catKm=Cat.values().associate{it.name to (if(it==Cat.WALK)walkKm else it.defaultKm)})
+        val noon=TomorrowLogPolicy.scope(s(5,true))
+        val done=JSONObject().put("run","TM1").put("complete",true).put("scope",noon).toString()
+        assertTrue(TomorrowLogPolicy.completeOnDisk(mapOf(day to done),day,noon))
+        assertTrue(TomorrowLogPolicy.completeOnDisk(mapOf(day to done),day))                              // display: completion alone
+        assertFalse(TomorrowLogPolicy.completeOnDisk(mapOf(day to done),day,TomorrowLogPolicy.scope(s(10,true))))  // limit raised
+        assertFalse(TomorrowLogPolicy.completeOnDisk(mapOf(day to done),day,TomorrowLogPolicy.scope(s(5,false))))  // category changed
+        // A pass saved before the range was recorded is not taken as complete for the skip (one more 22:30 read, never a skip).
+        val old=JSONObject().put("run","TM0").put("complete",true).toString()
+        assertFalse(TomorrowLogPolicy.completeOnDisk(mapOf(day to old),day,noon))
+        // Long-distance categories are not part of the evening pass and do not change its range.
+        assertEquals(noon,TomorrowLogPolicy.scope(s(5,true).copy(catEnabled=s(5,true).catEnabled+(Cat.FLIGHT.name to true))))
+    }
+
     /** The disk parser the scheduler now relies on: a real prefs file round-trips, a DTD is refused. */
     @Test fun thePrefsFileParserReadsTheSavedEntry(){
         val v=JSONObject().put("complete",true).toString().replace("\"","&quot;")

@@ -321,7 +321,7 @@ object TomorrowReserveLog {
         val owner = runOf(c, day)
         if (!TomorrowLogPolicy.mayWrite(owner, run)) { Logger.w("TOMORROW", "run=$run log_write_refused owner=$owner"); return false }
         return sp(c).edit().putString(day, JSONObject().put("run", run).put("target", s.target).put("line", s.line()).put("complete", s.complete)
-            .put("stopped", AutoAccessibilityService.stopRequested)
+            .put("stopped", AutoAccessibilityService.stopRequested).put("scope", s.scope)
             .put("reserved", s.reserved).put("videos", s.videos).put("pages", JSONObject().also { o -> s.pages.forEach { o.put(it.cat.name, it.result) } }).put("at", System.currentTimeMillis()).toString()).commit()
     }
     fun last(c: Context, day: String = TokyoDate.of()): JSONObject? = runCatching { sp(c).getString(day, null)?.let { JSONObject(it) } }.getOrNull()
@@ -346,7 +346,7 @@ object TomorrowReserveLog {
      * before its commit returns (and keeps it when the commit fails), so the file is read, as for the home page; a write in
      * progress or an unreadable file reads as not complete (one more recheck, never a skipped one).
      */
-    fun complete(c: Context, day: String = TokyoDate.of()) = TomorrowLogPolicy.completeOnDisk(displaySnapshot(c), day)
+    fun complete(c: Context, day: String = TokyoDate.of(), scope: String? = null) = TomorrowLogPolicy.completeOnDisk(displaySnapshot(c), day, scope)
 }
 
 /**
@@ -369,8 +369,14 @@ object TomorrowLogPolicy {
         return if (prev == null) BEGIN else "$BEGIN；上一轮：$prev"
     }
     const val BEGIN = "未收尾（本轮已开始，尚无结果）"
-    fun completeOnDisk(snapshot: Map<String, String?>?, day: String): Boolean =
-        snapshot?.get(day)?.let { runCatching { JSONObject(it).optBoolean("complete") }.getOrNull() } == true
+    /**
+     * 12/19: the travel range a pass covered (each regular category and its km limit, 0 = off). A complete pass counts as
+     * complete only for the same range: a category turned on or a limit raised after it reopens the day for the 22:30 slot.
+     */
+    fun scope(s: AppSettings) = Cat.values().filter { !it.longDistance }.joinToString(",") { it.name + ":" + (if (s.catOn(it)) s.kmOf(it) else 0) }
+    /** [scope] null: completion alone (display). Given: the saved pass must also have covered exactly that range. */
+    fun completeOnDisk(snapshot: Map<String, String?>?, day: String, scope: String? = null): Boolean =
+        snapshot?.get(day)?.let { runCatching { JSONObject(it).let { o -> o.optBoolean("complete") && (scope == null || o.optString("scope") == scope) } }.getOrNull() } == true
     /** Every reason a finished-looking pass is not complete: stop, date change, swallowed failure, a newer run, a safety hold, an abort. */
     fun stopped(stopRequested: Boolean, sameDay: Boolean, portFailed: Boolean, stillCurrentRun: Boolean, safetyHold: Boolean, aborted: Boolean) =
         stopRequested || !sameDay || portFailed || !stillCurrentRun || safetyHold || aborted
@@ -458,7 +464,7 @@ object TomorrowReserveStep {
             val store = TomorrowReserveStore.of(svc)
             maxed(svc, pass.target).map { TomorrowReservePolicy.ledgerIdentity(it, pass.target) }.filter { store.cardState(pass.target, it) in TomorrowReserveStore.CARD_OPEN }
                 .forEach { store.card(pass.target, it, run, "RESERVED", "ledger:boost=5") }
-            TomorrowReserveRunner(port, store, settings, day, run).run()
+            TomorrowReserveRunner(port, store, settings, day, run).run().copy(scope = TomorrowLogPolicy.scope(settings))
         } finally {
             ReserveDay.end(pass)
         }

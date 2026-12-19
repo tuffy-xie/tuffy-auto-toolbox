@@ -61,6 +61,14 @@ gradle :app:assembleRelease
 
 手机弹出安全确认时由用户点，不要想办法绕过。
 
+**第一次装带自动清理（#28，`StorageJanitor`）的版本之前**，先把手机上的诊断资料全部备份到电脑：
+
+```powershell
+python tools/device.py backup <电脑上的新空文件夹>
+```
+
+它只读：拉取 logs、exports、faults_h14、faults、evidence，按手机端 SHA-256 逐个核对，写下 `SHA256SUMS.txt` 和 `summary.json`（各目录大小、首次清理释放量、长期占用上限）。最后一行写「已核对」才可以装。备份不提交进 git，长期放在电脑的归档盘上。装好以后手机每天自己清理，不再需要电脑。
+
 ## 5. 监控
 
 只读日志，不碰屏幕：
@@ -79,6 +87,8 @@ python tools/device.py log ROUTINE
 | `FAULT saved` | 保存了一份故障现场 |
 | `RETRY` | 下一次自动重试的时间，或不再重试的原因 |
 | `lockConfirmed=true` | 已锁屏收尾 |
+| `STORAGE evidence removed=…` | 每天一次的自动清理；带 `unfinished` 表示被任务打断，下个小时接着做 |
+| `TOMORROW skip already_complete` | 12:00 已全部约完，22:30 不再补跑 |
 
 每天看三个时间点：主任务结束、上午签到结束、12:00 预约结束。超过 12 分钟没有新日志再去查是否卡住。
 

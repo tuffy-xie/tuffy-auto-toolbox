@@ -44,6 +44,11 @@ object MedalVideoPolicy {
     fun resumeLabel(label:String)=normalize(label).lowercase() in setOf("resumevideo","resume","動画を再開","再開","続ける","視聴を続ける")
     /** Once a day, and never again after the button was pressed: an unconfirmed ad is not replayed. */
     fun mayStart(state:String?)=state==null||state=="NOT_OFFERED"||state=="FAILED_BEFORE_TAP"
+    /**
+     * #23 (12/19 user): with no point yet today, the evening pass looks once more after its reservations (ANA showed the
+     * button later in the day on 11/15, 11/20 and 11/22). Once a day; a full badge is not looked at again.
+     */
+    fun extraCheck(state:String?,detail:String,alreadyChecked:Boolean)=!alreadyChecked&&detail!="badge_already_50"&&mayStart(state?.takeIf{it.isNotBlank()})
     fun confirmed(before:Int?,after:Int?,claimedText:Boolean)=claimedText||(before!=null&&after==before+1)
 }
 
@@ -57,6 +62,10 @@ object MedalVideoStore {
         Logger.i("MEDAL","date=$date state=$state before=$before after=$after $detail")
     }
     fun label(c:Context,date:String)=read(c,date).let{MedalVideoPolicy.label(it?.optString("state"),it?.optString("detail").orEmpty())}
+    fun extraCheckDue(c:Context,date:String)=read(c,date).let{MedalVideoPolicy.extraCheck(it?.optString("state"),it?.optString("detail").orEmpty(),(it?.optLong("extraCheckAt")?:0L)>0L)}
+    /** Saved before the look, so a second evening pass the same day never repeats it; the day's state is not changed. */
+    fun markExtraCheck(c:Context,date:String,run:String)=
+        sp(c).edit().putString(date,(read(c,date)?:JSONObject().put("date",date)).put("extraCheckAt",System.currentTimeMillis()).put("extraCheckRun",run).toString()).commit()
 }
 
 class MedalVideoTask(private val svc:AutoAccessibilityService) {

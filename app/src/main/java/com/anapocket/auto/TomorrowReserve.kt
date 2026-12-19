@@ -225,7 +225,9 @@ data class TomorrowPage(val cat: Cat, val result: String, val videos: Int = 0)
 data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List<TomorrowPage>, val outcomes: List<TomorrowOutcome>,
                            val stoppedEarly: Boolean = false,
                            /** Target-day ledger cards still SUBMITTED / UNCONFIRMED / PARTIAL, listed or not. */
-                           val held: Int = 0) {
+                           val held: Int = 0,
+                           /** [TomorrowLogPolicy.scope] of the settings this pass ran with. */
+                           val scope: String = "") {
     val reserved get() = outcomes.count { it.result == "RESERVED" }
     val already get() = outcomes.count { it.result in setOf("ALREADY_RESERVED", "ALREADY_HANDLED") }
     /** Prior taps whose reservation is still not visible: never tapped again, but the day is not "done" either. */

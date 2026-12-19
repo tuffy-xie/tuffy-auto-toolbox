@@ -45,6 +45,16 @@ class MedalVideoPolicyTest {
         assertTrue(MedalVideoPolicy.mayStart("NOT_OFFERED"))
         for(s in listOf("DISPATCHED","UNCONFIRMED","CONFIRMED","ALREADY_CLAIMED","FAILED"))assertFalse(s,MedalVideoPolicy.mayStart(s))
     }
+    /** #23: the evening pass looks once more only when no point was taken yet, once a day, never on a full badge. */
+    @Test fun eveningPassLooksOnceMoreOnlyWhenNothingWasTaken(){
+        assertTrue(MedalVideoPolicy.extraCheck("NOT_OFFERED",MedalVideoPolicy.NOT_OFFERED_TODAY,false))
+        assertTrue(MedalVideoPolicy.extraCheck("FAILED_BEFORE_TAP","home_badge_chip_not_found",false))
+        assertTrue(MedalVideoPolicy.extraCheck(null,"",false))
+        assertTrue(MedalVideoPolicy.extraCheck("","",false))                                   // a row holding only the mark
+        assertFalse(MedalVideoPolicy.extraCheck("NOT_OFFERED",MedalVideoPolicy.NOT_OFFERED_TODAY,true))  // already looked
+        assertFalse(MedalVideoPolicy.extraCheck("NOT_OFFERED","badge_already_50",false))
+        for(s in listOf("DISPATCHED","UNCONFIRMED","CONFIRMED","ALREADY_CLAIMED"))assertFalse(s,MedalVideoPolicy.extraCheck(s,"",false))
+    }
     @Test fun rewardNeedsTheChipToMoveByOneOrTheClaimedText(){
         assertTrue(MedalVideoPolicy.confirmed(13,14,false))
         assertTrue(MedalVideoPolicy.confirmed(13,null,true))
