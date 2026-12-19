@@ -23,7 +23,8 @@ RULES = {
     "个人路径": r"[A-Za-z]:[\\/]+Users[\\/]+(?!<)[\w.-]+",
     "密码": r"(?i)(?:storePassword|keyPassword)\s*=\s*[^\s$]{4,}",
 }
-PRIVATE_FILE = re.compile(r"(?:^|/)(?:keystore\.properties|signing\.properties|[^/]+\.(?:jks|keystore|key|sqlite|db))$")
+# .pyc is binary (not scanned below) and carries the local path it was compiled from: 12/19 one slipped in.
+PRIVATE_FILE = re.compile(r"(?:^|/)(?:keystore\.properties|signing\.properties|[^/]+\.(?:jks|keystore|key|sqlite|db|pyc))$")
 ALLOW = re.compile(r"noreply@|example\.|token_for_test|123456:|this@")
 
 
