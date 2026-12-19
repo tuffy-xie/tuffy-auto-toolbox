@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -138,11 +139,12 @@ def install(apk, backup, dry):
 
 def remote_files(where):
     """{path relative to DATA: [size, mtime, sha256]} of every file under `where` (folders or files) on the phone."""
-    files, args = {}, " ".join(where)
-    for line in sh(f"cd {DATA} && find {args} -type f -exec stat -c '%s %Y %n' {{}} +", 3600).splitlines():
+    # 12/19: evidence holds ~98,000 files; `find -exec ... {} +` failed with "Argument list too long". Batch through xargs.
+    files, each = {}, f"cd {DATA} && find {' '.join(shlex.quote(w) for w in where)} -type f -print0 | xargs -0 -n 200"
+    for line in sh(each + " stat -c '%s %Y %n'", 3600).splitlines():
         size, mtime, path = line.split(" ", 2)
         files[path] = [int(size), int(mtime), ""]
-    for line in sh(f"cd {DATA} && find {args} -type f -exec sha256sum {{}} +", 3600).splitlines():
+    for line in sh(each + " sha256sum", 3600).splitlines():
         digest, path = line.split(None, 1)
         if path in files:
             files[path][2] = digest

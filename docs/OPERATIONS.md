@@ -67,7 +67,7 @@ gradle :app:assembleRelease
 python tools/device.py backup <电脑上的新空文件夹>
 ```
 
-它只读：拉取 logs、exports、faults_h14、faults、evidence，按手机端 SHA-256 逐个核对，写下 `SHA256SUMS.txt` 和 `summary.json`（各目录大小、首次清理释放量、长期占用上限）。最后一行写「已核对」才可以装。备份不提交进 git，长期放在电脑的归档盘上。装好以后手机每天自己清理，不再需要电脑。
+它只读：拉取 logs、exports、faults_h14、faults、evidence，按手机端 SHA-256 逐个核对，写下 `SHA256SUMS.txt` 和 `summary.json`（各目录大小、首次清理释放量、长期占用上限）。最后一行写「已核对」才可以装。备份不提交进 git，长期放在电脑的归档盘上。装好以后手机每天自己清理，不再需要电脑。12/19 实际做过一次：约 10 万个文件、5.8 GB，拉取约 4 分钟，手机端逐个算哈希约 1.5 小时，期间 Tuffy 不能运行。
 
 ## 5. 监控
 
