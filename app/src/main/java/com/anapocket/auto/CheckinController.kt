@@ -57,6 +57,8 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             awaitFrame("app_content",35_000){f->when(ui.app){
                 CheckinApp.RAKUTEN->Regex("楽天|PointClub|ログイン|ザクザク|もらう|ピックアップ").containsMatchIn(f.text)
                 CheckinApp.TIKTOK->TikTokCheckinPolicy.loaded(f.lines)
+                CheckinApp.PEPUP->SimpleCheckinPolicy.pepupHome(f.text)
+                CheckinApp.ANAMILE->SimpleCheckinPolicy.milesHome(f.text)||SimpleCheckinPolicy.milesPage(f.text)
                 else->Regex("いきなり|ダーツ|肉マネー|ホーム|ログイン|クーポン").containsMatchIn(f.text)}}
         }catch(e:IllegalStateException){
             val row=store.read("darts",date)
@@ -92,6 +94,8 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             if(!pickupLive&&store.hold().isBlank())task("pickup"){rakutenPickup()}
             if(store.hold().isBlank())task("bonus"){rakutenBonus()}
         }else if(ui.app==CheckinApp.TIKTOK)tiktok()
+        else if(ui.app==CheckinApp.PEPUP)task(SimpleCheckinPolicy.PEPUP_TASK){pepup()}
+        else if(ui.app==CheckinApp.ANAMILE)task(SimpleCheckinPolicy.MILES_TASK){milesChallenge()}
         else task("darts"){when(store.steakGame()){
             SteakGame.DARTS->steak()
             SteakGame.SLOT->steakSlot()
@@ -99,6 +103,42 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             SteakGame.AUTO->if(reserved("darts")&&store.steakGameSeen()==SteakGame.DARTS)steak() else steakSlot(auto=true)
         }}
         store.tasks().forEach{if(store.read(it,date)?.optString("state")=="RUNNING")set(it,CheckinState.UNCONFIRMED,"controller_finished_without_receipt")}
+    }
+    /** Pep Up (user 12/20): only the home 「ポイント獲得する」; greyed out on a day without steps, which is not a failure. */
+    private suspend fun pepup(){
+        val task=SimpleCheckinPolicy.PEPUP_TASK
+        set(task,CheckinState.RUNNING)
+        val home=awaitFrame("pepup_home",30_000){SimpleCheckinPolicy.pepupButton(it.lines,screenHeight)!=null}
+        val steps=SimpleCheckinPolicy.yesterdaySteps(home.lines)
+        store.log(run,"PEPUP yesterdaySteps="+steps)
+        if(SimpleCheckinPolicy.pepupReceipt(home.text)){set(task,CheckinState.ALREADY_DONE,"official_already_received",capture("pepup_already"));return}
+        if(steps==0){set(task,CheckinState.BLOCKED,SimpleCheckinPolicy.PEPUP_NO_STEPS,capture("pepup_no_steps"));return}
+        val button=SimpleCheckinPolicy.pepupButton(home.lines,screenHeight)?:error("pepup_button_not_found")
+        check(ui.click(home,button)){"pepup_button_moved"}
+        store.log(run,"PEPUP button_tapped")
+        val until=SystemClock.elapsedRealtime()+40_000;var unchanged=0
+        while(SystemClock.elapsedRealtime()<until){
+            delay(1500);val f=frame()
+            if(SimpleCheckinPolicy.pepupReceipt(f.text)){set(task,CheckinState.SUCCESS,"official_receipt",capture("pepup_receipt"),"Pepポイント");return}
+            // Still the same home with the same button: the press did nothing (greyed out, no steps).
+            val same=SimpleCheckinPolicy.pepupButton(f.lines,screenHeight)?.let{kotlin.math.abs(it.y-button.y)<30}==true&&SimpleCheckinPolicy.samePage(home.lines,f.lines)
+            unchanged=if(same)unchanged+1 else 0
+            if(unchanged>=4){set(task,CheckinState.BLOCKED,SimpleCheckinPolicy.PEPUP_NO_STEPS,capture("pepup_button_inactive"));return}
+        }
+        set(task,CheckinState.UNCONFIRMED,"pepup_after_tap_page_not_recognised",capture("pepup_after_tap"))
+    }
+    /** ANA Mileage Club (user 12/20): opening 「Miles Challenge」 is the daily check-in; nothing on that page is pressed. */
+    private suspend fun milesChallenge(){
+        val task=SimpleCheckinPolicy.MILES_TASK
+        set(task,CheckinState.RUNNING)
+        var f=frame()
+        if(!SimpleCheckinPolicy.milesPage(f.text)){
+            val home=awaitFrame("miles_home",30_000){SimpleCheckinPolicy.milesEntry(it.lines,screenHeight)!=null}
+            check(ui.click(home,SimpleCheckinPolicy.milesEntry(home.lines,screenHeight)!!)){"miles_entry_moved"}
+            f=awaitFrame("miles_page",30_000){SimpleCheckinPolicy.milesPage(it.text)}
+        }
+        delay(2000) // let the day's stamp register before the proof
+        set(task,CheckinState.SUCCESS,"miles_challenge_opened_access_ticket",capture("miles_challenge_page"),"抽選券","1")
     }
     private suspend fun awaitFrame(label:String,timeout:Long=45_000,predicate:suspend(CheckinFrame)->Boolean):CheckinFrame {
         val until=SystemClock.elapsedRealtime()+timeout

@@ -16,7 +16,7 @@ class CheckinStore internal constructor(private val prefs:SharedPreferences,priv
     constructor(ctx:Context,app:CheckinApp):this(ctx.getSharedPreferences("checkin_v1_"+app.name,Context.MODE_PRIVATE),{ctx.filesDir},app)
     companion object {
         private val lock=Any()
-        fun taskLabel(task:String)=when(task){"points"->"1ポイントミッション";"garagara_daily"->"ガラガラポン日课";"pickup"->"PICKUP";"bonus"->"三项达成额外抽奖";"lottery1"->"ガラガラポン①";"lottery2"->"ガラガラポン②";"checkin"->"14日连续签到";"claim"->"领取昨日解锁奖励";"unlock"->"解锁明日奖励";"bonus_reward"->"ボーナス報酬（每天1次）";else->"每日游戏"}
+        fun taskLabel(task:String)=when(task){"points"->"1ポイントミッション";"garagara_daily"->"ガラガラポン日课";"pickup"->"PICKUP";"bonus"->"三项达成额外抽奖";"lottery1"->"ガラガラポン①";"lottery2"->"ガラガラポン②";"checkin"->"14日连续签到";"claim"->"领取昨日解锁奖励";"unlock"->"解锁明日奖励";"bonus_reward"->"ボーナス報酬（每天1次）";SimpleCheckinPolicy.PEPUP_TASK->"步数积分（ポイント獲得する）";SimpleCheckinPolicy.MILES_TASK->"Miles Challenge 每日访问";else->"每日游戏"}
         fun stateLabel(state:String?)=when(state){"SUCCESS"->"完成";"ALREADY_DONE"->"今日已完成";"UNCONFIRMED"->"待核对";"PREEMPTED"->"已让出给ANA";"NEEDS_USER_ACTION"->"需人工处理";"RUNNING"->"执行中";"BLOCKED"->"受阻";null->"未执行";else->"未完成"}
     }
     fun config()=CheckinConfig(prefs.getBoolean("enabled",false),prefs.getInt("hour",app.defaultHour),prefs.getInt("minute",app.defaultMinute),prefs.getLong("generation",0))
@@ -45,7 +45,7 @@ class CheckinStore internal constructor(private val prefs:SharedPreferences,priv
             reject(task,date,run,state,verdict.reason)
             return@synchronized old?:JSONObject().put("taskId",task).put("businessDate",date).put("writeRejected",verdict.reason)
         }
-        val row=old?:JSONObject().put("appId",app.pkg).put("businessDate",date).put("taskId",task).put("startedAt",System.currentTimeMillis()).put("rewardType",when(app){CheckinApp.RAKUTEN->"楽天ポイント";CheckinApp.TIKTOK->"TikTokポイント";else->"肉マネークーポン（円）"}).put("rewardAmount",JSONObject.NULL).put("evidenceId","")
+        val row=old?:JSONObject().put("appId",app.pkg).put("businessDate",date).put("taskId",task).put("startedAt",System.currentTimeMillis()).put("rewardType",when(app){CheckinApp.RAKUTEN->"楽天ポイント";CheckinApp.TIKTOK->"TikTokポイント";CheckinApp.PEPUP->"Pepポイント";CheckinApp.ANAMILE->"抽選券";else->"肉マネークーポン（円）"}).put("rewardAmount",JSONObject.NULL).put("evidenceId","")
         val history=row.optJSONArray("history")?:org.json.JSONArray()
         history.put(JSONObject().put("runId",run).put("at",System.currentTimeMillis()).put("state",state.name).put("reason",reason)
             .apply{if(verdict.attribution!=null)put("attribution",verdict.attribution).put("dispatchRunId",verdict.dispatchRun)})
@@ -65,7 +65,7 @@ class CheckinStore internal constructor(private val prefs:SharedPreferences,priv
         log(run,"TASK "+task+" "+state+" "+reason)
         row
     }
-    fun tasks()=when(app){CheckinApp.RAKUTEN->listOf("points","garagara_daily","pickup","bonus","lottery1","lottery2");CheckinApp.TIKTOK->TikTokCheckinPolicy.TASKS;else->listOf("darts")}
+    fun tasks()=when(app){CheckinApp.RAKUTEN->listOf("points","garagara_daily","pickup","bonus","lottery1","lottery2");CheckinApp.TIKTOK->TikTokCheckinPolicy.TASKS;CheckinApp.PEPUP->listOf(SimpleCheckinPolicy.PEPUP_TASK);CheckinApp.ANAMILE->listOf(SimpleCheckinPolicy.MILES_TASK);else->listOf("darts")}
     fun olderTaskExists(task:String,date:String)=prefs.all.keys.any{k->
         k.startsWith("task:")&&k.endsWith(":"+task)&&k.substringAfter("task:").substringBefore(":").let{it.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))&&it<date}
     }
@@ -235,6 +235,6 @@ class CheckinStore internal constructor(private val prefs:SharedPreferences,priv
         val refused=rejections(date).length()
         val guard=if(refused>0)"\n记录保护：今日拒绝 $refused 次无归属/无证据的写入（待核对）" else ""
         val rows=all(date);if(rows.isEmpty())return "今日尚未执行"+guard
-        return tasks().joinToString("\n",postfix=guard){task->val r=read(task,date);taskLabel(task)+"："+(when(r?.optString("failureReason")){TikTokCheckinPolicy.UNLOCK_NOT_OFFERED->"未见解锁卡（待核对）";TikTokCheckinPolicy.CLAIM_ABSENT->"未见领取卡（待核对）";else->stateLabel(r?.optString("state"))})+(if(r?.optString("failureReason")?.endsWith("_no_prize")==true)" · 未中奖" else if(r!=null&&r.has("rewardAmount")&&!r.isNull("rewardAmount"))" · "+r.optString("rewardAmount")+" "+r.optString("rewardType")+(if(r.optBoolean("rewardConfirmed"))" 已到账" else " 待入账核对") else "")}
+        return tasks().joinToString("\n",postfix=guard){task->val r=read(task,date);taskLabel(task)+"："+(when(r?.optString("failureReason")){TikTokCheckinPolicy.UNLOCK_NOT_OFFERED->"未见解锁卡（待核对）";TikTokCheckinPolicy.CLAIM_ABSENT->"未见领取卡（待核对）";SimpleCheckinPolicy.PEPUP_NO_STEPS->"昨日无步数，按钮未激活";else->stateLabel(r?.optString("state"))})+(if(r?.optString("failureReason")?.endsWith("_no_prize")==true)" · 未中奖" else if(r!=null&&r.has("rewardAmount")&&!r.isNull("rewardAmount"))" · "+r.optString("rewardAmount")+" "+r.optString("rewardType")+(if(r.optBoolean("rewardConfirmed"))" 已到账" else " 待入账核对") else "")}
     }
 }
