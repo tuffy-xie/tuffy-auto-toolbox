@@ -33,4 +33,19 @@ object SimpleCheckinPolicy {
     fun milesEntry(lines:List<CheckinLine>,height:Int)=lines.filter{Regex("Challenge",RegexOption.IGNORE_CASE).containsMatchIn(it.text)&&it.bottom<height*.15}.singleOrNull()
     fun milesHome(text:String)=flat(text).let{it.contains("Challenge",true)&&(it.contains("Miles",true)||it.contains("ANACARD",true)||it.contains("マイル"))}
     fun milesPage(text:String)=flat(text).let{it.contains("抽選券")&&(it.contains("アクセス")||it.contains("ウィークリー")||it.contains("スクラッチ"))}
+
+    /*
+     * Weekly missions (user 12/20): every Monday new quizzes appear under 「ウィークリーミッション」; pressing any answer,
+     * right or wrong, gives the tickets. An open mission shows 「挑戦する」, an answered one 「挑戦済み」.
+     * The quiz pages were not yet seen on 12/20, so the answer/result rules are broad and every step leaves evidence.
+     */
+    const val MILES_WEEKLY="miles_weekly_quiz"
+    fun quizButton(lines:List<CheckinLine>,height:Int)=lines.filter{Regex("^挑戦(する)?[>＞›]?$").matches(flat(it.text))&&it.top>height*.12&&it.bottom<height*.95}.minByOrNull{it.top}
+    fun quizDone(text:String)=flat(text).contains("挑戦済み")
+    fun quizResult(text:String)=Regex("不正解|正解|残念|ハズレ|おめでとう|獲得しました|ゲットしました|付与しました|獲得済み|もらえました").containsMatchIn(flat(text))
+    private val notAnswer=Regex("閉じる|とじる|戻る|キャンセル|利用方法|抽選券|獲得|残り|あと[0-9]|挑戦|ミッション|問題|^Q[0-9.．]*$|^第?[0-9]+問|[？?]$|回答する|決定|次へ|送信|スクラッチ|賞品|ヒント|^[0-9/:：]+$")
+    /** Answer candidates: short body lines below the question, topmost first. */
+    fun quizOptions(lines:List<CheckinLine>,height:Int)=lines.filter{val t=flat(it.text);t.length in 1..30&&it.top>height*.25&&it.bottom<height*.92&&!notAnswer.containsMatchIn(t)}.sortedBy{it.top}
+    fun quizSubmit(lines:List<CheckinLine>)=lines.firstOrNull{Regex("^(回答する|回答|決定|決定する|答える|送信する|OK|次へ)$").matches(flat(it.text))}
+    fun quizClose(lines:List<CheckinLine>)=lines.firstOrNull{Regex("^(閉じる|とじる|戻る|一覧に戻る|一覧へ戻る|ミッション一覧へ|ミッション一覧に戻る|OK|TOPへ戻る|トップへ戻る)$").matches(flat(it.text))}
 }

@@ -37,4 +37,22 @@ class SimpleCheckinPolicyTest {
         assertTrue(SimpleCheckinPolicy.milesPage("お持ちの抽選券\n24枚\nアクセスのみでも、1日1枚抽選券を獲得！\nウィークリーミッション"))
         assertFalse(SimpleCheckinPolicy.milesPage(home.joinToString("\n"){it.text}))
     }
+    /** 12/20 Miles Challenge page with this week's missions all answered. */
+    private val milesPageLines=listOf(l("お持ちの抽選券",200),l("24枚",270),l("アクセスのみでも、1日1枚抽選券を獲得！",500),
+        l("ウィークリーミッション",820),l("今日の旅気分は？",950),l("10枚 獲得",1000,100,240),l("あと3時間",1000,300,420),l("挑戦済み",975,450,650),
+        l("航空券の購入で貯まる",1110),l("ものは？",1150),l("挑戦済み",1150,450,650))
+    @Test fun milesWeeklyQuiz(){
+        val text=milesPageLines.joinToString("\n"){it.text}
+        assertNull(SimpleCheckinPolicy.quizButton(milesPageLines,1650))
+        assertTrue(SimpleCheckinPolicy.quizDone(text))
+        assertFalse(SimpleCheckinPolicy.quizResult(text))
+        val monday=milesPageLines.map{if(it.text=="挑戦済み"&&it.top==1150)it.copy(text="挑戦する") else it}
+        assertEquals(1150,SimpleCheckinPolicy.quizButton(monday,1650)?.top)
+        val quiz=listOf(l("×",80,620,680),l("特典航空券は何マイルから？",400),l("5,000マイル",700),l("1万マイル",820),l("3万マイル",940),l("回答する",1300))
+        assertEquals(listOf("5,000マイル","1万マイル","3万マイル"),SimpleCheckinPolicy.quizOptions(quiz,1650).map{it.text})
+        assertEquals("回答する",SimpleCheckinPolicy.quizSubmit(quiz)?.text)
+        assertTrue(SimpleCheckinPolicy.quizResult("不正解…\n抽選券10枚獲得しました"))
+        assertTrue(SimpleCheckinPolicy.quizResult("正解！"))
+        assertEquals("閉じる",SimpleCheckinPolicy.quizClose(listOf(l("正解！",400),l("閉じる",1300)))?.text)
+    }
 }

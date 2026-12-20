@@ -16,7 +16,7 @@ class CheckinStore internal constructor(private val prefs:SharedPreferences,priv
     constructor(ctx:Context,app:CheckinApp):this(ctx.getSharedPreferences("checkin_v1_"+app.name,Context.MODE_PRIVATE),{ctx.filesDir},app)
     companion object {
         private val lock=Any()
-        fun taskLabel(task:String)=when(task){"points"->"1ポイントミッション";"garagara_daily"->"ガラガラポン日课";"pickup"->"PICKUP";"bonus"->"三项达成额外抽奖";"lottery1"->"ガラガラポン①";"lottery2"->"ガラガラポン②";"checkin"->"14日连续签到";"claim"->"领取昨日解锁奖励";"unlock"->"解锁明日奖励";"bonus_reward"->"ボーナス報酬（每天1次）";SimpleCheckinPolicy.PEPUP_TASK->"步数积分（ポイント獲得する）";SimpleCheckinPolicy.MILES_TASK->"Miles Challenge 每日访问";else->"每日游戏"}
+        fun taskLabel(task:String)=when(task){"points"->"1ポイントミッション";"garagara_daily"->"ガラガラポン日课";"pickup"->"PICKUP";"bonus"->"三项达成额外抽奖";"lottery1"->"ガラガラポン①";"lottery2"->"ガラガラポン②";"checkin"->"14日连续签到";"claim"->"领取昨日解锁奖励";"unlock"->"解锁明日奖励";"bonus_reward"->"ボーナス報酬（每天1次）";SimpleCheckinPolicy.PEPUP_TASK->"步数积分（ポイント獲得する）";SimpleCheckinPolicy.MILES_TASK->"Miles Challenge 每日访问";SimpleCheckinPolicy.MILES_WEEKLY->"每周挑战答题（周一更新）";else->"每日游戏"}
         fun stateLabel(state:String?)=when(state){"SUCCESS"->"完成";"ALREADY_DONE"->"今日已完成";"UNCONFIRMED"->"待核对";"PREEMPTED"->"已让出给ANA";"NEEDS_USER_ACTION"->"需人工处理";"RUNNING"->"执行中";"BLOCKED"->"受阻";null->"未执行";else->"未完成"}
     }
     fun config()=CheckinConfig(prefs.getBoolean("enabled",false),prefs.getInt("hour",app.defaultHour),prefs.getInt("minute",app.defaultMinute),prefs.getLong("generation",0))
@@ -65,7 +65,7 @@ class CheckinStore internal constructor(private val prefs:SharedPreferences,priv
         log(run,"TASK "+task+" "+state+" "+reason)
         row
     }
-    fun tasks()=when(app){CheckinApp.RAKUTEN->listOf("points","garagara_daily","pickup","bonus","lottery1","lottery2");CheckinApp.TIKTOK->TikTokCheckinPolicy.TASKS;CheckinApp.PEPUP->listOf(SimpleCheckinPolicy.PEPUP_TASK);CheckinApp.ANAMILE->listOf(SimpleCheckinPolicy.MILES_TASK);else->listOf("darts")}
+    fun tasks()=when(app){CheckinApp.RAKUTEN->listOf("points","garagara_daily","pickup","bonus","lottery1","lottery2");CheckinApp.TIKTOK->TikTokCheckinPolicy.TASKS;CheckinApp.PEPUP->listOf(SimpleCheckinPolicy.PEPUP_TASK);CheckinApp.ANAMILE->listOf(SimpleCheckinPolicy.MILES_TASK,SimpleCheckinPolicy.MILES_WEEKLY);else->listOf("darts")}
     fun olderTaskExists(task:String,date:String)=prefs.all.keys.any{k->
         k.startsWith("task:")&&k.endsWith(":"+task)&&k.substringAfter("task:").substringBefore(":").let{it.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))&&it<date}
     }

@@ -95,7 +95,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             if(store.hold().isBlank())task("bonus"){rakutenBonus()}
         }else if(ui.app==CheckinApp.TIKTOK)tiktok()
         else if(ui.app==CheckinApp.PEPUP)task(SimpleCheckinPolicy.PEPUP_TASK){pepup()}
-        else if(ui.app==CheckinApp.ANAMILE)task(SimpleCheckinPolicy.MILES_TASK){milesChallenge()}
+        else if(ui.app==CheckinApp.ANAMILE){task(SimpleCheckinPolicy.MILES_TASK){milesChallenge()};task(SimpleCheckinPolicy.MILES_WEEKLY){milesWeekly()}}
         else task("darts"){when(store.steakGame()){
             SteakGame.DARTS->steak()
             SteakGame.SLOT->steakSlot()
@@ -139,6 +139,63 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         }
         delay(2000) // let the day's stamp register before the proof
         set(task,CheckinState.SUCCESS,"miles_challenge_opened_access_ticket",capture("miles_challenge_page"),"抽選券","1")
+    }
+    /** Weekly quizzes (user 12/20): open each 「挑戦する」, press any answer (right or wrong both pay), come back. */
+    private suspend fun milesWeekly(){
+        val task=SimpleCheckinPolicy.MILES_WEEKLY
+        set(task,CheckinState.RUNNING)
+        var answered=0;var seenDone=false;var proof=""
+        val until=SystemClock.elapsedRealtime()+150_000
+        while(SystemClock.elapsedRealtime()<until&&answered<8){
+            var page=awaitFrame("miles_weekly_page",20_000){SimpleCheckinPolicy.milesPage(it.text)}
+            var button=SimpleCheckinPolicy.quizButton(page.lines,screenHeight);var scrolls=0
+            while(button==null&&scrolls<4){
+                if(SimpleCheckinPolicy.quizDone(page.text))seenDone=true
+                ui.swipe((screenHeight*.80).toInt(),(screenHeight*.35).toInt(),600);page=frame()
+                button=SimpleCheckinPolicy.quizButton(page.lines,screenHeight);scrolls++
+            }
+            if(SimpleCheckinPolicy.quizDone(page.text))seenDone=true
+            if(button==null)break
+            check(ui.click(page,button)){"miles_quiz_button_moved"}
+            store.log(run,"MILES_QUIZ open n="+(answered+1))
+            val quiz=awaitFrame("miles_quiz_page",20_000){!SimpleCheckinPolicy.samePage(page.lines,it.lines)}
+            capture("miles_quiz_question_"+(answered+1))
+            var result=SimpleCheckinPolicy.quizResult(quiz.text)&&!SimpleCheckinPolicy.milesPage(quiz.text)
+            for(option in SimpleCheckinPolicy.quizOptions(quiz.lines,screenHeight).take(4)){
+                if(result)break
+                val now=frame();val line=now.lines.firstOrNull{it.text==option.text&&kotlin.math.abs(it.y-option.y)<40}?:continue
+                if(!ui.click(now,line))continue
+                store.log(run,"MILES_QUIZ answer_tapped")
+                var f=frame()
+                repeat(8){
+                    if(result)return@repeat
+                    SimpleCheckinPolicy.quizSubmit(f.lines)?.let{ui.click(f,it)}
+                    delay(1000);f=frame()
+                    result=SimpleCheckinPolicy.quizResult(f.text)
+                }
+            }
+            if(!result){
+                set(task,if(answered>0)CheckinState.SUCCESS else CheckinState.UNCONFIRMED,if(answered>0)"weekly_quiz_answered_$answered,next_not_recognised" else "miles_quiz_answer_not_recognised",capture("miles_quiz_unrecognised"),"抽選券",if(answered>0)(answered*10).toString() else null)
+                milesReturn();return
+            }
+            answered++;proof=capture("miles_quiz_result_$answered")
+            if(!milesReturn()){set(task,CheckinState.SUCCESS,"weekly_quiz_answered_$answered,return_not_recognised",proof,"抽選券",(answered*10).toString());return}
+        }
+        when{
+            answered>0->set(task,CheckinState.SUCCESS,"weekly_quiz_answered_$answered",proof,"抽選券",(answered*10).toString())
+            seenDone->set(task,CheckinState.ALREADY_DONE,"weekly_quiz_already_challenged",capture("miles_weekly_done"))
+            else->set(task,CheckinState.BLOCKED,"weekly_quiz_none_open",capture("miles_weekly_none"))
+        }
+    }
+    /** Back to the Miles Challenge page after a quiz: a close/back label first, then the system Back. */
+    private suspend fun milesReturn():Boolean {
+        repeat(4){
+            delay(1200);val f=frame()
+            if(SimpleCheckinPolicy.milesPage(f.text)&&!SimpleCheckinPolicy.quizResult(f.text))return true
+            val close=SimpleCheckinPolicy.quizClose(f.lines)
+            if(close!=null)ui.click(f,close) else runCatching{ui.back()}.onFailure{if(it is CancellationException)throw it;return false}
+        }
+        return SimpleCheckinPolicy.milesPage(frame().text)
     }
     private suspend fun awaitFrame(label:String,timeout:Long=45_000,predicate:suspend(CheckinFrame)->Boolean):CheckinFrame {
         val until=SystemClock.elapsedRealtime()+timeout

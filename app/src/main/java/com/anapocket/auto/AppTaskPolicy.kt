@@ -11,8 +11,8 @@ enum class CheckinApp(val pkg:String,val title:String,val defaultHour:Int,val de
     RAKUTEN("jp.co.rakuten.pointclub.android","楽天PointClub",9,15),
     STEAK("jp.co.pepperfs.android","いきなり！ステーキ",9,30),
     TIKTOK("com.ss.android.ugc.tiktok.lite","TikTok Lite",7,30),
-    PEPUP("life.pepup.app","Pep Up",10,15),
-    ANAMILE("jp.co.ana.anamile","ANA Mileage Club",10,30);
+    PEPUP("life.pepup.app","Pep Up",9,50),
+    ANAMILE("jp.co.ana.anamile","ANA Mileage Club",9,55);
     companion object { fun from(id:String?)=entries.firstOrNull{it.name==id} }
 }
 enum class CheckinState { RUNNING,SUCCESS,ALREADY_DONE,UNCONFIRMED,FAILED,BLOCKED,NEEDS_USER_ACTION,PREEMPTED }
