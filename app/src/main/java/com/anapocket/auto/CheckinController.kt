@@ -131,20 +131,22 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     private suspend fun milesChallenge(){
         val task=SimpleCheckinPolicy.MILES_TASK
         set(task,CheckinState.RUNNING)
-        var f=frame()
-        if(!SimpleCheckinPolicy.milesPage(f.text)){
-            val home=awaitFrame("miles_home",30_000){SimpleCheckinPolicy.milesEntry(it.lines,screenHeight)!=null}
-            check(ui.click(home,SimpleCheckinPolicy.milesEntry(home.lines,screenHeight)!!)){"miles_entry_moved"}
-            f=awaitFrame("miles_page",30_000){SimpleCheckinPolicy.milesPage(it.text)}
-        }
+        openMilesPage()
         delay(2000) // let the day's stamp register before the proof
         set(task,CheckinState.SUCCESS,"miles_challenge_opened_access_ticket",capture("miles_challenge_page"),"抽選券","1")
+    }
+    private suspend fun openMilesPage(){
+        if(SimpleCheckinPolicy.milesPage(frame().text))return
+        val home=awaitFrame("miles_home",30_000){SimpleCheckinPolicy.milesEntry(it.lines,screenHeight)!=null}
+        check(ui.click(home,SimpleCheckinPolicy.milesEntry(home.lines,screenHeight)!!)){"miles_entry_moved"}
+        awaitFrame("miles_page",30_000){SimpleCheckinPolicy.milesPage(it.text)}
     }
     /** Weekly quizzes (user 12/20): open each 「挑戦する」, press any answer (right or wrong both pay), come back. */
     private suspend fun milesWeekly(){
         val task=SimpleCheckinPolicy.MILES_WEEKLY
         set(task,CheckinState.RUNNING)
         var answered=0;var seenDone=false;var proof=""
+        openMilesPage() // the daily visit may already be done (resume, manual rerun): the page is opened here too
         val until=SystemClock.elapsedRealtime()+150_000
         while(SystemClock.elapsedRealtime()<until&&answered<8){
             var page=awaitFrame("miles_weekly_page",20_000){SimpleCheckinPolicy.milesPage(it.text)}
