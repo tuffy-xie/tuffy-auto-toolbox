@@ -9,6 +9,7 @@
 - 异常时写 incidents 并发 Telegram；Telegram 需用户在本机配置文件里填 bot 信息后生效。
 - 签到暂不在脚本检查范围内（结果只在导出包里）。
 - Codex 已接：官方 `@openai/codex` CLI 装在本机 H 盘，沿用已登录的商业版账号。监控发现异常时，在 H 盘独立工作树后台运行 `codex exec`：读日志摘录，代码问题就在 `codex/<故障名>` 分支修改、写测试、提交，不推送、不装机、不碰手机；结论写入故障目录的 `_codex.md`。Opus 再审改动、决定装机。12/21 接线测试通过。
+- 早报分析已接（12/21 用户批准）：任务计划 `Tuffy\watch-analyze` 08:25 用 WorkBuddy 账号的 CodeBuddy CLI 调 `kimi-k3.1-pro`，读昨天 12 点后和今天的关键日志，写中文分析到本机 H 盘 `tuffy-watch\reports\`，不发 Telegram。用的是该账号的免费积分。
 
 ## 一、分三层
 
