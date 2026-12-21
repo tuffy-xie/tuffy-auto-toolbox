@@ -303,4 +303,22 @@ class TikTokCheckinPolicyTest {
     @Test fun streakPopupIsNotACheckinTitle(){
         assertNull(TikTokCheckinPolicy.checkinTitle(listOf(l("14日連続でチェックインして獲得しよう",60,600,660,640))))
     }
+    // 12/21 real screens: 「翌日に報酬が受け取れる」 card with 予約, the 食堂にゃん亭 page, and the reserved card.
+    @Test fun reserveLayoutDec21(){
+        val title=l("翌日に報酬が受け取れる",66,1228,395,1262);val yoyaku=l("予約",548,1235,600,1270)
+        val card=listOf(title,l("911",100,1275,150,1305),yoyaku,l("今すぐ予約して明日受け取る",148,1360,430,1392))
+        assertEquals(yoyaku,TikTokCheckinPolicy.unlockButton(card))
+        assertFalse(TikTokCheckinPolicy.unlockDone(card))
+        val page=listOf(l("食堂にゃん亭",150,150,570,215),l("ポイントを予約",90,1085,230,1110),l("待つ",340,1085,380,1110),l("今すぐ予約",240,1290,480,1345))
+        assertTrue(TikTokCheckinPolicy.reservePage(page))
+        assertEquals(240,TikTokCheckinPolicy.reservePageButton(page)?.left)
+        assertNull(TikTokCheckinPolicy.unlockAfterTap(card,page))
+        val after=listOf(l("ポイントが予約されました。明",165,795,555,825),l("日戻ってきて受け取ろう!",195,830,515,860),l("予約済み",265,1290,455,1345))
+        assertEquals(true,TikTokCheckinPolicy.unlockAfterTap(page,after)?.confirmed)
+        assertNull(TikTokCheckinPolicy.reservePageButton(after))
+        val reserved=listOf(l("明日ログインするとを受け取れ",66,1228,455,1262),l("ます",66,1268,120,1300),l("911",100,1310,150,1340),l("Go",555,1235,590,1270),l("受け取り期限まで10:43:29",148,1398,415,1430))
+        assertTrue(TikTokCheckinPolicy.unlockDone(reserved))
+        assertNull(TikTokCheckinPolicy.unlockButton(reserved))
+        assertFalse(TikTokCheckinPolicy.popup(after))
+    }
 }

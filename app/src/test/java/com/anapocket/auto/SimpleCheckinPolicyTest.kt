@@ -29,6 +29,24 @@ class SimpleCheckinPolicyTest {
         assertTrue(SimpleCheckinPolicy.samePage(pepHome,pepHome.drop(1)))
         assertFalse(SimpleCheckinPolicy.samePage(pepHome,listOf(l("おめでとうございます",400),l("ポイント獲得する",800),l("閉じる",1000))))
     }
+    // 12/21 real page after ポイント獲得する (OCR of the export), then the dig popup and the grey button.
+    @Test fun pepupWalkDigStep(){
+        val walk=listOf(l("ふれんどウォーク-Pep Up(ペップアップ)",81,149,690),l("2026年10月15日以降、手入力の歩数はポ",371,122,640),
+            l("イント獲得の対象外になります。",415,123,530),l("今日の歩数",779,401,540),l("歩数履歴を見る",964,488,650),
+            l("ごほうびをほりほりする",1160,208,512),l("今日のほりほり数",1355,125,380),l("(昨日集めたシャベル数)",1401,126,380))
+        val text=walk.joinToString("\n"){it.text}
+        assertEquals(1160,SimpleCheckinPolicy.walkButton(walk,1650)?.top)
+        assertNull(SimpleCheckinPolicy.pepupButton(walk,1650))
+        assertFalse(SimpleCheckinPolicy.pepupReceipt(text))
+        assertFalse(SimpleCheckinPolicy.walkReceipt(text))
+        assertTrue(SimpleCheckinPolicy.walkReceipt("3pepポイントGET!!"))
+        assertEquals("3",SimpleCheckinPolicy.walkAmount("3pepポイントGET!!"))
+        val b=walk.first{it.text.contains("ほりほりする")}
+        val blue=0xFF00688C.toInt();val grey=0xFFC8C8C8.toInt();val white=-1
+        assertTrue(SimpleCheckinPolicy.colouredFace({x,_->if(x in 172..548)blue else white},b))
+        assertFalse(SimpleCheckinPolicy.colouredFace({x,_->if(x in 172..548)grey else white},b))
+        assertFalse(SimpleCheckinPolicy.colouredFace({_,_->null},b))
+    }
     @Test fun milesChallengeEntryAndPage(){
         val home=listOf(l("Miles Challenge",95,200,500),l("ANA CARD",360),l("65,382",500),l("Recommended Spots",1190))
         assertTrue(SimpleCheckinPolicy.milesHome(home.joinToString("\n"){it.text}))

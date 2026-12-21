@@ -28,6 +28,25 @@ object SimpleCheckinPolicy {
         val old=before.map{flat(it.text)}.toSet()
         return after.count{flat(it.text) in old}>=after.size*.9
     }
+    /** 12/21 second step: 「ふれんどウォーク」 page, 「ごほうびをほりほりする」 under the step bar. */
+    fun walkButton(lines:List<CheckinLine>,height:Int)=lines.filter{flat(it.text).contains("ほりほりする")&&it.top>height*.3&&it.bottom<height*.92}.singleOrNull()
+    /** Popup 「3pepポイントGET!!」 (an image; OCR may read only part of it). */
+    fun walkReceipt(text:String)=flat(text).let{Regex("pep.{0,3}ポイント|ポイントGET|GET!",RegexOption.IGNORE_CASE).containsMatchIn(it)}
+    fun walkAmount(text:String)=Regex("([0-9]{1,3})pep",RegexOption.IGNORE_CASE).find(flat(text))?.groupValues?.get(1)
+    /**
+     * The button face just left and right of its text: blue (0,100,140) while pressable, light grey once used today.
+     * [px] returns ARGB, or null outside the screen.
+     */
+    fun colouredFace(px:(Int,Int)->Int?,b:CheckinLine):Boolean {
+        var coloured=0;var seen=0
+        val y0=b.top+(b.bottom-b.top)/4;val y1=b.bottom-(b.bottom-b.top)/4
+        for(x in (b.left-26..b.left-8)+(b.right+8..b.right+26))for(y in y0..y1 step 3){
+            val c=px(x,y)?:continue;seen++
+            val r=c shr 16 and 255;val g=c shr 8 and 255;val bl=c and 255
+            if(maxOf(r,g,bl)-minOf(r,g,bl)>60)coloured++
+        }
+        return seen>0&&coloured*2>seen
+    }
     fun pepupReceipt(text:String)=Regex("獲得しました|ポイントを獲得|ポイント獲得済|ポイントをゲット|付与しました|おめでとう|受け取りました|獲得済み").containsMatchIn(flat(text))
     /** The 「Miles Challenge」 pill in the top bar. */
     fun milesEntry(lines:List<CheckinLine>,height:Int)=lines.filter{Regex("Challenge",RegexOption.IGNORE_CASE).containsMatchIn(it.text)&&it.bottom<height*.15}.singleOrNull()

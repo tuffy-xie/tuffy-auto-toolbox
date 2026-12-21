@@ -120,12 +120,36 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         while(SystemClock.elapsedRealtime()<until){
             delay(1500);val f=frame()
             if(SimpleCheckinPolicy.pepupReceipt(f.text)){set(task,CheckinState.SUCCESS,"official_receipt",capture("pepup_receipt"),"Pepポイント");return}
+            // 12/21: the button opens 「ふれんどウォーク」; its 「ごほうびをほりほりする」 is what pays (popup 「3pepポイントGET!!」).
+            if(SimpleCheckinPolicy.walkButton(f.lines,screenHeight)!=null){pepupDig(task);return}
             // Still the same home with the same button: the press did nothing (greyed out, no steps).
             val same=SimpleCheckinPolicy.pepupButton(f.lines,screenHeight)?.let{kotlin.math.abs(it.y-button.y)<30}==true&&SimpleCheckinPolicy.samePage(home.lines,f.lines)
             unchanged=if(same)unchanged+1 else 0
             if(unchanged>=4){set(task,CheckinState.BLOCKED,SimpleCheckinPolicy.PEPUP_NO_STEPS,capture("pepup_button_inactive"));return}
         }
         set(task,CheckinState.UNCONFIRMED,"pepup_after_tap_page_not_recognised",capture("pepup_after_tap"))
+    }
+    /** Blue (pressable) or grey (done today) 「ごほうびをほりほりする」: the button face beside its text decides. */
+    private fun walkActive(f:CheckinFrame,b:CheckinLine):Boolean {
+        val bmp=android.graphics.BitmapFactory.decodeByteArray(f.png,0,f.png.size)?:return false
+        try{return SimpleCheckinPolicy.colouredFace({x,y->if(x<0||y<0||x>=bmp.width||y>=bmp.height)null else bmp.getPixel(x,y)},b)}finally{bmp.recycle()}
+    }
+    private suspend fun pepupDig(task:String){
+        delay(1500) // the web page draws its button colour a moment after the text
+        var f=frame();val b=SimpleCheckinPolicy.walkButton(f.lines,screenHeight)?:error("pepup_walk_button_moved")
+        if(!walkActive(f,b)){set(task,CheckinState.ALREADY_DONE,"walk_dig_button_grey",capture("pepup_walk_done"));return}
+        capture("pepup_walk_page")
+        check(ui.click(f,b)){"pepup_walk_button_moved"}
+        store.log(run,"PEPUP dig_tapped")
+        val until=SystemClock.elapsedRealtime()+20_000
+        while(SystemClock.elapsedRealtime()<until){
+            delay(1200);f=frame()
+            if(SimpleCheckinPolicy.walkReceipt(f.text)){val amt=SimpleCheckinPolicy.walkAmount(f.text)
+                set(task,CheckinState.SUCCESS,"official_dig_get",capture("pepup_dig_receipt"),"Pepポイント",amt,amt!=null);return}
+            val now=SimpleCheckinPolicy.walkButton(f.lines,screenHeight)
+            if(now!=null&&!walkActive(f,now)){set(task,CheckinState.SUCCESS,"dig_button_grey_after_tap",capture("pepup_dig_done"),"Pepポイント");return}
+        }
+        set(task,CheckinState.UNCONFIRMED,"dig_result_not_seen",capture("pepup_dig_unconfirmed"))
     }
     /** ANA Mileage Club (user 12/20): opening 「Miles Challenge」 is the daily check-in; nothing on that page is pressed. */
     private suspend fun milesChallenge(){
@@ -160,7 +184,9 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             if(button==null)break
             check(ui.click(page,button)){"miles_quiz_button_moved"}
             store.log(run,"MILES_QUIZ open n="+(answered+1))
-            val quiz=awaitFrame("miles_quiz_page",20_000){!SimpleCheckinPolicy.samePage(page.lines,it.lines)}
+            // 12/21 09:55: question 2 was read while its page was still loading (no options yet) and the run stopped there.
+            val quiz=awaitFrame("miles_quiz_page",20_000){!SimpleCheckinPolicy.samePage(page.lines,it.lines)&&
+                (SimpleCheckinPolicy.quizOptions(it.lines,screenHeight).isNotEmpty()||SimpleCheckinPolicy.quizResult(it.text))}
             capture("miles_quiz_question_"+(answered+1))
             var result=SimpleCheckinPolicy.quizResult(quiz.text)&&!SimpleCheckinPolicy.milesPage(quiz.text)
             for(option in SimpleCheckinPolicy.quizOptions(quiz.lines,screenHeight).take(4)){
@@ -916,21 +942,35 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         if(reserved("unlock")){set("unlock",CheckinState.UNCONFIRMED,"prior_unlock_submission_no_replay",capture("tiktok_unlock_review"));return}
         check(button!=null&&reachable(button)){"unlock_button_not_in_reach"}
         reserveAndClick("unlock",f,button!!,"unlock_button_changed")
-        val until=SystemClock.elapsedRealtime()+20_000
+        val until=SystemClock.elapsedRealtime()+30_000
+        var pageTapped=false
         while(SystemClock.elapsedRealtime()<until){
             delay(1200);val r=frame()
+            // 12/21: 予約 opens the 食堂にゃん亭 page; its 今すぐ予約 (pressed once) is what reserves tomorrow's points.
+            val pb=if(pageTapped||TikTokCheckinPolicy.reserveDone(r.lines))null else TikTokCheckinPolicy.reservePageButton(r.lines)
+            if(pb!=null){capture("tiktok_reserve_page");if(ui.click(r,pb)){pageTapped=true;store.log(run,"TIKTOK_RESERVE_PAGE_TAP")};continue}
             // Review R3: the unlock texts must be new since the frame the tap was decided on; a bare リマインドする is not enough.
             val o=TikTokCheckinPolicy.unlockAfterTap(f.lines,r.lines)?:continue
             if(o.confirmed){
                 set("unlock",CheckinState.SUCCESS,o.reason,capture(if(TikTokCheckinPolicy.unlockPopup(r.lines))"tiktok_unlock_popup" else "tiktok_unlock_card_done"))
                 if(TikTokCheckinPolicy.unlockPopup(r.lines))tiktokSettle(r)
+                if(TikTokCheckinPolicy.reservePage(r.lines))tiktokLeaveReservePage()
                 return
             }
             // Review R2: the button merely gone (no official text) is kept UNCONFIRMED, never pressed again.
             decision("unlock_after_tap",r)
             set("unlock",CheckinState.UNCONFIRMED,o.reason,capture("tiktok_unlock_unconfirmed"));return
         }
-        set("unlock",CheckinState.UNCONFIRMED,"unlock_result_not_seen",capture("tiktok_unlock_unconfirmed"))
+        val last=capture("tiktok_unlock_unconfirmed")
+        set("unlock",CheckinState.UNCONFIRMED,"unlock_result_not_seen",last)
+        tiktokLeaveReservePage()
+    }
+    /** Back from the 食堂にゃん亭 page to the gift page, so the next card can be sought. */
+    private suspend fun tiktokLeaveReservePage(){
+        repeat(2){
+            if(!TikTokCheckinPolicy.reservePage(frame().lines))return
+            ui.back();delay(2000)
+        }
     }
     /** 「ボーナス報酬をGET！」: one 受け取る a day (user, 11/15). Its own counter decides; never a second press. */
     private suspend fun tiktokBonusReward(){
