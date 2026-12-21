@@ -8,7 +8,7 @@
 - 监控脚本已上线：本机 Windows 任务计划 `Tuffy\watch-main` 02:30、`watch-digest` 08:20、`watch-tomorrow` 14:30、`watch-late` 23:15，只读 adb 日志；脚本和日志在本机 H 盘，不进仓库。
 - 异常时写 incidents 并发 Telegram；Telegram 需用户在本机配置文件里填 bot 信息后生效。
 - 签到暂不在脚本检查范围内（结果只在导出包里）。
-- Codex 自动修 bug 未接：本机没有 Codex CLI，且 12/14 最后一次记录显示团队额度已用完，需用户确认额度。
+- Codex 已接：官方 `@openai/codex` CLI 装在本机 H 盘，沿用已登录的商业版账号。监控发现异常时，在 H 盘独立工作树后台运行 `codex exec`：读日志摘录，代码问题就在 `codex/<故障名>` 分支修改、写测试、提交，不推送、不装机、不碰手机；结论写入故障目录的 `_codex.md`。Opus 再审改动、决定装机。12/21 接线测试通过。
 
 ## 一、分三层
 
