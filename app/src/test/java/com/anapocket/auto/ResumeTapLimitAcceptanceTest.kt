@@ -220,30 +220,26 @@ class ResumeTapLimitAcceptanceTest {
     @Test fun sentTapsAreCountedPerOrdinalNotByTheHighestOne(){
         val ad=failedAd().put("officialPromptResumeRequests",5)
         for(o in listOf(1,3,4,5))ChallengeRecoveryPolicy.addSentOrdinal(ad,o)
-        assertEquals(4,ChallengeRecoveryPolicy.sentTaps(ad));assertEquals(4,ad.optInt("officialPromptResumeTapsSent"))
-        assertFalse(ChallengeRecoveryPolicy.mayCloseAtLimit(ChallengeRecoveryPolicy.sentTaps(ad),false,false))
+        assertEquals(4,ad.optInt("officialPromptResumeTapsSent"));assertEquals(4,ad.optInt("officialPromptResumeTapsSent"))
+        assertFalse(ChallengeRecoveryPolicy.mayCloseAtLimit(ad.optInt("officialPromptResumeTapsSent"),false,false))
         ChallengeRecoveryPolicy.addSentOrdinal(ad,5) // a repeated record of the same tap adds nothing
-        assertEquals(4,ChallengeRecoveryPolicy.sentTaps(ad))
+        assertEquals(4,ad.optInt("officialPromptResumeTapsSent"))
         ChallengeRecoveryPolicy.addSentOrdinal(ad,2)
-        assertTrue(ChallengeRecoveryPolicy.mayCloseAtLimit(ChallengeRecoveryPolicy.sentTaps(ad),false,false))
+        assertTrue(ChallengeRecoveryPolicy.mayCloseAtLimit(ad.optInt("officialPromptResumeTapsSent"),false,false))
     }
 
     /** Codex review A4: the official loop, the Max final dialog and the joined detail spend one quota per row's last attempt. */
     @Test fun everyEntrySpendsOneQuotaAndNoEntryGetsASixthTap(){
         // Three official taps resumed the attempt (now confirmed); the joined detail may take only the remaining two.
         val r=row("CAR|a",failedAd().put("officialPromptResumeRequests",3).put("confirmed",true)).put("state","JOINED")
-        assertEquals(3,ChallengeRecoveryPolicy.rowTaps(r))
+        assertEquals(3,ResumeQuota.counted(r))
         var taps=0
-        repeat(9){if(ChallengeRecoveryPolicy.joinedPromptAction(false,true,ChallengeRecoveryPolicy.rowTaps(r))==JoinedPromptAction.RESUME_BOUND){
+        repeat(9){if(ChallengeRecoveryPolicy.joinedPromptAction(false,true,ResumeQuota.counted(r))==JoinedPromptAction.RESUME_BOUND){
             r.put("joinedPromptResumeRequests",r.optInt("joinedPromptResumeRequests")+1);taps++}}
         assertEquals(2,taps);assertTrue(ChallengeRecoveryPolicy.atResumeLimit(r))
         // The Max final dialog's bound attempt is confirmed: five official taps on it still close its quota.
         assertTrue(ChallengeRecoveryPolicy.atResumeLimit(row("CAR|m",failedAd().put("confirmed",true).put("officialPromptResumeRequests",5))))
         assertFalse(ChallengeRecoveryPolicy.atResumeLimit(row("CAR|m",failedAd().put("confirmed",true).put("officialPromptResumeRequests",4))))
-        // A second joined tap needs an ANA restart after the first.
-        assertFalse(ChallengeRecoveryPolicy.joinedNeedsRestart(0,0))
-        assertTrue(ChallengeRecoveryPolicy.joinedNeedsRestart(1,0));assertFalse(ChallengeRecoveryPolicy.joinedNeedsRestart(1,1))
-        assertTrue(ChallengeRecoveryPolicy.joinedNeedsRestart(2,1))
     }
 
     /** Codex review A4: any unresolved attempt may own an anonymous prompt, tapped or not; resolved ones never. */

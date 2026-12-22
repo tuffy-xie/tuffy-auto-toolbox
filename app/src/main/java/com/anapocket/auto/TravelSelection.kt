@@ -7,7 +7,6 @@ import org.json.JSONObject
 
 object TravelSelectionPolicy {
     val categoryOrder=listOf(Cat.WALK,Cat.BIKE,Cat.CAR,Cat.MOV_ANY,Cat.SHINKANSEN,Cat.FLIGHT)
-    fun decision(selected:Boolean,inSubmittedAd:Boolean)=if(inSubmittedAd)"FINISH_EXISTING_ONLY" else if(selected)"ENABLED" else "DISABLED_BY_USER"
     fun queue(requested:List<Cat>,settings:AppSettings)=requested.filter{settings.catOn(it)&&settings.kmOf(it)>0}
 }
 object TravelSelection {

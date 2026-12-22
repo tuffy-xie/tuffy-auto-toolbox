@@ -92,6 +92,29 @@ object TomorrowReservePolicy {
 
     fun ledgerIdentity(row: org.json.JSONObject, target: String) = Dist.normalize(row.optString("title")).trim() + "|" + target
 
+    /**
+     * #33 (12/20 12:04, 12:58): a card left PARTIAL / UNROUTED / UNCONFIRMED by a stuck ad and brought on to 5/5 later in the
+     * same pass (the resume writes RESERVED only on a routed 5/5) still counted as 未满5次, and the pass was retried for
+     * nothing. The summary reads the card's state once more at the end: RESERVED now counts it reserved (a card tapped
+     * before this pass as already handled). Nothing else is upgraded and nothing is written.
+     */
+    fun settledLater(outcomes: List<TomorrowOutcome>, stateOf: (String) -> String?): List<TomorrowOutcome> = outcomes.map { o ->
+        if (o.result !in setOf("PARTIAL", "UNROUTED", "UNCONFIRMED") || stateOf(o.id) != "RESERVED") o
+        else o.copy(result = if (o.reason.startsWith("prior_state=") || o.reason == "submit_refused") "ALREADY_HANDLED" else "RESERVED",
+            reason = o.reason + ";resumed_to_max")
+    }
+    /** Card results that keep a page, and the pass, from being done. */
+    val OPEN_RESULTS = setOf("UNCONFIRMED", "PARTIAL", "UNROUTED", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR", "PERIOD_UNREAD")
+    /**
+     * #33: within the card loop a page is marked PARTIAL only together with a card result; a PARTIAL page all of whose
+     * cards [settledLater] settled is done. [spans]: each page's outcomes, by position. Any other page result stays.
+     */
+    fun settledPages(pages: List<TomorrowPage>, spans: Map<Cat, IntRange>, settled: List<TomorrowOutcome>) = pages.map { p ->
+        val span = spans[p.cat]
+        if (p.result == "PARTIAL" && span != null && !span.isEmpty() && span.last < settled.size &&
+            settled.slice(span).none { it.result in OPEN_RESULTS }) p.copy(result = "DONE") else p
+    }
+
     /** The tab is still covered by ANA's lock layer. */
     fun locked(labels: List<String>): Boolean {
         val n = labels.map { Dist.normalize(it).trim() }
@@ -99,7 +122,6 @@ object TomorrowReservePolicy {
     }
     /** ANA's own confirm dialog after 解除する, with the video button. */
     fun unlockDialog(labels: List<String>) = labels.any { Dist.normalize(it).contains("動画を見てロックを解除") }
-    fun reservedReceipt(labels: List<String>) = labels.any { Dist.normalize(it).contains("参加予約ができました") }
     /** 「参加予約日：2026/12/5」 on the detail: the card is reserved for that day. */
     // Codex review B9: a 参加予約日 label whose date is not valid is a mismatch ("unreadable"), never "no reservation shown".
     // (A label without any date text keeps the earlier reading: no day.)
@@ -179,7 +201,6 @@ class TomorrowReserveStore(private val p: SharedPreferences) {
         if (!mayUnlock(t, cat)) return false
         p.edit().putString(tk(t, cat), "AD_DISPATCHED|$run|" + System.currentTimeMillis()).commit()
     }
-    fun unlockVideos(t: String) = Cat.values().count { tabState(t, it) in setOf("AD_DISPATCHED", "UNLOCKED_BY_AD", "UNLOCK_UNCONFIRMED") }
     fun openCards(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in CARD_OPEN }
     fun reserved(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in setOf("RESERVED", "ALREADY") }
 }
@@ -234,7 +255,7 @@ data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List
     val unconfirmed get() = outcomes.count { it.result == "UNCONFIRMED" }
     val videos get() = pages.sumOf { it.videos }
     val complete get() = ran && !stoppedEarly && held == 0 && pages.all { it.result in setOf("DONE", "NOTHING_TO_RESERVE") } &&
-        outcomes.none { it.result in setOf("UNCONFIRMED", "PARTIAL", "UNROUTED", "OPEN_FAILED", "DEFERRED", "MISMATCH", "JOIN_UNCLEAR", "PERIOD_UNREAD") }
+        outcomes.none { it.result in TomorrowReservePolicy.OPEN_RESULTS }
     val partial get() = outcomes.count { it.result == "PARTIAL" }
     fun line() = "明日($target)预约+Boost5：新约 $reserved · 已有 $already" + (if (partial > 0) " · 未满5次 $partial" else "") +
         (if (unconfirmed > 0) " · 未确认 $unconfirmed" else "") + (if (held > 0) " · 账本未结 $held" else "") +
@@ -249,6 +270,7 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
         if (!mode.tomorrow) { port.log("TOMORROW mode=${mode.name} nothing_done"); return TomorrowSummary(false, target, emptyList(), emptyList()) }
         val pages = mutableListOf<TomorrowPage>(); val out = mutableListOf<TomorrowOutcome>()
         var reserves = 0; var stoppedEarly = false
+        val spans = mutableMapOf<Cat, IntRange>()
         for (cat in Cat.values().filter { settings.catOn(it) && !it.longDistance }) {
             if (port.stopped()) { stoppedEarly = true; break }
             if (!port.prepare(cat)) {
@@ -314,6 +336,7 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 if (store.tabState(target, cat) == null) store.tab(target, cat, run, "OBSERVED_UNLOCKED")
             }
             var pageResult = "DONE"
+            val first = out.size
             // Codex review B8 (4): a locked-read candidate with an unread period that the new list does not show again with a
             // valid period (same title) is listed as PERIOD_UNREAD; the page is not done.
             for (u in carriedUnread) {
@@ -375,11 +398,14 @@ class TomorrowReserveRunner(private val port: TomorrowPort, private val store: T
                 }
                 port.close()
             }
-            pages.add(TomorrowPage(cat, pageResult, videos))
+            pages.add(TomorrowPage(cat, pageResult, videos)); spans[cat] = first until out.size
             if (stoppedEarly) break
         }
         // R5b review 3: cards that left the 明日 list (moved to 予約中) are still counted from the target day's own ledger.
-        return TomorrowSummary(true, target, pages, out, stoppedEarly, store.openCards(target))
+        val settled = TomorrowReservePolicy.settledLater(out) { store.cardState(target, it) }
+        settled.zip(out).filter { (s, o) -> s.result != o.result }.forEach { (s, o) ->
+            port.log("TOMORROW summary_resumed_to_max was=${o.result} now=${s.result} page=${o.card.page} title=${o.card.title}") }
+        return TomorrowSummary(true, target, TomorrowReservePolicy.settledPages(pages, spans, settled), settled, stoppedEarly, store.openCards(target))
     }
 }
 

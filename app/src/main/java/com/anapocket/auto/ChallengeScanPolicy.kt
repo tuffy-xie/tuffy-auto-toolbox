@@ -45,7 +45,6 @@ object ChallengeScanPolicy {
         eligible == 0 -> ChallengeScanStatus.NO_ELIGIBLE_TASK
         else -> ChallengeScanStatus.COMPLETED
     }
-    fun mayReset(running: Boolean, unresolved: Boolean, sdk: Boolean) = !running && !unresolved && !sdk
     fun label(status: ChallengeScanStatus) = when(status) {
         ChallengeScanStatus.NOT_SCANNED -> "尚未扫描"
         ChallengeScanStatus.SCANNING -> "正在扫描"

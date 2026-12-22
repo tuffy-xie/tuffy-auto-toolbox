@@ -54,7 +54,7 @@ object CheckinRuntime {
         scope.launch{delay(1000);updateAnaWindow(ctx);CheckinScheduler.protection(ctx);resumePending(ctx)}
     }
     private fun preempt(ctx:Context,reason:String){
-        val old=ownership.revokeOrdinary();val app=activeApp;val oldRun=run;val date=activeDate
+        ownership.revokeOrdinary();val app=activeApp;val oldRun=run;val date=activeDate
         val oldJob=job;activeApp=null;run="";job=null
         oldJob?.cancel(CancellationException(reason))
         // Persistence and cleanup never hold up P0, and never depend on a stalled controller's finally.

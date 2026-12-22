@@ -95,6 +95,7 @@ python tools/device.py log ROUTINE
 | `HELD … open_after_unfinished_run KEY=n` | 这条 Boost 观看已经连续 n 轮没结清 |
 | `HELD … set_aside result=UNKNOWN` | 连续两轮没结清又隔离不了，已放在一边：不算成功、不写回执，这张卡今天不再自动处理 |
 | `TOMORROW skip already_complete` | 12:00 已全部约完，22:30 不再补跑 |
+| `TOMORROW summary_resumed_to_max was=… now=RESERVED` | 这张卡中途卡住，后来在同一轮由接续升到 5/5，结束摘要按已约满算 |
 | `ANA version 2.3.9/… was=…` | ANA 自己升级了。之后出现新的卡住，先怀疑 ANA 改了画面 |
 
 每天看三个时间点：主任务结束、上午签到结束、12:00 预约结束。超过 12 分钟没有新日志再去查是否卡住。

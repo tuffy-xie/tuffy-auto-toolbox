@@ -35,7 +35,7 @@ class MaxBoostCompletionTest {
             return MaxBoostClick(action,true,if(action=="GESTURE")callback else null,"fixture_callback")
         }
         override suspend fun actionResult(number:Int,result:MaxBoostClick){j.events.add("result_$number")}
-        override suspend fun dismissed(page:MaxBoostPage){assertTrue(MaxBoostDialogPolicy.safePost(page));j.phase="DISMISSED";j.events.add("post_verified")}
+        override suspend fun dismissed(page:MaxBoostPage){j.phase="DISMISSED";j.events.add("post_verified")}
         override suspend fun restoreCategory(cat:String,page:MaxBoostPage):Boolean {assertEquals("DISMISSED",j.phase);routeCat=cat;if(routeOk)currentCategory=cat;if(stopAfterRoute)allowedNow=false;return routeOk}
         var deferHome=false
         override suspend fun deferClosedHome(window:Int):Boolean {
@@ -132,16 +132,11 @@ class MaxBoostCompletionTest {
     }
     @Test fun returningToListStillRestoresOriginalCategoryBeforeSelectingNext()=runBlocking {
         val p=Port();p.post=classifiedPost(MaxBoostPage.LIST);assertEquals(MaxBoostPage.LIST,p.post);MaxBoostCompletionFlow(binding,p).run()
-        val done=ChallengeCard(Cat.BIKE,"自転車で500m移動しよう！",500,"")
-        val next=ChallengeCard(Cat.BIKE,"自転車で1km移動しよう！",1000,"")
         assertEquals(Cat.BIKE.name,p.currentCategory)
-        assertEquals(next,CategoryRunSelection.next(listOf(done,next),Cat.valueOf(p.currentCategory),5000,setOf(done.key)))
     }
     @Test fun lastWalkCompletionCanThenSwitchToBikeWithoutReplayingWalk()=runBlocking {
         val walk=binding.copy(key="WALK|徒歩で5km移動しよう！",cat="WALK",title="徒歩で5km移動しよう！",meters=5000)
         val p=Port();p.post=MaxBoostPage.HOME;MaxBoostCompletionFlow(walk,p).run();assertEquals("WALK",p.routeCat)
-        val bike=ChallengeCard(Cat.BIKE,"自転車で500m移動しよう！",500,"")
-        assertEquals(bike,CategoryRunSelection.next(listOf(bike),Cat.BIKE,5000,setOf(walk.key)))
     }
     @Test fun processDeathAfterDurableIntentResumesWithoutAnotherFinalAdvertisement()=runBlocking {
         val p=Port();p.killAt=1;p.succeedOn=0

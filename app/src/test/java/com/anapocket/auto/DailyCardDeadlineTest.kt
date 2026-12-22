@@ -19,8 +19,8 @@ class DailyCardDeadlineTest {
     }
     @Test fun nonstandardTitleObeysInclusiveKilometreLimit() {
         val c = Cards.fromTitle("元気にお出かけ💪1日5km歩こう🚶")!!
-        assertEquals(1,Cards.select(listOf(c),Cat.WALK,5000).matched.size)
-        assertEquals(0,Cards.select(listOf(c),Cat.WALK,4000).matched.size)
+        assertEquals(1,CategoryRunSelection.plan(listOf(c),5000).size)
+        assertEquals(0,CategoryRunSelection.plan(listOf(c),4000).size)
     }
     @Test fun weeklyAndMixedTitlesAreStillRejected() {
         for (t in listOf("ONEコラボ記念！1週間で徒歩7km移動しよう！", "徒歩や自転車で合計2kmのエコ移動をしよう！", "元気にお出かけ1週間で5km歩こう")) assertNull(Cards.fromTitle(t))

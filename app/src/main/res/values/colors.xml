@@ -2,7 +2,6 @@
 <!-- iOS-like semantic palette; values-night/colors.xml carries the dark variants. -->
 <color name="bg">#F2F2F7</color>
 <color name="card">#FFFFFF</color>
-<color name="card2">#EFEFF4</color>
 <color name="fill">#E9E9EE</color>
 <color name="pressed">#E3E3E8</color>
 <color name="text">#111114</color>
@@ -18,7 +17,6 @@
 <color name="warn_soft">#FFF3E0</color>
 <color name="danger">#FF3B30</color>
 <color name="danger_dark">#D63027</color>
-<color name="danger_soft">#FFEBEA</color>
 <color name="neutral_soft">#EFEFF4</color>
 <color name="tab_idle">#9A9AA0</color>
 <color name="tab_bar">#F7F9F9FB</color>
@@ -42,5 +40,4 @@
 <color name="icon_ads">#007AFF</color>
 <color name="icon_reward">#34C759</color>
 <color name="icon_checkin">#AF52DE</color>
-<color name="hero_text">#D6E0FF</color>
 </resources>

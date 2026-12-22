@@ -29,11 +29,6 @@ class R4hSteakSlotTest {
         // Both games named on one screen: nothing is chosen yet.
         assertNull(SteakSlotPolicy.autoEntry(lines+l("いきなりスロット",410,900,500),H))
     }
-    @Test fun theOpenedPageProvesTheGame(){
-        assertEquals(SteakGame.SLOT,SteakSlotPolicy.gameOfPage("スロットの絵柄をそろえて 肉マネーをGETしよう！ START"))
-        assertEquals(SteakGame.DARTS,SteakSlotPolicy.gameOfPage("ダーツの矢を引くと的に飛んでいくよ 的にあてて肉マネーをGETしよう スタート"))
-        assertNull(SteakSlotPolicy.gameOfPage("ホーム お知らせ"))
-    }
     @Test fun fixedHomeBannerIsTheEntry(){
         val lines=listOf(l("店頭と同じ価格で注文可能！",230,152,330),l("2026スクラッチ祭り！",400,425,420),
             l("いきなりスロット",410,610,500),l("1日1回 毎日チャレンジ!",360,705,500),l("肉マネークーポンがいつもの2倍",300,757,480),

@@ -18,14 +18,6 @@ data class ChallengeCard(
     val distanceLabel: String get() = meters?.let { Dist.label(it) } ?: "UNKNOWN"
 }
 
-data class CardSelection(
-    val matched: List<ChallengeCard> = emptyList(),
-    val overLimit: List<ChallengeCard> = emptyList(),
-    val unknown: List<ChallengeCard> = emptyList()
-) {
-    val discovered: Int get() = matched.size + overLimit.size + unknown.size
-}
-
 object Cards {
 
     /**
@@ -104,27 +96,5 @@ object Cards {
         val seen = LinkedHashMap<String, ChallengeCard>()
         for (c in list) if (!seen.containsKey(c.key)) seen[c.key] = c
         return seen.values.toList()
-    }
-
-    /**
-     * 距离筛选：meters <= maxMeters 入选。
-     * 距离无法提取的单独归入 unknown，不猜测、不丢弃（便于人工核对）。
-     */
-    fun select(list: List<ChallengeCard>, cat: Cat, maxMeters: Int): CardSelection {
-        val matched = ArrayList<ChallengeCard>()
-        val over = ArrayList<ChallengeCard>()
-        val unknown = ArrayList<ChallengeCard>()
-        for (c in list) {
-            if (c.cat != cat) continue
-            val m = c.meters
-            when {
-                m == null -> unknown.add(c)
-                m <= maxMeters -> matched.add(c)
-                else -> over.add(c)
-            }
-        }
-        // 按距离升序，便于先做小目标（更容易达成）
-        matched.sortBy { it.meters ?: Int.MAX_VALUE }
-        return CardSelection(matched, over, unknown)
     }
 }

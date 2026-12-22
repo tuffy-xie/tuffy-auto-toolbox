@@ -374,7 +374,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         val loadUntil=SystemClock.elapsedRealtime()+12_000
         while(ui.nativeLabel("panda_load")!=null&&SystemClock.elapsedRealtime()<loadUntil)delay(500)
         store.log(run,"LOTTERY loadingGone="+(ui.nativeLabel("panda_load")==null))
-        val start=ui.nativeLabel("start")?:error("official_start_control_missing")
+        ui.nativeLabel("start")?:error("official_start_control_missing")
         set(task,CheckinState.RUNNING,"same_reserved_opportunity")
         check(submitNative(task,"start",legacy)){"lottery_start_changed_before_dispatch"}
         val before=f.text

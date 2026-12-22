@@ -14,12 +14,6 @@ object RunStore {
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-    fun record(ctx: Context, runId: String, summary: String) {
-        sp(ctx).edit().putString("last", "${System.currentTimeMillis()}|$runId|$summary").apply()
-    }
-
-    fun last(ctx: Context): String? = sp(ctx).getString("last", null)
-
     fun appendHistory(ctx: Context, runId: String, summary: String, ts: Long = System.currentTimeMillis()) {
         val s = sp(ctx)
         val arr = try {

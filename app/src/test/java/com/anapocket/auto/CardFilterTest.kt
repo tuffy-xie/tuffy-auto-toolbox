@@ -96,18 +96,16 @@ class CardFilterTest {
             Cards.fromTitle("徒歩で5km移動しよう！")!!,
             Cards.fromTitle("徒歩で10km移動しよう！")!!
         )
-        val sel = Cards.select(cards, Cat.WALK, 5000)
-        assertEquals(1, sel.matched.size)
-        assertEquals(5000, sel.matched[0].meters)
-        assertEquals(1, sel.overLimit.size)
+        val plan = CategoryRunSelection.plan(cards, 5000)
+        assertEquals(1, plan.size)
+        assertEquals(5000, plan[0].meters)
     }
 
     @Test
     fun select_unknown_not_guessed() {
         // 无法解析距离的卡片必须单列 UNKNOWN，不能猜
         val cards = listOf(ChallengeCard(Cat.WALK, "徒歩で移動しよう！", null, "徒歩で移動しよう！"))
-        val sel = Cards.select(cards, Cat.WALK, 5000)
-        assertEquals(0, sel.matched.size)
-        assertEquals(1, sel.unknown.size)
+        val plan = CategoryRunSelection.plan(cards, 5000)
+        assertEquals(0, plan.size)
     }
 }

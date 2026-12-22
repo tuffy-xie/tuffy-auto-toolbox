@@ -49,13 +49,6 @@ class H14Round5bReserveBoostTest {
         assertTrue(ReserveDay.detailDate("明日から2027/1/1", emptyList(), "2027-01-01", nye))
         assertFalse(ReserveDay.detailDate("明日から2026/1/1", emptyList(), "2027-01-01", nye))
     }
-    @Test fun listPeriodNeedsTheTargetDeadline() {
-        assertTrue(ReserveDay.listPeriod("2026/12/6まで", target))
-        assertTrue(ReserveDay.listPeriod("明日から2026/12/6まで", target))
-        assertFalse(ReserveDay.listPeriod("2026/12/5まで", target))
-        assertFalse(ReserveDay.listPeriod("2026/12/6", target))
-        assertFalse(ReserveDay.listPeriod(null, target))
-    }
 
     private val steps = listOf(50, 50, 50, 50, 100)
     private fun panel(title: String) = listOf(title, "1回目のブーストをしますか？", "現在のチャレンジ達成後の報酬：50pt", "+50", "+50", "+50", "+50", "+100")

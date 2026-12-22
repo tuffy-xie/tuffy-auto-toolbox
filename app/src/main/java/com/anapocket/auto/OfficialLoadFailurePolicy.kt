@@ -21,7 +21,7 @@ object OfficialLoadFailurePolicy {
         a.failureReason in BLANK_TIMEOUTS&&a.dispatchPhase=="DISPATCHED"&&a.adDepartureObserved&&a.officialBefore in 0..24
     /**
      * 11/16 #15 (user-approved): the ad went out, came back to ANA by itself, and no reward was seen. Never replayed and the
-     * row stays UNCONFIRMED; only after [QUIET_RETURN_MS] with a closed ad window and an unchanged counter is a new attempt freed.
+     * row stays UNCONFIRMED; only after 30 minutes with a closed ad window and an unchanged counter is a new attempt freed.
      */
     fun quietReturn(a:AdAttempt)=a.terminal&&a.state==AdState.UNCONFIRMED&&!a.completed&&!a.rewardConfirmed&&
         a.failureReason=="completion_not_confirmed"&&a.dispatchPhase=="DISPATCHED"&&a.adDepartureObserved&&a.officialBefore in 0..24
@@ -41,10 +41,6 @@ object OfficialLoadFailurePolicy {
      */
     fun receiptUncounted(a:AdAttempt)=a.terminal&&a.state==AdState.UNCONFIRMED&&!a.completed&&a.rewardConfirmed&&
         a.failureReason=="completion_not_confirmed"&&a.dispatchPhase=="DISPATCHED"&&a.adDepartureObserved&&a.officialBefore in 0..24
-    const val UNCOUNTED_MIN_AGE_MS=3*60_000L
-    fun reviewable(a:AdAttempt)=failedLoad(a)||blankStall(a)||quietReturn(a)||undispatched(a)||receiptUncounted(a)
-    fun resolved(a:AdAttempt,reviewed:Set<String>)=
-        a.terminal&&a.state==AdState.REWARD_CONFIRMED&&a.completed&&a.rewardConfirmed||reviewable(a)&&key(a) in reviewed
     const val SOURCE_LOAD_FAILURE="native_load_failure_and_fresh_unchanged_counter"
     const val SOURCE_BLANK="timed_out_ad_closed_and_fresh_unchanged_counter"
     const val SOURCE_BLANK_UNPROVEN="timed_out_no_frozen_proof_closed_30min_fresh_unchanged_counter"
@@ -62,10 +58,5 @@ object OfficialLoadFailurePolicy {
         SOURCE_UNDISPATCHED->undispatched(row)
         SOURCE_RECEIPT_UNCOUNTED->receiptUncounted(row)
         else->false
-    }
-    fun mayReview(rows:List<AdAttempt>,date:String,today:String,counter:Int?,nativeProof:Boolean,elapsed:Long,reviewed:Set<String>):Boolean {
-        val a=rows.lastOrNull()?:return false
-        return date==today&&a.date==date&&nativeProof&&elapsed>=30_000&&reviewed.size<MAX_REVIEWS&&key(a) !in reviewed&&
-            failedLoad(a)&&counter==a.officialBefore&&rows.dropLast(1).all{it.date==date&&resolved(it,reviewed)}
     }
 }

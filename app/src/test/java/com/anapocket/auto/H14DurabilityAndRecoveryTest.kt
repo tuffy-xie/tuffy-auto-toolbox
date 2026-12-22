@@ -199,7 +199,6 @@ class H14DurabilityAndRecoveryTest {
         assertEquals(manualFull,RoutineRunModes.choose("persistent_low_memory_recovery",manualFull))
     }
     @Test fun pendingChallengeReviewDoesNotRequireOrPermitClearingPendingSubmissions(){
-        assertFalse(ChallengeScanPolicy.mayReset(false,true,false))
         assertTrue(ChallengeScanEntryPolicy.preservingReview(true,false,false,false,false))
         assertFalse(ChallengeScanEntryPolicy.preservingReview(false,false,false,false,false))
         assertFalse(ChallengeScanEntryPolicy.preservingReview(true,true,false,false,false))

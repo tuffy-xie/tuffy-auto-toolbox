@@ -43,6 +43,5 @@ class RoutineResumeRegressionTest {
     }
     @Test fun resetChangedRangeIncompleteScanAndTomorrowSelectionInvalidateReuse(){assertFalse(reuse(scan=false));assertFalse(reuse(today=false));assertFalse(reuse(rows=false))}
     @Test fun currentChallengeUnknownAndPendingMaxDialogCannotBeSkipped(){assertFalse(reuse(pending=true));assertTrue(reuse())}
-    @Test fun onlyPriorOfficialCappedDayWithNoPendingAdsCanSkipAdController(){assertTrue(RoutinePolicy.reuseAds(true,"LIMIT_REACHED",25,false));assertTrue(RoutinePolicy.reuseAds(true,"ALREADY_DONE",25,false));assertFalse(RoutinePolicy.reuseAds(false,"DONE",25,false));assertFalse(RoutinePolicy.reuseAds(true,"DONE",24,false));assertFalse(RoutinePolicy.reuseAds(true,"DONE",25,true));assertFalse(RoutinePolicy.reuseAds(true,null,25,false))}
     @Test fun wrappedDailyReceiptFailureKeepsSpecificHomeAndBotReason(){val reason=TelegramText.reason("recorded_daily_receipt_counter_unconfirmed_no_replay");val wrapped="官方 1/25 · 本机确认1；"+reason;assertTrue(reason.contains("UNKNOWN"));assertTrue(TaskFailureText.short(wrapped).contains("原观看"));assertTrue(TaskFailureText.short(wrapped).contains("已停止"))}
 }

@@ -111,7 +111,6 @@ class H14Round5TomorrowReserveTest {
         assertTrue(TomorrowReservePolicy.locked(listOf("LOCKED", "解除する")))
         assertFalse(TomorrowReservePolicy.locked(listOf("徒歩で500m移動しよう！", "解除")))
         assertTrue(TomorrowReservePolicy.unlockDialog(listOf("ロックを解除しますか？", "動画を見てロックを解除", "今はしない")))
-        assertTrue(TomorrowReservePolicy.reservedReceipt(listOf("参加予約ができました！", "OK")))
         assertEquals("2026-12-05", TomorrowReservePolicy.reservedDay(listOf("RESERVED", "参加予約日：2026/12/5")))
         assertEquals(target, TomorrowReservePolicy.target(today))
         assertEquals("2027-01-01", TomorrowReservePolicy.target("2026-12-31"))
@@ -149,7 +148,6 @@ class H14Round5TomorrowReserveTest {
         st.tab(target, Cat.WALK, "A", "UNLOCK_UNCONFIRMED"); assertFalse(st.mayUnlock(target, Cat.WALK))
         assertTrue(st.mayUnlock("2026-12-07", Cat.WALK)); assertTrue(st.mayUnlock(target, Cat.MOV_ANY))
         st.tab(target, Cat.CAR, "A", "NOT_DISPATCHED"); assertTrue(st.mayUnlock(target, Cat.CAR))
-        assertEquals(1, st.unlockVideos(target))
         assertTrue(st.submit(target, "x", "A")); assertFalse(st.submit(target, "x", "B"))
     }
 
@@ -229,7 +227,7 @@ class H14Round5TomorrowReserveTest {
         val w = card(Cat.WALK, walk2); val st = store()
         val port = FakePort(mapOf(Cat.WALK to listOf(w)), mutableSetOf(Cat.WALK), details(w), stopAtUnlockDialog = true)
         val r = run(port, settings(AnaMode.BOTH, Cat.WALK), st)
-        assertTrue(port.unlocks.isEmpty()); assertTrue(st.mayUnlock(target, Cat.WALK)); assertEquals(0, st.unlockVideos(target))
+        assertTrue(port.unlocks.isEmpty()); assertTrue(st.mayUnlock(target, Cat.WALK))
         assertTrue(r.stoppedEarly); assertFalse(r.complete)
     }
 

@@ -36,7 +36,6 @@ object Evidence {
         val png=ui.captureVisual(includePng=true).png?:return
         if(ScreenshotDiagnostics.charge(ctx,png.size))runCatching{File(dir(ctx),name).writeBytes(png)}
     }
-    fun path(ctx: Context, name: String): String = File(dir(ctx), name).absolutePath
 }
 
 /** The evidence folder holds tens of thousands of files; never materialise all of them to find one run. */

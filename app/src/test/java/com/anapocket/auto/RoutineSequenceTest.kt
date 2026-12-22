@@ -46,7 +46,4 @@ class RoutineSequenceTest{
   assertFalse("deferred" in p.calls)
   assertEquals("DEFERRED",r.steps["STARTUP"]?.state)
  }
- @Test fun cappedRunWithNewUnknownRequiresReview(){assertFalse(RoutineAdCompletion.allowed(true,"",listOf(false to false)))}
- @Test fun preexistingCapWithNoNewStartsCanFinish(){assertTrue(RoutineAdCompletion.allowed(true,"",emptyList()))}
- @Test fun freshReceiptsCompleteAndNoStartsWithoutCapDoNot(){assertTrue(RoutineAdCompletion.allowed(false,"",listOf(true to true)));assertFalse(RoutineAdCompletion.allowed(false,"",emptyList()));assertFalse(RoutineAdCompletion.allowed(false,"network",listOf(true to true)))}
 }

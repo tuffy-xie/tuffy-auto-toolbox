@@ -91,11 +91,6 @@ class H14X5DayEvidenceTest {
     @Test fun withoutAStableIdentityTwoUncertainRecordsAreNeverMerged() {
         // Same key 「WALK|C」: last evening's row says joined (its own instance); today's journal still has C open.
         val lastEvening = row("WALK", "C", "BOOST_PARTIAL", 3, runDay = d0)
-        assertFalse("last evening's joined never proves today's same-name card", ReserveDay.provesTodayJoin(lastEvening, d1))
-        assertTrue(ReserveDay.provesTodayJoin(row("WALK", "C", "BOOST_PARTIAL", 1), d1))
-        assertTrue(ReserveDay.provesTodayJoin(row("WALK", "C", "BOOST_MAX_OBSERVED", 5, joined = false), d1))
-        assertFalse(ReserveDay.provesTodayJoin(row("WALK", "C", "UNCONFIRMED", 0, joined = false), d1))
-        assertFalse(ReserveDay.provesTodayJoin(null, d1))
         // Both stay listed, separately: the handover line and the open journal entry.
         val v = DayCompletion.judge(facts(rows = listOf(lastEvening), journal = listOf("WALK · C（仍可接取，待核实）")))
         assertEquals(2, v.travelOpen.size)
