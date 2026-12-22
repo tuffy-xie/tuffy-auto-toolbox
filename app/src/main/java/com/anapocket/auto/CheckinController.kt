@@ -57,6 +57,8 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             awaitFrame("app_content",35_000){f->when(ui.app){
                 CheckinApp.RAKUTEN->Regex("楽天|PointClub|ログイン|ザクザク|もらう|ピックアップ").containsMatchIn(f.text)
                 CheckinApp.TIKTOK->TikTokCheckinPolicy.loaded(f.lines)
+                CheckinApp.PEPUP->SimpleCheckinPolicy.pepupHome(f.text)
+                CheckinApp.ANAMILE->SimpleCheckinPolicy.milesHome(f.text)||SimpleCheckinPolicy.milesPage(f.text)
                 else->Regex("いきなり|ダーツ|肉マネー|ホーム|ログイン|クーポン").containsMatchIn(f.text)}}
         }catch(e:IllegalStateException){
             val row=store.read("darts",date)
@@ -92,6 +94,8 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             if(!pickupLive&&store.hold().isBlank())task("pickup"){rakutenPickup()}
             if(store.hold().isBlank())task("bonus"){rakutenBonus()}
         }else if(ui.app==CheckinApp.TIKTOK)tiktok()
+        else if(ui.app==CheckinApp.PEPUP)task(SimpleCheckinPolicy.PEPUP_TASK){pepup()}
+        else if(ui.app==CheckinApp.ANAMILE){task(SimpleCheckinPolicy.MILES_TASK){milesChallenge()};task(SimpleCheckinPolicy.MILES_WEEKLY){milesWeekly()}}
         else task("darts"){when(store.steakGame()){
             SteakGame.DARTS->steak()
             SteakGame.SLOT->steakSlot()
@@ -99,6 +103,127 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             SteakGame.AUTO->if(reserved("darts")&&store.steakGameSeen()==SteakGame.DARTS)steak() else steakSlot(auto=true)
         }}
         store.tasks().forEach{if(store.read(it,date)?.optString("state")=="RUNNING")set(it,CheckinState.UNCONFIRMED,"controller_finished_without_receipt")}
+    }
+    /** Pep Up (user 12/20): only the home 「ポイント獲得する」; greyed out on a day without steps, which is not a failure. */
+    private suspend fun pepup(){
+        val task=SimpleCheckinPolicy.PEPUP_TASK
+        set(task,CheckinState.RUNNING)
+        val home=awaitFrame("pepup_home",30_000){SimpleCheckinPolicy.pepupButton(it.lines,screenHeight)!=null}
+        val steps=SimpleCheckinPolicy.yesterdaySteps(home.lines)
+        store.log(run,"PEPUP yesterdaySteps="+steps)
+        if(SimpleCheckinPolicy.pepupReceipt(home.text)){set(task,CheckinState.ALREADY_DONE,"official_already_received",capture("pepup_already"));return}
+        if(steps==0){set(task,CheckinState.BLOCKED,SimpleCheckinPolicy.PEPUP_NO_STEPS,capture("pepup_no_steps"));return}
+        val button=SimpleCheckinPolicy.pepupButton(home.lines,screenHeight)?:error("pepup_button_not_found")
+        check(ui.click(home,button)){"pepup_button_moved"}
+        store.log(run,"PEPUP button_tapped")
+        val until=SystemClock.elapsedRealtime()+40_000;var unchanged=0
+        while(SystemClock.elapsedRealtime()<until){
+            delay(1500);val f=frame()
+            if(SimpleCheckinPolicy.pepupReceipt(f.text)){set(task,CheckinState.SUCCESS,"official_receipt",capture("pepup_receipt"),"Pepポイント");return}
+            // 12/21: the button opens 「ふれんどウォーク」; its 「ごほうびをほりほりする」 is what pays (popup 「3pepポイントGET!!」).
+            if(SimpleCheckinPolicy.walkButton(f.lines,screenHeight)!=null){pepupDig(task);return}
+            // Still the same home with the same button: the press did nothing (greyed out, no steps).
+            val same=SimpleCheckinPolicy.pepupButton(f.lines,screenHeight)?.let{kotlin.math.abs(it.y-button.y)<30}==true&&SimpleCheckinPolicy.samePage(home.lines,f.lines)
+            unchanged=if(same)unchanged+1 else 0
+            if(unchanged>=4){set(task,CheckinState.BLOCKED,SimpleCheckinPolicy.PEPUP_NO_STEPS,capture("pepup_button_inactive"));return}
+        }
+        set(task,CheckinState.UNCONFIRMED,"pepup_after_tap_page_not_recognised",capture("pepup_after_tap"))
+    }
+    /** Blue (pressable) or grey (done today) 「ごほうびをほりほりする」: the button face beside its text decides. */
+    private fun walkActive(f:CheckinFrame,b:CheckinLine):Boolean {
+        val bmp=android.graphics.BitmapFactory.decodeByteArray(f.png,0,f.png.size)?:return false
+        try{return SimpleCheckinPolicy.colouredFace({x,y->if(x<0||y<0||x>=bmp.width||y>=bmp.height)null else bmp.getPixel(x,y)},b)}finally{bmp.recycle()}
+    }
+    private suspend fun pepupDig(task:String){
+        delay(1500) // the web page draws its button colour a moment after the text
+        var f=frame();val b=SimpleCheckinPolicy.walkButton(f.lines,screenHeight)?:error("pepup_walk_button_moved")
+        if(!walkActive(f,b)){set(task,CheckinState.ALREADY_DONE,"walk_dig_button_grey",capture("pepup_walk_done"));return}
+        capture("pepup_walk_page")
+        check(ui.click(f,b)){"pepup_walk_button_moved"}
+        store.log(run,"PEPUP dig_tapped")
+        val until=SystemClock.elapsedRealtime()+20_000
+        while(SystemClock.elapsedRealtime()<until){
+            delay(1200);f=frame()
+            if(SimpleCheckinPolicy.walkReceipt(f.text)){val amt=SimpleCheckinPolicy.walkAmount(f.text)
+                set(task,CheckinState.SUCCESS,"official_dig_get",capture("pepup_dig_receipt"),"Pepポイント",amt,amt!=null);return}
+            val now=SimpleCheckinPolicy.walkButton(f.lines,screenHeight)
+            if(now!=null&&!walkActive(f,now)){set(task,CheckinState.SUCCESS,"dig_button_grey_after_tap",capture("pepup_dig_done"),"Pepポイント");return}
+        }
+        set(task,CheckinState.UNCONFIRMED,"dig_result_not_seen",capture("pepup_dig_unconfirmed"))
+    }
+    /** ANA Mileage Club (user 12/20): opening 「Miles Challenge」 is the daily check-in; nothing on that page is pressed. */
+    private suspend fun milesChallenge(){
+        val task=SimpleCheckinPolicy.MILES_TASK
+        set(task,CheckinState.RUNNING)
+        openMilesPage()
+        delay(2000) // let the day's stamp register before the proof
+        set(task,CheckinState.SUCCESS,"miles_challenge_opened_access_ticket",capture("miles_challenge_page"),"抽選券","1")
+    }
+    private suspend fun openMilesPage(){
+        if(SimpleCheckinPolicy.milesPage(frame().text))return
+        val home=awaitFrame("miles_home",30_000){SimpleCheckinPolicy.milesEntry(it.lines,screenHeight)!=null}
+        check(ui.click(home,SimpleCheckinPolicy.milesEntry(home.lines,screenHeight)!!)){"miles_entry_moved"}
+        awaitFrame("miles_page",30_000){SimpleCheckinPolicy.milesPage(it.text)}
+    }
+    /** Weekly quizzes (user 12/20): open each 「挑戦する」, press any answer (right or wrong both pay), come back. */
+    private suspend fun milesWeekly(){
+        val task=SimpleCheckinPolicy.MILES_WEEKLY
+        set(task,CheckinState.RUNNING)
+        var answered=0;var seenDone=false;var proof=""
+        openMilesPage() // the daily visit may already be done (resume, manual rerun): the page is opened here too
+        val until=SystemClock.elapsedRealtime()+150_000
+        while(SystemClock.elapsedRealtime()<until&&answered<8){
+            var page=awaitFrame("miles_weekly_page",20_000){SimpleCheckinPolicy.milesPage(it.text)}
+            var button=SimpleCheckinPolicy.quizButton(page.lines,screenHeight);var scrolls=0
+            while(button==null&&scrolls<4){
+                if(SimpleCheckinPolicy.quizDone(page.text))seenDone=true
+                ui.swipe((screenHeight*.80).toInt(),(screenHeight*.35).toInt(),600);page=frame()
+                button=SimpleCheckinPolicy.quizButton(page.lines,screenHeight);scrolls++
+            }
+            if(SimpleCheckinPolicy.quizDone(page.text))seenDone=true
+            if(button==null)break
+            check(ui.click(page,button)){"miles_quiz_button_moved"}
+            store.log(run,"MILES_QUIZ open n="+(answered+1))
+            // 12/21 09:55: question 2 was read while its page was still loading (no options yet) and the run stopped there.
+            val quiz=awaitFrame("miles_quiz_page",20_000){!SimpleCheckinPolicy.samePage(page.lines,it.lines)&&
+                (SimpleCheckinPolicy.quizOptions(it.lines,screenHeight).isNotEmpty()||SimpleCheckinPolicy.quizResult(it.text))}
+            capture("miles_quiz_question_"+(answered+1))
+            var result=SimpleCheckinPolicy.quizResult(quiz.text)&&!SimpleCheckinPolicy.milesPage(quiz.text)
+            for(option in SimpleCheckinPolicy.quizOptions(quiz.lines,screenHeight).take(4)){
+                if(result)break
+                val now=frame();val line=now.lines.firstOrNull{it.text==option.text&&kotlin.math.abs(it.y-option.y)<40}?:continue
+                if(!ui.click(now,line))continue
+                store.log(run,"MILES_QUIZ answer_tapped")
+                var f=frame()
+                repeat(8){
+                    if(result)return@repeat
+                    SimpleCheckinPolicy.quizSubmit(f.lines)?.let{ui.click(f,it)}
+                    delay(1000);f=frame()
+                    result=SimpleCheckinPolicy.quizResult(f.text)
+                }
+            }
+            if(!result){
+                set(task,if(answered>0)CheckinState.SUCCESS else CheckinState.UNCONFIRMED,if(answered>0)"weekly_quiz_answered_$answered,next_not_recognised" else "miles_quiz_answer_not_recognised",capture("miles_quiz_unrecognised"),"抽選券",if(answered>0)(answered*10).toString() else null)
+                milesReturn();return
+            }
+            answered++;proof=capture("miles_quiz_result_$answered")
+            if(!milesReturn()){set(task,CheckinState.SUCCESS,"weekly_quiz_answered_$answered,return_not_recognised",proof,"抽選券",(answered*10).toString());return}
+        }
+        when{
+            answered>0->set(task,CheckinState.SUCCESS,"weekly_quiz_answered_$answered",proof,"抽選券",(answered*10).toString())
+            seenDone->set(task,CheckinState.ALREADY_DONE,"weekly_quiz_already_challenged",capture("miles_weekly_done"))
+            else->set(task,CheckinState.BLOCKED,"weekly_quiz_none_open",capture("miles_weekly_none"))
+        }
+    }
+    /** Back to the Miles Challenge page after a quiz: a close/back label first, then the system Back. */
+    private suspend fun milesReturn():Boolean {
+        repeat(4){
+            delay(1200);val f=frame()
+            if(SimpleCheckinPolicy.milesPage(f.text)&&!SimpleCheckinPolicy.quizResult(f.text))return true
+            val close=SimpleCheckinPolicy.quizClose(f.lines)
+            if(close!=null)ui.click(f,close) else runCatching{ui.back()}.onFailure{if(it is CancellationException)throw it;return false}
+        }
+        return SimpleCheckinPolicy.milesPage(frame().text)
     }
     private suspend fun awaitFrame(label:String,timeout:Long=45_000,predicate:suspend(CheckinFrame)->Boolean):CheckinFrame {
         val until=SystemClock.elapsedRealtime()+timeout
@@ -817,21 +942,35 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         if(reserved("unlock")){set("unlock",CheckinState.UNCONFIRMED,"prior_unlock_submission_no_replay",capture("tiktok_unlock_review"));return}
         check(button!=null&&reachable(button)){"unlock_button_not_in_reach"}
         reserveAndClick("unlock",f,button!!,"unlock_button_changed")
-        val until=SystemClock.elapsedRealtime()+20_000
+        val until=SystemClock.elapsedRealtime()+30_000
+        var pageTapped=false
         while(SystemClock.elapsedRealtime()<until){
             delay(1200);val r=frame()
+            // 12/21: 予約 opens the 食堂にゃん亭 page; its 今すぐ予約 (pressed once) is what reserves tomorrow's points.
+            val pb=if(pageTapped||TikTokCheckinPolicy.reserveDone(r.lines))null else TikTokCheckinPolicy.reservePageButton(r.lines)
+            if(pb!=null){capture("tiktok_reserve_page");if(ui.click(r,pb)){pageTapped=true;store.log(run,"TIKTOK_RESERVE_PAGE_TAP")};continue}
             // Review R3: the unlock texts must be new since the frame the tap was decided on; a bare リマインドする is not enough.
             val o=TikTokCheckinPolicy.unlockAfterTap(f.lines,r.lines)?:continue
             if(o.confirmed){
                 set("unlock",CheckinState.SUCCESS,o.reason,capture(if(TikTokCheckinPolicy.unlockPopup(r.lines))"tiktok_unlock_popup" else "tiktok_unlock_card_done"))
                 if(TikTokCheckinPolicy.unlockPopup(r.lines))tiktokSettle(r)
+                if(TikTokCheckinPolicy.reservePage(r.lines))tiktokLeaveReservePage()
                 return
             }
             // Review R2: the button merely gone (no official text) is kept UNCONFIRMED, never pressed again.
             decision("unlock_after_tap",r)
             set("unlock",CheckinState.UNCONFIRMED,o.reason,capture("tiktok_unlock_unconfirmed"));return
         }
-        set("unlock",CheckinState.UNCONFIRMED,"unlock_result_not_seen",capture("tiktok_unlock_unconfirmed"))
+        val last=capture("tiktok_unlock_unconfirmed")
+        set("unlock",CheckinState.UNCONFIRMED,"unlock_result_not_seen",last)
+        tiktokLeaveReservePage()
+    }
+    /** Back from the 食堂にゃん亭 page to the gift page, so the next card can be sought. */
+    private suspend fun tiktokLeaveReservePage(){
+        repeat(2){
+            if(!TikTokCheckinPolicy.reservePage(frame().lines))return
+            ui.back();delay(2000)
+        }
     }
     /** 「ボーナス報酬をGET！」: one 受け取る a day (user, 11/15). Its own counter decides; never a second press. */
     private suspend fun tiktokBonusReward(){

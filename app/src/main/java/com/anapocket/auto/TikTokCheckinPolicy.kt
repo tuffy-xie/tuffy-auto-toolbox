@@ -151,11 +151,16 @@ object TikTokCheckinPolicy {
     fun bonusButton(lines:List<CheckinLine>,width:Int):CheckinLine?{val a=bonusTitle(lines)?:return null
         return only(lines.filter{n(it.text)=="受け取る"&&it.left>width*.5&&it.top>=a.top-60&&it.top<=a.bottom+80})}
     /** 11/25 16:08 感謝祭 layout: after the claim, 「報酬をアンロックして、明日 / 受け取ろう ・988」 with アンロック right of the title. */
-    private fun newUnlockTitle(lines:List<CheckinLine>)=lines.firstOrNull{n(it.text).contains("報酬をアンロックして")}
-    fun unlockTitle(lines:List<CheckinLine>)=lines.firstOrNull{n(it.text).contains("翌日報酬が受け取れます")}?:newUnlockTitle(lines)
-    private fun unlockTitles(lines:List<CheckinLine>)=lines.filter{val t=n(it.text);t.contains("翌日報酬が受け取れます")||t.contains("報酬をアンロックして")}
+    // 12/20 layout: 「翌日に報酬が受け取れる 911」 with 予約 right of the title; 予約 opens the 食堂にゃん亭 page (今すぐ予約).
+    private fun unlockTitleText(t:String)=t.contains("翌日報酬が受け取れます")||t.contains("報酬をアンロックして")||t.contains("翌日に報酬が受け取れる")
+    fun unlockTitle(lines:List<CheckinLine>)=lines.firstOrNull{unlockTitleText(n(it.text))}
+    private fun unlockTitles(lines:List<CheckinLine>)=lines.filter{unlockTitleText(n(it.text))}
     private fun unlockBesides(lines:List<CheckinLine>,a:CheckinLine)=
-        lines.filter{n(it.text)=="アンロック"&&it.left>=a.right-20&&it.top>=a.top-60&&it.top<=a.bottom+80}
+        lines.filter{val t=n(it.text);(t=="アンロック"||t=="予約")&&it.left>=a.right-20&&it.top>=a.top-60&&it.top<=a.bottom+80}
+    /** 12/21: the page 予約 opens. Its yellow 今すぐ予約 is the reservation itself; after it the button reads 予約済み. */
+    fun reservePageButton(lines:List<CheckinLine>)=only(lines.filter{n(it.text)=="今すぐ予約"})
+    fun reservePage(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t=="今すぐ予約"||t=="予約済み"||t.contains("ポイントを予約")}
+    fun reserveDone(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t.contains("予約されました")||t=="予約済み"}
     /** The yellow アンロック tag sits under the title (within 200 px); the button is the one further down in the card. */
     fun unlockButton(lines:List<CheckinLine>):CheckinLine?{val a=only(unlockTitles(lines))?:return null
         return only(below(lines,a,560).filter{n(it.text)=="アンロック"&&it.top-a.bottom>200}+unlockBesides(lines,a))}
@@ -163,7 +168,8 @@ object TikTokCheckinPolicy {
      * Old card: 「明日受け取りに来てください」. Seen 12/17: the unlocked card reads 「明日ログインすると獲得 988」. A button that was
      * merely not read is no proof: it called 12/12-12/17 done while nothing had been unlocked.
      */
-    fun unlockDone(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t.contains("明日受け取りに来てください")||t.contains("明日ログインすると獲得")}
+    // 12/21 reserved card: 「明日ログインするとを受け取れます 911 · 受け取り期限まで…」 with a Go button (never tapped).
+    fun unlockDone(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t.contains("明日受け取りに来てください")||t.contains("明日ログインすると")}
     fun unlockPopup(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t.contains("明日再度受け取りに来て")||t=="リマインドする"}
     /** What a frame after the reserved tap may record. Null: keep waiting. */
     data class AfterTap(val confirmed:Boolean,val reason:String)
@@ -182,6 +188,7 @@ object TikTokCheckinPolicy {
     fun unlockAfterTap(before:List<CheckinLine>,lines:List<CheckinLine>):AfterTap?=when{
         // 12/17 popup: 「特典をアンロックしました / 明日ログインして得られる最大報酬」.
         has(lines,"アンロックしました")&&!has(before,"アンロックしました")->AfterTap(true,"official_unlock_confirmed_reward_tomorrow")
+        reserveDone(lines)&&!reserveDone(before)->AfterTap(true,"official_unlock_reserved_reward_tomorrow")
         has(lines,"明日ログインすると獲得")&&!has(before,"明日ログインすると獲得")->AfterTap(true,"official_unlock_card_done_after_tap")
         has(lines,"明日再度受け取りに来て")&&!has(before,"明日再度受け取りに来て")->AfterTap(true,"official_unlock_confirmed_reward_tomorrow")
         has(lines,"明日受け取りに来てください")&&!has(before,"明日受け取りに来てください")->AfterTap(true,"official_unlock_card_done_after_tap")

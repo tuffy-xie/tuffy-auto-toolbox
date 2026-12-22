@@ -31,10 +31,10 @@ object ManagedAppCleanup {
         foregroundOnly:Boolean=false):JSONObject {
         val out=JSONObject().put("appId",pkg).put("returnedHome",false).put("recentTaskRemoved",false)
             .put("processState","PROCESS_NOT_VERIFIED").put("closeState","CLOSE_LIMITED").put("forceStopped",false)
-        if(pkg==svc.packageName||pkg !in setOf(StartupPolicy.ANA,CheckinApp.RAKUTEN.pkg,CheckinApp.STEAK.pkg,CheckinApp.TIKTOK.pkg)||!safe())return out
+        if(pkg==svc.packageName||(pkg!=StartupPolicy.ANA&&CheckinApp.entries.none{it.pkg==pkg})||!safe())return out
         val ui=Ui(svc)
         val appLabel=runCatching{svc.packageManager.getApplicationLabel(svc.packageManager.getApplicationInfo(pkg,0)).toString()}.getOrDefault("")
-        val aliases=setOf(appLabel,when(pkg){StartupPolicy.ANA->"ANA Pocket";CheckinApp.RAKUTEN.pkg->"楽天PointClub";CheckinApp.TIKTOK.pkg->"TikTok Lite";else->"いきなり！ステーキ"}).filter{it.isNotBlank()}.toSet()
+        val aliases=setOf(appLabel,when(pkg){StartupPolicy.ANA->"ANA Pocket";CheckinApp.RAKUTEN.pkg->"楽天PointClub";CheckinApp.STEAK.pkg->"いきなり！ステーキ";else->CheckinApp.entries.first{it.pkg==pkg}.title}).filter{it.isNotBlank()}.toSet()
         fun act(block:()->Unit):Boolean {if(!safe())return false;return dispatch?.invoke(block)?:run{block();true}}
         suspend fun swipe(x:Int,y:Int,ex:Int,ey:Int,duration:Long){
             kotlinx.coroutines.suspendCancellableCoroutine<Unit>{c->

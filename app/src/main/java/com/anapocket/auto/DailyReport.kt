@@ -149,7 +149,7 @@ object DailyReport {
             "🕐 下次执行 "+(next?.let{(if(TokyoDate.of(it.first)==date)"" else "明天 ")+hm(it.first)+" "+it.second}?:"未安排"),
             "🛠 版本 "+BuildConfig.COMMIT.take(8).ifBlank{BuildConfig.VERSION_NAME})
     }
-    private fun appTitle(a:CheckinApp)=when(a){CheckinApp.RAKUTEN->"楽天";CheckinApp.STEAK->"牛排";CheckinApp.TIKTOK->"TikTok Lite"}
+    private fun appTitle(a:CheckinApp)=when(a){CheckinApp.RAKUTEN->"楽天";CheckinApp.STEAK->"牛排";CheckinApp.TIKTOK->"TikTok Lite";CheckinApp.PEPUP->"Pep Up";CheckinApp.ANAMILE->"ANA Mileage Club"}
     /** Null when nothing chosen has anything to say (today's ANA work off and the optional parts off). */
     fun build(c:Context,date:String=TokyoDate.of(),now:Long=System.currentTimeMillis()):String? {
         val s=Prefs.loadBlocking(c);fun shows(p:DailyDigest.Part)=DailyDigest.shows(c,p)

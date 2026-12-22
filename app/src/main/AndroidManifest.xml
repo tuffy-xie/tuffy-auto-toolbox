@@ -26,6 +26,8 @@
         <package android:name="jp.co.rakuten.pointclub.android" />
         <package android:name="jp.co.pepperfs.android" />
         <package android:name="com.ss.android.ugc.tiktok.lite" />
+        <package android:name="life.pepup.app" />
+        <package android:name="jp.co.ana.anamile" />
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /></intent>
     </queries>
 
