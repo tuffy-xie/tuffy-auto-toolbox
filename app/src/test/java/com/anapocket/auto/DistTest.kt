@@ -113,32 +113,16 @@ class CardsTest {
             Cards.fromTitle("徒歩で5km移動しよう！")!!,
             Cards.fromTitle("徒歩で10km移動しよう！")!!
         )
-        val sel = Cards.select(list, Cat.WALK, 5000)
-        assertEquals(4, sel.matched.size)      // 1,2,3,5 全部入选（含等于上限）
-        assertEquals(1, sel.overLimit.size)    // 10km 超出
-        assertEquals(0, sel.unknown.size)
-        assertEquals(5, sel.discovered)
+        val plan = CategoryRunSelection.plan(list, 5000)
+        assertEquals(4, plan.size)      // 1,2,3,5 全部入选（含等于上限）
     }
 
     @Test
     fun select_marks_unknown() {
         val ok = Cards.fromTitle("徒歩で5km移動しよう！")!!
         val unk = ChallengeCard(Cat.WALK, "徒歩で???移動しよう！", null, "徒歩で???移動しよう！")
-        val sel = Cards.select(listOf(ok, unk), Cat.WALK, 5000)
-        assertEquals(1, sel.matched.size)
-        assertEquals(1, sel.unknown.size)
-    }
-
-    @Test
-    fun select_ignores_other_categories() {
-        val list = listOf(
-            Cards.fromTitle("徒歩で5km移動しよう！")!!,
-            Cards.fromTitle("自転車で5km移動しよう！")!!,
-            Cards.fromTitle("車で5km移動しよう！")!!
-        )
-        val sel = Cards.select(list, Cat.WALK, 5000)
-        assertEquals(1, sel.matched.size)
-        assertEquals(Cat.WALK, sel.matched[0].cat)
+        val plan = CategoryRunSelection.plan(listOf(ok, unk), 5000)
+        assertEquals(1, plan.size)
     }
 
     @Test
@@ -148,8 +132,8 @@ class CardsTest {
             Cards.fromTitle("徒歩で1km移動しよう！")!!,
             Cards.fromTitle("徒歩で3km移動しよう！")!!
         )
-        val sel = Cards.select(list, Cat.WALK, 5000)
-        assertTrue(sel.matched[0].meters!! <= sel.matched[1].meters!!)
-        assertTrue(sel.matched[1].meters!! <= sel.matched[2].meters!!)
+        val plan = CategoryRunSelection.plan(list, 5000)
+        assertTrue(plan[0].meters!! <= plan[1].meters!!)
+        assertTrue(plan[1].meters!! <= plan[2].meters!!)
     }
 }

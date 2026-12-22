@@ -22,7 +22,6 @@ object PendingInitialJoinPolicy {
     fun isolated(a:PendingInitialJoin,p:InitialJoinIsolationProof?,date:String):Boolean =p!=null&&bound(a,date)&&
         a.dispatchPhase.isBlank()&&p.kind==ISOLATION_KIND&&p.date==a.date&&p.key==a.key&&p.runId==a.runId&&
         p.startedAt==a.startedAt&&p.index==a.index&&p.observedAt>=a.startedAt
-    fun scopedPending(categories:List<String>,current:String)=categories.any{it==current}
     /** Unscanned categories are not pending ads. Every recorded pending row still needs a bound isolation. */
     fun independentDailyAllowed(pendingIsolation:List<Boolean>,sameDay:Boolean)=
         sameDay&&pendingIsolation.isNotEmpty()&&pendingIsolation.all{it}

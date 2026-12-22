@@ -20,12 +20,6 @@ class PangleStoreReplayPolicy {
         fun signature(ids: List<String>): String? = ids.filter {
             it != "null" && it != "__root_view__" && !it.startsWith("android:") && !Regex("^cl-\\d+$").matches(it)
         }.distinct().sorted().takeIf { it.size >= 8 }?.joinToString("|")
-        /** An unchanged panel is only a review candidate; delayed official callbacks are real. */
-        fun unchangedBaselineCandidate(returned: Boolean, sameRun: Boolean, initial: Boolean, departed: Boolean,
-            failures: Int, boost: Int, before: Int, expected: Int, steps: List<Int>, labels: List<String>): Boolean =
-            returned && sameRun && !initial && departed && failures == 0 &&
-                OpaqueRecoveryPolicy.outcome(boost, before, expected, steps, labels) == "NO_GAIN"
-        fun mayRetryFromUnchangedPanel() = false
         fun confirmedLateAdvance(returned: Boolean, sameRun: Boolean, initial: Boolean, departed: Boolean,
             boost: Int, before: Int, expected: Int, steps: List<Int>, labels: List<String>): Boolean =
             returned && sameRun && !initial && departed &&

@@ -57,11 +57,6 @@ class H13PendingInitialJoinTest {
         assertTrue(PendingInitialJoinPolicy.isolated(a,proof,date))
         assertEquals(original,a);assertFalse(a.confirmed);assertEquals("AD_OPENING",a.adState)
     }
-    @Test fun bicycleUnknownDoesNotMakeCarOrWalkingScanIncomplete(){
-        assertTrue(PendingInitialJoinPolicy.scopedPending(listOf("BIKE"),"BIKE"))
-        assertFalse(PendingInitialJoinPolicy.scopedPending(listOf("BIKE"),"CAR"))
-        assertFalse(PendingInitialJoinPolicy.scopedPending(listOf("BIKE"),"WALK"))
-    }
     @Test fun productionDailyNavigationStillBlocksOrdinaryPendingButAllowsCompletedScanIsolation(){
         assertTrue(PendingInitialJoinPolicy.blocksDailyNavigation(true,false))
         assertFalse(PendingInitialJoinPolicy.blocksDailyNavigation(true,true))

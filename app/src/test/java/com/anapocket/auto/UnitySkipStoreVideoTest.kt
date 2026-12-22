@@ -8,13 +8,6 @@ class UnitySkipStoreVideoTest {
     private fun labels(name:String):List<String> = javaClass.getResourceAsStream("/unity1117/$name")!!
         .bufferedReader(Charsets.UTF_8).useLines{it.map{l->l.substringAfter(" label=","")}.toList()}
 
-    @Test fun realTimedOutScreenIsRecognisedOnlyInsideUnityActivity() {
-        val ls=labels("skip_store_video_nodes.txt")
-        assertTrue(ls.contains("Skip 打开商店"))
-        assertTrue(UnityClosePolicy.skipStoreVideo(UnityClosePolicy.ACTIVITY,ls))
-        assertFalse(UnityClosePolicy.skipStoreVideo("com.google.android.gms.ads.AdActivity",ls))
-        assertFalse(UnityClosePolicy.skipStoreVideo(null,ls))
-    }
     @Test fun skipControlIsNeverATapTarget() {
         // Same bounds as the dump: Rect(498, 83 - 686, 139) on a 720x1650 screen.
         assertFalse(UnityClosePolicy.storeSkip(UnityClosePolicy.ACTIVITY,"android.widget.Button","Skip 打开商店",true,
@@ -24,10 +17,6 @@ class UnitySkipStoreVideoTest {
     @Test fun playSheetEndCardAndPlayableAreNotTheVideo() {
         val sheet=labels("play_sheet_after_timeout_nodes.txt")
         assertTrue(AdSignals.playSheet("com.android.vending",sheet))
-        assertFalse(UnityClosePolicy.skipStoreVideo(UnityClosePolicy.ACTIVITY,sheet))
-        assertFalse(UnityClosePolicy.skipStoreVideo(UnityClosePolicy.ACTIVITY,listOf("Close","Privacy")))
-        assertFalse(UnityClosePolicy.skipStoreVideo(UnityClosePolicy.ACTIVITY,listOf("打开商店","Privacy")))
-        assertFalse(UnityClosePolicy.skipStoreVideo(UnityClosePolicy.ACTIVITY,listOf("Skip 打开商店")))
     }
 
     /** Video ends by itself at [endAt]; the Play sheet then needs one close, the receipt follows. The canvas keeps moving. */

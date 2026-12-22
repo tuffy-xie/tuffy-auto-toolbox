@@ -58,12 +58,6 @@ object CheckinClock {
         if(due.timeInMillis<=now)due.add(Calendar.DAY_OF_YEAR,1)
         return due.timeInMillis
     }
-    fun protected(now:Long,h:Int,m:Int,enabled:Boolean,deliveredToday:Boolean):Boolean {
-        if(!enabled)return false
-        val due=due(now,h,m).timeInMillis
-        if(now>=due&&!deliveredToday)return true
-        return next(now,h,m)-now<=5*60_000L
-    }
     /** How long check-ins wait for an ANA run that has not started; a started run holds them by itself. */
     const val START_GRACE_MS=15*60_000L
     /**

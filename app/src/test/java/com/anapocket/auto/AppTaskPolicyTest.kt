@@ -58,14 +58,6 @@ class AppTaskPolicyTest {
         assertEquals(at("2026-10-30 09:30:00"),CheckinClock.next(now,9,30))
         assertEquals(CheckinApp.entries.size,CheckinApp.entries.map{it.pkg}.toSet().size)
     }
-    @Test fun midnightProtectionStartsOnPreviousDate(){
-        assertFalse(CheckinClock.protected(at("2026-10-29 23:57:59"),0,3,true,true))
-        assertTrue(CheckinClock.protected(at("2026-10-29 23:58:00"),0,3,true,true))
-        assertTrue(CheckinClock.protected(at("2026-10-30 00:02:59"),0,3,true,false))
-        assertTrue(CheckinClock.protected(at("2026-10-30 00:03:00"),0,3,true,false))
-        assertFalse(CheckinClock.protected(at("2026-10-30 00:04:00"),0,3,true,true))
-    }
-    @Test fun disabledAnaDoesNotCreateProtectionWindow(){assertFalse(CheckinClock.protected(at("2026-10-30 00:02:00"),0,3,false,false))}
     @Test fun expiredCallbacksCannotOperate(){val q=UiOwnership();val t=q.acquire("RAKUTEN","r",0,10,false)!!;var n=0;assertFalse(q.action(t,10,false){n++});assertEquals(0,n)}
     @Test fun protectionRejectsNewAndExistingOrdinaryActions(){val q=UiOwnership();val t=q.acquire("STEAK","s",0,100,false)!!;assertFalse(q.action(t,1,true){fail()});assertNull(UiOwnership().acquire("STEAK","s",0,100,true))}
     @Test fun guideDemonstrationIsNeverAReceipt(){assertFalse(CheckinReceiptPolicy.realReceipt(true,true,true,"1ポイントゲット！"));assertFalse(CheckinReceiptPolicy.realReceipt(false,false,true,"1ポイントゲット！"))}

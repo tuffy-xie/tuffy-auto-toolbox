@@ -79,14 +79,6 @@ object ResumeTapLoop {
 
 /** A manual restart can observe the same dispatched ad, never reserve a replacement. */
 object ChallengeRecoveryPolicy {
-    /** Navigation authority only. It grants neither receipt confirmation nor a replacement ad. */
-    fun liveRestartNavigation(sameAttempt:Boolean,sameDate:Boolean,liveOwner:Boolean,pending:Int,
-        stage:String,elapsedMs:Long,requests:Int):Boolean =
-        sameAttempt&&sameDate&&liveOwner&&pending==1&&stage=="REMOVE_ONLY_OBSERVED_ANA_TASK"&&
-            elapsedMs in 0L..60_000L&&requests==0
-    fun recordedRestartNavigation(bound:Boolean,sameDate:Boolean,pending:Int,stage:String,sameOriginalRun:Boolean,requests:Int,dispatched:Boolean)=
-        bound&&sameDate&&pending==1&&sameOriginalRun&&requests==0&&dispatched&&
-            stage in setOf("REMOVE_ONLY_OBSERVED_ANA_TASK","REMOVED_AND_RELAUNCHED_REVIEW_REQUIRED")
     /**
      * 12/06 01:54 CAR 80km Boost 3: ANA's own 「広告表示に失敗しました」 dialog came before any ad window, so the attempt never
      * shows a departure. The designed one-time restart (official_ad_display_failed_restart_requested) then meets ANA's
@@ -118,8 +110,6 @@ object ChallengeRecoveryPolicy {
      * interruption may own an anonymous prompt, so then only this card is set aside. The joined row's count is never proof
      * that a prompt is one particular interruption, so it never authorises a close: at the limit it is only set aside.
      */
-    /** Codex review A4 (02:30 rule): a second or later joined-detail tap waits for an ANA restart after the previous one. */
-    fun joinedNeedsRestart(used:Int,restartedAfter:Int)=used>=1&&restartedAfter<used
     fun joinedPromptAction(otherOpen:Boolean,identityBound:Boolean,used:Int)=
         if(otherOpen||!identityBound||used>=RESUME_TAP_LIMIT)JoinedPromptAction.SET_ASIDE else JoinedPromptAction.RESUME_BOUND
     /**
@@ -301,8 +291,6 @@ object ChallengeRecoveryPolicy {
      */
     fun soleOpenOwner(rows:List<org.json.JSONObject>,date:String,maxPhase:(org.json.JSONObject)->String? ={null}):String?=
         rows.filter{openInterruption(it,date,maxPhase)}.singleOrNull()?.optString("key")?.takeIf{it.isNotBlank()}
-    /** Codex review A5: every 「再開する」 of the row's current interruption, whichever entry sent it (one account). */
-    fun rowTaps(row:org.json.JSONObject):Int=ResumeQuota.counted(row)
     /** A card whose interruption used all five taps (its own entries are set aside before any prompt search). */
     fun atResumeLimit(row:org.json.JSONObject):Boolean=ResumeQuota.counted(row)>=RESUME_TAP_LIMIT
     /**
@@ -315,7 +303,6 @@ object ChallengeRecoveryPolicy {
         ad.put("officialPromptResumeTapsSent",a.length())
         return a.length()
     }
-    fun sentTaps(ad:org.json.JSONObject)=ad.optJSONArray("officialPromptResumeSentOrdinals")?.length()?:0
     /**
      * Codex review round 4 (02:30 rule): the last restart and ANA's close belong to this interruption only when its five taps
      * were actually sent (counted is not sent), no other open interruption could own the prompt, and no close was already
@@ -329,14 +316,6 @@ object ChallengeRecoveryPolicy {
     fun officialNoGainReady(elapsedMs:Long,loading:Boolean)=elapsedMs>=15_000&&!loading
     fun blockingOfficialLoading(id:String?,className:String,containsScreenCenter:Boolean)=
         className=="android.widget.ProgressBar"&&id?.endsWith("/boost_bar")!=true&&containsScreenCenter
-    /** The native official resume prompt resumes one bound attempt; it is not a new ad entry. */
-    fun officialPromptAllowed(taskState:String,adState:String,reason:String,confirmed:Boolean,initial:Boolean,
-        index:Int,attempts:Int,pendingCount:Int,sameDate:Boolean,boost:Int,before:Int,expected:Int,
-        steps:List<Int>,requests:Int,officialPrompt:Boolean,loadFailureRestart:Boolean=false):Boolean =
-        officialPrompt&&sameDate&&pendingCount==1&&!initial&&requests in 0..1&&boost in 0..4&&
-            steps.size==5&&steps.all{it>0}&&before>0&&expected==before+steps[boost]&&
-            (canResume(taskState,adState,reason,confirmed,index,attempts,true)||
-                loadFailureRestart&&requests==0&&!confirmed&&index==attempts&&attempts in 1..7&&taskState=="UNCONFIRMED"&&adState=="FAILED")
     /** The timed-out ad is gone and ANA's own Boost panel matches this attempt: its outcome can be read there, once per task. */
     fun panelMaySettle(taskState:String,adState:String,reason:String,confirmed:Boolean,initial:Boolean,index:Int,attempts:Int,
         pendingCount:Int,sameDate:Boolean,bound:Boolean,dispatchPhase:String,adSurface:Boolean,priorNoGain:Boolean,outcome:String?,

@@ -26,7 +26,6 @@
 <item name="android:letterSpacing">0</item>
 </style>
 <style name="FlowPrimary" parent="FlowButton"><item name="android:background">@drawable/bg_primary</item><item name="android:textColor">#FFFFFF</item><item name="android:textSize">17sp</item></style>
-<style name="FlowSecondary" parent="FlowButton"><item name="android:background">@drawable/bg_secondary</item><item name="android:textColor">@color/brand</item></style>
 <!-- Full-width list row inside a grouped card: tappable, left-aligned, no chrome. -->
 <style name="RowButton" parent="FlowButton">
 <item name="android:background">@drawable/bg_row</item><item name="android:textColor">@color/row_text</item><item name="android:fontFamily">sans-serif</item><item name="android:textSize">16sp</item>

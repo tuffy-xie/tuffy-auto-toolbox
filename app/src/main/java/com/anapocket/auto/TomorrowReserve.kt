@@ -122,7 +122,6 @@ object TomorrowReservePolicy {
     }
     /** ANA's own confirm dialog after 解除する, with the video button. */
     fun unlockDialog(labels: List<String>) = labels.any { Dist.normalize(it).contains("動画を見てロックを解除") }
-    fun reservedReceipt(labels: List<String>) = labels.any { Dist.normalize(it).contains("参加予約ができました") }
     /** 「参加予約日：2026/12/5」 on the detail: the card is reserved for that day. */
     // Codex review B9: a 参加予約日 label whose date is not valid is a mismatch ("unreadable"), never "no reservation shown".
     // (A label without any date text keeps the earlier reading: no day.)
@@ -202,7 +201,6 @@ class TomorrowReserveStore(private val p: SharedPreferences) {
         if (!mayUnlock(t, cat)) return false
         p.edit().putString(tk(t, cat), "AD_DISPATCHED|$run|" + System.currentTimeMillis()).commit()
     }
-    fun unlockVideos(t: String) = Cat.values().count { tabState(t, it) in setOf("AD_DISPATCHED", "UNLOCKED_BY_AD", "UNLOCK_UNCONFIRMED") }
     fun openCards(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in CARD_OPEN }
     fun reserved(t: String) = p.all.keys.count { it.startsWith("C|$t|") && cardState(t, it.removePrefix("C|$t|")) in setOf("RESERVED", "ALREADY") }
 }

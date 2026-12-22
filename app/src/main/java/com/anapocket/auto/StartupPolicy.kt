@@ -83,10 +83,6 @@ object RoutinePolicy {
     fun reuseChallenges(sameDate:Boolean, currentDayOnly:Boolean,
         scopeVerified:Boolean, pending:Boolean):Boolean =
         sameDate && currentDayOnly && scopeVerified && !pending
-    fun reuseAds(sameDate:Boolean, priorStage:String?, official:Int?, pending:Boolean):Boolean =
-        sameDate && priorStage in setOf("DONE","LIMIT_REACHED","ALREADY_DONE") && official==DAILY_AD_LIMIT && !pending
-
-    fun mayContinue(stopped: Boolean, sameDate: Boolean, phaseBlocked: Boolean) = !stopped && sameDate && !phaseBlocked
     fun stageLabel(stage: String) = when(stage) {
         "STARTUP" -> "打开ANA Pocket与签到"
         "CHALLENGES" -> "接取出行任务并升满Boost"

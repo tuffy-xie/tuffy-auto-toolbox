@@ -25,7 +25,7 @@ class H14Round4dCardRecognitionTest {
         assertNotEquals(daily.key, sponsored.key)
         val lazyRepeats = listOf(sponsored, daily, Cards.fromTitle(oisix)!!, Cards.fromTitle("徒歩で2km移動しよう！")!!)
         assertEquals(listOf(sponsored.key, daily.key), Cards.dedupe(lazyRepeats).map { it.key })
-        assertEquals(2, Cards.select(lazyRepeats.distinctBy { it.key }, Cat.WALK, 5000).matched.size)
+        assertEquals(2, CategoryRunSelection.plan(lazyRepeats.distinctBy { it.key },5000).size)
     }
 
     @Test fun exclusionsAndUnitsStayAsBefore() {

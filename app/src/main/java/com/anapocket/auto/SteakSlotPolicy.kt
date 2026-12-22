@@ -38,7 +38,7 @@ object SteakSlotPolicy {
     }
     /**
      * User 12/03: recognise which free game the home page offers today. The home banner only picks the entry (its stylised
-     * logo OCRs poorly); the page opened behind it decides the flow ([gameOfPage]). Darts and an explicit slot word on one
+     * logo OCRs poorly); the page opened behind it decides the flow ([startPage]). Darts and an explicit slot word on one
      * screen name nothing (the carousel may still move); 毎日チャレンジ alone, with no darts banner, is the slot.
      */
     fun autoEntry(lines:List<CheckinLine>,height:Int):SteakEntry? {
@@ -54,12 +54,6 @@ object SteakSlotPolicy {
             slot!=null->SteakEntry(SteakGame.SLOT,slot)
             else->null
         }
-    }
-    /** The opened page is the proof of the game: the slot's or the darts' own free start page. */
-    fun gameOfPage(text:String):SteakGame? = when{
-        startPage(text)->SteakGame.SLOT
-        CheckinReceiptPolicy.boundDartsStartPage(text,true)->SteakGame.DARTS
-        else->null
     }
     fun startPage(text:String):Boolean {
         val t=plain(text)

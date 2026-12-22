@@ -70,8 +70,3 @@ object RoutineFinalPolicy {
         (if(o.state=="STOPPED")"收尾前已按请求停止" else "收尾前手机任务日期已变化")+"\n逐项结果见各阶段记录，原观看记录保留，未重播"
 }
 
-/** Old unknown rows do not block a capped day; unknowns created by this run do. */
-object RoutineAdCompletion {
-    fun allowed(limitReached:Boolean, blockedReason:String, own:List<Pair<Boolean,Boolean>>):Boolean =
-        own.all{it.first && it.second} && (limitReached || (blockedReason.isBlank() && own.isNotEmpty()))
-}

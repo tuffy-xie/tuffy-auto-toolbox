@@ -81,12 +81,4 @@ object Logger {
     fun tail(n: Int): String = synchronized(this) { lines.takeLast(n).joinToString("\n") }
 
     fun path(): String = file?.absolutePath ?: "(未初始化)"
-
-    fun clear() {
-        synchronized(this) { lines.clear() }
-        try {
-            file?.writeText("")
-        } catch (_: Throwable) {
-        }
-    }
 }

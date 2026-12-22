@@ -45,11 +45,4 @@ class OfficialChallengeBindingTest {
         assertEquals(OfficialChallengeIdentity(3625,null,null),OfficialChallengeBinding.parse(unjoined))
         assertNull(OfficialChallengeBinding.parse(dump().replace("USER_MISSION_ID_KEY=1776612789", "NO_USER_ID_KEY=1776612789")))
     }
-    @Test fun recoveryUsesExactOriginalDurableContextAndOneNavigationBudget(){
-        fun allowed(bound:Boolean=true,date:Boolean=true,pending:Int=1,stage:String="REMOVE_ONLY_OBSERVED_ANA_TASK",run:Boolean=true,requests:Int=0,dispatched:Boolean=true)=
-            ChallengeRecoveryPolicy.recordedRestartNavigation(bound,date,pending,stage,run,requests,dispatched)
-        assertTrue(allowed());assertFalse(allowed(bound=false));assertFalse(allowed(date=false));assertFalse(allowed(pending=2))
-        assertFalse(allowed(run=false));assertFalse(allowed(requests=1));assertFalse(allowed(dispatched=false))
-        assertFalse(allowed(stage="OFFICIAL_RESUME_OBSERVED"));assertFalse(allowed(stage=""))
-    }
 }

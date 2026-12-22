@@ -12,16 +12,4 @@ object Sel {
         "視聴する", "広告を見る", "動画を見る", "広告を視聴", "動画を再生",
         "Watch Ad", "Watch Video", "View Ad", "Play Ad"
     )
-
-    val CLAIM = listOf(
-        "受け取る", "報酬を受け取る", "ポイントを受け取る", "受け取り", "獲得",
-        "Claim", "Get Reward", "Collect"
-    )
-
-    val CLOSE = listOf("閉じる", "広告を閉じる", "Close", "×", "✕", "✖")
-    val SKIP = listOf("スキップ", "Skip Ad", "Skip", "広告をスキップ")
-    val NEXT = listOf("次へ", "続ける", "Next", "Continue")
-    val OK = listOf("OK", "はい", "許可", "Allow", "同意")
-    val JOIN = listOf("参加する", "参加", "エントリー", "応募する")
-
 }

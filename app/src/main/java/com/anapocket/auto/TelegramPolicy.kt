@@ -21,9 +21,6 @@ object TelegramText {
     fun daily(date: String, started: Int, completed: Int, reward: Int, failed: Int, unknown: Int,
         runCompleted: Int, runReward: Int, result: String): String =
         "ANA每日广告｜$date JST\n本次完成 $runCompleted，奖励回执 $runReward\n今日启动 $started/25 · 完成 $completed · 回执 $reward\n失败 $failed · 未确认 $unknown\n$result"
-    fun challenge(date: String, walk: Int, bike: Int, car: Int, any: Int, unknown: Int, result: String): String =
-        "ANA每日任务｜$date JST\n5/5：徒步$walk · 自行车$bike · 车$car · 不限$any\n$result" +
-            (if (unknown > 0) "\n历史未确认 $unknown" else "") + "\nBoost额度不等于积分到账"
     fun reason(reason: String): String = when(reason) {
         "recorded_daily_receipt_counter_unconfirmed_no_replay" -> "原每日广告已播放，但当前次数无法唯一核对该次结果；UNKNOWN保留，已停止且未重播"
         "recorded_daily_receipt_page_unavailable" -> "原每日广告页面未能安全读取；记录保留，已停止且未重播"
