@@ -23,6 +23,16 @@ class TikTokCheckinPolicyTest {
         assertFalse(TikTokCheckinPolicy.backDismissible(nov13Popup+l("獲得ポイント",40,200,300,240)+l("ギフトをもらおう",40,300,300,340)))
         assertFalse(TikTokCheckinPolicy.backDismissible(listOf(l("おめでとう",200,400,500,440),l("OK",300,900,420,940))))
     }
+    /** 12/23 10:01 last OCR: the year-end wording kept the ギフト tab covered for 90 s and blocked all four tasks. */
+    @Test fun yearEndStreakPopupIsClosedButTheGiftPageCardIsNot(){
+        val p=listOf(l("続チェックインでボポイント",139,512,577,548),l("年末年始特別企画! 14日連",138,466,585,502),l("6日間チェックインしました",303,236,626,264),
+            l("を受け取ろう",253,558,465,594),l("@44,800",218,626,500,685),l("チェックイン",273,1161,448,1188),l("ギフ",188,1521,224,1540),l("首貢",53,1521,91,1541))
+        assertTrue(TikTokCheckinPolicy.popup(p))
+        assertTrue(TikTokCheckinPolicy.backDismissible(p))
+        assertNull(TikTokCheckinPolicy.checkinButton(p))
+        val card=listOf(l("14日間連続チェックインで獲",60,454,560,488),l("得",60,493,95,525),l("報酬を受け取ろう",60,1483,300,1515),l("受け取る",540,1494,640,1524))
+        assertFalse(TikTokCheckinPolicy.popup(card))
+    }
     /** 11/13 20:49 manual run: same popup, OCR put a 、 inside the sentence. */
     @Test fun streakPopupWithCommaIsStillThePopup(){
         val comma=nov13Popup.map{if(it.text=="14日連続でチェックインし")l("14日連続でチェックインし、",124,488,582,525) else it}

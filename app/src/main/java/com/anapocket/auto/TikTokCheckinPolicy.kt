@@ -58,7 +58,8 @@ object TikTokCheckinPolicy {
         // its round ✕ and the check-in is then done on the gift page like any other day.
         return Regex("参加する|始める|リマインドする|おめでとう|獲得しました|受け取りに来て|チャンス|連続チェックインに失敗|$STREAK_INVITE").containsMatchIn(t)}
     // 11/13 20:49 OCR split the invitation as 「14日連続でチェックインし、」+「て獲得しよう」.
-    private const val STREAK_INVITE="連続でチェックインし[、,，]?て"
+    // 12/23 10:00 year-end wording: 「年末年始特別企画！14日連続チェックインでポイントを受け取ろう」 (gift page card: 14日間連続…で獲得).
+    private const val STREAK_INVITE="連続でチェックインし[、,，]?て|日連続チェックインで.{0,8}を受け取ろう"
     /** Feed only (never the gift page, whose card has the same words): the 14日連続 invitation may be dismissed with system Back. */
     fun backDismissible(lines:List<CheckinLine>):Boolean {val t=reading(lines)
         return Regex(STREAK_INVITE).containsMatchIn(t)&&!giftPage(lines)}
