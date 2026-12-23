@@ -814,7 +814,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             if(tab!=null){delay(if(ui.click(f,tab))4000 else 1500);continue}
             // 12/23 10:22: a new campaign popup (ふたり駅伝) covered the gift page for 90 s. Any unknown cover seen three times
             // in a row gets one system Back (popup buttons are never pressed); the ギフト tab then opens the page again.
-            if(backs<3&&(TikTokCheckinPolicy.loaded(f.lines)||TikTokCheckinPolicy.reservePage(f.lines))&&++covered>=3){
+            if(backs<3&&TikTokCheckinPolicy.loaded(f.lines)&&++covered>=3){
                 covered=0;backs++;capture("tiktok_gift_covered_back");ui.back();delay(2000)
             }else delay(1500)
         }

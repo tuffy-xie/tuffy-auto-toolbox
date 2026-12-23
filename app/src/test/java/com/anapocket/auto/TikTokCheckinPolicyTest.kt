@@ -54,6 +54,15 @@ class TikTokCheckinPolicyTest {
         assertEquals("OK",TikTokCheckinPolicy.okButton(expired)?.text);assertFalse(TikTokCheckinPolicy.collected(expired))
         assertFalse(TikTokCheckinPolicy.popup(listOf(l("明日ログインするとを受け取れます",60,1154,500,1200),l("受け取り期限まで10:15:17",60,1328,400,1360))))
     }
+    /** 12/23 10:46 last OCR: the page was resumed scrolled down to the reserved card and the bonus card. */
+    @Test fun resumedScrolledGiftPageDec23(){
+        val f=listOf(l("O177,609 >",505,81,660,115),l("TikTokute",290,82,440,118),l("14日間連続チェックインで獲",60,324,560,358),l("得",60,363,95,395),
+            l("明日ログインするとを受け取",60,1025,500,1058),l("Go",560,1039,600,1070),l("報酬を受け取ろう",60,1354,300,1386),l("受け取る",540,1363,640,1393),l("1,900",100,1398,170,1425),l("0/10回愛け取り済み",60,1456,300,1482))
+        assertTrue(TikTokCheckinPolicy.loaded(f));assertFalse(TikTokCheckinPolicy.popup(f))
+        assertEquals(177609L,TikTokCheckinPolicy.balance(f))
+        assertEquals(0,TikTokCheckinPolicy.bonusCount(f));assertEquals("受け取る",TikTokCheckinPolicy.bonusButton(f,720)?.text)
+        assertTrue(TikTokCheckinPolicy.unlockDone(f))
+    }
     /** 11/13 20:49 manual run: same popup, OCR put a 、 inside the sentence. */
     @Test fun streakPopupWithCommaIsStillThePopup(){
         val comma=nov13Popup.map{if(it.text=="14日連続でチェックインし")l("14日連続でチェックインし、",124,488,582,525) else it}

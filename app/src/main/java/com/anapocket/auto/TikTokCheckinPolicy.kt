@@ -49,8 +49,9 @@ object TikTokCheckinPolicy {
     /** Feed or gift page is on screen (possibly under a popup). */
     // 11/29 14:00: a gift page resumed scrolled down shows only the compact 「P142,031 >」 balance at the top.
     fun loaded(lines:List<CheckinLine>)=lines.any{val t=n(it.text);giftLabel.matches(t)||pointsHeader.containsMatchIn(t)||Regex("^首[页頁]$").matches(t)||
-        it.top<250&&compactBalance.matches(t)}
-    private val compactBalance=Regex("^P[0-9]{1,3}(?:,[0-9]{3})+>?$")
+        it.top<250&&compactBalance.matches(t)}||reservePage(lines)
+    // 12/23 10:46: the coin was read as 「O177,609 >」, so a scrolled gift page counted as not loaded.
+    private val compactBalance=Regex("^[PO][0-9]{1,3}(?:,[0-9]{3})+>?$")
     /** OCR returns lines in block order, not reading order; a sentence split over two lines is only whole when sorted. */
     private fun reading(lines:List<CheckinLine>)=lines.sortedWith(compareBy({it.top},{it.left})).joinToString(""){n(it.text)}
     fun popup(lines:List<CheckinLine>):Boolean {val kept=claimedButton(lines);val t=reading(if(kept==null)lines else lines-kept)
@@ -144,8 +145,8 @@ object TikTokCheckinPolicy {
     // 11/25 感謝祭 layout: the same card reads 「報酬を受け取ろう 2,400 · 0/10回 受け取り済み」. 「今日の報酬を受け取ろう」 is the claim card.
     private fun bonusTitleText(t:String)=t.contains("ボーナス報酬を")||t.startsWith("報酬を受け取ろう")
     private fun counter(lines:List<CheckinLine>,a:CheckinLine)=
-        // 11/29 12:37 OCR read the counter as 「0/1o回受け取り済み」.
-        below(lines,a,330).firstNotNullOfOrNull{Regex("([0-9]+)/1[0oOＯ]回受け取り済み").find(n(it.text))?.groupValues?.get(1)?.toInt()}
+        // 11/29 12:37 OCR read the counter as 「0/1o回受け取り済み」, 12/23 as 「0/10回愛け取り済み」.
+        below(lines,a,330).firstNotNullOfOrNull{Regex("([0-9]+)/1[0oOＯ]回.け取り済み").find(n(it.text))?.groupValues?.get(1)?.toInt()}
     // Review R2: two bonus cards that both show a counter name no card, so neither their count nor their button is used.
     fun bonusTitle(lines:List<CheckinLine>):CheckinLine?{val all=lines.filter{bonusTitleText(n(it.text))}
         val counted=all.filter{counter(lines,it)!=null}
