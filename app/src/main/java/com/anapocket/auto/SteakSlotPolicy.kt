@@ -1,5 +1,7 @@
 package com.anapocket.auto
 
+import kotlin.math.abs
+
 /** Which free daily game いきなり！ステーキ currently offers; chosen in the app's check-in settings. */
 enum class SteakGame(val label:String) { AUTO("自动识别"), SLOT("老虎机"), DARTS("飞镖");
     companion object { fun of(name:String?)=entries.firstOrNull{it.name==name}?:AUTO }
@@ -55,6 +57,23 @@ object SteakSlotPolicy {
             else->null
         }
     }
+    // ---- 12/23: a game nobody has seen yet (the slot is 「12月限定」). Same rules: free, one press of its one start button. ----
+    private val gameWord=Regex("ゲーム|ルーレット|くじ|ガチャ|ビンゴ|サイコロ|みくじ|チャレンジ|抽選|当たる")
+    private val dailyWord=Regex("1日1回|毎日|日チャレンジ")
+    private val startWord=Regex("^(START|スタート(する)?|ゲーム(を)?スタート|チャレンジ(する)?|挑戦する|あそぶ|遊ぶ|プレイ(する)?|引く|くじを引く|回す|まわす)$",RegexOption.IGNORE_CASE)
+    private val goOnWord=Regex("^(STOP|ストップ|止める|とめる|タップ|TAP|引く|めくる|OPEN|開ける|あける|投げる)$",RegexOption.IGNORE_CASE)
+    private val notFree=Regex("有料|購入|支払|決済|注文|会員登録|課金")
+    /** A home banner naming some daily game. Navigation only: the page behind it must still be [freeGamePage]. */
+    fun anyGameEntry(lines:List<CheckinLine>,height:Int):CheckinLine? =lines.filter{it.top>height*.08&&it.bottom<height*.72&&gameWord.containsMatchIn(plain(it.text))}
+        .filter{a->val near=lines.filter{abs(it.y-a.y)<height*.06}.joinToString(""){plain(it.text)};dailyWord.containsMatchIn(near)&&!excluded.containsMatchIn(near)}
+        .maxByOrNull{it.y}
+    fun anyStart(lines:List<CheckinLine>)=lines.filter{startWord.matches(plain(it.text))}.singleOrNull()
+    fun freeGamePage(lines:List<CheckinLine>):Boolean {
+        val t=lines.joinToString(""){plain(it.text)}
+        return anyStart(lines)!=null&&Regex("肉マネー|クーポン").containsMatchIn(t)&&Regex("GET|ゲット|当た|獲得|チャレンジ",RegexOption.IGNORE_CASE).containsMatchIn(t)&&!notFree.containsMatchIn(t)
+    }
+    /** The one control a started unknown game waits for. */
+    fun goOn(lines:List<CheckinLine>)=lines.filter{goOnWord.matches(plain(it.text))}.singleOrNull()
     fun startPage(text:String):Boolean {
         val t=plain(text)
         return (t.contains("スロットの絵柄") ||(t.contains("絵柄")&&t.contains("そろえて"))) && !Regex("有料|購入が必要|支払い|決済").containsMatchIn(t)

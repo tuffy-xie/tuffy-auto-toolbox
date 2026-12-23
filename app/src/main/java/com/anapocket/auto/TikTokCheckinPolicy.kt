@@ -79,6 +79,36 @@ object TikTokCheckinPolicy {
     /** Review G1: the texts of a page where a card was not found, in reading order, redacted, long digit runs masked. */
     fun missDigest(lines:List<CheckinLine>)=DiagnosticPrivacy.redact(lines.sortedWith(compareBy({it.top},{it.left}))
         .joinToString(" | "){it.top.toString()+":"+it.text.replace(Regex("[0-9]{6,}"),"#")}).replace("\n"," ").take(900)
+    // ---- 12/23: what to look for when the known card is not there ----
+    private val checkinWord=Regex("チェックイン|ログインボーナス|連続ログイン")
+    private val notCheckin=Regex("失敗|明日|友達|招待|AD|広告|動画|しない|しました|済|ルーレット|カムバック")
+    private val pressWord=Regex("^(今すぐ|今日の?)?(チェックイン|受け取る|受取|獲得する|もらう|GET)(する)?$")
+    /** Any card about checking in, whatever its title, with exactly one press word beside or under it on the whole page. */
+    fun looseCheckinButton(lines:List<CheckinLine>):CheckinLine?{
+        val press=lines.filter{pressWord.matches(n(it.text))}
+        val named=press.filter{checkinWord.containsMatchIn(n(it.text))}
+        if(named.isNotEmpty())return only(named)
+        val cards=lines.filter{checkinWord.containsMatchIn(n(it.text))&&!notCheckin.containsMatchIn(n(it.text))}
+        return only(press.filter{b->cards.any{a->b.left>=a.right-20&&b.top>=a.top-60&&b.top<=a.bottom+80}})
+    }
+    fun looseCheckinDone(lines:List<CheckinLine>)=lines.any{Regex("明日チェックイン|チェックイン(済|完了)|本日.{0,6}チェックイン.{0,4}(済|完了|しました)").containsMatchIn(n(it.text))}
+    /**
+     * The streak popup's own チェックイン is the daily check-in too. Used only when that popup cannot be closed.
+     * It shows today's cell; the popup after the check-in (明日チェックインして…) has no such button.
+     */
+    fun popupCheckinButton(lines:List<CheckinLine>):CheckinLine?{
+        if(giftPage(lines)||streakDays(lines)==null&&!Regex(STREAK_INVITE).containsMatchIn(reading(lines)))return null
+        if(lines.none{n(it.text)=="今日"})return null
+        return only(lines.filter{n(it.text)=="チェックイン"})
+    }
+    /** 「7日間チェックインしました」 on a streak popup. */
+    fun streakDays(lines:List<CheckinLine>)=lines.firstNotNullOfOrNull{Regex("([0-9]{1,3})日間チェックインしました").find(n(it.text))?.groupValues?.get(1)?.toInt()}
+    fun streakAdvanced(before:List<CheckinLine>,after:List<CheckinLine>):Boolean{val a=streakDays(before)?:return false;val b=streakDays(after)?:return false;return b==a+1}
+    /** The points page by its content when its header words have changed: at least three independent signs. */
+    fun giftLike(lines:List<CheckinLine>):Boolean{val t=lines.map{n(it.text)}
+        return listOf(Regex("[0-9]円分"),Regex("^(換金|交換|換金する|交換する)$|換金可能"),Regex("^=?[PO]?[0-9]{1,3}(,[0-9]{3})+>?$"),Regex("日間?連続チェックイン"),Regex("報酬を|の報酬"),
+            Regex("友達|招待"),Regex("おすすめ"),Regex("^(プレイ|回す|受け取る|参加する)$"),Regex("ポイント")).count{r->t.any{r.containsMatchIn(it)}}>=3&&
+            t.none{giftLabel.matches(it)}}
     fun checkinButton(lines:List<CheckinLine>):CheckinLine?{val a=only(strictCheckinTitles(lines))?:return null
         return only(below(lines,a,650).filter{n(it.text)=="チェックイン"}+receivesBeside(lines,a))}
     /** After today's check-in the button turns grey (明日チェックインして…) or becomes an optional ad offer. */
@@ -89,7 +119,9 @@ object TikTokCheckinPolicy {
         val strip=below(lines,a,650).map{n(it.text)}
         if(receiveBeside(lines,a)==null&&strip.none{it=="チェックイン"}&&strip.contains("明日")&&!strip.contains("今日"))return true
         return below(lines,a,650).any{val t=n(it.text);t.startsWith("明日チェックインして")||Regex("^[0-9,]+ポイントを獲得").containsMatchIn(t)}}
-    private fun claimTitles(lines:List<CheckinLine>)=lines.filter{val t=n(it.text);t.contains("今日の報酬を受け取る")||t.contains("今日の報酬を受け取ろう")}
+    // 12/23: the last form covers the same card under a slightly different sentence (報酬/ポイント, 受け取/獲得/もらう).
+    private fun claimTitles(lines:List<CheckinLine>)=lines.filter{val t=n(it.text);t.contains("今日の報酬を受け取る")||t.contains("今日の報酬を受け取ろう")||
+        Regex("^(今日|本日|昨日)の?(予約)?(報酬|ポイント|特典)[をが](受け取|獲得し|もら)").containsMatchIn(t)&&!Regex("AD|広告|動画|友達").containsMatchIn(t)}
     fun claimTitle(lines:List<CheckinLine>)=claimTitles(lines).firstOrNull()
     /**
      * 「報酬 607」 inside the claim card. 11/15 07:32 a floating 「300ポイントを獲得 AD」 offer covered the card title and OCR
@@ -156,11 +188,12 @@ object TikTokCheckinPolicy {
         return only(lines.filter{n(it.text)=="受け取る"&&it.left>width*.5&&it.top>=a.top-60&&it.top<=a.bottom+80})}
     /** 11/25 16:08 感謝祭 layout: after the claim, 「報酬をアンロックして、明日 / 受け取ろう ・988」 with アンロック right of the title. */
     // 12/20 layout: 「翌日に報酬が受け取れる 911」 with 予約 right of the title; 予約 opens the 食堂にゃん亭 page (今すぐ予約).
-    private fun unlockTitleText(t:String)=t.contains("翌日報酬が受け取れます")||t.contains("報酬をアンロックして")||t.contains("翌日に報酬が受け取れる")
+    private fun unlockTitleText(t:String)=t.contains("翌日報酬が受け取れます")||t.contains("報酬をアンロックして")||t.contains("翌日に報酬が受け取れる")||
+        Regex("^(翌日|明日)(に|の)?(報酬|ポイント|特典)[をが](受け取れ|もらえ|予約|アンロック)").containsMatchIn(t)&&!Regex("AD|広告|動画|友達|チェックイン").containsMatchIn(t)
     fun unlockTitle(lines:List<CheckinLine>)=lines.firstOrNull{unlockTitleText(n(it.text))}
     private fun unlockTitles(lines:List<CheckinLine>)=lines.filter{unlockTitleText(n(it.text))}
     private fun unlockBesides(lines:List<CheckinLine>,a:CheckinLine)=
-        lines.filter{val t=n(it.text);(t=="アンロック"||t=="予約")&&it.left>=a.right-20&&it.top>=a.top-60&&it.top<=a.bottom+80}
+        lines.filter{val t=n(it.text);(t=="アンロック"||t=="予約"||t=="予約する"||t=="アンロックする")&&it.left>=a.right-20&&it.top>=a.top-60&&it.top<=a.bottom+80}
     /** 12/21: the page 予約 opens. Its yellow 今すぐ予約 is the reservation itself; after it the button reads 予約済み. */
     fun reservePageButton(lines:List<CheckinLine>)=only(lines.filter{n(it.text)=="今すぐ予約"})
     fun reservePage(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t=="今すぐ予約"||t=="予約済み"||t.contains("ポイントを予約")}
