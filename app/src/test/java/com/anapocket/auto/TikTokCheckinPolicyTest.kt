@@ -43,6 +43,17 @@ class TikTokCheckinPolicyTest {
         assertTrue(TikTokCheckinPolicy.loaded(cover))
         assertNull(TikTokCheckinPolicy.giftTab(cover,1650))
     }
+    /** 12/22 10:02 collect page (log text) and the 12/23 10:42 expired notice over the reserve page. */
+    @Test fun collectPageAndExpiredNoticeDec23(){
+        val page=listOf(l("食堂にゃん享",151,151,570,215),l("P911",340,896,450,930),l("ポイントを取得",489,1085,628,1110),l("ポイントを予約",91,1089,230,1112),l("今すぐ受け取る",200,1294,520,1340))
+        assertEquals("今すぐ受け取る",TikTokCheckinPolicy.collectButton(page)?.text)
+        assertTrue(TikTokCheckinPolicy.reservePage(page));assertFalse(TikTokCheckinPolicy.collected(page));assertFalse("bonus counter",TikTokCheckinPolicy.collected(listOf(l("0/10回 受け取り済み",100,900,400,930))));assertFalse(TikTokCheckinPolicy.popup(page))
+        assertTrue(TikTokCheckinPolicy.collected(page.dropLast(1)+l("911ポイントを獲得しました",150,800,560,840)))
+        val expired=listOf(l("911ポイントの期限が切れ",141,550,580,588),l("ました",305,596,415,632),l("12月22日に報酬を受け取らなかったた",135,663,585,690),l("OK",338,853,382,880),l("今すぐ予約",240,1290,480,1345))
+        assertTrue(TikTokCheckinPolicy.expiredNotice(expired));assertTrue(TikTokCheckinPolicy.popup(expired))
+        assertEquals("OK",TikTokCheckinPolicy.okButton(expired)?.text);assertFalse(TikTokCheckinPolicy.collected(expired))
+        assertFalse(TikTokCheckinPolicy.popup(listOf(l("明日ログインするとを受け取れます",60,1154,500,1200),l("受け取り期限まで10:15:17",60,1328,400,1360))))
+    }
     /** 11/13 20:49 manual run: same popup, OCR put a 、 inside the sentence. */
     @Test fun streakPopupWithCommaIsStillThePopup(){
         val comma=nov13Popup.map{if(it.text=="14日連続でチェックインし")l("14日連続でチェックインし、",124,488,582,525) else it}

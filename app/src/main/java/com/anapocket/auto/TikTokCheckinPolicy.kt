@@ -58,7 +58,7 @@ object TikTokCheckinPolicy {
         // its round ✕ and the check-in is then done on the gift page like any other day.
         // 12/23 10:25: a few seconds after the receipt its title turned into 「明日チェックインしてを獲得しよう」 and hid the page for
         // the other three tasks; the 「7日間チェックインしました」 bubble is on every streak popup and never on the page itself.
-        return Regex("[0-9]日間チェックインしました|参加する|始める|リマインドする|おめでとう|獲得しました|受け取りに来て|チャンス|連続チェックインに失敗|$STREAK_INVITE").containsMatchIn(t)}
+        return Regex("期限が切れ|[0-9]日間チェックインしました|参加する|始める|リマインドする|おめでとう|獲得しました|受け取りに来て|チャンス|連続チェックインに失敗|$STREAK_INVITE").containsMatchIn(t)}
     // 11/13 20:49 OCR split the invitation as 「14日連続でチェックインし、」+「て獲得しよう」.
     // 12/23 10:00 year-end wording: 「年末年始特別企画！14日連続チェックインでポイントを受け取ろう」 (gift page card: 14日間連続…で獲得).
     private const val STREAK_INVITE="連続でチェックインし[、,，]?て|日連続チェックインで.{0,8}を受け取ろう"
@@ -163,6 +163,12 @@ object TikTokCheckinPolicy {
     /** 12/21: the page 予約 opens. Its yellow 今すぐ予約 is the reservation itself; after it the button reads 予約済み. */
     fun reservePageButton(lines:List<CheckinLine>)=only(lines.filter{n(it.text)=="今すぐ予約"})
     fun reservePage(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t=="今すぐ予約"||t=="予約済み"||t.contains("ポイントを予約")}
+    /** 12/22: 受け取る on the claim card opens the same page; its 今すぐ受け取る is the claim itself (never pressed, 911 points expired). */
+    fun collectButton(lines:List<CheckinLine>)=only(lines.filter{n(it.text)=="今すぐ受け取る"})
+    /** Official words after that press. The button merely gone is no receipt. */
+    fun collected(lines:List<CheckinLine>)=Regex("獲得しました|受け取りました|(?<!回)受け取り済み").containsMatchIn(reading(lines))
+    /** 12/23: 「911ポイントの期限が切れました」 lies over the page and hides 今すぐ予約. */
+    fun expiredNotice(lines:List<CheckinLine>)=reading(lines).contains("期限が切れ")
     fun reserveDone(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t.contains("予約されました")||t=="予約済み"}
     /** The yellow アンロック tag sits under the title (within 200 px); the button is the one further down in the card. */
     fun unlockButton(lines:List<CheckinLine>):CheckinLine?{val a=only(unlockTitles(lines))?:return null
