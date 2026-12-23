@@ -23,6 +23,46 @@ class TikTokCheckinPolicyTest {
         assertFalse(TikTokCheckinPolicy.backDismissible(nov13Popup+l("獲得ポイント",40,200,300,240)+l("ギフトをもらおう",40,300,300,340)))
         assertFalse(TikTokCheckinPolicy.backDismissible(listOf(l("おめでとう",200,400,500,440),l("OK",300,900,420,940))))
     }
+    /** 12/23 10:01 last OCR: the year-end wording kept the ギフト tab covered for 90 s and blocked all four tasks. */
+    @Test fun yearEndStreakPopupIsClosedButTheGiftPageCardIsNot(){
+        val p=listOf(l("続チェックインでボポイント",139,512,577,548),l("年末年始特別企画! 14日連",138,466,585,502),l("6日間チェックインしました",303,236,626,264),
+            l("を受け取ろう",253,558,465,594),l("@44,800",218,626,500,685),l("チェックイン",273,1161,448,1188),l("ギフ",188,1521,224,1540),l("首貢",53,1521,91,1541))
+        assertTrue(TikTokCheckinPolicy.popup(p))
+        assertTrue(TikTokCheckinPolicy.backDismissible(p))
+        assertNull(TikTokCheckinPolicy.checkinButton(p))
+        val card=listOf(l("14日間連続チェックインで獲",60,454,560,488),l("得",60,493,95,525),l("報酬を受け取ろう",60,1483,300,1515),l("受け取る",540,1494,640,1524))
+        assertFalse(TikTokCheckinPolicy.popup(card))
+    }
+    /** 12/23 10:25 real screens: the receipt popup a few seconds later, and the ふたり駅伝 cover over the gift page. */
+    @Test fun receiptPopupStaysAPopupAfterItsTitleChanges(){
+        val later=listOf(l("7日間チェックインしました",311,235,610,265),l("明日チェックインしてを獲",60,490,590,525),l("得しよう",280,535,440,570),
+            l("1,600",220,600,400,660),l("60ポイントを獲得 AD",210,1040,510,1075))
+        assertTrue(TikTokCheckinPolicy.popup(later))
+        val cover=listOf(l("あなたのポイント",67,480,242,505),l("1,696円分",68,520,300,565),l("換金",548,537,600,563),l("友達と楽しくふたり駅伝で遊",75,1095,647,1140),l("今すぐ遊ぶ",285,1450,436,1482))
+        assertFalse(TikTokCheckinPolicy.giftPage(cover))
+        assertTrue(TikTokCheckinPolicy.loaded(cover))
+        assertNull(TikTokCheckinPolicy.giftTab(cover,1650))
+    }
+    /** 12/22 10:02 collect page (log text) and the 12/23 10:42 expired notice over the reserve page. */
+    @Test fun collectPageAndExpiredNoticeDec23(){
+        val page=listOf(l("食堂にゃん享",151,151,570,215),l("P911",340,896,450,930),l("ポイントを取得",489,1085,628,1110),l("ポイントを予約",91,1089,230,1112),l("今すぐ受け取る",200,1294,520,1340))
+        assertEquals("今すぐ受け取る",TikTokCheckinPolicy.collectButton(page)?.text)
+        assertTrue(TikTokCheckinPolicy.reservePage(page));assertFalse(TikTokCheckinPolicy.collected(page));assertFalse("bonus counter",TikTokCheckinPolicy.collected(listOf(l("0/10回 受け取り済み",100,900,400,930))));assertFalse(TikTokCheckinPolicy.popup(page))
+        assertTrue(TikTokCheckinPolicy.collected(page.dropLast(1)+l("911ポイントを獲得しました",150,800,560,840)))
+        val expired=listOf(l("911ポイントの期限が切れ",141,550,580,588),l("ました",305,596,415,632),l("12月22日に報酬を受け取らなかったた",135,663,585,690),l("OK",338,853,382,880),l("今すぐ予約",240,1290,480,1345))
+        assertTrue(TikTokCheckinPolicy.expiredNotice(expired));assertTrue(TikTokCheckinPolicy.popup(expired))
+        assertEquals("OK",TikTokCheckinPolicy.okButton(expired)?.text);assertFalse(TikTokCheckinPolicy.collected(expired))
+        assertFalse(TikTokCheckinPolicy.popup(listOf(l("明日ログインするとを受け取れます",60,1154,500,1200),l("受け取り期限まで10:15:17",60,1328,400,1360))))
+    }
+    /** 12/23 10:46 last OCR: the page was resumed scrolled down to the reserved card and the bonus card. */
+    @Test fun resumedScrolledGiftPageDec23(){
+        val f=listOf(l("O177,609 >",505,81,660,115),l("TikTokute",290,82,440,118),l("14日間連続チェックインで獲",60,324,560,358),l("得",60,363,95,395),
+            l("明日ログインするとを受け取",60,1025,500,1058),l("Go",560,1039,600,1070),l("報酬を受け取ろう",60,1354,300,1386),l("受け取る",540,1363,640,1393),l("1,900",100,1398,170,1425),l("0/10回愛け取り済み",60,1456,300,1482))
+        assertTrue(TikTokCheckinPolicy.loaded(f));assertFalse(TikTokCheckinPolicy.popup(f))
+        assertEquals(177609L,TikTokCheckinPolicy.balance(f))
+        assertEquals(0,TikTokCheckinPolicy.bonusCount(f));assertEquals("受け取る",TikTokCheckinPolicy.bonusButton(f,720)?.text)
+        assertTrue(TikTokCheckinPolicy.unlockDone(f))
+    }
     /** 11/13 20:49 manual run: same popup, OCR put a 、 inside the sentence. */
     @Test fun streakPopupWithCommaIsStillThePopup(){
         val comma=nov13Popup.map{if(it.text=="14日連続でチェックインし")l("14日連続でチェックインし、",124,488,582,525) else it}

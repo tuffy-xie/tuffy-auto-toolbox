@@ -49,16 +49,20 @@ object TikTokCheckinPolicy {
     /** Feed or gift page is on screen (possibly under a popup). */
     // 11/29 14:00: a gift page resumed scrolled down shows only the compact 「P142,031 >」 balance at the top.
     fun loaded(lines:List<CheckinLine>)=lines.any{val t=n(it.text);giftLabel.matches(t)||pointsHeader.containsMatchIn(t)||Regex("^首[页頁]$").matches(t)||
-        it.top<250&&compactBalance.matches(t)}
-    private val compactBalance=Regex("^P[0-9]{1,3}(?:,[0-9]{3})+>?$")
+        it.top<250&&compactBalance.matches(t)}||reservePage(lines)
+    // 12/23 10:46: the coin was read as 「O177,609 >」, so a scrolled gift page counted as not loaded.
+    private val compactBalance=Regex("^[PO][0-9]{1,3}(?:,[0-9]{3})+>?$")
     /** OCR returns lines in block order, not reading order; a sentence split over two lines is only whole when sorted. */
     private fun reading(lines:List<CheckinLine>)=lines.sortedWith(compareBy({it.top},{it.left})).joinToString(""){n(it.text)}
     fun popup(lines:List<CheckinLine>):Boolean {val kept=claimedButton(lines);val t=reading(if(kept==null)lines else lines-kept)
         // 11/11 07:30: on launch the feed showed 「14日連続でチェックインして獲得しよう」 over the ギフト tab; it is closed with
         // its round ✕ and the check-in is then done on the gift page like any other day.
-        return Regex("参加する|始める|リマインドする|おめでとう|獲得しました|受け取りに来て|チャンス|連続チェックインに失敗|$STREAK_INVITE").containsMatchIn(t)}
+        // 12/23 10:25: a few seconds after the receipt its title turned into 「明日チェックインしてを獲得しよう」 and hid the page for
+        // the other three tasks; the 「7日間チェックインしました」 bubble is on every streak popup and never on the page itself.
+        return Regex("期限が切れ|[0-9]日間チェックインしました|参加する|始める|リマインドする|おめでとう|獲得しました|受け取りに来て|チャンス|連続チェックインに失敗|$STREAK_INVITE").containsMatchIn(t)}
     // 11/13 20:49 OCR split the invitation as 「14日連続でチェックインし、」+「て獲得しよう」.
-    private const val STREAK_INVITE="連続でチェックインし[、,，]?て"
+    // 12/23 10:00 year-end wording: 「年末年始特別企画！14日連続チェックインでポイントを受け取ろう」 (gift page card: 14日間連続…で獲得).
+    private const val STREAK_INVITE="連続でチェックインし[、,，]?て|日連続チェックインで.{0,8}を受け取ろう"
     /** Feed only (never the gift page, whose card has the same words): the 14日連続 invitation may be dismissed with system Back. */
     fun backDismissible(lines:List<CheckinLine>):Boolean {val t=reading(lines)
         return Regex(STREAK_INVITE).containsMatchIn(t)&&!giftPage(lines)}
@@ -141,8 +145,8 @@ object TikTokCheckinPolicy {
     // 11/25 感謝祭 layout: the same card reads 「報酬を受け取ろう 2,400 · 0/10回 受け取り済み」. 「今日の報酬を受け取ろう」 is the claim card.
     private fun bonusTitleText(t:String)=t.contains("ボーナス報酬を")||t.startsWith("報酬を受け取ろう")
     private fun counter(lines:List<CheckinLine>,a:CheckinLine)=
-        // 11/29 12:37 OCR read the counter as 「0/1o回受け取り済み」.
-        below(lines,a,330).firstNotNullOfOrNull{Regex("([0-9]+)/1[0oOＯ]回受け取り済み").find(n(it.text))?.groupValues?.get(1)?.toInt()}
+        // 11/29 12:37 OCR read the counter as 「0/1o回受け取り済み」, 12/23 as 「0/10回愛け取り済み」.
+        below(lines,a,330).firstNotNullOfOrNull{Regex("([0-9]+)/1[0oOＯ]回.け取り済み").find(n(it.text))?.groupValues?.get(1)?.toInt()}
     // Review R2: two bonus cards that both show a counter name no card, so neither their count nor their button is used.
     fun bonusTitle(lines:List<CheckinLine>):CheckinLine?{val all=lines.filter{bonusTitleText(n(it.text))}
         val counted=all.filter{counter(lines,it)!=null}
@@ -160,6 +164,12 @@ object TikTokCheckinPolicy {
     /** 12/21: the page 予約 opens. Its yellow 今すぐ予約 is the reservation itself; after it the button reads 予約済み. */
     fun reservePageButton(lines:List<CheckinLine>)=only(lines.filter{n(it.text)=="今すぐ予約"})
     fun reservePage(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t=="今すぐ予約"||t=="予約済み"||t.contains("ポイントを予約")}
+    /** 12/22: 受け取る on the claim card opens the same page; its 今すぐ受け取る is the claim itself (never pressed, 911 points expired). */
+    fun collectButton(lines:List<CheckinLine>)=only(lines.filter{n(it.text)=="今すぐ受け取る"})
+    /** Official words after that press. The button merely gone is no receipt. */
+    fun collected(lines:List<CheckinLine>)=Regex("獲得しました|受け取りました|(?<!回)受け取り済み").containsMatchIn(reading(lines))
+    /** 12/23: 「911ポイントの期限が切れました」 lies over the page and hides 今すぐ予約. */
+    fun expiredNotice(lines:List<CheckinLine>)=reading(lines).contains("期限が切れ")
     fun reserveDone(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t.contains("予約されました")||t=="予約済み"}
     /** The yellow アンロック tag sits under the title (within 200 px); the button is the one further down in the card. */
     fun unlockButton(lines:List<CheckinLine>):CheckinLine?{val a=only(unlockTitles(lines))?:return null

@@ -805,12 +805,18 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     private suspend fun tiktokTop(){repeat(6){ui.swipe((screenHeight*.21).toInt(),(screenHeight*.88).toInt(),300)}}
     private suspend fun tiktokGift():CheckinFrame {
         val until=SystemClock.elapsedRealtime()+90_000
+        var covered=0;var backs=0
         while(SystemClock.elapsedRealtime()<until){
             val raw=frame()
             val f=if(TikTokCheckinPolicy.giftPage(raw.lines))raw else tiktokSettle(raw,allowBack=true)
             if(TikTokCheckinPolicy.giftPage(f.lines)){tiktokTop();return tiktokSettle(frame())}
             val tab=TikTokCheckinPolicy.giftTab(f.lines,screenHeight)
-            if(tab!=null&&ui.click(f,tab))delay(4000) else delay(1500)
+            if(tab!=null){delay(if(ui.click(f,tab))4000 else 1500);continue}
+            // 12/23 10:22: a new campaign popup (ふたり駅伝) covered the gift page for 90 s. Any unknown cover seen three times
+            // in a row gets one system Back (popup buttons are never pressed); the ギフト tab then opens the page again.
+            if(backs<3&&TikTokCheckinPolicy.loaded(f.lines)&&++covered>=3){
+                covered=0;backs++;capture("tiktok_gift_covered_back");ui.back();delay(2000)
+            }else delay(1500)
         }
         capture("tiktok_gift_page_load_timeout");error("tiktok_gift_page_load_timeout")
     }
@@ -908,9 +914,19 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         if(reserved("claim")){set("claim",CheckinState.UNCONFIRMED,"prior_claim_submission_no_replay",capture("tiktok_claim_review"));return}
         val amount=TikTokCheckinPolicy.claimAmount(f.lines);capture("tiktok_claim_card")
         reserveAndClick("claim",f,button!!,"claim_button_changed")
-        val until=SystemClock.elapsedRealtime()+20_000
+        var until=SystemClock.elapsedRealtime()+20_000
+        var pageTapped=false
         while(SystemClock.elapsedRealtime()<until){
-            delay(1500);val r=tiktokSettle(frame())
+            delay(1500);val raw=frame()
+            // The page's own 今すぐ受け取る, pressed once; only official words after it count as the claim.
+            val cb=if(pageTapped)null else TikTokCheckinPolicy.collectButton(raw.lines)
+            if(cb!=null){capture("tiktok_collect_page")
+                if(ui.click(raw,cb)){pageTapped=true;until=SystemClock.elapsedRealtime()+20_000;store.log(run,"TIKTOK_COLLECT_PAGE_TAP")};continue}
+            if(pageTapped&&TikTokCheckinPolicy.collected(raw.lines)){
+                set("claim",CheckinState.SUCCESS,"official_collect_page_receipt",capture("tiktok_claim_done"),"TikTokポイント",amount,amount!=null)
+                tiktokLeaveReservePage();return
+            }
+            val r=tiktokSettle(raw)
             // Review R2: a card that is simply gone is not a receipt of this tap; it stays UNCONFIRMED (never pressed again).
             // Review R3: the claimed state must be new since the frame the tap was decided on, on a page with one claim card.
             val o=TikTokCheckinPolicy.claimAfterTap(f.lines,r.lines)?:continue
@@ -918,7 +934,9 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             decision("claim_after_tap",r)
             set("claim",CheckinState.UNCONFIRMED,o.reason,capture("tiktok_claim_unconfirmed"),"TikTokポイント",amount);return
         }
-        set("claim",CheckinState.UNCONFIRMED,"claim_card_still_present",capture("tiktok_claim_unconfirmed"))
+        decision("claim_result_not_seen",frame())
+        set("claim",CheckinState.UNCONFIRMED,if(pageTapped)"collect_page_result_not_seen" else "claim_card_still_present",capture("tiktok_claim_unconfirmed"))
+        tiktokLeaveReservePage()
     }
     private suspend fun tiktokUnlock(){
         set("unlock",CheckinState.RUNNING)
@@ -946,6 +964,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         var pageTapped=false
         while(SystemClock.elapsedRealtime()<until){
             delay(1200);val r=frame()
+            if(TikTokCheckinPolicy.expiredNotice(r.lines)){tiktokSettle(r);continue}
             // 12/21: 予約 opens the 食堂にゃん亭 page; its 今すぐ予約 (pressed once) is what reserves tomorrow's points.
             val pb=if(pageTapped||TikTokCheckinPolicy.reserveDone(r.lines))null else TikTokCheckinPolicy.reservePageButton(r.lines)
             if(pb!=null){capture("tiktok_reserve_page");if(ui.click(r,pb)){pageTapped=true;store.log(run,"TIKTOK_RESERVE_PAGE_TAP")};continue}
@@ -968,7 +987,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     /** Back from the 食堂にゃん亭 page to the gift page, so the next card can be sought. */
     private suspend fun tiktokLeaveReservePage(){
         repeat(2){
-            if(!TikTokCheckinPolicy.reservePage(frame().lines))return
+            if(!TikTokCheckinPolicy.reservePage(tiktokSettle(frame()).lines))return
             ui.back();delay(2000)
         }
     }
