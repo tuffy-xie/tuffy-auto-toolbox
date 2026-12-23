@@ -118,4 +118,5 @@ python tools/device.py log ROUTINE
 - 装机并跑过一晚主任务和上午签到，没有倒退：发 **Pre-release**。
 - 同一个包连续 7 天没有倒退：改标 **Latest**。中途换包，天数重算。
 - 标签 `v22.0.14-R47-YYYYMMDD`。说明写清：对应提交、APK SHA-256、改了什么、验证了什么、没验证什么。
+- 每次发布传两个附件：带日期的 `Tuffy_Auto_Toolbox_v22.0.14-R47_vc44_YYYYMMDD.apk`，和内容完全相同、固定叫 `Tuffy_Auto_Toolbox.apk` 的一份。README 的下载链接靠固定名字指向最新 Latest，漏传会失效；README 不用每次改。
 - 上传后下载一次核对 SHA-256。旧 Release 一律保留。

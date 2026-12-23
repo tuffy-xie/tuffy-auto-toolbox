@@ -91,7 +91,7 @@
 | `27474d28` | `a6b787159208811b8b155c461861030fad20e20d85840040de83ebf40fff361c` | 出行和「再開する」正常；每日广告会提前停 |
 | `51db3eca` | `00602b8f3655859d698b1c784a4dc0d42308489a2aa94b7d9158b1cc188cffcf` | 12/08 基线，最保守 |
 
-这些 APK 目前在维护电脑和本机备份里，发布 Pre-release 时一并上传。公开稳定版仍是 [v22.0.14-R47-20261123](https://github.com/tuffy-xie/tuffy-auto-toolbox/releases/tag/v22.0.14-R47-20261123)。
+这些 APK 目前在维护电脑和本机备份里，发布 Pre-release 时一并上传。公开正式版见 [最新 Release](https://github.com/tuffy-xie/tuffy-auto-toolbox/releases/latest)。
 
 ## 已决定不做
 

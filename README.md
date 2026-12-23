@@ -31,17 +31,11 @@
 
 ## 1. 下载安装包
 
-下面是长期验证过的稳定版。较新的测试版在 [Releases](https://github.com/tuffy-xie/tuffy-auto-toolbox/releases) 里标为 Pre-release。
+**[⬇ 下载最新正式版 Tuffy_Auto_Toolbox.apk](https://github.com/tuffy-xie/tuffy-auto-toolbox/releases/latest/download/Tuffy_Auto_Toolbox.apk)**（约 54 MB）
 
-**[⬇ 下载 Tuffy_Auto_Toolbox_v22.0.14-R47_vc44_20261123.apk](https://github.com/tuffy-xie/tuffy-auto-toolbox/releases/download/v22.0.14-R47-20261123/Tuffy_Auto_Toolbox_v22.0.14-R47_vc44_20261123.apk)**（约 54 MB）
+这个链接永远指向最新的正式版（Latest）。版本日期、改动、对应源码提交和 APK SHA256 见 [最新 Release 页面](https://github.com/tuffy-xie/tuffy-auto-toolbox/releases/latest)；还在试用的测试版在 [Releases](https://github.com/tuffy-xie/tuffy-auto-toolbox/releases) 里标为 Pre-release，不会出现在这个链接里。
 
-| 项目 | 值 |
-|---|---|
-| Release 页面 | [v22.0.14-R47-20261123](https://github.com/tuffy-xie/tuffy-auto-toolbox/releases/tag/v22.0.14-R47-20261123) |
-| 版本 | 22.0.14-R47，versionCode 44，构建于 2026-11-23 |
-| 对应源码提交 | `d043411d3d623dcf5ef118fb289b47f28bf40896` |
-| APK SHA256 | `af02306ff647da44b81da3b2a6e0481e849ff6a331390e93a3c182785afd8741` |
-| 签名证书 SHA256 | `ab39397d23fca7803fa7cd3e33125874d010874d5641e6ffd044a2a3b55f484c`（CN=ANA Auto） |
+签名证书 SHA256（各版相同）：`ab39397d23fca7803fa7cd3e33125874d010874d5641e6ffd044a2a3b55f484c`（CN=ANA Auto）
 
 下载后可以先核对 SHA256（Windows：`certutil -hashfile 文件名.apk SHA256`；macOS / Linux：`shasum -a 256 文件名.apk`），再按第 3 节安装。已装过同一签名旧版（包括 11 月 15 日版）的手机直接覆盖安装，记录和设置会保留。versionCode 没有变，所以靠构建日期和 SHA256 区分版本。历史版本见 [Releases](https://github.com/tuffy-xie/tuffy-auto-toolbox/releases)，也可以按第 8 节自己编译。
 
