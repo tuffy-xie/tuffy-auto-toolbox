@@ -701,9 +701,9 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         }
         var home=frame()
         // 12/23: a notice over the home page, or any other page of the app, is left before the banner is looked for.
-        for(i in 0 until 4){
+        for(i in 0 until 7){
             if(home.lines.any{it.text.trim()=="ホーム"&&it.top>height*.85}||SteakSlotPolicy.startPage(home.text)||SteakSlotPolicy.alreadyUsed(home.text)||
-                SteakSlotPolicy.result(home.text)!=null||home.text.contains("ログイン")||!jumpBack("steak_home",home,Lost.ANY))break
+                SteakSlotPolicy.result(home.text)!=null||home.text.contains("ログイン")||i>=3&&!jumpBack("steak_home",home,Lost.ANY))break // three plain re-reads first
             delay(1500);home=frame()
         }
         if(home.lines.none{it.text.trim()=="ホーム"&&it.top>height*.85}){
