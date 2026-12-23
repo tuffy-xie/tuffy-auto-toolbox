@@ -33,6 +33,16 @@ class TikTokCheckinPolicyTest {
         val card=listOf(l("14日間連続チェックインで獲",60,454,560,488),l("得",60,493,95,525),l("報酬を受け取ろう",60,1483,300,1515),l("受け取る",540,1494,640,1524))
         assertFalse(TikTokCheckinPolicy.popup(card))
     }
+    /** 12/23 10:25 real screens: the receipt popup a few seconds later, and the ふたり駅伝 cover over the gift page. */
+    @Test fun receiptPopupStaysAPopupAfterItsTitleChanges(){
+        val later=listOf(l("7日間チェックインしました",311,235,610,265),l("明日チェックインしてを獲",60,490,590,525),l("得しよう",280,535,440,570),
+            l("1,600",220,600,400,660),l("60ポイントを獲得 AD",210,1040,510,1075))
+        assertTrue(TikTokCheckinPolicy.popup(later))
+        val cover=listOf(l("あなたのポイント",67,480,242,505),l("1,696円分",68,520,300,565),l("換金",548,537,600,563),l("友達と楽しくふたり駅伝で遊",75,1095,647,1140),l("今すぐ遊ぶ",285,1450,436,1482))
+        assertFalse(TikTokCheckinPolicy.giftPage(cover))
+        assertTrue(TikTokCheckinPolicy.loaded(cover))
+        assertNull(TikTokCheckinPolicy.giftTab(cover,1650))
+    }
     /** 11/13 20:49 manual run: same popup, OCR put a 、 inside the sentence. */
     @Test fun streakPopupWithCommaIsStillThePopup(){
         val comma=nov13Popup.map{if(it.text=="14日連続でチェックインし")l("14日連続でチェックインし、",124,488,582,525) else it}

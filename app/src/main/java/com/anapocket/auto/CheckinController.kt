@@ -805,12 +805,18 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     private suspend fun tiktokTop(){repeat(6){ui.swipe((screenHeight*.21).toInt(),(screenHeight*.88).toInt(),300)}}
     private suspend fun tiktokGift():CheckinFrame {
         val until=SystemClock.elapsedRealtime()+90_000
+        var covered=0;var backs=0
         while(SystemClock.elapsedRealtime()<until){
             val raw=frame()
             val f=if(TikTokCheckinPolicy.giftPage(raw.lines))raw else tiktokSettle(raw,allowBack=true)
             if(TikTokCheckinPolicy.giftPage(f.lines)){tiktokTop();return tiktokSettle(frame())}
             val tab=TikTokCheckinPolicy.giftTab(f.lines,screenHeight)
-            if(tab!=null&&ui.click(f,tab))delay(4000) else delay(1500)
+            if(tab!=null){delay(if(ui.click(f,tab))4000 else 1500);continue}
+            // 12/23 10:22: a new campaign popup (ふたり駅伝) covered the gift page for 90 s. Any unknown cover seen three times
+            // in a row gets one system Back (popup buttons are never pressed); the ギフト tab then opens the page again.
+            if(backs<3&&TikTokCheckinPolicy.loaded(f.lines)&&++covered>=3){
+                covered=0;backs++;capture("tiktok_gift_covered_back");ui.back();delay(2000)
+            }else delay(1500)
         }
         capture("tiktok_gift_page_load_timeout");error("tiktok_gift_page_load_timeout")
     }

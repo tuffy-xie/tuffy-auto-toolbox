@@ -56,7 +56,9 @@ object TikTokCheckinPolicy {
     fun popup(lines:List<CheckinLine>):Boolean {val kept=claimedButton(lines);val t=reading(if(kept==null)lines else lines-kept)
         // 11/11 07:30: on launch the feed showed 「14日連続でチェックインして獲得しよう」 over the ギフト tab; it is closed with
         // its round ✕ and the check-in is then done on the gift page like any other day.
-        return Regex("参加する|始める|リマインドする|おめでとう|獲得しました|受け取りに来て|チャンス|連続チェックインに失敗|$STREAK_INVITE").containsMatchIn(t)}
+        // 12/23 10:25: a few seconds after the receipt its title turned into 「明日チェックインしてを獲得しよう」 and hid the page for
+        // the other three tasks; the 「7日間チェックインしました」 bubble is on every streak popup and never on the page itself.
+        return Regex("[0-9]日間チェックインしました|参加する|始める|リマインドする|おめでとう|獲得しました|受け取りに来て|チャンス|連続チェックインに失敗|$STREAK_INVITE").containsMatchIn(t)}
     // 11/13 20:49 OCR split the invitation as 「14日連続でチェックインし、」+「て獲得しよう」.
     // 12/23 10:00 year-end wording: 「年末年始特別企画！14日連続チェックインでポイントを受け取ろう」 (gift page card: 14日間連続…で獲得).
     private const val STREAK_INVITE="連続でチェックインし[、,，]?て|日連続チェックインで.{0,8}を受け取ろう"
