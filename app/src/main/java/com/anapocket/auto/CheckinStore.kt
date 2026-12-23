@@ -212,6 +212,11 @@ class CheckinStore internal constructor(private val prefs:SharedPreferences,priv
         check(prefs.edit().putString("dispatchInfo:$date",info.toString()).putString("pending",date).putLong("pendingGeneration",config().generation).commit())
     }
     fun pending(date:String?){check(prefs.edit().apply{if(date==null){remove("pending");remove("pendingGeneration")} else {putString("pending",date);putLong("pendingGeneration",config().generation)}}.commit())}
+    /** Same-day second chances already used, and a later one that is waiting for its alarm. */
+    fun retries(date:String)=prefs.getInt("autoRetry:$date",0)
+    fun countRetry(date:String,later:Boolean)=synchronized(lock){check(prefs.edit().putInt("autoRetry:$date",retries(date)+1).apply{if(later)putString("retryLater",date) else remove("retryLater")}.commit())}
+    fun takeLaterRetry(date:String):Boolean=synchronized(lock){val due=prefs.getString("retryLater",null)==date;if(prefs.contains("retryLater"))check(prefs.edit().remove("retryLater").commit());due}
+    fun retryRows(date:String)=all(date).map{CheckinRetryPolicy.Row(it.optString("taskId"),it.optString("state"),it.optBoolean("reserved"),it.optString("phase"),it.optString("failureReason"))}
     fun hold(reason:String){check(prefs.edit().putString("humanHold",reason).commit())}
     fun hold()=prefs.getString("humanHold","").orEmpty()
     fun clearHold(){check(prefs.edit().remove("humanHold").commit())}

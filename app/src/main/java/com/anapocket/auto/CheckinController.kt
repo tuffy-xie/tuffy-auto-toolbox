@@ -38,12 +38,42 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         val line=CheckinTargetPolicy.line(all){true}?:run{if(all.size>1)store.log(run,"CHECKIN_TARGET_AMBIGUOUS pattern=${pattern.pattern.take(40)} count=${all.size}");return false}
         return ui.click(f,line)
     }
+    // ---- 12/23: finding the way back when a screen changed (rules in CheckinAdapt) ----
+    private enum class Lost { NO, COVERED, ANY }
+    private val used=HashMap<String,Int>()
+    private var moves=0
+    private fun crosses(f:CheckinFrame):List<CheckinLine> {
+        val bmp=android.graphics.BitmapFactory.decodeByteArray(f.png,0,f.png.size)?:return emptyList()
+        try{
+            val w=bmp.width;val h=bmp.height;val px=IntArray(w*h);bmp.getPixels(px,0,w,0,0,w,h)
+            for(i in px.indices){val c=px[i];px[i]=((c shr 16 and 255)*299+(c shr 8 and 255)*587+(c and 255)*114)/1000}
+            return CheckinAdapt.crosses(px,w,h,f.lines)
+        }finally{bmp.recycle()}
+    }
+    /** One step out of an unexpected page. False: nothing left to try (or a started draw must not be left). */
+    private suspend fun jumpBack(label:String,f:CheckinFrame,mode:Lost):Boolean {
+        if(mode==Lost.NO||moves>=16||!CheckinRetryPolicy.mayLeave(store.retryRows(date)))return false
+        val m=CheckinAdapt.plan(f.lines,crosses(f),used,mode==Lost.COVERED)?:return false
+        used[m.key]=(used[m.key]?:0)+1;moves++
+        store.log(run,"ADAPT at=$label step=${m.kind} "+(m.target?.let{"x=${it.x} y=${it.y} "}?:"")+"page="+TikTokCheckinPolicy.missDigest(f.lines).take(300))
+        capture("adapt_"+m.kind.name.lowercase())
+        when(m.kind){
+            CheckinAdapt.Kind.BACK->try{ui.back()}catch(e:TimeoutCancellationException){currentCoroutineContext().ensureActive();ui.launch(true)}
+                catch(e:IllegalStateException){check(ui.owns()){"UI_lease_expired_or_preempted"};ui.launch(true)}
+            CheckinAdapt.Kind.RELAUNCH->{ui.launch(true);delay(3000)}
+            else->ui.click(f,m.target!!)
+        }
+        delay(1200);return true
+    }
     private suspend fun submitNative(task:String,label:String,legacy:Boolean=false):Boolean {
-        repeat(3){
+        repeat(6){attempt->
             if(store.read(task,date)?.optString("phase")=="START_SUBMITTED")return false
             // Review R3: a submitting control is one control (two places carrying the label name none).
             val fresh=frame();val control=ui.nativeControl(label)
-            if(control!=null&&ui.click(fresh,control){mutate {store.submitted(task,run,date,legacy,preflightVerified=true)}})return true
+            // 12/18, 12/19 and 12/16: スタート itself pulses, so its pixels never held still. From the fourth try the same single
+            // control read twice at the same place is enough; the press is still sent only once.
+            val steady=attempt>=3&&control!=null&&ui.nativeControl(label)?.let{Math.abs(it.x-control.x)<=4&&Math.abs(it.y-control.y)<=4}==true
+            if(control!=null&&ui.click(fresh,control,steady){mutate {store.submitted(task,run,date,legacy,preflightVerified=true)}})return true
             if(store.read(task,date)?.optString("phase")=="START_SUBMITTED")return false
             delay(500) // Retry only preflight; a submitted opportunity is never tapped again.
         }
@@ -54,7 +84,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     suspend fun execute(){
         if(store.hold().isNotBlank())return
         try{
-            awaitFrame("app_content",35_000){f->when(ui.app){
+            awaitFrame("app_content",35_000,Lost.ANY){f->when(ui.app){
                 CheckinApp.RAKUTEN->Regex("楽天|PointClub|ログイン|ザクザク|もらう|ピックアップ").containsMatchIn(f.text)
                 CheckinApp.TIKTOK->TikTokCheckinPolicy.loaded(f.lines)
                 CheckinApp.PEPUP->SimpleCheckinPolicy.pepupHome(f.text)
@@ -108,7 +138,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     private suspend fun pepup(){
         val task=SimpleCheckinPolicy.PEPUP_TASK
         set(task,CheckinState.RUNNING)
-        val home=awaitFrame("pepup_home",30_000){SimpleCheckinPolicy.pepupButton(it.lines,screenHeight)!=null}
+        val home=awaitFrame("pepup_home",30_000,Lost.ANY){SimpleCheckinPolicy.pepupButton(it.lines,screenHeight)!=null}
         val steps=SimpleCheckinPolicy.yesterdaySteps(home.lines)
         store.log(run,"PEPUP yesterdaySteps="+steps)
         if(SimpleCheckinPolicy.pepupReceipt(home.text)){set(task,CheckinState.ALREADY_DONE,"official_already_received",capture("pepup_already"));return}
@@ -161,9 +191,9 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     }
     private suspend fun openMilesPage(){
         if(SimpleCheckinPolicy.milesPage(frame().text))return
-        val home=awaitFrame("miles_home",30_000){SimpleCheckinPolicy.milesEntry(it.lines,screenHeight)!=null}
+        val home=awaitFrame("miles_home",30_000,Lost.ANY){SimpleCheckinPolicy.milesEntry(it.lines,screenHeight)!=null}
         check(ui.click(home,SimpleCheckinPolicy.milesEntry(home.lines,screenHeight)!!)){"miles_entry_moved"}
-        awaitFrame("miles_page",30_000){SimpleCheckinPolicy.milesPage(it.text)}
+        awaitFrame("miles_page",30_000,Lost.COVERED){SimpleCheckinPolicy.milesPage(it.text)}
     }
     /** Weekly quizzes (user 12/20): open each 「挑戦する」, press any answer (right or wrong both pay), come back. */
     private suspend fun milesWeekly(){
@@ -173,7 +203,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         openMilesPage() // the daily visit may already be done (resume, manual rerun): the page is opened here too
         val until=SystemClock.elapsedRealtime()+150_000
         while(SystemClock.elapsedRealtime()<until&&answered<8){
-            var page=awaitFrame("miles_weekly_page",20_000){SimpleCheckinPolicy.milesPage(it.text)}
+            var page=awaitFrame("miles_weekly_page",20_000,Lost.COVERED){SimpleCheckinPolicy.milesPage(it.text)}
             var button=SimpleCheckinPolicy.quizButton(page.lines,screenHeight);var scrolls=0
             while(button==null&&scrolls<4){
                 if(SimpleCheckinPolicy.quizDone(page.text))seenDone=true
@@ -225,9 +255,25 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         }
         return SimpleCheckinPolicy.milesPage(frame().text)
     }
-    private suspend fun awaitFrame(label:String,timeout:Long=45_000,predicate:suspend(CheckinFrame)->Boolean):CheckinFrame {
-        val until=SystemClock.elapsedRealtime()+timeout
-        while(SystemClock.elapsedRealtime()<until){val f=frame();if(predicate(f))return f;delay(650)}
+    /** [lost]: what may be tried when the wanted page does not come (nothing, only uncover it, or any way back to it). */
+    private suspend fun awaitFrame(label:String,timeout:Long=45_000,lost:Lost=Lost.NO,predicate:suspend(CheckinFrame)->Boolean):CheckinFrame {
+        val began=SystemClock.elapsedRealtime();var until=began+timeout
+        var since=began;var still=began;var last:CheckinFrame?=null
+        while(SystemClock.elapsedRealtime()<until){
+            val f=frame();if(predicate(f)){used.clear();return f}
+            if(lost!=Lost.NO){
+                val now=SystemClock.elapsedRealtime()
+                if(last?.let{CheckinAdapt.same(it.lines,f.lines)}!=true)still=now
+                last=f
+                // An empty page is probably still loading and gets longer.
+                val wait=now-since
+                if(if(f.lines.size<4)wait>=20_000 else wait>=8_000&&now-still>=5_000||wait>=14_000){
+                    if(jumpBack(label,f,lost))until=minOf(began+timeout+60_000,maxOf(until,SystemClock.elapsedRealtime()+15_000))
+                    since=SystemClock.elapsedRealtime();still=since;last=null
+                }
+            }
+            delay(650)
+        }
         capture(label+"_load_timeout");error(label+"_load_timeout")
     }
     private suspend fun task(task:String,block:suspend()->Unit){
@@ -278,7 +324,8 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         set(task,CheckinState.UNCONFIRMED,"submitted_lottery_result_not_proved_no_replay",capture("lottery_submitted_readonly_review"))
     }
     private suspend fun earn():CheckinFrame {
-        val until=SystemClock.elapsedRealtime()+45_000
+        var until=SystemClock.elapsedRealtime()+45_000;val latest=until+60_000
+        var lostSince=SystemClock.elapsedRealtime()
         while(SystemClock.elapsedRealtime()<until){
             if(ui.node("iv_view_later")){delay(500);continue}
             // A selected bottom-navigation item need not be clickable. Read the current
@@ -286,14 +333,19 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             if(ui.hasNativeNode("nav_home")){
                 val current=frame()
                 if(CheckinReceiptPolicy.pointsEntry(current.lines)!=null&&CheckinReceiptPolicy.lotteryEntry(current.lines)!=null)return current
-                if(ui.node("nav_earn"))return awaitFrame("earn"){CheckinReceiptPolicy.pointsEntry(it.lines)!=null&&CheckinReceiptPolicy.lotteryEntry(it.lines)!=null}
+                if(ui.node("nav_earn"))return awaitFrame("earn",45_000,Lost.ANY){CheckinReceiptPolicy.pointsEntry(it.lines)!=null&&CheckinReceiptPolicy.lotteryEntry(it.lines)!=null}
                 delay(500);continue
             }
             if(ui.node("close_button")||ui.node("reward_sps_header_close")||ui.node("reward_sps_portal_header_close")||ui.node("btn_web_close")){
                 store.log(run,"EARN_RETURN observed_close_control=true");delay(900);continue
             }
             // A missing node can be a timed-out query, not proof that Back is safe.
-            // Preserve unknown pages; never back out merely because an ID was unavailable.
+            // 12/20: 「情報を取得できませんでした・再読み込みする」 stood here for all four tasks. After ten seconds without any known
+            // control the page is left step by step; never while a started draw is still open (jumpBack refuses that).
+            if(SystemClock.elapsedRealtime()-lostSince>10_000){
+                if(jumpBack("earn",frame(),Lost.ANY))until=minOf(latest,maxOf(until,SystemClock.elapsedRealtime()+20_000))
+                lostSince=SystemClock.elapsedRealtime()
+            }
             delay(600)
         }
         val f=frame();if(f.text.contains("ログイン")||f.text.contains("サインイン"))error("login_required")
@@ -303,12 +355,12 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         if(done("points"))return
         set("points",CheckinState.RUNNING)
         earn()
-        val home=awaitFrame("daily_points_status"){CheckinReceiptPolicy.pointsStatusReady(it.lines)}
+        val home=awaitFrame("daily_points_status",45_000,Lost.COVERED){CheckinReceiptPolicy.pointsStatusReady(it.lines)}
         if(CheckinReceiptPolicy.pointsDone(home.lines)){set("points",CheckinState.ALREADY_DONE,evidence=capture("points_official_already_done"));return}
         if(reserved("points")){set("points",CheckinState.UNCONFIRMED,"prior_points_submission_home_review_no_replay",capture("points_home_review"));return}
         val entry=CheckinReceiptPolicy.pointsEntry(home.lines)?:error("real_daily_points_card_not_found")
         check(ui.click(home,entry)){"daily_points_card_changed"}
-        var f=awaitFrame("points_offer"){it.text.contains("楽天SPS")&&Regex("[+＋]\\s*1\\s*ポイント").containsMatchIn(ui.nativeText())};val initial=capture("points_offer")
+        var f=awaitFrame("points_offer",45_000,Lost.COVERED){it.text.contains("楽天SPS")&&Regex("[+＋]\\s*1\\s*ポイント").containsMatchIn(ui.nativeText())};val initial=capture("points_offer")
         if(already(f.text)){set("points",CheckinState.ALREADY_DONE,evidence=initial);return}
         if(reserved("points")){set("points",CheckinState.UNCONFIRMED,"previous_submission_needs_official_reconciliation",initial);return}
         check(!f.text.contains("ご利用ガイド")&&!f.text.contains("STEP")){"guide_is_not_reward"}
@@ -356,7 +408,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             else store.log(run,"LOTTERY_REVIEW sameEntry=true startHadNotBeenSubmitted=true")
             check(ui.click(home,entry)){"lottery_card_changed"}
         }else check(reserved(task)&&(old?.optString("phase")=="ENTRY_RESERVED"||legacy)){"live_reserved_entry_not_safe_to_submit"}
-        var f=awaitFrame("lottery"){next->already(next.text)||Regex("(?:残り|あと)\\s*0\\s*回").containsMatchIn(next.text)||ui.nativeLabel("start")!=null}
+        var f=awaitFrame("lottery",45_000,Lost.COVERED){next->already(next.text)||Regex("(?:残り|あと)\\s*0\\s*回").containsMatchIn(next.text)||ui.nativeLabel("start")!=null}
         f=frame() // Native readiness can appear after the OCR snapshot; use a fresh actual image.
         check(f.text.replace(Regex("\\s"),"").contains("楽天PointClubアプリラッキーくじ")){"visible_lottery_header_not_confirmed"}
         val rules=ui.nativeText()
@@ -501,7 +553,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         else if(!reserved("bonus"))check(mutate {store.reserve("bonus",run,date)}){"bonus_already_reserved"}
         check(ui.click(home,entry)){"bonus_entry_changed"}
         }
-        awaitFrame("bonus_page"){ui.nativeLabel("今日のボーナスくじ")!=null}
+        awaitFrame("bonus_page",45_000,Lost.COVERED){ui.nativeLabel("今日のボーナスくじ")!=null}
         check(listOf("points","pickup","garagara_daily").all{done(it)}){"bonus_official_prerequisite_records_missing"}
         if(store.read("bonus",date)?.optString("phase")=="ENTRY_RESERVED"){
             val f=frame();val text=ui.nativeText().replace(Regex("\\s"),"")
@@ -594,7 +646,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
                     // Review R2: the same gate as the TikTok presses; a stale frame reserves nothing. The entry is navigation
                     // only (START has its own START_SUBMITTED guard), so a review run marks nothing submitted here.
                     // Review R3: wired through CheckinPressPolicy.press, the same code the JVM tests run.
-                    val p=CheckinPressPolicy.press("darts_entry",{g->ui.click(f,line,g)},{SystemClock.elapsedRealtime()-f.capturedAt},
+                    val p=CheckinPressPolicy.press("darts_entry",{g->ui.click(f,line,beforeDispatch=g)},{SystemClock.elapsedRealtime()-f.capturedAt},
                         {reviewing||mutate {store.reserve("darts",run,date)}},{true},{reserved("darts")},{store.log(run,it)})
                     check(p.gate!=CheckinPressGate.ALREADY_RESERVED){"darts_already_reserved"}
                     if(p.sent){selected=true;store.log(run,"DARTS_ENTRY evidence=$e review=$reviewing scrolls=$scrolls")}
@@ -648,6 +700,12 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             set("darts",CheckinState.UNCONFIRMED,"prior_slot_start_no_replay",capture("slot_readonly_review"));return
         }
         var home=frame()
+        // 12/23: a notice over the home page, or any other page of the app, is left before the banner is looked for.
+        for(i in 0 until 4){
+            if(home.lines.any{it.text.trim()=="ホーム"&&it.top>height*.85}||SteakSlotPolicy.startPage(home.text)||SteakSlotPolicy.alreadyUsed(home.text)||
+                SteakSlotPolicy.result(home.text)!=null||home.text.contains("ログイン")||!jumpBack("steak_home",home,Lost.ANY))break
+            delay(1500);home=frame()
+        }
         if(home.lines.none{it.text.trim()=="ホーム"&&it.top>height*.85}){
             if(SteakSlotPolicy.startPage(home.text)||SteakSlotPolicy.alreadyUsed(home.text)||SteakSlotPolicy.result(home.text)!=null){
                 capture("slot_unsubmitted_page_left");ui.back()
@@ -658,19 +716,19 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         set("darts",CheckinState.RUNNING)
         delay(1500)
         // The page behind the banner; the banner itself is only navigation, so it may be pressed again (START never is).
-        suspend fun opened(f:CheckinFrame)=SteakSlotPolicy.alreadyUsed(f.text)||SteakSlotPolicy.startButton(f.lines)!=null||SteakSlotPolicy.result(f.text)!=null||
+        var pressed=false
+        suspend fun opened(f:CheckinFrame)=pressed&&auto&&SteakSlotPolicy.freeGamePage(f.lines)||SteakSlotPolicy.alreadyUsed(f.text)||SteakSlotPolicy.startButton(f.lines)!=null||SteakSlotPolicy.result(f.text)!=null||
             (auto&&(already(f.text)||CheckinReceiptPolicy.boundDartsStartPage(ui.nativeText(),true)))
         var page:CheckinFrame?=null
-        var pressed=false
         for(pass in 0 until SteakSlotPolicy.ENTRY_PASSES){
-            if(pass>0){store.log(run,"SLOT_ENTRY_AGAIN pass=$pass pressed=$pressed");repeat(6){ui.swipe((height*.30).toInt(),(height*.66).toInt(),300)}}
+            if(pass>0){store.log(run,"SLOT_ENTRY_AGAIN pass=$pass pressed=$pressed");jumpBack("steak_entry",frame(),Lost.COVERED);repeat(6){ui.swipe((height*.30).toInt(),(height*.66).toInt(),300)}}
             var scrolls=0;var tries=0
             var sent=false
             while(!sent&&page==null){
                 val f=frame()
                 if(opened(f)){page=f;break}
                 if(Regex("ログインしてください|会員登録・ログイン|ログインする").containsMatchIn(f.text))error("member_login_required")
-                val entry=if(auto)SteakSlotPolicy.autoEntry(f.lines,height) else SteakSlotPolicy.homeEntry(f.lines,height)?.let{SteakEntry(SteakGame.SLOT,it)}
+                val entry=if(auto)SteakSlotPolicy.autoEntry(f.lines,height)?:(if(pass==SteakSlotPolicy.ENTRY_PASSES-1)SteakSlotPolicy.anyGameEntry(f.lines,height)?.let{SteakEntry(SteakGame.SLOT,it)} else null) else SteakSlotPolicy.homeEntry(f.lines,height)?.let{SteakEntry(SteakGame.SLOT,it)}
                 // The carousel at the top changes slides by itself; the fixed slot banner further down is taken first.
                 val line=entry?.line?.takeIf{entry.game!=SteakGame.SLOT||it.y>height*.33||scrolls>0||pass==SteakSlotPolicy.ENTRY_PASSES-1}
                 if(line!=null&&tries<5){
@@ -678,7 +736,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
                     val e=capture("slot_home_banner")
                     val reviewing=reserved("darts")
                     // Entry is navigation only (START carries its own START_SUBMITTED mark); a moved banner reserves nothing.
-                    val p=CheckinPressPolicy.press("slot_entry",{g->ui.click(f,line,g)},{SystemClock.elapsedRealtime()-f.capturedAt},
+                    val p=CheckinPressPolicy.press("slot_entry",{g->ui.click(f,line,beforeDispatch=g)},{SystemClock.elapsedRealtime()-f.capturedAt},
                         {reviewing||mutate {store.reserve("darts",run,date)}},{true},{reserved("darts")},{store.log(run,it)})
                     check(p.gate!=CheckinPressGate.ALREADY_RESERVED){"slot_already_reserved"}
                     if(p.sent){sent=true;pressed=true;store.log(run,"SLOT_ENTRY evidence=$e review=$reviewing scrolls=$scrolls y=${line.y} auto=$auto banner=${entry.game}")}
@@ -693,13 +751,16 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             if(page!=null)break
         }
         val f=page?:error(if(pressed)"slot_start_load_timeout" else if(auto)"free_steak_game_entry_not_found" else "free_slot_home_entry_not_found")
-        if(auto&&!SteakSlotPolicy.alreadyUsed(f.text)&&SteakSlotPolicy.startButton(f.lines)==null&&SteakSlotPolicy.result(f.text)==null){
+        val dartsPage=auto&&CheckinReceiptPolicy.boundDartsStartPage(ui.nativeText(),true)
+        // 12/23: neither the slot nor the darts, but a free game page with one start button (the slot ends with December).
+        val unknownGame=auto&&!dartsPage&&!SteakSlotPolicy.alreadyUsed(f.text)&&!already(f.text)&&SteakSlotPolicy.result(f.text)==null&&!SteakSlotPolicy.startPage(f.text)&&SteakSlotPolicy.freeGamePage(f.lines)
+        if(auto&&!unknownGame&&!SteakSlotPolicy.alreadyUsed(f.text)&&SteakSlotPolicy.startButton(f.lines)==null&&SteakSlotPolicy.result(f.text)==null){
             // The page behind the banner is the darts game: its own flow, unchanged.
             if(CheckinReceiptPolicy.boundDartsStartPage(ui.nativeText(),true))mutate {store.setSteakGameSeen(SteakGame.DARTS)}
             store.log(run,"STEAK_AUTO page=darts")
             dartsStartPage();return
         }
-        if(auto){mutate {store.setSteakGameSeen(SteakGame.SLOT)};store.log(run,"STEAK_AUTO page=slot")}
+        if(auto){mutate {store.setSteakGameSeen(SteakGame.SLOT)};store.log(run,"STEAK_AUTO page="+if(unknownGame)"unknown_free_game" else "slot")}
         val e=capture("slot_page")
         if(SteakSlotPolicy.alreadyUsed(f.text)){
             set("darts",CheckinState.ALREADY_DONE,"official_slot_already_used_today",e)
@@ -707,11 +768,26 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             return
         }
         if(paid(f.text))error("paid_or_ineligible_game")
-        check(SteakSlotPolicy.startPage(f.text)){"current_free_slot_page_not_confirmed"}
-        val start=SteakSlotPolicy.startButton(f.lines)?:error("slot_start_control_not_recognized")
+        check(unknownGame||SteakSlotPolicy.startPage(f.text)){"current_free_slot_page_not_confirmed"}
+        val start=(if(unknownGame)SteakSlotPolicy.anyStart(f.lines) else SteakSlotPolicy.startButton(f.lines))?:error("slot_start_control_not_recognized")
         check(ui.click(f,start){mutate {store.submitted("darts",run,date,preflightVerified=true)}}){"slot_start_changed_before_dispatch"}
         store.log(run,"SLOT_START x=${start.x} y=${start.y}")
-        slotStops(null,start.y)
+        if(unknownGame)unknownGameResult(f) else slotStops(null,start.y)
+    }
+    /** After the one start press of a game not seen before: press the single control it asks for, read the official result. */
+    private suspend fun unknownGameResult(before:CheckinFrame){
+        val until=SystemClock.elapsedRealtime()+60_000;var presses=0
+        while(SystemClock.elapsedRealtime()<until){
+            delay(1200);val f=frame()
+            if(SteakSlotPolicy.alreadyUsed(f.text)||already(f.text)&&!already(before.text)){set("darts",CheckinState.ALREADY_DONE,"official_game_already_used_today",capture("game_done"));return}
+            if(CheckinReceiptPolicy.realReceipt(true,false,!CheckinReceiptPolicy.realReceipt(true,false,true,before.text),f.text)||SteakSlotPolicy.result(f.text)!=null){
+                val lost=Regex("はずれ|ハズレ|残念").containsMatchIn(f.text)
+                set("darts",CheckinState.SUCCESS,if(lost)"official_game_result_no_prize" else "official_game_result",capture("game_result"),"肉マネークーポン（円）",if(lost)"0" else CheckinReceiptPolicy.rewardAmount(f.lines,"円"),false);return
+            }
+            if(presses<4)SteakSlotPolicy.goOn(f.lines)?.let{if(ui.click(f,it)){presses++;store.log(run,"GAME_GO_ON "+it.text+" x=${it.x} y=${it.y}")}}
+        }
+        store.log(run,"GAME_UNKNOWN_RESULT "+TikTokCheckinPolicy.missDigest(ui.lastLines))
+        set("darts",CheckinState.UNCONFIRMED,"game_result_not_confirmed",capture("game_unknown"))
     }
     /** Presses whichever STOP is red (left→right as the page enables them) until the official result shows. */
     private suspend fun slotStops(initial:CheckinFrame?,startY:Int?){
@@ -780,7 +856,8 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     private suspend fun tiktokClosePopup(f:CheckinFrame,fromY:Int):Boolean {
         val ok=TikTokCheckinPolicy.okButton(f.lines)
         if(ok!=null&&ui.click(f,ok)){delay(900);return true}
-        val (x,y)=closeX(f,fromY)?:return false
+        // 12/23: any other close cross (the ふたり駅伝 cover has its own at the top right) when there is no round one below.
+        val (x,y)=closeX(f,fromY)?:crosses(f).firstOrNull{it.y>fromY/2}?.let{it.x to it.y}?:return false
         if(!ui.click(f,CheckinLine("close",x-20,y-20,x+20,y+20)))return false
         delay(900);return true
     }
@@ -804,18 +881,27 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     }
     private suspend fun tiktokTop(){repeat(6){ui.swipe((screenHeight*.21).toInt(),(screenHeight*.88).toInt(),300)}}
     private suspend fun tiktokGift():CheckinFrame {
-        val until=SystemClock.elapsedRealtime()+90_000
-        var covered=0;var backs=0
+        var until=SystemClock.elapsedRealtime()+90_000;val latest=until+70_000
+        var strange=0;var tabs=0
         while(SystemClock.elapsedRealtime()<until){
             val raw=frame()
             val f=if(TikTokCheckinPolicy.giftPage(raw.lines))raw else tiktokSettle(raw,allowBack=true)
             if(TikTokCheckinPolicy.giftPage(f.lines)){tiktokTop();return tiktokSettle(frame())}
             val tab=TikTokCheckinPolicy.giftTab(f.lines,screenHeight)
-            if(tab!=null){delay(if(ui.click(f,tab))4000 else 1500);continue}
+            // Three presses that opened nothing: something invisible to the popup rules swallows them.
+            if(tab!=null&&tabs<3){if(ui.click(f,tab)){tabs++;delay(4000)} else delay(1500);continue}
+            strange++
+            // 12/23 (user: whatever the screen looks like): a streak popup that cannot be closed carries the check-in itself.
+            if(strange>=3&&!done("checkin")&&!reserved("checkin"))TikTokCheckinPolicy.popupCheckinButton(f.lines)?.let{b->
+                task("checkin"){tiktokPopupCheckin(f,b)};tabs=0;return@let}
+            if(strange>=3&&moves>=2&&TikTokCheckinPolicy.giftLike(f.lines)){
+                store.log(run,"TIKTOK_GIFT_BY_CONTENT "+TikTokCheckinPolicy.missDigest(f.lines));tiktokTop();return tiktokSettle(frame())}
             // 12/23 10:22: a new campaign popup (ふたり駅伝) covered the gift page for 90 s. Any unknown cover seen three times
             // in a row gets one system Back (popup buttons are never pressed); the ギフト tab then opens the page again.
-            if(backs<3&&TikTokCheckinPolicy.loaded(f.lines)&&++covered>=3){
-                covered=0;backs++;capture("tiktok_gift_covered_back");ui.back();delay(2000)
+            // 12/23 evening: the same for every page, by its close cross first, then Back, then a fresh start (jumpBack).
+            // A nearly empty page is still loading and gets about three times as long.
+            if(strange>=(if(f.lines.size<6)9 else 3)&&strange%2==1&&jumpBack("tiktok_gift",f,Lost.ANY)){
+                tabs=0;until=minOf(latest,maxOf(until,SystemClock.elapsedRealtime()+30_000));delay(1500)
             }else delay(1500)
         }
         capture("tiktok_gift_page_load_timeout");error("tiktok_gift_page_load_timeout")
@@ -823,12 +909,46 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     /** Scrolls down the gift page until a card is in reach; one second pass from the top. */
     /** 11/29 13:42: the page kept from 12:37 had frozen; each of the four seeks spent 100 s on one unchanged frame. */
     private var tiktokFrozen=false
+    private var tiktokReopened=false
+    /** Second pass of a seek: the known card was not on the whole page, so its looser descriptions count too. */
+    private var tiktokLoose=false
+    private suspend fun tiktokPopupCheckin(f:CheckinFrame,button:CheckinLine){
+        set("checkin",CheckinState.RUNNING);capture("tiktok_popup_checkin")
+        reserveAndClick("checkin",f,button,"popup_checkin_button_changed")
+        val until=SystemClock.elapsedRealtime()+20_000
+        while(SystemClock.elapsedRealtime()<until){
+            delay(1200);val r=frame()
+            if(TikTokCheckinPolicy.checkinReceipt(r.lines)&&!TikTokCheckinPolicy.checkinReceipt(f.lines)||TikTokCheckinPolicy.streakAdvanced(f.lines,r.lines)){
+                val amount=TikTokCheckinPolicy.receiptAmount(r.lines)
+                set("checkin",CheckinState.SUCCESS,"official_popup_checkin_receipt",capture("tiktok_checkin_receipt"),"TikTokポイント",amount,amount!=null);tiktokSettle(r);return
+            }
+        }
+        decision("popup_checkin_after_tap",frame())
+        set("checkin",CheckinState.UNCONFIRMED,"checkin_receipt_not_seen",capture("tiktok_checkin_unconfirmed"))
+    }
+    /** Whatever the last task left on screen: back on the points page before the next one starts. */
+    private suspend fun tiktokEnsure(){
+        val f=tiktokSettle(frame())
+        if(!TikTokCheckinPolicy.loaded(f.lines)||TikTokCheckinPolicy.reservePage(f.lines)||TikTokCheckinPolicy.giftTab(f.lines,screenHeight)!=null)tiktokGift()
+    }
+    /** Points added by the one press since [before], read from the page's own balance: a receipt that needs no wording. */
+    private suspend fun tiktokGain(before:Long?):Long? {
+        if(before==null)return null
+        tiktokTop();val now=TikTokCheckinPolicy.balance(tiktokSettle(frame()).lines,screenHeight)?:return null
+        store.log(run,"TIKTOK_GAIN before=$before now=$now")
+        return (now-before).takeIf{it in 1..50_000}
+    }
     private suspend fun tiktokSeek(label:String,found:(List<CheckinLine>)->Boolean):CheckinFrame? {
-        var last:CheckinFrame?=null;var first:String?=null;var moved=false
+        var last:CheckinFrame?=null;var first:String?=null;var moved=false;tiktokLoose=false
         if(!tiktokFrozen)run seek@{repeat(2){pass->
             if(pass==1){
-                if(!moved){tiktokFrozen=true;store.log(run,"TIKTOK_PAGE_NOT_SCROLLING "+label);return@seek}
-                tiktokTop()
+                if(!moved){
+                    store.log(run,"TIKTOK_PAGE_NOT_SCROLLING "+label)
+                    // 12/23: an unknown cover also stops the page from moving; it is left once a run before giving up.
+                    if(tiktokReopened){tiktokFrozen=true;return@seek}
+                    tiktokReopened=true;last?.let{jumpBack("tiktok_seek_"+label,it,Lost.ANY)};tiktokGift()
+                }
+                tiktokLoose=true;tiktokTop()
             }
             repeat(TikTokCheckinPolicy.SEEK_SWIPES){
                 val f=tiktokSettle(frame());last=f
@@ -852,9 +972,9 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         }
         store.log(run,"TIKTOK_BALANCE before="+TikTokCheckinPolicy.balance(gift.lines,screenHeight))
         task("checkin"){tiktokCheckin()}
-        task("claim"){tiktokClaim()}
-        task("unlock"){tiktokUnlock()}
-        task("bonus_reward"){tiktokBonusReward()}
+        task("claim"){tiktokEnsure();tiktokClaim()}
+        task("unlock"){tiktokEnsure();tiktokUnlock()}
+        task("bonus_reward"){tiktokEnsure();tiktokBonusReward()}
         try{tiktokTop();val f=tiktokSettle(frame());store.log(run,"TIKTOK_BALANCE after="+TikTokCheckinPolicy.balance(f.lines,screenHeight));capture("tiktok_balance_after")}
         catch(e:CancellationException){throw e}catch(e:CheckinPerceptionUnavailable){throw e}catch(_:Exception){}
     }
@@ -866,7 +986,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     private suspend fun reserveAndClick(task:String,f:CheckinFrame,button:CheckinLine,changed:String){
         // Review R2: the gate also refuses a stale frame and tells every refusal apart in the run log.
         // Review R3: the wiring itself is CheckinPressPolicy.press (JVM-tested with a simulated click port).
-        val p=CheckinPressPolicy.press(task,{g->ui.click(f,button,g)},{SystemClock.elapsedRealtime()-f.capturedAt},
+        val p=CheckinPressPolicy.press(task,{g->ui.click(f,button,beforeDispatch=g)},{SystemClock.elapsedRealtime()-f.capturedAt},
             {mutate {store.reserve(task,run,date)}},{mutate {store.submitted(task,run,date,preflightVerified=true)}},{reserved(task)},{store.log(run,it)})
         p.stop(changed)?.let{error(it)}
     }
@@ -874,10 +994,14 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     private fun decision(label:String,f:CheckinFrame)=store.log(run,"TIKTOK_DECISION "+label+" "+TikTokCheckinPolicy.missDigest(f.lines))
     private suspend fun tiktokCheckin(){
         set("checkin",CheckinState.RUNNING)
-        val f=tiktokSeek("checkin"){TikTokCheckinPolicy.checkinDone(it)||reachable(TikTokCheckinPolicy.checkinButton(it))}?:error("checkin_card_not_found")
-        if(TikTokCheckinPolicy.checkinDone(f.lines)){set("checkin",CheckinState.ALREADY_DONE,"official_checkin_done_today",capture("tiktok_checkin_done"));return}
+        fun find(l:List<CheckinLine>)=TikTokCheckinPolicy.checkinButton(l)?:if(tiktokLoose)TikTokCheckinPolicy.looseCheckinButton(l) else null
+        fun doneNow(l:List<CheckinLine>)=TikTokCheckinPolicy.checkinDone(l)||tiktokLoose&&find(l)==null&&TikTokCheckinPolicy.looseCheckinDone(l)
+        val f=tiktokSeek("checkin"){doneNow(it)||reachable(find(it))}?:error("checkin_card_not_found")
+        if(doneNow(f.lines)){set("checkin",CheckinState.ALREADY_DONE,"official_checkin_done_today",capture("tiktok_checkin_done"));return}
         if(reserved("checkin")){set("checkin",CheckinState.UNCONFIRMED,"prior_checkin_submission_no_replay",capture("tiktok_checkin_review"));return}
-        val button=TikTokCheckinPolicy.checkinButton(f.lines)!!
+        val button=find(f.lines)!!
+        if(tiktokLoose)decision("checkin_loose",f)
+        val balance=TikTokCheckinPolicy.balance(f.lines,screenHeight)
         reserveAndClick("checkin",f,button,"checkin_button_changed")
         val until=SystemClock.elapsedRealtime()+20_000
         while(SystemClock.elapsedRealtime()<until){
@@ -898,6 +1022,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         if(card!=null&&TikTokCheckinPolicy.checkinAfterTap(f.lines,card.lines)?.reason==TikTokCheckinPolicy.CHECKIN_CARD_DONE){
             set("checkin",CheckinState.SUCCESS,TikTokCheckinPolicy.CHECKIN_CARD_DONE,capture("tiktok_checkin_card_done"),"TikTokポイント");return
         }
+        tiktokGain(balance)?.let{set("checkin",CheckinState.SUCCESS,"official_balance_increased_after_tap",capture("tiktok_checkin_balance"),"TikTokポイント",it.toString(),true);return}
         card?.let{decision("checkin_after_tap",it)}
         set("checkin",CheckinState.UNCONFIRMED,"checkin_receipt_not_seen",capture("tiktok_checkin_unconfirmed"))
     }
@@ -912,7 +1037,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         if(button==null||!reachable(button))decision("claim_button_not_in_reach",f)
         check(button!=null&&reachable(button)){"claim_button_not_in_reach"}
         if(reserved("claim")){set("claim",CheckinState.UNCONFIRMED,"prior_claim_submission_no_replay",capture("tiktok_claim_review"));return}
-        val amount=TikTokCheckinPolicy.claimAmount(f.lines);capture("tiktok_claim_card")
+        val amount=TikTokCheckinPolicy.claimAmount(f.lines);val balance=TikTokCheckinPolicy.balance(f.lines,screenHeight);capture("tiktok_claim_card")
         reserveAndClick("claim",f,button!!,"claim_button_changed")
         var until=SystemClock.elapsedRealtime()+20_000
         var pageTapped=false
@@ -934,9 +1059,10 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
             decision("claim_after_tap",r)
             set("claim",CheckinState.UNCONFIRMED,o.reason,capture("tiktok_claim_unconfirmed"),"TikTokポイント",amount);return
         }
-        decision("claim_result_not_seen",frame())
-        set("claim",CheckinState.UNCONFIRMED,if(pageTapped)"collect_page_result_not_seen" else "claim_card_still_present",capture("tiktok_claim_unconfirmed"))
-        tiktokLeaveReservePage()
+        decision("claim_result_not_seen",frame());val seen=capture("tiktok_claim_after")
+        tiktokEnsure()
+        tiktokGain(balance)?.let{set("claim",CheckinState.SUCCESS,"official_balance_increased_after_tap",capture("tiktok_claim_balance"),"TikTokポイント",it.toString(),true);return}
+        set("claim",CheckinState.UNCONFIRMED,if(pageTapped)"collect_page_result_not_seen" else "claim_card_still_present",seen)
     }
     private suspend fun tiktokUnlock(){
         set("unlock",CheckinState.RUNNING)

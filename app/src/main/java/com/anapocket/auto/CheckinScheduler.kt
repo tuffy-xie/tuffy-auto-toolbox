@@ -39,6 +39,8 @@ object CheckinScheduler {
         val release=due+CheckinClock.START_GRACE_MS+5_000
         if(release>now)register(ctx,"ANA_RELEASE",release)
     }
+    /** 12/23: a check-in that was never sent gets a later try the same day; its own one-shot alarm, no schedule is changed. */
+    fun retryLater(ctx:Context,minutes:Int)=register(ctx,"RETRY",System.currentTimeMillis()+minutes*60_000L)
     fun restore(ctx:Context)=scope.launch{
         CheckinApp.entries.forEach{app->runCatching{
             val store=CheckinStore(ctx,app);store.recover{CheckinRuntime.liveRun(app)}
@@ -60,6 +62,7 @@ class CheckinAlarmReceiver:BroadcastReceiver(){
     override fun onReceive(ctx:Context,intent:Intent){val id=intent.getStringExtra("app")?:return
         if(id=="ANA_PROTECT"){CheckinRuntime.protect(ctx);CheckinScheduler.protection(ctx);return}
         if(id=="ANA_RELEASE"){CheckinRuntime.resumePending(ctx);return}
+        if(id=="RETRY"){CheckinRuntime.runLaterRetries(ctx);return}
         val app=CheckinApp.from(id)?:return
         val at=intent.getLongExtra("scheduledAt",0)
         val pending=goAsync();CheckinScheduler.dispatch(ctx,app,"alarm",at,intent.getLongExtra("generation",0)).invokeOnCompletion{pending.finish()}

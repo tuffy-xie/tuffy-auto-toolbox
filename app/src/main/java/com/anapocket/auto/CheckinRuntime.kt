@@ -122,7 +122,7 @@ object CheckinRuntime {
                 wake.acquire(11*60_000L);CheckinForeground.start(ctx,app.title);CloudStatus.check(ctx);overlay.show()
                 withTimeout(9*60_000L){
                     check(ui.ready()){ "unlock_requires_user_or_timeout" }
-                    ui.launch();CheckinOcr.warm(ctx);delay(1500)
+                    ui.launch(fresh=store.retries(date)>0&&CheckinRetryPolicy.mayLeave(store.retryRows(date)));CheckinOcr.warm(ctx);delay(1500)
                     if(reason=="manual_probe"){check(BuildConfig.DEBUG);store.log(id,"READ_ONLY_PROBE_WAIT no_reward_submission");awaitCancellation()}
                     else CheckinController(ui,store,id,date).execute()
                 }
@@ -141,6 +141,17 @@ object CheckinRuntime {
             }finally {
                 withContext(NonCancellable){
                     store.finishRun(id,resumeAfterCancellation)
+                    val stopped=endReason.isNotEmpty()&&endReason!="execution_timeout"
+                    val again=if(stopped||reason=="manual_probe")null else CheckinRetryPolicy.next(store.retryRows(date),store.retries(date),store.hold().isNotBlank(),endReason=="execution_timeout")
+                    if(again!=null){
+                        store.countRetry(date,later=again>0)
+                        if(again==0)store.pending(date) else CheckinScheduler.retryLater(ctx,again)
+                        store.log(id,"RETRY_PLANNED minutes=$again used="+store.retries(date))
+                    }
+                    // One line per run in the main log, so a failed check-in is seen (and its page read) without an export.
+                    val rows=store.retryRows(date);val failed=rows.any{it.state !in setOf("SUCCESS","ALREADY_DONE")}
+                    runCatching{Logger.i("CHECKIN_RESULT","app="+app.name+" ok="+!failed+" next="+(again?:"none")+" "+rows.joinToString(" "){it.task+"="+it.state+(if(it.state in setOf("SUCCESS","ALREADY_DONE"))"" else ":"+it.reason.take(50))}+
+                        (if(failed)" PAGE "+TikTokCheckinPolicy.missDigest(ui.lastLines).take(500) else ""))}
                     notify(ctx,app,if(reason=="manual_probe")"只读调度测试已结束，未提交领取或抽奖。" else store.summary(date),id,date,expectedGeneration,resumeAfterCancellation?:endReason,reason)
                     overlay.hide();if(wake.isHeld)wake.release()
                     // A revoked controller never sends Home/Back/lock after ANA acquires ownership.
@@ -185,6 +196,11 @@ object CheckinRuntime {
         if(!protected(ctx))resumePending(ctx)
     }}
     fun resumePending(ctx:Context){if(AutoAccessibilityService.isRunning||activeApp!=null)return;CheckinApp.entries.firstOrNull{val s=CheckinStore(ctx,it);s.config().enabled&&s.pendingDate()==TokyoDate.of()&&s.hold().isBlank()}?.let{request(ctx,it,"resume")}}
+    fun runLaterRetries(ctx:Context){scope.launch{
+        val date=TokyoDate.of()
+        CheckinApp.entries.forEach{val s=CheckinStore(ctx,it);if(s.takeLaterRetry(date)&&s.config().enabled&&s.hold().isBlank())s.pending(date)}
+        resumePending(ctx)
+    }}
     fun hasPending(ctx:Context)=CheckinApp.entries.any{val s=CheckinStore(ctx,it);s.config().enabled&&s.pendingDate()==TokyoDate.of()&&s.hold().isBlank()}
     private fun notify(ctx:Context,app:CheckinApp,text:String,id:String,date:String=TokyoDate.of(),
         expectedGeneration:Long=CheckinStore(ctx,app).config().generation,statusReason:String="",source:String="runtime"){
@@ -216,6 +232,8 @@ data class CheckinFrame(val png:ByteArray,val lines:List<CheckinLine>,val pkg:St
 class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val token:UiOwnership.Token,private val date:String,private val readOnlyProbe:Boolean=false) {
     private val screenshotLock=kotlinx.coroutines.sync.Mutex()
     private var lastScreenshotRequest=0L
+    @Volatile var lastLines:List<CheckinLine> = emptyList();private set
+    private var regains=0
     private fun refreshNodes(){if(Build.VERSION.SDK_INT>=33)runCatching{svc.clearCache()}}
     private val generation=CheckinStore(svc,app).config().generation
     fun owns()=(readOnlyProbe||CheckinStore(svc,app).config().let{it.enabled&&it.generation==generation})&&CheckinRuntime.ownership.valid(token,SystemClock.elapsedRealtime())&&!CheckinRuntime.protected(svc)&&TokyoDate.of()==date
@@ -228,11 +246,12 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
             check(expected==null||CheckinRuntime.foregroundPackage==expected){"unexpected_foreground"};block()
         }){"UI_lease_revoked"}
     }
-    suspend fun launch(){
+    /** [fresh]: the app starts again from its first page, whatever page or popup it was left on. */
+    suspend fun launch(fresh:Boolean=false){
         refreshNodes()
-        if(pkg()==app.pkg&&CheckinRuntime.foregroundPackage==app.pkg){awaitForeground();return}
+        if(!fresh&&pkg()==app.pkg&&CheckinRuntime.foregroundPackage==app.pkg){awaitForeground();return}
         repeat(2){attempt->
-            action(null){val i=svc.packageManager.getLaunchIntentForPackage(app.pkg)?:error("app_not_installed");svc.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))}
+            action(null){val i=svc.packageManager.getLaunchIntentForPackage(app.pkg)?:error("app_not_installed");svc.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or (if(fresh)Intent.FLAG_ACTIVITY_CLEAR_TASK else Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)))}
             try{awaitForeground();return}catch(e:TimeoutCancellationException){
                 currentCoroutineContext().ensureActive()
                 CheckinStore(svc,app).log(token.run,"LAUNCH_FOREGROUND_TIMEOUT attempt="+(attempt+1)+" actualForeground="+pkg()+" no_business_actions_started=true")
@@ -368,15 +387,20 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
         // taken 0.1 s later showed TikTok again. Wait up to ~4 s for the app's own window before calling it foreign.
         assertOwn();refreshNodes();var pkg=pkg()
         for(i in 0 until 5){if(pkg==app.pkg)break;delay(800);assertOwn();refreshNodes();pkg=pkg()}
-        check(pkg==app.pkg){"unexpected_foreground"};val at=SystemClock.elapsedRealtime();val p=png();val raw=CheckinOcr.read(svc,if(app==CheckinApp.TIKTOK)CheckinOcr.darkenPaleGrey(p) else p);val lines=CheckinOcr.normalizeGreenStatus(p,raw);assertOwn()
+        // 12/23: a store page, browser or system dialog that came to the front is left by bringing the app back, twice a run.
+        if(pkg!=app.pkg&&regains<2){
+            regains++;CheckinStore(svc,app).log(token.run,"FOREGROUND_REGAIN from=$pkg");launch();refreshNodes();pkg=pkg()
+        }
+        check(pkg==app.pkg){"unexpected_foreground"};val at=SystemClock.elapsedRealtime();val p=png();val raw=CheckinOcr.read(svc,if(app==CheckinApp.TIKTOK)CheckinOcr.darkenPaleGrey(p) else p);val lines=CheckinOcr.normalizeGreenStatus(p,raw).map{l->val t=CheckinAdapt.repair(l.text);if(t==l.text)l else l.copy(text=t)};lastLines=lines;assertOwn()
         val dir=CheckinStore(svc,app).dir(token.run)
         if(ScreenshotDiagnostics.reserve(svc)&&ScreenshotDiagnostics.charge(svc,p.size))dir.resolve("last_ocr.png").writeBytes(p)
         dir.resolve("last_ocr.json").writeText(org.json.JSONObject().put("runId",token.run).put("appId",app.pkg).put("phoneTime",TokyoDate.time()).put("capturedElapsed",at).put("lines",org.json.JSONArray().also{a->lines.forEachIndexed{i,l->a.put(org.json.JSONObject().put("text",l.text).put("rawText",raw[i].text).put("left",l.left).put("top",l.top).put("right",l.right).put("bottom",l.bottom))}}).toString(2))
         return CheckinFrame(p,lines,pkg,at)
     }
-    suspend fun click(frame:CheckinFrame,line:CheckinLine,beforeDispatch:(suspend()->Boolean)?=null):Boolean {
+    /** [steady]: the caller has read the same control twice at the same place, so its own animation is not a move. */
+    suspend fun click(frame:CheckinFrame,line:CheckinLine,steady:Boolean=false,beforeDispatch:(suspend()->Boolean)?=null):Boolean {
         assertOwn();if(pkg()!=frame.pkg)return false
-        delay(350);val fresh=png();if(!CheckinOcr.stable(frame.png,fresh,line))return false
+        delay(350);if(!steady&&!CheckinOcr.stable(frame.png,png(),line))return false
         if(beforeDispatch!=null&&!beforeDispatch())return false
         tap(line.x,line.y);delay(650);return true
     }
