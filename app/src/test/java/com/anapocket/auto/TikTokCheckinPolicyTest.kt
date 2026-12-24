@@ -54,6 +54,18 @@ class TikTokCheckinPolicyTest {
         assertEquals("OK",TikTokCheckinPolicy.okButton(expired)?.text);assertFalse(TikTokCheckinPolicy.collected(expired))
         assertFalse(TikTokCheckinPolicy.popup(listOf(l("明日ログインするとを受け取れます",60,1154,500,1200),l("受け取り期限まで10:15:17",60,1328,400,1360))))
     }
+    /** 12/24: the claim card opens a page; 10:03 the page showed 今すぐ予約, 17:20 the right 今すぐ受け取る. */
+    @Test fun claimPageDec24(){
+        val card=listOf(l("14日間連続チェックインで獲",66,484,460,512),l("今日の報酬を受け取る:",66,942,382,972),l("受け取る",522,952,626,980),l("P 227",66,986,157,1014),
+            l("報酬を受け取ろう",66,1233,304,1262),l("受け取る",522,1243,626,1271),l("P 2,100",66,1278,180,1306),l("1/10回 受け取り済み",66,1334,266,1358))
+        assertTrue(TikTokCheckinPolicy.claimOpensPage(card));assertEquals(952,TikTokCheckinPolicy.claimButton(card)?.top)
+        assertFalse(TikTokCheckinPolicy.claimOpensPage(card.filter{it.top !in 940..990}))
+        val wrong=listOf(l("食堂にゃん亭",151,151,570,215),l("報酬:",300,293,380,325),l("P 227",300,333,420,370),l("ポイントを取得",489,1086,628,1110),l("ポイントを予約",91,1089,230,1112),l("待つ",340,1090,380,1112),l("今すぐ予約",240,1294,480,1340))
+        val right=wrong.dropLast(1)+l("今すぐ受け取る",194,1294,526,1340)
+        assertTrue(TikTokCheckinPolicy.claimPageNotReady(wrong));assertNull(TikTokCheckinPolicy.collectButton(wrong));assertFalse(TikTokCheckinPolicy.popup(wrong))
+        assertFalse(TikTokCheckinPolicy.claimPageNotReady(right));assertNotNull(TikTokCheckinPolicy.collectButton(right));assertFalse(TikTokCheckinPolicy.popup(right))
+        assertFalse("the card itself is no such page",TikTokCheckinPolicy.claimPageNotReady(card))
+    }
     /** 12/23 10:46 last OCR: the page was resumed scrolled down to the reserved card and the bonus card. */
     @Test fun resumedScrolledGiftPageDec23(){
         val f=listOf(l("O177,609 >",505,81,660,115),l("TikTokute",290,82,440,118),l("14日間連続チェックインで獲",60,324,560,358),l("得",60,363,95,395),

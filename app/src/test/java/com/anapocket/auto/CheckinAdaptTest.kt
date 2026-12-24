@@ -121,6 +121,8 @@ class CheckinAdaptTest {
         val lost=listOf(row("checkin","BLOCKED",reason="tiktok_gift_page_load_timeout"))
         assertEquals(listOf(0,12,60,null),(0..3).map{CheckinRetryPolicy.next(lost,it,false,false)})
         assertNull("sent",CheckinRetryPolicy.next(listOf(row("checkin","UNCONFIRMED",true,"START_SUBMITTED")),0,false,false))
+        assertNotNull("12/24 claim page opened, its button never pressed",CheckinRetryPolicy.next(listOf(row("claim","UNCONFIRMED",true,"START_SUBMITTED",TikTokCheckinPolicy.COLLECT_NOT_PRESSED)),0,false,false))
+        assertNull("claim sent",CheckinRetryPolicy.next(listOf(row("claim","UNCONFIRMED",true,"START_SUBMITTED",TikTokCheckinPolicy.COLLECT_NOT_SEEN)),0,false,false))
         assertNull("done",CheckinRetryPolicy.next(listOf(row("checkin","SUCCESS",true,"START_SUBMITTED"),row("claim","ALREADY_DONE")),0,false,false))
         assertNull("hold",CheckinRetryPolicy.next(lost,0,true,false))
         assertNull("no steps",CheckinRetryPolicy.next(listOf(row("steps_points","BLOCKED",reason=SimpleCheckinPolicy.PEPUP_NO_STEPS)),0,false,false))
@@ -130,5 +132,24 @@ class CheckinAdaptTest {
     @Test fun startedDrawIsNeverLeft(){
         assertFalse(CheckinRetryPolicy.mayLeave(listOf(row("lottery1","RUNNING",true,"START_SUBMITTED"))))
         assertTrue(CheckinRetryPolicy.mayLeave(listOf(row("lottery1","SUCCESS",true,"START_SUBMITTED"),row("checkin","UNCONFIRMED",true,"START_SUBMITTED"),row("bonus","RUNNING",true,"ENTRY_RESERVED"))))
+    }
+    /** 12/24: opening the claim page is no claim; its own button is granted once, also after a restart. */
+    @Test fun claimPageReopensUntilItsButtonIsSent(){
+        val root=java.nio.file.Files.createTempDirectory("claim").toFile()
+        try{
+            val x=StoreFixture(root);val d="2026-12-24"
+            assertFalse("nothing reserved",x.store.reopenClaimPage("r1",d))
+            assertTrue(x.store.reserve("claim","r1",d));assertTrue(x.store.submitted("claim","r1",d,preflightVerified=true))
+            x.store.update("claim","r1",CheckinState.UNCONFIRMED,"claim_card_still_present",date=d)
+            assertTrue(x.store.reopenClaimPage("r2",d));assertTrue(x.restart().submitCollect("r2",d))
+            assertFalse(x.store.submitCollect("r2",d));assertFalse(x.restart().submitCollect("r3",d));assertFalse(x.store.reopenClaimPage("r3",d))
+            assertEquals("SUCCESS",x.store.update("claim","r2",CheckinState.SUCCESS,"official_collect_page_receipt",evidence="e",date=d).optString("state"))
+            val e="2026-12-23"
+            assertTrue(x.store.reserve("claim","o",e));assertTrue(x.store.submitted("claim","o",e,preflightVerified=true))
+            x.store.update("claim","o",CheckinState.UNCONFIRMED,TikTokCheckinPolicy.COLLECT_NOT_SEEN,date=e)
+            assertFalse("pressed by an older version",x.store.reopenClaimPage("p",e))
+            val g="2026-12-22";assertTrue(x.store.reserve("claim","g",g));assertTrue(x.store.submitted("claim","g",g,preflightVerified=true))
+            assertEquals(TikTokCheckinPolicy.CLAIM_PAGE_OPENS-1,(1..20).count{x.store.reopenClaimPage("g",g)})
+        }finally{root.deleteRecursively()}
     }
 }

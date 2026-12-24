@@ -95,6 +95,23 @@ class CheckinStore internal constructor(private val prefs:SharedPreferences,priv
         row.put("stopSubmitted",true).put("stopSubmittedAt",System.currentTimeMillis()).put("stopRunId",run)
         check(prefs.edit().putString(key("bonus",date),row.toString()).commit());log(run,"BONUS_STOP_SUBMITTED sameStartedDraw=true");true
     }
+    /** 12/24: opening the claim page once more. Refused once its own 今すぐ受け取る was sent (also by an older version). */
+    fun reopenClaimPage(run:String,date:String):Boolean=synchronized(lock){
+        val row=read("claim",date)?:return@synchronized false
+        val history=row.optJSONArray("history")
+        val sentBefore=history!=null&&(0 until history.length()).any{history.getJSONObject(it).optString("reason")==TikTokCheckinPolicy.COLLECT_NOT_SEEN}
+        if(!row.optBoolean("reserved")||row.optBoolean("collectSubmitted")||sentBefore||row.optInt("pageOpens",1)>=TikTokCheckinPolicy.CLAIM_PAGE_OPENS||
+            row.optString("state") in setOf("SUCCESS","ALREADY_DONE")){log(run,"CLAIM_REOPEN_REFUSED collectSubmitted="+(row.optBoolean("collectSubmitted")||sentBefore)+" opens="+row.optInt("pageOpens",1));return@synchronized false}
+        row.put("pageOpens",row.optInt("pageOpens",1)+1)
+        check(prefs.edit().putString(key("claim",date),row.toString()).commit());log(run,"CLAIM_PAGE_REOPEN opens="+row.optInt("pageOpens"));true
+    }
+    /** Stored before the one press of 今すぐ受け取る; never granted twice. */
+    fun submitCollect(run:String,date:String):Boolean=synchronized(lock){
+        val row=read("claim",date)?:return@synchronized false
+        if(!row.optBoolean("reserved")||row.optBoolean("collectSubmitted")||row.optString("state") in setOf("SUCCESS","ALREADY_DONE"))return@synchronized false
+        row.put("collectSubmitted",true).put("collectSubmittedAt",System.currentTimeMillis()).put("submissionRunId",run)
+        check(prefs.edit().putString(key("claim",date),row.toString()).commit());log(run,"TIKTOK_COLLECT_PAGE_TAP");true
+    }
     /** One known R46 preflight bug: screenshot_3 was thrown before dispatchGesture was reachable. */
     fun reconcileUnissuedDartsPull(run:String,date:String,actualArrowStillReady:Boolean):Boolean=synchronized(lock){
         val row=read("darts",date)?:return@synchronized false

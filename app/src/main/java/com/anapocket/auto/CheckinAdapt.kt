@@ -115,7 +115,7 @@ object CheckinRetryPolicy {
     private val settled=setOf(SimpleCheckinPolicy.PEPUP_NO_STEPS,"weekly_quiz_none_open",TikTokCheckinPolicy.UNLOCK_NOT_OFFERED,
         TikTokCheckinPolicy.CLAIM_ABSENT,"paid_or_ineligible_game")
     private val open=setOf("BLOCKED","FAILED","UNCONFIRMED")
-    fun unsent(r:Row)=r.state in open&&(!r.reserved||r.phase=="ENTRY_RESERVED")&&r.reason !in settled
+    fun unsent(r:Row)=r.state in open&&(!r.reserved||r.phase=="ENTRY_RESERVED"||r.reason==TikTokCheckinPolicy.COLLECT_NOT_PRESSED)&&r.reason !in settled
     /** Minutes until the next try, or null when there is none. [cut]: the run hit its time limit before every task had a turn. */
     fun next(rows:List<Row>,used:Int,hold:Boolean,cut:Boolean):Int? =
         if(hold||used !in DELAY_MINUTES.indices||!(cut||rows.any{unsent(it)}))null else DELAY_MINUTES[used]

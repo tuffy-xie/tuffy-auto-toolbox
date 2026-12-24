@@ -874,6 +874,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
                 backTried=true;capture("tiktok_popup_back");ui.back();f=frame();return@repeat
             }
             capture("tiktok_popup_close")
+            store.log(run,"TIKTOK_POPUP "+TikTokCheckinPolicy.missDigest(f.lines).take(400))
             if(!tiktokClosePopup(f,top))delay(800)
             f=frame()
         }
@@ -1036,33 +1037,53 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         if(button==null&&!TikTokCheckinPolicy.claimPresent(f.lines)){decision("claim_absent",f);set("claim",CheckinState.UNCONFIRMED,TikTokCheckinPolicy.CLAIM_ABSENT,capture("tiktok_claim_absent"));return}
         if(button==null||!reachable(button))decision("claim_button_not_in_reach",f)
         check(button!=null&&reachable(button)){"claim_button_not_in_reach"}
-        if(reserved("claim")){set("claim",CheckinState.UNCONFIRMED,"prior_claim_submission_no_replay",capture("tiktok_claim_review"));return}
+        val opensPage=TikTokCheckinPolicy.claimOpensPage(f.lines)
+        if(reserved("claim")&&!opensPage){set("claim",CheckinState.UNCONFIRMED,"prior_claim_submission_no_replay",capture("tiktok_claim_review"));return}
         val amount=TikTokCheckinPolicy.claimAmount(f.lines);val balance=TikTokCheckinPolicy.balance(f.lines,screenHeight);capture("tiktok_claim_card")
-        reserveAndClick("claim",f,button!!,"claim_button_changed")
-        var until=SystemClock.elapsedRealtime()+20_000
+        // 12/24: the card only opens the page; the claim is the page's own 今すぐ受け取る. While that was not pressed the card
+        // may be opened once more in this run (store: never again after the press, a few times a day at most).
         var pageTapped=false
-        while(SystemClock.elapsedRealtime()<until){
-            delay(1500);val raw=frame()
-            // The page's own 今すぐ受け取る, pressed once; only official words after it count as the claim.
-            val cb=if(pageTapped)null else TikTokCheckinPolicy.collectButton(raw.lines)
-            if(cb!=null){capture("tiktok_collect_page")
-                if(ui.click(raw,cb)){pageTapped=true;until=SystemClock.elapsedRealtime()+20_000;store.log(run,"TIKTOK_COLLECT_PAGE_TAP")};continue}
-            if(pageTapped&&TikTokCheckinPolicy.collected(raw.lines)){
-                set("claim",CheckinState.SUCCESS,"official_collect_page_receipt",capture("tiktok_claim_done"),"TikTokポイント",amount,amount!=null)
-                tiktokLeaveReservePage();return
+        if(!reserved("claim"))reserveAndClick("claim",f,button!!,"claim_button_changed")
+        else if(!ui.click(f,button!!){mutate {store.reopenClaimPage(run,date)}}){set("claim",CheckinState.UNCONFIRMED,"prior_claim_submission_no_replay",capture("tiktok_claim_review"));return}
+        for(open in 0..1){
+            if(open==1){
+                if(!opensPage||pageTapped)break
+                tiktokLeaveReservePage();tiktokEnsure()
+                val again=tiktokSeek("claim"){TikTokCheckinPolicy.claimOpensPage(it)&&reachable(TikTokCheckinPolicy.claimButton(it))||TikTokCheckinPolicy.claimClaimed(it)}?:break
+                if(!TikTokCheckinPolicy.claimOpensPage(again.lines)||!ui.click(again,TikTokCheckinPolicy.claimButton(again.lines)!!){mutate {store.reopenClaimPage(run,date)}})break
             }
-            val r=tiktokSettle(raw)
-            // Review R2: a card that is simply gone is not a receipt of this tap; it stays UNCONFIRMED (never pressed again).
-            // Review R3: the claimed state must be new since the frame the tap was decided on, on a page with one claim card.
-            val o=TikTokCheckinPolicy.claimAfterTap(f.lines,r.lines)?:continue
-            if(o.confirmed){set("claim",CheckinState.SUCCESS,o.reason,capture("tiktok_claim_done"),"TikTokポイント",amount,amount!=null);return}
-            decision("claim_after_tap",r)
-            set("claim",CheckinState.UNCONFIRMED,o.reason,capture("tiktok_claim_unconfirmed"),"TikTokポイント",amount);return
+            var until=SystemClock.elapsedRealtime()+20_000
+            var notReady=0;var covered=0
+            while(SystemClock.elapsedRealtime()<until){
+                delay(1500);val raw=frame()
+                // The page's own 今すぐ受け取る, pressed once; only official words after it count as the claim.
+                val cb=if(pageTapped)null else TikTokCheckinPolicy.collectButton(raw.lines)
+                if(cb!=null){capture("tiktok_collect_page")
+                    if(ui.click(raw,cb){mutate {store.submitCollect(run,date)}}){pageTapped=true;until=SystemClock.elapsedRealtime()+20_000};continue}
+                if(pageTapped&&TikTokCheckinPolicy.collected(raw.lines)){
+                    decision("claim_collected",raw)
+                    set("claim",CheckinState.SUCCESS,"official_collect_page_receipt",capture("tiktok_claim_done"),"TikTokポイント",amount,amount!=null)
+                    tiktokSettle(raw);tiktokLeaveReservePage();return
+                }
+                if(!pageTapped&&opensPage&&TikTokCheckinPolicy.reservePage(raw.lines)){
+                    // 12/24 10:03:05: something read as a popup was closed one second after the page opened. It is read twice first.
+                    if(TikTokCheckinPolicy.popup(raw.lines)&&++covered<2)continue
+                    if(!TikTokCheckinPolicy.popup(raw.lines)&&TikTokCheckinPolicy.claimPageNotReady(raw.lines)&&++notReady>=4)break
+                }
+                val r=tiktokSettle(raw)
+                // Review R2: a card that is simply gone is not a receipt of this tap; it stays UNCONFIRMED (never pressed again).
+                // Review R3: the claimed state must be new since the frame the tap was decided on, on a page with one claim card.
+                val o=TikTokCheckinPolicy.claimAfterTap(f.lines,r.lines)?:continue
+                if(o.confirmed){set("claim",CheckinState.SUCCESS,o.reason,capture("tiktok_claim_done"),"TikTokポイント",amount,amount!=null);return}
+                decision("claim_after_tap",r)
+                set("claim",CheckinState.UNCONFIRMED,o.reason,capture("tiktok_claim_unconfirmed"),"TikTokポイント",amount);return
+            }
+            if(!pageTapped)decision("claim_page_not_ready",frame())
         }
         decision("claim_result_not_seen",frame());val seen=capture("tiktok_claim_after")
-        tiktokEnsure()
+        tiktokLeaveReservePage();tiktokEnsure()
         tiktokGain(balance)?.let{set("claim",CheckinState.SUCCESS,"official_balance_increased_after_tap",capture("tiktok_claim_balance"),"TikTokポイント",it.toString(),true);return}
-        set("claim",CheckinState.UNCONFIRMED,if(pageTapped)"collect_page_result_not_seen" else "claim_card_still_present",seen)
+        set("claim",CheckinState.UNCONFIRMED,if(pageTapped)TikTokCheckinPolicy.COLLECT_NOT_SEEN else if(opensPage)TikTokCheckinPolicy.COLLECT_NOT_PRESSED else "claim_card_still_present",seen)
     }
     private suspend fun tiktokUnlock(){
         set("unlock",CheckinState.RUNNING)
