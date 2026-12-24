@@ -199,6 +199,16 @@ object TikTokCheckinPolicy {
     fun reservePage(lines:List<CheckinLine>)=lines.any{val t=n(it.text);t=="今すぐ予約"||t=="予約済み"||t.contains("ポイントを予約")}
     /** 12/22: 受け取る on the claim card opens the same page; its 今すぐ受け取る is the claim itself (never pressed, 911 points expired). */
     fun collectButton(lines:List<CheckinLine>)=only(lines.filter{n(it.text)=="今すぐ受け取る"})
+    /**
+     * 12/22 layout: 受け取る beside 「今日の報酬を受け取る」 only opens the 食堂にゃん亭 page; the claim itself is that page's
+     * 今すぐ受け取る. Such a card may be opened again as long as that second button was never pressed.
+     */
+    fun claimOpensPage(lines:List<CheckinLine>):Boolean{val a=only(claimTitles(lines))?:return false;return only(receivesBeside(lines,a))!=null}
+    /** 12/24 10:03: opened from the claim card, the page offered 今すぐ予約 and no 今すぐ受け取る; opened again it was right. */
+    fun claimPageNotReady(lines:List<CheckinLine>)=reservePage(lines)&&lines.none{n(it.text)=="今すぐ受け取る"}&&!collected(lines)
+    const val COLLECT_NOT_PRESSED="collect_page_opened_not_pressed"
+    const val COLLECT_NOT_SEEN="collect_page_result_not_seen"
+    const val CLAIM_PAGE_OPENS=8
     /** Official words after that press. The button merely gone is no receipt. */
     fun collected(lines:List<CheckinLine>)=Regex("獲得しました|受け取りました|(?<!回)受け取り済み").containsMatchIn(reading(lines))
     /** 12/23: 「911ポイントの期限が切れました」 lies over the page and hides 今すぐ予約. */
