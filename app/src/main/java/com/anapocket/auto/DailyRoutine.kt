@@ -331,6 +331,12 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 }
                 // A day resumed by retries defers the startup step, so the badge video gets its one chance here, after everything else.
                 if(outcome.state!="BLOCKED"&&!AutoAccessibilityService.stopRequested&&TokyoDate.of()==date)MedalVideoTask(svc).runOnce(run)
+                // User 12/24: cards set aside today are read once on ANA's own list, after everything else; it never fails the run.
+                if(SetAsideReviewPolicy.mayRun(outcome.steps["CHALLENGES"]?.state,challengesOnly)&&!quotaHeld&&adAllowsCleanup())try{
+                    kotlinx.coroutines.withTimeoutOrNull(SetAsideReviewPolicy.BUDGET_MS){ChallengeTaskController(svc).reviewSetAside(run,date);true}
+                        ?:Logger.w("ASIDE","run=$run time_budget_reached")
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){Logger.w("ASIDE","run=$run review_failed "+e.javaClass.simpleName+" "+e.message.orEmpty().take(120))}
                 // Codex review B7: a stop or a date change during the badge video never leaves a saved DONE.
                 result=RoutineFinalPolicy.settle(outcome,AutoAccessibilityService.stopRequested,TokyoDate.of()==date)
             }

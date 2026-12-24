@@ -61,7 +61,7 @@ object HomeStatusPolicy {
     fun todayOpen(rows: List<JSONObject>, today: String, openCats: List<String>): List<String> =
         openCats.map { "$it（栏目未扫完）" } + rows.filter { !rowDone(it, today) }.map {
             if (ReserveDay.handedOver(it, today)) handoverLine(it)
-            else (Cat.ofName(it.optString("cat"))?.title ?: it.optString("cat")) + " · " + it.optString("title") + "（Boost " + it.optInt("boost") + "/5）"
+            else (Cat.ofName(it.optString("cat"))?.title ?: it.optString("cat")) + " · " + it.optString("title") + "（Boost " + it.optInt("boost") + "/5" + SetAsideReviewPolicy.label(it, today) + "）"
         }
     fun adsRing(enabled:Boolean,officialLimit:Boolean):String =
         if(!enabled)"未开启" else if(officialLimit)"已完成" else "未完成"

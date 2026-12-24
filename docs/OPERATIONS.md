@@ -94,6 +94,9 @@ python tools/device.py log ROUTINE
 | `ROUTINE … travel_blocked_isolated` | 出行因没结清的观看停下，但已用「参加中」隔离，日广等其他任务这一轮照常 |
 | `HELD … open_after_unfinished_run KEY=n` | 这条 Boost 观看已经连续 n 轮没结清 |
 | `HELD … set_aside result=UNKNOWN` | 连续两轮没结清又隔离不了，已放在一边：不算成功、不写回执，这张卡今天不再自动处理 |
+| `ASIDE … official_max settled=true` | 放在一边的卡，官方详情显示已满 5 次且任务编号一致，记为已满；那条广告仍是结果不明 |
+| `ASIDE … official_count shown=[n] noted=true` | 放在一边的卡，官方列表显示 n 次，只记下来给首页和日报看；`noted=false` 是没找到、同名分不清或读不懂 |
+| `ASIDE … skipped=…` | 这一轮没核对，后面是原因；当天如果还有下一轮会再试 |
 | `TOMORROW skip already_complete` | 12:00 已全部约完，22:30 不再补跑 |
 | `TOMORROW summary_resumed_to_max was=… now=RESERVED` | 这张卡中途卡住，后来在同一轮由接续升到 5/5，结束摘要按已约满算 |
 | `ANA version 2.3.9/… was=…` | ANA 自己升级了。之后出现新的卡住，先怀疑 ANA 改了画面 |
