@@ -299,27 +299,83 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return null
     }
 
+    /** ANA's own detail of this title and day at 5/5, as window and reward; [attendance] reads the 参加日 line the caller expects. */
+    private fun maxDetailFrame(cardTitle: String, date: String, attendance: (String?) -> String?): Pair<Int, Int>? {
+        ui.refreshCache()
+        val window = svc.rootInActiveWindow?.takeIf { it.packageName?.toString() == pkg }?.windowId ?: return null
+        val ns = nodes().filter { it.isVisibleToUser && it.windowId == window }
+        fun field(id: String) = ns.singleOrNull { it.viewIdResourceName == "$pkg:id/$id" }?.let { ui.label(it) }
+        val title = field("text_name")
+        val deadline = field("text_date")
+        if (!ReserveHandover.detailOf(ns.mapNotNull { it.viewIdResourceName }.toSet(), ns.map { ui.label(it) },
+                title, deadline, cardTitle, date)) return null
+        val reward = field("text_point_value")?.replace(",", "")?.toIntOrNull() ?: return null
+        return (window to reward).takeIf { ChallengeDetailReceipt.maxMatches(cardTitle,date,title,deadline,
+            attendance(field("text_attended")),field("boost_count_text"),reward) }
+    }
+
+    /** User 12/24: today's set-aside cards read once from ANA's 参加中 list ([SetAsideReviewPolicy]); starts and resumes nothing. */
+    suspend fun reviewSetAside(run: String, date: String) {
+        val keys = todayRows(date).filter { SetAsideReviewPolicy.due(it, date) &&
+            Cat.ofName(it.optString("cat"))?.let { c -> TravelSelection.enabled(svc, c) } == true }.map { it.getString("key") }.toSet()
+        if (keys.isEmpty()) return
+        fun live() = !AutoAccessibilityService.stopRequested && !blocked() && TokyoDate.of() == date &&
+            AutoAccessibilityService.currentRunId == run && ReserveDay.active == null &&
+            AccountSafetyStore.pending(svc) == null && !LimitedVideoHold.active(svc, date)
+        val open = when {
+            !live() -> "not_live"
+            ChallengeStore.blocksIndependentNavigation(svc, date) -> "travel_viewing_open"
+            DailyViewingStore.couldBeInFlight(svc, date) || OfficialAdStore.attempts(svc, date).any { !it.terminal } -> "daily_ad_open"
+            MaxBoostCoordinator.hasPending(svc, date) || MaxBoostCoordinator.visible(svc) -> "max_dialog_open"
+            closeDriver.isRecoverableSurface() || resumeCaptionPresent() -> "ad_or_resume_prompt"
+            else -> null
+        }
+        if (open != null) { Logger.i("ASIDE", "run=$run cards=${keys.size} skipped=$open"); return }
+        if (ui.currentPackage() != pkg && !ui.launchApp(pkg)) return
+        val until = android.os.SystemClock.elapsedRealtime() + 8_000
+        while (live() && !cleanIsolationPage() && android.os.SystemClock.elapsedRealtime() < until) { delay(250); ui.refreshCache() }
+        if (!live() || !cleanIsolationPage() || resumeCaptionPresent() || !AccountSafety.authorize(svc, "set_aside_review")) {
+            Logger.i("ASIDE", "run=$run cards=${keys.size} skipped=page_not_clean"); return
+        }
+        suspend fun review(card: ChallengeCard) {
+            fun frame() = maxDetailFrame(card.title, date) { it }
+            val first = frame() ?: return
+            var seen: OfficialChallengeIdentity? = null
+            for (attempt in 1..4) {
+                delay(if (attempt == 1) 850L else 1250L)
+                if (!live() || frame() != first) return
+                seen = ui.officialChallengeIdentity()
+                if (seen != null) break
+            }
+            val identity = seen ?: return
+            if (frame() != first) return
+            // A stop takes the same lock, so it never lands between this check and the write.
+            val saved = ReliableLedger.updateChallenge(svc, date, card.key) { row ->
+                row.takeIf { live() && SetAsideReviewPolicy.settleMax(it, date, identity, first.second, run, System.currentTimeMillis()) }
+            }
+            Logger.i("ASIDE", "run=$run official_max settled=${saved != null} key=${card.key} mission=${identity.missionId} reward=${first.second}")
+        }
+        val counts = mutableMapOf<String, MutableSet<String>>()
+        val engine = AutomationEngine(svc, Prefs.loadBlocking(svc))
+        engine.auditParticipating(run + "_set_aside", keys, { key, label -> counts.getOrPut(key) { linkedSetOf() }.add(label) }) { review(it) }
+        for (key in keys) {
+            val row = ChallengeStore.find(svc, date, key) ?: continue
+            if (!SetAsideReviewPolicy.due(row, date)) continue
+            val count = SetAsideReviewPolicy.soleCount(counts[key]).takeIf { key !in engine.participatingAmbiguous }
+            val noted = count != null && ReliableLedger.updateChallenge(svc, date, key) { current ->
+                current.takeIf { live() && SetAsideReviewPolicy.note(it, date, count, run, System.currentTimeMillis()) } } != null
+            Logger.i("ASIDE", "run=$run official_count key=$key shown=${counts[key].orEmpty()} recorded_boost=${row.optInt("boost")} noted=$noted")
+        }
+    }
+
     suspend fun reviewHandoverMax(run: String, date: String, pending: List<JSONObject>) {
         val keys = pending.map { it.getString("key") }.toMutableSet()
         val maxReadThisRun=linkedSetOf<String>()
         fun live() = !AutoAccessibilityService.stopRequested && !blocked() && TokyoDate.of() == date &&
             AutoAccessibilityService.currentRunId == run && ReserveDay.active == null &&
             AccountSafetyStore.pending(svc) == null && !LimitedVideoHold.active(svc, date)
-        fun frame(card: ChallengeCard): Pair<Int, Int>? {
-            ui.refreshCache()
-            val window = svc.rootInActiveWindow?.takeIf { it.packageName?.toString() == pkg }?.windowId ?: return null
-            val ns = nodes().filter { it.isVisibleToUser && it.windowId == window }
-            fun field(id: String) = ns.singleOrNull { it.viewIdResourceName == "$pkg:id/$id" }?.let { ui.label(it) }
-            val title = field("text_name")
-            val deadline = field("text_date")
-            if (!ReserveHandover.detailOf(ns.mapNotNull { it.viewIdResourceName }.toSet(), ns.map { ui.label(it) },
-                    title, deadline, card.title, date)) return null
-            val attendance = field("text_attended")?.takeIf { it.endsWith(ReserveHandoverMax.ATTENDANCE_SUFFIX) }
-                ?.removeSuffix(ReserveHandoverMax.ATTENDANCE_SUFFIX)
-            val reward = field("text_point_value")?.replace(",", "")?.toIntOrNull() ?: return null
-            return (window to reward).takeIf { ChallengeDetailReceipt.maxMatches(card.title,date,title,deadline,
-                attendance,field("boost_count_text"),reward) }
-        }
+        fun frame(card: ChallengeCard) = maxDetailFrame(card.title, date) { a ->
+            a?.takeIf { it.endsWith(ReserveHandoverMax.ATTENDANCE_SUFFIX) }?.removeSuffix(ReserveHandoverMax.ATTENDANCE_SUFFIX) }
         suspend fun review(card: ChallengeCard): Boolean {
             val first = frame(card) ?: return false
             var observed: OfficialChallengeIdentity? = null

@@ -530,7 +530,7 @@ class AutomationEngine(
     }
     /** Only 参加中 → 進行中 and this exact business day; yesterday's PROCESSING is excluded. */
     suspend fun auditParticipating(run:String, requiredKeys:Set<String> = emptySet(),
-        maxDetail: (suspend (ChallengeCard) -> Unit)? = null):List<ChallengeCard> {
+        onBoostCount:((String,String)->Unit)? = null, maxDetail: (suspend (ChallengeCard) -> Unit)? = null):List<ChallengeCard> {
         check(ensureListPage() && ensureChallengeTab()) { "participating_list_unreachable" }
         if(nativeListAtTop()==false)scrollToTop()
         val filters={ui.activeLabels(pkg=pkg).contains("進行中")}
@@ -567,8 +567,9 @@ class AutomationEngine(
                 val card=Cards.fromTodayTitle(ui.label(n))?.let{c->ParticipatingKeyPolicy.recorded(c,requiredKeys)}
                 if(card!=null&&ParticipatingDayPolicy.inspect(deadline,scanDate,card.key,st.catOn(card.cat),card.meters,st.kmOf(card.cat)*1000,requiredKeys)){
                     found[card.key]=card
-                    if(maxDetail!=null&&detailCandidate==null&&card.key in requiredKeys&&card.key !in reviewed&&
-                        fields.singleOrNull{it.viewIdResourceName=="$pkg:id/boost_count_text"}?.let{ui.label(it)}=="5")
+                    val boostCount=fields.singleOrNull{it.viewIdResourceName=="$pkg:id/boost_count_text"}?.let{ui.label(it)}
+                    if(boostCount!=null&&card.key in requiredKeys)onBoostCount?.invoke(card.key,boostCount)
+                    if(maxDetail!=null&&detailCandidate==null&&card.key in requiredKeys&&card.key !in reviewed&&boostCount=="5")
                         detailCandidate=card to n
                 }
             }
