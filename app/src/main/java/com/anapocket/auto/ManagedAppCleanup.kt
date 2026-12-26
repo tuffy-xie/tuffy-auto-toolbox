@@ -94,6 +94,9 @@ object ManagedAppCleanup {
         if(safe()){act{svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)};delay(650);ui.refreshCache();
             val home=android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME)
             val homePkg=svc.packageManager.resolveActivity(home,0)?.activityInfo?.packageName
+            // Other phones: an app opened while Home is still arriving can end up behind it (Android 16 emulator), so wait for Home.
+            if(!PhoneSystem.miuiRecents(svc)){var steady=0;for(i in 0 until 20){if(!safe())break
+                steady=if(ui.currentPackage()==homePkg)steady+1 else 0;if(steady>=3)break;delay(250);ui.refreshCache()}}
             out.put("returnedHome",ui.currentPackage()==homePkg)
         }
         return out
