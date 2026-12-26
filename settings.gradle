@@ -14,3 +14,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "ANA Pocket Auto"
 include ':app'
+// Stand-in apps for the emulator check of other screens and Android versions; never part of a release build.
+if (System.getenv('TUFFY_PHONE_CHECK')) include ':phonestub'

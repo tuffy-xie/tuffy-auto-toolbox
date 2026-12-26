@@ -231,7 +231,7 @@ object StalledAdRestart {
         // Same no-progress evidence as every other ad restart entry; HOME and completed MAX_BOOST are not open ads.
         if(stage !in setOf("HOME","MAX_BOOST")&&!stallVerified(svc,date,run,b){live()})return false
         // The app-info stop below failed every time it ran on this phone (Nov 1-3); an open ad is closed from Recents instead.
-        if(stage in setOf("STARTUP","CHALLENGES")&&AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
+        if(!PhoneSystem.miuiRecents(svc)||stage in setOf("STARTUP","CHALLENGES")&&AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
             return removeTaskAndRelaunch(svc,date,run,b,ui,owner){live()}
         fun act(block:()->Unit):Boolean = live()&&owner!=null&&CheckinRuntime.ownership.action(owner,SystemClock.elapsedRealtime(),false){if(live())block()}
         fun nodes()=ui.foregroundNodes().filter{it.isVisibleToUser}

@@ -159,7 +159,7 @@ object TaskExit {
         val n=ui.foregroundNodes().filter{it.isVisibleToUser};val labels=n.map{ui.label(it)}
         val ids=n.mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet()
         val native=HomeNavigationPolicy.nativeDetail(ui.currentPackage(),labels,ids)||labels.any{it in setOf("ホーム","ためる","参加可能","広告視聴")}
-        if(!TaskExitPolicy.allowed(finished,AutoAccessibilityService.stopRequested,pending(),!native&&AdUiClose(svc).isAdSurface(),ui.currentPackage() in setOf(StartupPolicy.ANA,"com.miui.home"))){
+        if(!TaskExitPolicy.allowed(finished,AutoAccessibilityService.stopRequested,pending(),!native&&AdUiClose(svc).isAdSurface(),ui.currentPackage() in PhoneSystem.homePackages(svc)+StartupPolicy.ANA)){
             fun mayLock()=TaskExitPolicy.lockUnfinished(AutoAccessibilityService.stopReason,AutoAccessibilityService.currentRunId==run,lockAfter)
             // Codex review B5–B6 (4): a kept scene is never recorded as finished; the decision names why it was kept, and the
             // record is written whether or not the screen is then locked (a user stop skips only the lock).
@@ -174,7 +174,7 @@ object TaskExit {
         }
         val proof=JSONObject().put("runId",run).put("date",date).put("startedAt",System.currentTimeMillis()).put("lockAfter",lockAfter).put("nextStartLaunchesAna",true)
         fun save(){Evidence.write(svc,"exit_"+run+".json",proof.toString(2))}
-        proof.put("cleanup",ManagedAppCleanup.clearOthers(svc,{!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.currentRunId==run&&AccountSafetyStore.pending(svc)==null},{block->val owner=CheckinRuntime.ownership.owner();if(owner?.app=="ANA"&&owner.run==run&&!AutoAccessibilityService.stopRequested)CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false,block) else false}));save()
+        proof.put("cleanup",ManagedAppCleanup.clearOthers(svc,StartupPolicy.ANA,{!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.currentRunId==run&&AccountSafetyStore.pending(svc)==null},{block->val owner=CheckinRuntime.ownership.owner();if(owner?.app=="ANA"&&owner.run==run&&!AutoAccessibilityService.stopRequested)CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false,block) else false}));save()
         var left=false
         // Codex review B6 (4): the cleanup suspends; a stop or an open state that arrived meanwhile keeps the scene (no Home).
         fun mayLeave()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.currentRunId==run&&!pending()

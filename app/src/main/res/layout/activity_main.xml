@@ -273,9 +273,9 @@
 <Button android:id="@+id/btnOverlay" style="@style/Pill" android:layout_width="wrap_content" android:layout_height="30dp" android:layout_marginStart="10dp" android:text="管理"/>
 </LinearLayout>
 <View style="@style/Divider"/>
-<Button android:id="@+id/btnLockPermission" style="@style/RowNav" android:text="HyperOS 锁屏显示与后台弹窗"/>
+<Button android:id="@+id/btnLockPermission" style="@style/RowNav" android:text="锁屏显示与后台弹窗"/>
 <View style="@style/Divider"/>
-<Button android:id="@+id/btnAutostart" style="@style/RowNav" android:text="HyperOS 自启动与后台权限"/>
+<Button android:id="@+id/btnAutostart" style="@style/RowNav" android:text="自启动与后台权限"/>
 </LinearLayout>
 <TextView style="@style/SectionFooter" android:text="无密码锁屏启动需允许：锁屏显示、后台弹出界面。"/>
 

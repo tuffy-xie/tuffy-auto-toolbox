@@ -4,6 +4,13 @@ import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import kotlinx.coroutines.delay
 
+/** Whether ANA's icon brought the old page back: its window was known before; a start shows new windows one after another. */
+object AnaReturnPolicy {
+    fun step(known:List<Int>,seen:Set<Int>):AdTaskReturn.Outcome {
+        val fresh=seen.count{it !in known}
+        return when{fresh>=2->AdTaskReturn.Outcome.ABSENT;seen.isNotEmpty()&&fresh==0->AdTaskReturn.Outcome.RESTORED;else->AdTaskReturn.Outcome.FAILED}
+    }
+}
 /** Resume the actual existing ANA task through the observed system card, without launching a new ad. */
 object AdTaskReturn {
     private fun anaCard(s:String)=s.trim() in setOf("ANA Pocket,未加锁","ANA Pocket,Unlocked","ANA Pocket,ロック解除",
@@ -47,6 +54,26 @@ object AdTaskReturn {
             CheckinRuntime.ownership.valid(owner,android.os.SystemClock.elapsedRealtime())
         val ok=Outcome.RESTORED;val no=Outcome.FAILED
         ui.refreshCache();if(ui.currentPackage()==StartupPolicy.ANA)return ok
+        if(!PhoneSystem.miuiRecents(svc)){
+            // Same as tapping ANA's icon: an existing task comes back as it was. A stopped ANA, or its launch page showing,
+            // means there was no task to bring back.
+            if(!safe())return no
+            if(PhoneSystem.stopped(svc,StartupPolicy.ANA))return Outcome.ABSENT
+            val known=AutoAccessibilityService.anaWindowIds;val seen=LinkedHashSet<Int>()
+            val asked=android.os.SystemClock.elapsedRealtime()
+            if(!ui.launchApp(StartupPolicy.ANA))return no
+            var front=0
+            repeat(24){if(!safe())return no;delay(250);ui.refreshCache()
+                if(AutoAccessibilityService.anaLaunchPageAt>=asked)return Outcome.ABSENT
+                // The launch page's event can be lost (seen on Android 12), so the window itself decides as well.
+                val id=svc.rootInActiveWindow?.takeIf{it.packageName?.toString()==StartupPolicy.ANA}?.windowId
+                if(id!=null)seen.add(id)
+                val step=AnaReturnPolicy.step(known,seen)
+                if(step==Outcome.ABSENT)return step
+                front=if(id!=null&&step==ok)front+1 else 0
+                if(front>=6)return ok}
+            return no
+        }
         if(!safe()||!svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS))return no
         var searches=0;var partialMoves=0;var previousCards=""
         repeat(36){

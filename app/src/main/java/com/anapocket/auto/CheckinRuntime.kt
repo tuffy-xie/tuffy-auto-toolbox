@@ -168,7 +168,7 @@ object CheckinRuntime {
                             store.log(id,"SCENE_PRESERVED no_new_submission owner_will_be_released=true")
                             // The scene stays as it is (no Home, no cleanup); only the screen is locked.
                             withTimeoutOrNull(20_000){ui.lockAfterCheckin(kept){store.dir(id).resolve("exit.json").writeText(kept.toString(2))}}
-                        }else withTimeoutOrNull(30_000){ui.finish()}
+                        }else withTimeoutOrNull(if(PhoneSystem.miuiRecents(svc))30_000L else 75_000L){ui.finish()} // the app-info page takes longer than Recents
                     }
                     synchronized(this@CheckinRuntime){ownership.release(token);if(run==id){activeApp=null;job=null;CheckinForeground.stop(ctx);CheckinOcr.stop(ctx)}}
                     if(!preempted)scope.launch{delay(700);resumePending(ctx)}
@@ -234,6 +234,10 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
     private var lastScreenshotRequest=0L
     @Volatile var lastLines:List<CheckinLine> = emptyList();private set
     private var regains=0
+    /** Rules see every screen at the density they were measured on; see [ScreenScale]. */
+    private val scale=ScreenScale(svc.resources.displayMetrics.density)
+    val screenWidth get()=scale.design(svc.resources.displayMetrics.widthPixels)
+    val screenHeight get()=scale.design(svc.resources.displayMetrics.heightPixels)
     private fun refreshNodes(){if(Build.VERSION.SDK_INT>=33)runCatching{svc.clearCache()}}
     private val generation=CheckinStore(svc,app).config().generation
     fun owns()=(readOnlyProbe||CheckinStore(svc,app).config().let{it.enabled&&it.generation==generation})&&CheckinRuntime.ownership.valid(token,SystemClock.elapsedRealtime())&&!CheckinRuntime.protected(svc)&&TokyoDate.of()==date
@@ -266,9 +270,9 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
         delay(500)
     }
     suspend fun back(){action{svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)};delay(700);awaitForeground()}
-    suspend fun tap(x:Int,y:Int)=action{val path=Path().apply{moveTo(x.toFloat(),y.toFloat())};svc.dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,0,55)).build(),null,null)}
+    suspend fun tap(x:Int,y:Int)=action{val path=Path().apply{moveTo(scale.real(x).toFloat(),scale.real(y).toFloat())};svc.dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,0,55)).build(),null,null)}
     /** Slow vertical scroll at the screen edge, away from page controls. */
-    suspend fun swipe(fromY:Int,toY:Int,duration:Long){action{val path=Path().apply{moveTo(12f,fromY.toFloat());lineTo(12f,toY.toFloat())};svc.dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,0,duration)).build(),null,null)};delay(duration+700)}
+    suspend fun swipe(fromY:Int,toY:Int,duration:Long){action{val path=Path().apply{val edge=scale.real(12).toFloat();moveTo(edge,scale.real(fromY).toFloat());lineTo(edge,scale.real(toY).toFloat())};svc.dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,0,duration)).build(),null,null)};delay(duration+700)}
     private fun nodes():List<AccessibilityNodeInfo> {
         val out=mutableListOf<AccessibilityNodeInfo>();fun walk(n:AccessibilityNodeInfo?,depth:Int){if(n==null||depth>24||out.size>1000)return;out.add(n);for(i in 0 until n.childCount)walk(n.getChild(i),depth+1)};walk(svc.rootInActiveWindow,0);return out
     }
@@ -278,7 +282,7 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
         val found=withTimeoutOrNull(2000){withContext(Dispatchers.IO){
             refreshNodes();if(pkg()!=app.pkg)return@withContext null
             svc.rootInActiveWindow?.findAccessibilityNodeInfosByViewId(app.pkg+":id/"+suffix)?.filter{it.isVisibleToUser}
-                ?.map{val r=android.graphics.Rect();it.getBoundsInScreen(r);CheckinLine(suffix,r.left,r.top,r.right,r.bottom)}
+                ?.map{val r=android.graphics.Rect();it.getBoundsInScreen(r);scale.design(CheckinLine(suffix,r.left,r.top,r.right,r.bottom))}
         }}?:return false
         // Review R3 (I6): a node that submits (it carries a pre-dispatch step) must be one control; navigation keeps the first.
         val rect=(if(beforeDispatch!=null)CheckinTargetPolicy.control(found) else found.firstOrNull())?:run{
@@ -304,7 +308,7 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
             nodes().firstOrNull{it.isVisibleToUser&&it.viewIdResourceName==id}?.let{android.graphics.Rect().also{r->it.getBoundsInScreen(r)}}
         }}?:return false
         if(rect.width()<=0||rect.height()<=0)return false
-        tap(rect.centerX(),rect.centerY());delay(800);return true
+        tap(scale.design(rect.centerX()),scale.design(rect.centerY()));delay(800);return true
     }
     suspend fun nativeText():String {assertOwn();return withContext(Dispatchers.IO){refreshNodes();nodes().filter{!it.isPassword&&!it.isEditable}.joinToString("\n"){it.text?.toString().orEmpty()}}.also{assertOwn()}}
     suspend fun hasNativeNode(suffix:String):Boolean {
@@ -331,7 +335,7 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
             val found=root?.findAccessibilityNodeInfosByText(label)?.firstOrNull{matches(it)}?:find(root,0)
             found?.let{
                 val b=android.graphics.Rect();it.getBoundsInScreen(b)
-                if(b.width()>0&&b.height()>0)CheckinLine(label,b.left,b.top,b.right,b.bottom)else null
+                if(b.width()>0&&b.height()>0)scale.design(CheckinLine(label,b.left,b.top,b.right,b.bottom))else null
             }
         }.also{assertOwn()}
     }
@@ -355,7 +359,7 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
                 for(i in 0 until n.childCount)walk(n.getChild(i),depth+1)
             }
             walk(root,0)
-            out.mapNotNull{val b=android.graphics.Rect();it.getBoundsInScreen(b);if(b.width()>0&&b.height()>0)CheckinLine(label,b.left,b.top,b.right,b.bottom) else null}
+            out.mapNotNull{val b=android.graphics.Rect();it.getBoundsInScreen(b);if(b.width()>0&&b.height()>0)scale.design(CheckinLine(label,b.left,b.top,b.right,b.bottom)) else null}
         }
         assertOwn()
         return CheckinTargetPolicy.control(found)?:run{
@@ -376,7 +380,7 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
             override fun onSuccess(result:AccessibilityService.ScreenshotResult){
                 val buffer=result.hardwareBuffer
                 var hardware:Bitmap?=null;var bmp:Bitmap?=null
-                try{if(!c.isActive)return;hardware=Bitmap.wrapHardwareBuffer(buffer,result.colorSpace);bmp=hardware?.copy(Bitmap.Config.ARGB_8888,false);val image=bmp;if(image==null){c.cancel();return};MemoryTrace.imageRequested(true);MemoryTrace.bitmapAllocated(image.allocationByteCount);val stream=ByteArrayOutputStream();image.compress(Bitmap.CompressFormat.PNG,100,stream);if(c.isActive)c.resume(stream.toByteArray())}
+                try{if(!c.isActive)return;hardware=Bitmap.wrapHardwareBuffer(buffer,result.colorSpace);bmp=hardware?.copy(Bitmap.Config.ARGB_8888,false);bmp?.let{full->if(!scale.identity){val small=Bitmap.createScaledBitmap(full,scale.design(full.width),scale.design(full.height),true);if(small!==full){full.recycle();bmp=small}}};val image=bmp;if(image==null){c.cancel();return};MemoryTrace.imageRequested(true);MemoryTrace.bitmapAllocated(image.allocationByteCount);val stream=ByteArrayOutputStream();image.compress(Bitmap.CompressFormat.PNG,100,stream);if(c.isActive)c.resume(stream.toByteArray())}
                 catch(t:Exception){if(c.isActive)c.cancel(t)}finally{bmp?.recycle();hardware?.recycle();buffer.close()}
             }
             override fun onFailure(errorCode:Int){if(c.isActive)c.resumeWith(Result.failure(CheckinPerceptionUnavailable("screenshot_"+errorCode)))}
@@ -411,7 +415,7 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
         check(store.withActiveRun(token.run){store.submitDartsPull(token.run,date)}==true){"darts_pull_already_submitted_or_run_replaced"}
         var accepted=false
         action{
-            val path=Path().apply{moveTo(pull.arrow.x.toFloat(),pull.arrow.y.toFloat());lineTo(pull.arrow.x.toFloat(),pull.endY.toFloat())}
+            val path=Path().apply{moveTo(scale.real(pull.arrow.x).toFloat(),scale.real(pull.arrow.y).toFloat());lineTo(scale.real(pull.arrow.x).toFloat(),scale.real(pull.endY).toFloat())}
             accepted=svc.dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path,0,650)).build(),null,null)
         }
         CheckinStore(svc,app).log(token.run,"DARTS_PULL_GESTURE x="+pull.arrow.x+" fromY="+pull.arrow.y+" toY="+pull.endY+" accepted="+accepted)
@@ -439,7 +443,9 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
         fun save(){store.dir(token.run).resolve("exit.json").writeText(proof.toString(2))}
         if(pkg()!=app.pkg){proof.put("returnedHome",false).put("reason","foreground_not_owned_app");save();lockAfterCheckin(proof){save()};return}
         // 11/10 user request: when a task is done, close every app except Tuffy, then lock.
-        proof.put("cleanup",ManagedAppCleanup.clearOthers(svc,{owns()},{block->if(!owns())false else CheckinRuntime.ownership.action(token,SystemClock.elapsedRealtime(),CheckinRuntime.protected(svc),block)}));save()
+        proof.put("cleanup",ManagedAppCleanup.clearOthers(svc,app.pkg,{owns()},{block->if(!owns())false else CheckinRuntime.ownership.action(token,SystemClock.elapsedRealtime(),CheckinRuntime.protected(svc),block)}));save()
+        val stopped=proof.optJSONObject("cleanup")?.optBoolean("forceStopped")==true
+        if(stopped)proof.put("forcedProcessTermination",true)
         if(!owns())return
         action(null){svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)}
         val homeIntent=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
@@ -447,7 +453,7 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
         var stableHome=0;var after="";val until=SystemClock.elapsedRealtime()+6000
         while(SystemClock.elapsedRealtime()<until&&stableHome<3){delay(250);if(!owns())return;after=pkg();stableHome=if(after==homePackage)stableHome+1 else 0}
         val returned=stableHome>=3
-        proof.put("foregroundAfterHome",after).put("returnedHome",returned).put("processState","not_force_stopped");save()
+        proof.put("foregroundAfterHome",after).put("returnedHome",returned).put("processState",if(stopped)"stopped_from_app_info" else "not_force_stopped");save()
         lockAfterCheckin(proof){save()}
     }
     /**
