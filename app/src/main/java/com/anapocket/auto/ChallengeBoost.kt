@@ -626,13 +626,24 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                     official=ui.officialChallengeIdentity()
                 }
                 check(OfficialChallengeBinding.matches(row,persisted,official)){"official_receipt_participation_mismatch"}
-                val freshLabels=labels()
-                check(!closeDriver.isAdSurface()&&(if(initial)InitialJoinReceiptPolicy.matches(a.getInt("expectedJoinReward"),
+                fun receiptShown(freshLabels:List<String>)=!closeDriver.isAdSurface()&&(if(initial)InitialJoinReceiptPolicy.matches(a.getInt("expectedJoinReward"),
                     (0 until a.getJSONArray("initialBoostSteps").length()).map{a.getJSONArray("initialBoostSteps").getInt(it)},freshLabels,ReserveDay.reserving(date))
                     else ChallengeSignals.offeredReward(freshLabels)==expectedReward&&
                         (ChallengeSignals.nextBoost(freshLabels)==previous+1||previous==5&&ChallengeSignals.nextBoost(freshLabels)==null&&
                             // R5b review B3: for a reservation the 5th needs ANA's own max copy, not just a missing next ordinal.
-                            (!(ReserveDay.reserving(date)||ReserveDay.handedOver(row,date))||MaxBoostDialogPolicy.hasCopy(freshLabels))))){"official_receipt_progress_changed_during_identity_read"}
+                            (!(ReserveDay.reserving(date)||ReserveDay.handedOver(row,date))||MaxBoostDialogPolicy.hasCopy(freshLabels))))
+                // 12/26 12:27:39: one read taken while the ad window was still leaving failed here, although ANA's receipt stayed on
+                // screen. Observation only, bounded: the same strict check is read again, then the identity once more.
+                var reads=1
+                while(!receiptShown(labels())){
+                    check(reads++<8&&!stopped()){"official_receipt_progress_changed_during_identity_read"}
+                    delay(500);ui.refreshCache()
+                }
+                if(reads>1){
+                    official=ui.officialChallengeIdentity()
+                    check(OfficialChallengeBinding.matches(row,persisted,official)&&receiptShown(labels())){"official_receipt_participation_mismatch"}
+                    Logger.i("CHBOOST","run=$runId receipt_settled reads=$reads")
+                }
                 // R5b review 3: the identity read may cross 23:30; nothing is written for a reservation outside its window.
                 check(ReserveDay.live(date)){"receipt_after_reserve_window"}
                 a.put("officialReceiptIdentity",JSONObject().put("missionId",official!!.missionId).put("participationId",official.participationId)
@@ -2115,6 +2126,26 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         return ChallengeStore.find(svc,date,row.getString("key"))?:row
     }
 
+    /**
+     * 12/26 12:27: the video reservation's own receipt was on screen but had not been recorded, so no joined row owned it and
+     * every category stayed blocked. The receipt is recorded now, by the same rules as on time ([ReservedReceiptPolicy]).
+     */
+    private suspend fun adoptVisibleReserveReceipt(runId:String,pass:ReserveDay.Pass,shown:OfficialChallengeIdentity,live:()->Boolean) {
+        fun owner():JSONObject? {
+            val a=ReliableLedger.challengesForDisplay(svc,pass.target);val t=ReliableLedger.challengesForDisplay(svc,pass.runDay)
+            return ReservedReceiptPolicy.owner((0 until a.length()).map{a.getJSONObject(it)},(0 until t.length()).map{t.getJSONObject(it)},
+                pass.runDay,shown,labels())
+        }
+        val key=owner()?.optString("key")?:return
+        delay(1000);ui.refreshCache()
+        if(!live()||closeDriver.isAdSurface()||ui.officialChallengeIdentity()!=shown||owner()?.optString("key")!=key)return
+        val saved=ReliableLedger.updateChallenge(svc,pass.target,key){row->
+            row.takeIf{live()&&ReservedReceiptPolicy.confirm(it,shown,System.currentTimeMillis())}
+        }
+        saved?.let{evidence(runId,"visible_reserve_receipt_recorded",it.toString())}
+        Logger.i("TOMORROW","run=$runId visible_reserve_receipt_recorded="+(saved!=null)+" key=$key")
+    }
+
     /** ANA may return the bound Boost offer directly after closing its SDK window, without an anonymous prompt. */
     suspend fun resumeVisibleReservation(engine:AutomationEngine,runId:String,pass:ReserveDay.Pass):JSONObject? {
         val date=pass.target
@@ -2132,6 +2163,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             return null
         }
         val boostCount=shown.boostCount?.takeIf{it in 0..(if(maxed)5 else 4)} ?: return null
+        if(!maxed&&boostCount==0)adoptVisibleReserveReceipt(runId,pass,shown,::live)
         val tomorrow=ReliableLedger.challengesForDisplay(svc,date)
         val row=(0 until tomorrow.length()).map{tomorrow.getJSONObject(it)}.singleOrNull{r->
             val ads=r.optJSONArray("ads")
