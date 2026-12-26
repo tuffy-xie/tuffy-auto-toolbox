@@ -89,6 +89,8 @@ object ManagedAppCleanup {
             }
         }
         out.put("removalStage",stage)
+        // Some brands leave the app-info page by themselves once the app is stopped: already Home, nothing left to send.
+        if(out.optBoolean("forceStopped")){delay(400);ui.refreshCache();if(safe()&&ui.currentPackage()==PhoneSystem.homePackage(svc))return out.put("returnedHome",true)}
         if(safe()){act{svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)};delay(650);ui.refreshCache();
             val home=android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME)
             val homePkg=svc.packageManager.resolveActivity(home,0)?.activityInfo?.packageName
@@ -100,20 +102,18 @@ object ManagedAppCleanup {
     /**
      * End of a finished task: swipe away every unlocked recents card except Tuffy's own, then go home.
      * Uses the recents UI only, like [run]; cards the user locked are left alone.
+     * Phones other than Xiaomi: only [used], the app this task worked in, is closed.
      */
-    suspend fun clearOthers(svc:AutoAccessibilityService,safe:()->Boolean,dispatch:((()->Unit)->Boolean)?=null):JSONObject {
+    suspend fun clearOthers(svc:AutoAccessibilityService,used:String,safe:()->Boolean,dispatch:((()->Unit)->Boolean)?=null):JSONObject {
         val keep=setOf(runCatching{svc.packageManager.getApplicationLabel(svc.applicationInfo).toString()}.getOrDefault(""),"Tuffy","Tuffy的自动百宝箱").filter{it.isNotBlank()}.toSet()
         val removed=org.json.JSONArray()
         val out=JSONObject().put("mode","CLEAR_ALL_EXCEPT_TUFFY").put("kept",org.json.JSONArray(keep.toList())).put("removed",removed).put("returnedHome",false).put("forceStopped",false)
         if(!safe())return out.put("closeState","NOT_SAFE")
         val ui=Ui(svc)
-        // Other phones: only the app this task used is closed, not everything the user has open.
         if(!PhoneSystem.miuiRecents(svc)){
-            ui.refreshCache();val front=ui.currentPackage()
-            val pkg=front?.takeIf{f->f==StartupPolicy.ANA||CheckinApp.entries.any{it.pkg==f}}?:StartupPolicy.ANA
-            if(PhoneSystem.stopped(svc,pkg))return out.put("closeState","ALREADY_STOPPED")
-            val closed=run(svc,pkg,safe,dispatch)
-            if(closed.optBoolean("recentTaskRemoved"))removed.put(pkg)
+            if(PhoneSystem.stopped(svc,used))return out.put("closeState","ALREADY_STOPPED")
+            val closed=run(svc,used,safe,dispatch)
+            if(closed.optBoolean("recentTaskRemoved"))removed.put(used)
             Logger.i("CLEANUP","close used app state=${closed.optString("removalStage")} home=${closed.optBoolean("returnedHome")}")
             return out.put("mode","CLOSE_USED_APP").put("closeState",closed.optString("removalStage"))
                 .put("forceStopped",closed.optBoolean("forceStopped")).put("returnedHome",closed.optBoolean("returnedHome"))

@@ -36,6 +36,11 @@ object PhoneCheck {
         try{
             ui.home();delay(1500)
             expect("existing_task_brought_back",AdTaskReturn.restore(svc,date,run)&&session(ui)==first)
+            // The task is gone but the app was never stopped: opening it again must not pass for the old page.
+            ui.refreshCache();val gone=ui.find(listOf("SENDAI"))
+            expect("task_closed_by_itself",gone!=null&&ui.click(gone));delay(1500);ui.home();delay(1500)
+            expect("closed_task_is_not_called_restored",!PhoneSystem.stopped(svc,StartupPolicy.ANA)&&!AdTaskReturn.restore(svc,date,run))
+            session(ui)
             val closed=ManagedAppCleanup.run(svc,StartupPolicy.ANA,{true})
             out.put("close",closed)
             expect("app_stopped_by_system",PhoneSystem.stopped(svc,StartupPolicy.ANA)&&closed.optBoolean("recentTaskRemoved"))
@@ -43,7 +48,7 @@ object PhoneCheck {
             expect("stopped_app_is_not_called_restored",!AdTaskReturn.restore(svc,date,run))
             ui.launchApp(StartupPolicy.ANA);val second=session(ui)
             expect("reopened_as_new",second.isNotBlank()&&second!=first)
-            val end=ManagedAppCleanup.clearOthers(svc,{true})
+            val end=ManagedAppCleanup.clearOthers(svc,StartupPolicy.ANA,{true})
             out.put("end",end);expect("closed_at_the_end",PhoneSystem.stopped(svc,StartupPolicy.ANA))
         }finally{CheckinRuntime.ownership.release(token)}
     }

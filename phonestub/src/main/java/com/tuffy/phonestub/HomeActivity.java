@@ -8,7 +8,7 @@ import android.widget.FrameLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-/** Words at known dp positions; a tapped word turns into another one. The number tells one process from the next. */
+/** Words at known dp positions; a tapped word turns into another one. SENDAI closes the task but leaves the process. The number is new for every page. */
 public class HomeActivity extends Activity {
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
 
@@ -18,7 +18,7 @@ public class HomeActivity extends Activity {
         v.setTextSize(24);
         v.setTextColor(Color.BLACK);
         v.setGravity(Gravity.CENTER);
-        v.setOnClickListener(view -> v.setText(done));
+        v.setOnClickListener(view -> { if (done.isEmpty()) finishAndRemoveTask(); else v.setText(done); });
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(dp(140), dp(44), gravity);
         p.setMargins(dp(x), dp(y), dp(x), dp(y));
         page.addView(v, p);
@@ -33,11 +33,11 @@ public class HomeActivity extends Activity {
         word(page, "TOKYO", "APPLE", Gravity.TOP | Gravity.START, 12, 90);
         word(page, "OSAKA", "LEMON", Gravity.TOP | Gravity.END, 12, 250);
         word(page, "KOBE", "MELON", Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, 430);
+        word(page, "SENDAI", "", Gravity.TOP | Gravity.START, 12, 330);
         word(page, "SAPPORO", "GRAPE", Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, 1000);
         scroll.addView(page);
         setContentView(scroll);
-        setTitle("session " + android.os.Process.myPid());
-        page.setContentDescription("session " + android.os.Process.myPid());
+        page.setContentDescription("session " + android.os.Process.myPid() + "-" + System.nanoTime());
         page.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
     }
 }

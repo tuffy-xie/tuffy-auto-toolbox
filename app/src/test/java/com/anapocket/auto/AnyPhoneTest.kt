@@ -29,6 +29,17 @@ class AnyPhoneTest {
         assertEquals(AppInfoStopPolicy.Kind.DISABLED,AppInfoStopPolicy.button(listOf(node("強制停止",0,300,click=true,target=0,enabled=false)),ja).kind)
         assertEquals(AppInfoStopPolicy.Kind.NONE,AppInfoStopPolicy.button(listOf(node("アンインストール",0,300,click=true,target=0)),ja).kind)
     }
+    @Test fun aNamedOrDoubtfulNeighbourInTheSameColumnIsNeverPressed(){
+        val label=node("強制停止",360,600)
+        assertEquals(AppInfoStopPolicy.Kind.DISABLED,AppInfoStopPolicy.button(listOf(node("無効にする",330,630,40,true,0),label),ja).kind)
+        // An unnamed box around another action's wording, and two boxes that both fit.
+        assertEquals(AppInfoStopPolicy.Kind.DISABLED,AppInfoStopPolicy.button(listOf(node("",330,630,40,true,0),node("無効にする",340,620,40),label),ja).kind)
+        assertEquals(AppInfoStopPolicy.Kind.DISABLED,AppInfoStopPolicy.button(listOf(node("",330,630,40,true,0),node("",330,630,170,true,1),label),ja).kind)
+    }
+    @Test fun anotherQuestionIsNeverAnswered(){
+        val other=listOf(node("このアプリをアンインストールしますか？",0,600,id="android:id/alertTitle"),node("キャンセル",0,200,300,true,1,id="android:id/button2"),node("OK",300,500,300,true,2,id="android:id/button1"))
+        assertEquals(-1,AppInfoStopPolicy.confirm(other,ja,setOf("強制停止しますか？"),setOf("OK")))
+    }
     @Test fun onlyTheStopDialogIsConfirmed(){
         val titles=setOf("強制停止しますか？");val oks=setOf("OK")
         val aosp=listOf(node("強制停止しますか？",0,600,id="android:id/alertTitle"),node("キャンセル",0,200,300,true,1,id="android:id/button2"),node("OK",300,500,300,true,2,id="android:id/button1"))

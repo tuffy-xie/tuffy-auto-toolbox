@@ -168,7 +168,7 @@ object CheckinRuntime {
                             store.log(id,"SCENE_PRESERVED no_new_submission owner_will_be_released=true")
                             // The scene stays as it is (no Home, no cleanup); only the screen is locked.
                             withTimeoutOrNull(20_000){ui.lockAfterCheckin(kept){store.dir(id).resolve("exit.json").writeText(kept.toString(2))}}
-                        }else withTimeoutOrNull(30_000){ui.finish()}
+                        }else withTimeoutOrNull(if(PhoneSystem.miuiRecents(svc))30_000L else 75_000L){ui.finish()} // the app-info page takes longer than Recents
                     }
                     synchronized(this@CheckinRuntime){ownership.release(token);if(run==id){activeApp=null;job=null;CheckinForeground.stop(ctx);CheckinOcr.stop(ctx)}}
                     if(!preempted)scope.launch{delay(700);resumePending(ctx)}
@@ -443,7 +443,9 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
         fun save(){store.dir(token.run).resolve("exit.json").writeText(proof.toString(2))}
         if(pkg()!=app.pkg){proof.put("returnedHome",false).put("reason","foreground_not_owned_app");save();lockAfterCheckin(proof){save()};return}
         // 11/10 user request: when a task is done, close every app except Tuffy, then lock.
-        proof.put("cleanup",ManagedAppCleanup.clearOthers(svc,{owns()},{block->if(!owns())false else CheckinRuntime.ownership.action(token,SystemClock.elapsedRealtime(),CheckinRuntime.protected(svc),block)}));save()
+        proof.put("cleanup",ManagedAppCleanup.clearOthers(svc,app.pkg,{owns()},{block->if(!owns())false else CheckinRuntime.ownership.action(token,SystemClock.elapsedRealtime(),CheckinRuntime.protected(svc),block)}));save()
+        val stopped=proof.optJSONObject("cleanup")?.optBoolean("forceStopped")==true
+        if(stopped)proof.put("forcedProcessTermination",true)
         if(!owns())return
         action(null){svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)}
         val homeIntent=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
@@ -451,7 +453,7 @@ class CheckinUi(val svc:AutoAccessibilityService,val app:CheckinApp,private val 
         var stableHome=0;var after="";val until=SystemClock.elapsedRealtime()+6000
         while(SystemClock.elapsedRealtime()<until&&stableHome<3){delay(250);if(!owns())return;after=pkg();stableHome=if(after==homePackage)stableHome+1 else 0}
         val returned=stableHome>=3
-        proof.put("foregroundAfterHome",after).put("returnedHome",returned).put("processState","not_force_stopped");save()
+        proof.put("foregroundAfterHome",after).put("returnedHome",returned).put("processState",if(stopped)"stopped_from_app_info" else "not_force_stopped");save()
         lockAfterCheckin(proof){save()}
     }
     /**

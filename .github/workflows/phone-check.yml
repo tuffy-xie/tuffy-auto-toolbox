@@ -11,6 +11,8 @@ on:
       - 'app/src/main/java/com/anapocket/auto/ManagedAppCleanup.kt'
       - 'app/src/main/java/com/anapocket/auto/AdTaskReturn.kt'
       - 'app/src/main/java/com/anapocket/auto/CheckinRuntime.kt'
+      - 'app/src/main/java/com/anapocket/auto/CheckinController.kt'
+      - 'app/src/main/AndroidManifest.xml'
       - 'app/src/debug/java/com/anapocket/auto/PhoneCheck.kt'
       - 'phonestub/**'
       - 'tools/phone_check.sh'
@@ -77,6 +79,9 @@ jobs:
           arch: x86_64
           ram-size: 4096M
           disable-animations: false
+          # The screen is built in before the start: `wm size` is silently limited to twice the default 320x640.
+          pre-emulator-launch-script: |
+            f="${ANDROID_AVD_HOME:-$HOME/.android/avd}/test.avd/config.ini"; s=${{ matrix.size }}; sed -i '/^hw\.lcd\./d;/^skin\./d' "$f"; printf 'hw.lcd.width=%s\nhw.lcd.height=%s\nhw.lcd.density=%s\nskin.name=%s\nskin.path=_no_skin\n' "${s%x*}" "${s#*x}" ${{ matrix.dpi }} "$s" >> "$f"; cat "$f"
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash tools/phone_check.sh ${{ matrix.size }} ${{ matrix.dpi }} ${{ matrix.locale }}
       - uses: actions/upload-artifact@v4

@@ -20,7 +20,7 @@ object PhoneSystem {
     /** Xiaomi's launcher draws Recents even when another launcher is the default, so its presence decides. */
     fun miuiRecents(ctx:Context):Boolean=miui?:runCatching{ctx.packageManager.getApplicationInfo(MIUI_HOME,0).enabled}.getOrDefault(false).also{miui=it}
     fun homePackage(ctx:Context):String?=ctx.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),0)?.activityInfo?.packageName
-    fun homePackages(ctx:Context):Set<String> =setOfNotNull(MIUI_HOME,homePackage(ctx))
+    fun homePackages(ctx:Context):Set<String> =if(miuiRecents(ctx))setOf(MIUI_HOME) else setOfNotNull(homePackage(ctx))
     fun appInfo(pkg:String)=Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:$pkg"))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
     fun settingsPackage(ctx:Context):String=ctx.packageManager.resolveActivity(appInfo(ctx.packageName),0)?.activityInfo?.packageName?:"com.android.settings"
@@ -59,21 +59,24 @@ object AppInfoStopPolicy {
     fun button(nodes:List<StopNode>,labels:Set<String>):Choice {
         val i=nodes.indices.filter{matches(nodes[it].text,labels)&&nodes[it].right>nodes[it].left}.let{a->a.firstOrNull{nodes[it].clickable}?:a.firstOrNull()}?:return Choice(Kind.NONE)
         val label=nodes[i]
+        // The column rule takes only an unnamed box that holds no other wording, and only when exactly one fits.
+        fun unnamed(c:StopNode)=(c.text.isBlank()||matches(c.text,labels))&&nodes.none{it.text.isNotBlank()&&!matches(it.text,labels)&&
+            it.left>=c.left&&it.right<=c.right&&it.top>=c.top&&it.bottom<=c.bottom}
         val target=if(label.clickTarget>=0)label.clickTarget else nodes.indices.filter{val c=nodes[it]
-            c.clickable&&(c.left+c.right)/2 in label.left..label.right&&(label.left+label.right)/2 in c.left..c.right&&
+            c.clickable&&unnamed(c)&&(c.left+c.right)/2 in label.left..label.right&&(label.left+label.right)/2 in c.left..c.right&&
                 c.bottom>=label.top-3*(label.bottom-label.top)&&c.top<=label.bottom&&c.bottom-c.top<8*(label.bottom-label.top)}
-            .minByOrNull{(nodes[it].right-nodes[it].left)*(nodes[it].bottom-nodes[it].top)}?:-1
+            .singleOrNull()?:-1
         if(target<0)return Choice(Kind.DISABLED,i)
         return if(nodes[target].enabled&&label.enabled)Choice(Kind.CLICK,target) else Choice(Kind.DISABLED,target)
     }
     /**
      * The confirming button of the stop dialog, only while that dialog is what is shown: its title or message is there, or the
-     * platform's positive button carries the stop verb (ColorOS shows no title).
+     * platform's positive button carries the stop verb (ColorOS shows no title). Any other question is left unanswered.
      */
     fun confirm(nodes:List<StopNode>,buttons:Set<String>,titles:Set<String>,oks:Set<String>):Int {
         val positive=nodes.indices.firstOrNull{nodes[it].id=="android:id/button1"&&nodes[it].clickable&&matches(nodes[it].text,oks+buttons)}
-        val dialog=nodes.any{it.text.isNotBlank()&&(titles.any{t->n(t).equals(n(it.text),true)}||it.id=="android:id/alertTitle"&&matches(it.text,buttons))}
-        if(positive!=null&&(dialog||matches(nodes[positive].text,buttons)||nodes.any{it.id=="android:id/button2"}))return positive
+        val dialog=nodes.any{it.text.isNotBlank()&&(titles.any{t->n(t).equals(n(it.text),true)}||it.id=="android:id/alertTitle"&&buttons.any{b->it.text.contains(n(b),true)})}
+        if(positive!=null&&(dialog||matches(nodes[positive].text,buttons)))return positive
         if(!dialog)return -1
         return nodes.indices.firstOrNull{nodes[it].clickable&&nodes[it].enabled&&matches(nodes[it].text,oks+buttons)}
             ?:nodes.indices.firstOrNull{!matches(nodes[it].text,titles)&&matches(nodes[it].text,oks)&&nodes[it].clickTarget>=0}?.let{nodes[it].clickTarget}?:-1
@@ -103,10 +106,12 @@ object AppInfoStop {
             walk(root,-1,0)
             val nodes=raw.mapIndexed{i,x->val b=Rect();x.getBoundsInScreen(b);var p=i;var steps=0
                 while(p>=0&&!raw[p].isClickable&&steps<3){p=parents[p];steps++}
-                StopNode((x.text?:x.contentDescription)?.toString().orEmpty(),x.viewIdResourceName.orEmpty(),x.isClickable,x.isEnabled,b.left,b.top,b.right,b.bottom,if(p>=0&&raw[p].isClickable)p else -1)}
+                val seen=x.isVisibleToUser
+                StopNode(if(seen)(x.text?:x.contentDescription)?.toString().orEmpty() else "",x.viewIdResourceName.orEmpty(),seen&&x.isClickable,x.isEnabled,b.left,b.top,b.right,b.bottom,if(p>=0&&raw[p].isClickable&&raw[p].isVisibleToUser)p else -1)}
             return nodes to raw
         }
-        if(!safe()||!act{svc.startActivity(PhoneSystem.appInfo(pkg))})return "APP_INFO_NOT_SENT"
+        var opened=false
+        if(!safe()||!act{opened=runCatching{svc.startActivity(PhoneSystem.appInfo(pkg))}.isSuccess}||!opened)return "APP_INFO_NOT_SENT"
         var stage="APP_INFO_NOT_OBSERVED";var pressed=false;var disabled=0
         for(i in 0 until 40){
             delay(300);if(!safe())return "STOPPED_BY_CALLER"

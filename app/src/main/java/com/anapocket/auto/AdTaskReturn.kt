@@ -50,14 +50,15 @@ object AdTaskReturn {
         if(!PhoneSystem.miuiRecents(svc)){
             // Same as tapping ANA's icon: an existing task comes back as it was. A stopped ANA, or its launch page showing,
             // means there was no task to bring back.
-            val gone=PhoneSystem.stopped(svc,StartupPolicy.ANA)
-            if(!safe()||gone)return if(gone)Outcome.ABSENT else no
+            if(!safe())return no
+            if(PhoneSystem.stopped(svc,StartupPolicy.ANA))return Outcome.ABSENT
+            val asked=android.os.SystemClock.elapsedRealtime()
             if(!ui.launchApp(StartupPolicy.ANA))return no
-            var cold=false;var front=0
+            var front=0
             repeat(24){if(!safe())return no;delay(250);ui.refreshCache()
-                if(AutoAccessibilityService.foregroundActivity.endsWith(".LauncherActivity"))cold=true
+                if(AutoAccessibilityService.anaLaunchPageAt>=asked)return Outcome.ABSENT
                 front=if(ui.currentPackage()==StartupPolicy.ANA)front+1 else 0
-                if(cold||front>=6)return if(cold)Outcome.ABSENT else ok}
+                if(front>=6)return ok}
             return no
         }
         if(!safe()||!svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS))return no

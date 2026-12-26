@@ -174,7 +174,7 @@ object TaskExit {
         }
         val proof=JSONObject().put("runId",run).put("date",date).put("startedAt",System.currentTimeMillis()).put("lockAfter",lockAfter).put("nextStartLaunchesAna",true)
         fun save(){Evidence.write(svc,"exit_"+run+".json",proof.toString(2))}
-        proof.put("cleanup",ManagedAppCleanup.clearOthers(svc,{!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.currentRunId==run&&AccountSafetyStore.pending(svc)==null},{block->val owner=CheckinRuntime.ownership.owner();if(owner?.app=="ANA"&&owner.run==run&&!AutoAccessibilityService.stopRequested)CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false,block) else false}));save()
+        proof.put("cleanup",ManagedAppCleanup.clearOthers(svc,StartupPolicy.ANA,{!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.currentRunId==run&&AccountSafetyStore.pending(svc)==null},{block->val owner=CheckinRuntime.ownership.owner();if(owner?.app=="ANA"&&owner.run==run&&!AutoAccessibilityService.stopRequested)CheckinRuntime.ownership.action(owner,android.os.SystemClock.elapsedRealtime(),false,block) else false}));save()
         var left=false
         // Codex review B6 (4): the cleanup suspends; a stop or an open state that arrived meanwhile keeps the scene (no Home).
         fun mayLeave()=!AutoAccessibilityService.stopRequested&&AutoAccessibilityService.currentRunId==run&&!pending()

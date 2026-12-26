@@ -44,6 +44,8 @@ class AutoAccessibilityService : AccessibilityService() {
             }
 
         @Volatile var foregroundActivity: String = ""
+    /** elapsedRealtime of ANA's launch page, which only a start without an existing task shows. */
+    @Volatile var anaLaunchPageAt: Long = 0L
             private set
         /** Codex B18h-3: package and window id of the event that last set [foregroundActivity] (read together via [foregroundStamp]). */
         @Volatile var foregroundStamp: Triple<String, String, Int> = Triple("", "", -1)
@@ -112,6 +114,7 @@ class AutoAccessibilityService : AccessibilityService() {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CheckinRuntime.windowEvent(event.packageName?.toString().orEmpty())
             val component = event.className?.toString().orEmpty()
+            if (event.packageName?.toString() == StartupPolicy.ANA && component.endsWith(".LauncherActivity")) anaLaunchPageAt = android.os.SystemClock.elapsedRealtime()
             // Generic FrameLayout/View announcements must not erase the actual SDK Activity.
             if (component.contains("Activity") || component.endsWith("Dialog") ||
                 AdSdkWindows.contains(component)) { foregroundActivity = component
