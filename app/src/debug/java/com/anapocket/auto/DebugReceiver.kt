@@ -44,6 +44,7 @@ class DebugReceiver : BroadcastReceiver() {
                 "r47-selection-test" -> {R47SelectionProbe.run(context)}
                 "r47-selection-status" -> {val s=Prefs.loadBlocking(context);val a=org.json.JSONArray();Cat.values().forEach{cat->a.put(org.json.JSONObject().put("cat",cat.name).put("selected",s.catOn(cat)).put("km",s.kmOf(cat)))};Evidence.write(context,"r47_selection_status.json",org.json.JSONObject().put("settings",org.json.JSONObject(s.toJson())).put("categories",a).put("queue",org.json.JSONArray(TravelSelectionPolicy.queue(TravelSelectionPolicy.categoryOrder,s).map{it.name})).toString(2))}
                 "r47-stale-alarm" -> {val app=CheckinApp.from(request.getStringExtra("app"))?:error("app_required");context.sendBroadcast(Intent(context,CheckinAlarmReceiver::class.java).putExtra("app",app.name).putExtra("generation",request.getLongExtra("generation",-1)).putExtra("scheduledAt",System.currentTimeMillis()))}
+                "phone-check" -> {check(!AutoAccessibilityService.isRunning);PhoneCheck.run(svc)}
                 "r46-checkin-store-test" -> {CheckinStoreProbe.run(context)}
                 "r46-ocr-file" -> {
                     val name=request.getStringExtra("file")?:error("file_required");check(Regex("r46_input_[a-z0-9_]+\\.png").matches(name))

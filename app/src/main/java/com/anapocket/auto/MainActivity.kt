@@ -518,7 +518,19 @@ class MainActivity:AppCompatActivity(){
         val candidates = listOf(
             "com.miui.securitycenter/com.miui.permcenter.autostart.AutoStartManagementActivity",
             "com.miui.securitycenter/com.miui.powercenter.PowerSettings",
-            "com.miui.securitycenter/com.miui.permcenter.permissions.PermissionsEditorActivity"
+            "com.miui.securitycenter/com.miui.permcenter.permissions.PermissionsEditorActivity",
+            // Other brands: the component list of AutoStarter (MIT, github.com/judemanutd/AutoStarter); absent ones just fail.
+            "com.coloros.safecenter/com.coloros.safecenter.permission.startup.StartupAppListActivity",
+            "com.coloros.safecenter/com.coloros.safecenter.startupapp.StartupAppListActivity",
+            "com.oppo.safe/com.oppo.safe.permission.startup.StartupAppListActivity",
+            "com.vivo.permissionmanager/com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+            "com.iqoo.secure/com.iqoo.secure.ui.phoneoptimize.BgStartUpManager",
+            "com.huawei.systemmanager/com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            "com.huawei.systemmanager/com.huawei.systemmanager.optimize.process.ProtectActivity",
+            "com.samsung.android.lool/com.samsung.android.sm.battery.ui.usage.CheckableAppListActivity",
+            "com.samsung.android.lool/com.samsung.android.sm.battery.ui.BatteryActivity",
+            "com.oneplus.security/com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity",
+            "com.asus.mobilemanager/com.asus.mobilemanager.autostart.AutoStartActivity"
         )
         for (c in candidates) {
             try {

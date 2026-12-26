@@ -1,0 +1,87 @@
+name: Phone check
+
+# Other screens and Android versions, on emulators with stand-in apps (ReactiveCircus/android-emulator-runner).
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [ trunk ]
+    paths:
+      - 'app/src/main/java/com/anapocket/auto/PhoneSystem.kt'
+      - 'app/src/main/java/com/anapocket/auto/ScreenScale.kt'
+      - 'app/src/main/java/com/anapocket/auto/ManagedAppCleanup.kt'
+      - 'app/src/main/java/com/anapocket/auto/AdTaskReturn.kt'
+      - 'app/src/main/java/com/anapocket/auto/CheckinRuntime.kt'
+      - 'app/src/debug/java/com/anapocket/auto/PhoneCheck.kt'
+      - 'phonestub/**'
+      - 'tools/phone_check.sh'
+      - '.github/workflows/phone-check.yml'
+
+concurrency:
+  group: phone-check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TUFFY_PHONE_CHECK: '1'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+      - uses: gradle/actions/setup-gradle@v3
+        with: { gradle-version: '8.9' }
+      - run: gradle :app:assembleDebug :phonestub:assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phone-check-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            phonestub/build/outputs/apk/*/debug/*.apk
+          retention-days: 3
+
+  emulator:
+    needs: build
+    name: Android ${{ matrix.api }} ${{ matrix.size }} ${{ matrix.dpi }}dpi ${{ matrix.locale }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: 30, size: 720x1600, dpi: 320, locale: ja-JP }
+          - { api: 31, size: 1080x2340, dpi: 480, locale: ja-JP }
+          - { api: 33, size: 1080x2400, dpi: 420, locale: ja-JP }
+          - { api: 34, size: 1440x3120, dpi: 560, locale: ja-JP }
+          - { api: 34, size: 1080x2400, dpi: 420, locale: zh-CN }
+          - { api: 35, size: 1080x2400, dpi: 420, locale: ja-JP }
+          - { api: 36, size: 1080x2424, dpi: 420, locale: en-US }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: phone-check-apks }
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          ram-size: 4096M
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash tools/phone_check.sh ${{ matrix.size }} ${{ matrix.dpi }} ${{ matrix.locale }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.api }}-${{ matrix.size }}-${{ matrix.locale }}
+          path: phone-check/
+          retention-days: 14

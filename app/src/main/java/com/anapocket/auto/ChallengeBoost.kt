@@ -930,44 +930,51 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             .put("recoveryTrigger", if (loadFailure) "official_ad_display_failed_restart_requested" else "opaque_canvas_timeout")
         ChallengeStore.save(svc, date, row)
         evidence(runId, "opaque_recovery_before_recents", row.toString())
-        check(svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)) { "recents_unavailable" }
-        fun recentsFocused(): Boolean = svc.windows.any { w ->
-            (w.isActive || w.isFocused) && w.root?.packageName?.toString() == "com.miui.home"
-        }
-        suspend fun recentsNodes(): List<AccessibilityNodeInfo> {
-            repeat(24) {
-                check(safe()) { "native_recovery_stopped" }; ui.refreshCache()
-                if (recentsFocused()) {
-                    val observed = ui.activeNodes(pkg = "com.miui.home").filter { it.isVisibleToUser }
-                    if (observed.any { n -> n.viewIdResourceName == "com.miui.home:id/recents_view" }) return observed
-                }
-                delay(300)
+        if (!PhoneSystem.miuiRecents(svc)) {
+            ad.put("nativeRecoveryStage", "REMOVE_ONLY_OBSERVED_ANA_TASK"); ChallengeStore.save(svc, date, row)
+            val closed = ManagedAppCleanup.run(svc, pkg, { safe() }, { block -> owner != null &&
+                CheckinRuntime.ownership.action(owner, android.os.SystemClock.elapsedRealtime(), false) { if (safe()) block() } })
+            check(closed.optBoolean("recentTaskRemoved")) { "ana_task_removal_not_confirmed" }
+        } else {
+            check(svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)) { "recents_unavailable" }
+            fun recentsFocused(): Boolean = svc.windows.any { w ->
+                (w.isActive || w.isFocused) && w.root?.packageName?.toString() == "com.miui.home"
             }
-            error("recents_environment_not_observed_within_budget")
+            suspend fun recentsNodes(): List<AccessibilityNodeInfo> {
+                repeat(24) {
+                    check(safe()) { "native_recovery_stopped" }; ui.refreshCache()
+                    if (recentsFocused()) {
+                        val observed = ui.activeNodes(pkg = "com.miui.home").filter { it.isVisibleToUser }
+                        if (observed.any { n -> n.viewIdResourceName == "com.miui.home:id/recents_view" }) return observed
+                    }
+                    delay(300)
+                }
+                error("recents_environment_not_observed_within_budget")
+            }
+            var card: AccessibilityNodeInfo? = null
+            for (attempt in 0..2) {
+                val all = recentsNodes()
+                val candidates = all.filter { OpaqueRecoveryPolicy.unlockedAnaCard(it.contentDescription?.toString() ?: "") && it.isClickable }
+                check(candidates.size == 1) { "ana_task_locked_missing_or_ambiguous" }
+                val n = candidates.single(); val b = Rect(); n.getBoundsInScreen(b)
+                val width = svc.resources.displayMetrics.widthPixels
+                if (b.width() >= width * .45 && b.left > 0 && b.right < width) { card = n; break }
+                check(attempt < 2) { "ana_task_not_fully_visible" }
+                val direction = if (b.centerX() > width / 2) -1 else 1
+                check(ui.swipe(b.centerX().coerceIn(width / 5, width * 4 / 5), b.centerY(),
+                    (b.centerX() + direction * width * .52).toInt().coerceIn(width / 8, width * 7 / 8), b.centerY(), 450)) { "recents_scroll_failed" }
+                delay(700); ui.refreshCache()
+            }
+            val target = card ?: error("ana_task_not_found")
+            check(safe() && recentsFocused() && target.refresh() && OpaqueRecoveryPolicy.unlockedAnaCard(target.contentDescription?.toString() ?: "")) { "ana_task_changed" }
+            val b = Rect(); target.getBoundsInScreen(b)
+            evidence(runId, "opaque_recovery_exact_unlocked_ana_card", row.toString())
+            ad.put("nativeRecoveryStage", "REMOVE_ONLY_OBSERVED_ANA_TASK"); ChallengeStore.save(svc, date, row)
+            check(ui.swipe(b.centerX(), b.centerY(), b.centerX(), (b.top - b.height() / 4).coerceAtLeast(80), 500)) { "ana_task_dismiss_failed" }
+            delay(900); ui.refreshCache()
+            check(recentsFocused() && ui.activeNodes(pkg = "com.miui.home").none {
+                it.isVisibleToUser && OpaqueRecoveryPolicy.unlockedAnaCard(it.contentDescription?.toString() ?: "") }) { "ana_task_removal_not_confirmed" }
         }
-        var card: AccessibilityNodeInfo? = null
-        for (attempt in 0..2) {
-            val all = recentsNodes()
-            val candidates = all.filter { OpaqueRecoveryPolicy.unlockedAnaCard(it.contentDescription?.toString() ?: "") && it.isClickable }
-            check(candidates.size == 1) { "ana_task_locked_missing_or_ambiguous" }
-            val n = candidates.single(); val b = Rect(); n.getBoundsInScreen(b)
-            val width = svc.resources.displayMetrics.widthPixels
-            if (b.width() >= width * .45 && b.left > 0 && b.right < width) { card = n; break }
-            check(attempt < 2) { "ana_task_not_fully_visible" }
-            val direction = if (b.centerX() > width / 2) -1 else 1
-            check(ui.swipe(b.centerX().coerceIn(width / 5, width * 4 / 5), b.centerY(),
-                (b.centerX() + direction * width * .52).toInt().coerceIn(width / 8, width * 7 / 8), b.centerY(), 450)) { "recents_scroll_failed" }
-            delay(700); ui.refreshCache()
-        }
-        val target = card ?: error("ana_task_not_found")
-        check(safe() && recentsFocused() && target.refresh() && OpaqueRecoveryPolicy.unlockedAnaCard(target.contentDescription?.toString() ?: "")) { "ana_task_changed" }
-        val b = Rect(); target.getBoundsInScreen(b)
-        evidence(runId, "opaque_recovery_exact_unlocked_ana_card", row.toString())
-        ad.put("nativeRecoveryStage", "REMOVE_ONLY_OBSERVED_ANA_TASK"); ChallengeStore.save(svc, date, row)
-        check(ui.swipe(b.centerX(), b.centerY(), b.centerX(), (b.top - b.height() / 4).coerceAtLeast(80), 500)) { "ana_task_dismiss_failed" }
-        delay(900); ui.refreshCache()
-        check(recentsFocused() && ui.activeNodes(pkg = "com.miui.home").none {
-            it.isVisibleToUser && OpaqueRecoveryPolicy.unlockedAnaCard(it.contentDescription?.toString() ?: "") }) { "ana_task_removal_not_confirmed" }
         evidence(runId, "opaque_recovery_ana_task_removed")
         // Removal confirmed, before relaunch: only this proves the anonymous prompt follows this attempt's own restart.
         ad.put("nativeRecoveryRemovedAt", System.currentTimeMillis()); ChallengeStore.save(svc, date, row)

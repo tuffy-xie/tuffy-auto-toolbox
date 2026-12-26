@@ -22,6 +22,10 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <queries>
+        <!-- App-info page of phones other than Xiaomi: its texts and front window are read to stop a stuck app. -->
+        <package android:name="com.android.settings" />
+        <package android:name="com.miui.home" />
+        <intent><action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" /><data android:scheme="package" /></intent>
         <package android:name="us.ana_pocket.ANAPocket" />
         <package android:name="jp.co.rakuten.pointclub.android" />
         <package android:name="jp.co.pepperfs.android" />

@@ -11,7 +11,7 @@ object TaskFailureText {
   raw.contains("original_ad_") -> TelegramText.reason(raw)
   raw.contains("account_safety")||raw.contains("人工")->"账号保护已暂停任务，请手动处理后复核"
   raw.contains("secure_lock_requires_owner")->"手机设置了安全锁屏，请由本人解锁"
-  raw.contains("nonsecure_unlock_timeout")->"请允许HyperOS锁屏显示、后台弹出界面后重试"
+  raw.contains("nonsecure_unlock_timeout")->"请在系统设置里允许Tuffy锁屏显示、后台弹出界面后重试"
   raw.contains("counter_jump")||raw.contains("次数跳变")->"广告次数发生变化，结果已保留待核对"
   raw.contains("网络")||raw.contains("network",true)->"网络不可用，进度已保存"
   raw.contains("锁屏")||raw.contains("keyguard")->"手机未解锁或无障碍未连接"

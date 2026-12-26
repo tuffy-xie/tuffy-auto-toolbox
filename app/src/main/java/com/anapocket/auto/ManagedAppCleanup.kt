@@ -13,7 +13,7 @@ object ManagedCleanupPolicy {
     fun card(description:String,aliases:Set<String>):Boolean {
         val t=description.trim()
         return aliases.any{t.startsWith(it+",")||t.startsWith(it+"，")}&&
-            (t.contains("未锁定")||t.contains("未加锁")||t.contains("Unlocked",true))&&!t.contains("已锁定")&&!t.contains("已加锁")
+            (t.contains("未锁定")||t.contains("未加锁")||t.contains("Unlocked",true)||t.contains("ロック解除"))&&!t.contains("已锁定")&&!t.contains("已加锁")
     }
     /** App label of an unlocked recents card that is not one of [keep]; null for Tuffy's own card, locked cards and non-cards. */
     fun otherCard(description:String,keep:Set<String>):String? {
@@ -24,7 +24,7 @@ object ManagedCleanupPolicy {
         return label
     }
 }
-/** HyperOS observed recents UI only. Never calls force-stop, root, shell, or removes Tuffy. */
+/** Xiaomi: the observed recents UI only. Other phones: the system app-info page ([AppInfoStop]). Never root, shell, or Tuffy itself. */
 object ManagedAppCleanup {
     suspend fun run(svc:AutoAccessibilityService,pkg:String,safe:()->Boolean,dispatch:((()->Unit)->Boolean)?=null,
         /** 12/06 Codex B18i-4: the tomorrow pass reads Recents only from the foreground launcher window (default off: unchanged). */
@@ -57,7 +57,10 @@ object ManagedAppCleanup {
             }
             return null
         }
-        withTimeoutOrNull(15_000){
+        if(!PhoneSystem.miuiRecents(svc))withTimeoutOrNull(30_000){
+            stage="APP_INFO_TIMEOUT";stage=AppInfoStop.stop(svc,pkg,aliases,safe){block->act(block)}
+            if(stage=="STOPPED")out.put("recentTaskRemoved",true).put("closeState","APP_INFO_STOPPED").put("forceStopped",true)
+        }else withTimeoutOrNull(15_000){
             if(!safe())return@withTimeoutOrNull
             act{svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)};delay(600)
             repeat(3){
@@ -104,6 +107,17 @@ object ManagedAppCleanup {
         val out=JSONObject().put("mode","CLEAR_ALL_EXCEPT_TUFFY").put("kept",org.json.JSONArray(keep.toList())).put("removed",removed).put("returnedHome",false).put("forceStopped",false)
         if(!safe())return out.put("closeState","NOT_SAFE")
         val ui=Ui(svc)
+        // Other phones: only the app this task used is closed, not everything the user has open.
+        if(!PhoneSystem.miuiRecents(svc)){
+            ui.refreshCache();val front=ui.currentPackage()
+            val pkg=front?.takeIf{f->f==StartupPolicy.ANA||CheckinApp.entries.any{it.pkg==f}}?:StartupPolicy.ANA
+            if(PhoneSystem.stopped(svc,pkg))return out.put("closeState","ALREADY_STOPPED")
+            val closed=run(svc,pkg,safe,dispatch)
+            if(closed.optBoolean("recentTaskRemoved"))removed.put(pkg)
+            Logger.i("CLEANUP","close used app state=${closed.optString("removalStage")} home=${closed.optBoolean("returnedHome")}")
+            return out.put("mode","CLOSE_USED_APP").put("closeState",closed.optString("removalStage"))
+                .put("forceStopped",closed.optBoolean("forceStopped")).put("returnedHome",closed.optBoolean("returnedHome"))
+        }
         fun act(block:()->Unit):Boolean {if(!safe())return false;return dispatch?.invoke(block)?:run{block();true}}
         suspend fun swipe(x:Int,y:Int,ex:Int,ey:Int,duration:Long){
             kotlinx.coroutines.suspendCancellableCoroutine<Unit>{c->

@@ -1,0 +1,12 @@
+// Stand-ins with the package names Tuffy looks for, used only on CI emulators. They contain nothing of the real apps.
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.tuffy.phonestub'
+    compileSdk 34
+    defaultConfig { minSdk 30; targetSdk 34; versionCode 1; versionName '1' }
+    flavorDimensions = ['app']
+    productFlavors {
+        ana { dimension 'app'; applicationId 'us.ana_pocket.ANAPocket'; manifestPlaceholders = [stubLabel: 'ANA Pocket'] }
+        steak { dimension 'app'; applicationId 'jp.co.pepperfs.android'; manifestPlaceholders = [stubLabel: 'Steak stub'] }
+    }
+}

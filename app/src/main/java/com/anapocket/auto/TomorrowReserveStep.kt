@@ -24,8 +24,8 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
     private var lastError: String? = null
     private var gone: Cat? = null
     override fun allReserved(cat: Cat) = gone == cat
-    /** Codex B18i-4: the foreground window is HyperOS's launcher (Recents), read from the live active root. */
-    private fun launcherInFront(): Boolean { val r = ctx.rootInActiveWindow ?: return false; return r.packageName?.toString() == "com.miui.home" }
+    /** Codex B18i-4: the closing screen (Xiaomi's Recents, elsewhere the system app-info page) is in front, read from the live active root. */
+    private fun launcherInFront(): Boolean = PhoneSystem.closerInFront(ctx)
     /**
      * 12/17: a 5/5 card whose final dialog is closed but whose journal was cut short is settled. Called only where the list in front
      * proves no final dialog is open.
@@ -126,7 +126,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             if (refused) return@run false
             if (!sent) {
                 if (promptWindow() != w1 || stopped() ||
-                    !ctx.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)) { refused = true; return@run false }
+                    !PhoneSystem.beginClose(ctx, block)) { refused = true; return@run false }
                 sent = true; return@run true }
             // Codex B18i-4: every later gesture and the Home only over the foreground launcher (Recents).
             if (!launcherInFront()) { refused = true; return@run false }
@@ -240,7 +240,7 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             if (refused) return@run false
             if (!recentsSent) {
                 if (probe() != w1 || !live() || !sameScene() ||
-                    !ctx.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)) {
+                    !PhoneSystem.beginClose(ctx, block)) {
                     refused = true; Logger.w("TOMORROW", "untrusted_restart_aborted ad_window_changed_or_recents_rejected"); return@run false }
                 recentsSent = true; return@run true }
             if (!launcherInFront()) { refused = true; return@run false }

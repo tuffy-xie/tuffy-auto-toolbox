@@ -594,7 +594,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         var prior=store.read("darts",date)
         val locateUnissued=store.mayLocateUnissuedDartsStart(date)
         if(!previouslyReserved){
-            var home=frame();val height=ui.svc.resources.displayMetrics.heightPixels
+            var home=frame();val height=ui.screenHeight
             if(home.lines.none{it.text.trim()=="ホーム"&&it.top>height*.85}&&store.olderTaskExists("darts",date)&&
                 Regex("ダーツ|肉マネー|クーポン").containsMatchIn(home.text)){
                 capture("prior_date_game_navigation_only_today_not_submitted")
@@ -630,7 +630,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         while(SystemClock.elapsedRealtime()<deadline&&!selected){
             val f=frame()
             if(Regex("ログインしてください|会員登録・ログイン|ログインする").containsMatchIn(f.text))error("member_login_required")
-            val height=ui.svc.resources.displayMetrics.heightPixels
+            val height=ui.screenHeight
             val banner=f.lines.filter{it.top<height*.33&&it.top>height*.07}
             val carousel=if(CheckinReceiptPolicy.dartsEntryCandidate(banner.joinToString(" "){it.text}))
                 banner.firstOrNull{it.text.contains("毎日")||it.text.contains("ダーツ")} else null
@@ -685,13 +685,13 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
         }finally{bmp.recycle()}
     }
     private fun slotFallbackStops(f:CheckinFrame,y:Int):List<CheckinLine> {
-        val w=ui.svc.resources.displayMetrics.widthPixels
+        val w=ui.screenWidth
         return SteakSlotPolicy.STOP_X.map{fx->val x=Math.round(w*fx).toInt();CheckinLine("STOP",x-40,y-18,x+40,y+18)}
     }
     private suspend fun steakSlot(auto:Boolean=false){
         if(done("darts"))return
         val prior=store.read("darts",date)
-        val height=ui.svc.resources.displayMetrics.heightPixels
+        val height=ui.screenHeight
         if(reserved("darts")&&prior?.optString("phase")=="START_SUBMITTED"){
             set("darts",CheckinState.RUNNING)
             val f=frame()
@@ -839,7 +839,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     }
 
     // ---- TikTok Lite: 14-day check-in, yesterday's unlocked reward, today's unlock ----
-    private val screenHeight get()=ui.svc.resources.displayMetrics.heightPixels
+    private val screenHeight get()=ui.screenHeight
     /** Taps stay in the upper part of the page, clear of the floating bottom campaign banner. */
     // Only called with what a card's own button finder returned, so a 受け取る here is that card's (11/25 感謝祭 layout).
     private fun reachable(l:CheckinLine?)=l!=null&&l.bottom<screenHeight*.78&&l.top>screenHeight*.1&&
@@ -1141,7 +1141,7 @@ class CheckinController(private val ui:CheckinUi,private val store:CheckinStore,
     /** 「ボーナス報酬をGET！」: one 受け取る a day (user, 11/15). Its own counter decides; never a second press. */
     private suspend fun tiktokBonusReward(){
         set("bonus_reward",CheckinState.RUNNING)
-        val w=ui.svc.resources.displayMetrics.widthPixels
+        val w=ui.screenWidth
         // Title and counter both in view (the button sits beside the title); 受け取る itself is outside safeTarget on purpose.
         val f=tiktokSeek("bonus_reward"){TikTokCheckinPolicy.bonusCount(it)!=null&&TikTokCheckinPolicy.bonusTitle(it)!!.top>screenHeight*.1&&
             TikTokCheckinPolicy.bonusTitle(it)!!.bottom<screenHeight*.7}?:error("bonus_card_not_found")
