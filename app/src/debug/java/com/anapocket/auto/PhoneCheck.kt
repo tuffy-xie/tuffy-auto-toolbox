@@ -37,9 +37,10 @@ object PhoneCheck {
             ui.home();delay(1500)
             expect("existing_task_brought_back",AdTaskReturn.restore(svc,date,run)&&session(ui)==first)
             // The task is gone but the app was never stopped: opening it again must not pass for the old page.
-            ui.refreshCache();val gone=ui.find(listOf("SENDAI"))
+            var gone=ui.find(listOf("SENDAI"));for(i in 0 until 20){if(gone!=null)break;delay(300);ui.refreshCache();gone=ui.find(listOf("SENDAI"))}
             expect("task_closed_by_itself",gone!=null&&ui.click(gone));delay(1500);ui.home();delay(1500)
             expect("closed_task_is_not_called_restored",!PhoneSystem.stopped(svc,StartupPolicy.ANA)&&!AdTaskReturn.restore(svc,date,run))
+            out.put("windows",AutoAccessibilityService.anaWindowIds.joinToString()+" launch_page_event="+(SystemClock.elapsedRealtime()-AutoAccessibilityService.anaLaunchPageAt))
             session(ui)
             val closed=ManagedAppCleanup.run(svc,StartupPolicy.ANA,{true})
             out.put("close",closed)

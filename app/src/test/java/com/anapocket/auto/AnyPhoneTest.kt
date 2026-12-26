@@ -34,7 +34,7 @@ class AnyPhoneTest {
         assertEquals(AppInfoStopPolicy.Kind.DISABLED,AppInfoStopPolicy.button(listOf(node("無効にする",330,630,40,true,0),label),ja).kind)
         // An unnamed box around another action's wording, and two boxes that both fit.
         assertEquals(AppInfoStopPolicy.Kind.DISABLED,AppInfoStopPolicy.button(listOf(node("",330,630,40,true,0),node("無効にする",340,620,40),label),ja).kind)
-        assertEquals(AppInfoStopPolicy.Kind.DISABLED,AppInfoStopPolicy.button(listOf(node("",330,630,40,true,0),node("",330,630,170,true,1),label),ja).kind)
+        assertEquals(AppInfoStopPolicy.Kind.DISABLED,AppInfoStopPolicy.button(listOf(node("",330,630,40,true,0),node("",330,630,150,true,1),label),ja).kind)
     }
     @Test fun anotherQuestionIsNeverAnswered(){
         val other=listOf(node("このアプリをアンインストールしますか？",0,600,id="android:id/alertTitle"),node("キャンセル",0,200,300,true,1,id="android:id/button2"),node("OK",300,500,300,true,2,id="android:id/button1"))
@@ -49,6 +49,13 @@ class AnyPhoneTest {
         // The app-info page itself, or an unrelated OK, is not the dialog.
         assertEquals(-1,AppInfoStopPolicy.confirm(listOf(node("強制停止",320,640,click=true,target=0)),ja,titles,oks))
         assertEquals(-1,AppInfoStopPolicy.confirm(listOf(node("OK",320,640,click=true,target=0)),ja,titles,oks))
+    }
+    @Test fun onlyAKnownWindowCountsAsTheOldPage(){
+        assertEquals(AdTaskReturn.Outcome.RESTORED,AnaReturnPolicy.step(listOf(7,9),setOf(9)))
+        assertEquals(AdTaskReturn.Outcome.ABSENT,AnaReturnPolicy.step(listOf(7,9),setOf(12,13)))
+        // One new window alone proves neither; it is never called restored.
+        assertEquals(AdTaskReturn.Outcome.FAILED,AnaReturnPolicy.step(listOf(7,9),setOf(12)))
+        assertEquals(AdTaskReturn.Outcome.FAILED,AnaReturnPolicy.step(listOf(7,9),emptySet()))
     }
     @Test fun japaneseXiaomiCardsAreRead()=assertTrue(ManagedCleanupPolicy.card("ANA Pocket,ロック解除",setOf("ANA Pocket")))
 }

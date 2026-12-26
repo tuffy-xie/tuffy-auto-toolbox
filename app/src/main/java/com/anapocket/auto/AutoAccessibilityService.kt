@@ -46,6 +46,8 @@ class AutoAccessibilityService : AccessibilityService() {
         @Volatile var foregroundActivity: String = ""
     /** elapsedRealtime of ANA's launch page, which only a start without an existing task shows. */
     @Volatile var anaLaunchPageAt: Long = 0L
+    /** The last few window ids ANA was seen with; a page that comes back keeps its id, a new start gets a new one. */
+    @Volatile var anaWindowIds: List<Int> = emptyList()
             private set
         /** Codex B18h-3: package and window id of the event that last set [foregroundActivity] (read together via [foregroundStamp]). */
         @Volatile var foregroundStamp: Triple<String, String, Int> = Triple("", "", -1)
@@ -111,6 +113,8 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event != null && event.windowId >= 0 && event.packageName?.toString() == StartupPolicy.ANA && anaWindowIds.lastOrNull() != event.windowId)
+            anaWindowIds = (anaWindowIds - event.windowId + event.windowId).takeLast(16)
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CheckinRuntime.windowEvent(event.packageName?.toString().orEmpty())
             val component = event.className?.toString().orEmpty()
