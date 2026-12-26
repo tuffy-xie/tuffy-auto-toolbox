@@ -70,10 +70,10 @@ class EngineTomorrowPort(private val e: AutomationEngine, private val ctx: AutoA
             val vis = ns.filter { it.isVisibleToUser }; val ids = vis.mapNotNull { it.viewIdResourceName }.toSet()
             val l = vis.map { ui.label(it) }.filter { it.isNotBlank() }
             // Codex B18i-4: positively an ordinary Boost prompt in this very frame: ANA's title 「N回目のブーストをしますか？」 with N in
-            // 1..4, its own 「ブーストをやめる」 button text, the button id, and no 5/5 text; plus the MAX check as before.
+            // 1..4, its own 「ブーストをやめる」 (1st: 「ブーストしない」) button text, the button id, and no 5/5 text; plus the MAX check as before.
             val next = ChallengeSignals.nextBoost(l)
             val title = l.any { Regex("^[1-4]回目のブーストをしますか？?$").matches(it.trim()) }
-            val ordinary = next != null && next in 1..4 && title && l.any { it.trim() == "ブーストをやめる" } &&
+            val ordinary = next != null && next in 1..4 && title && l.any { it.trim() in setOf("ブーストをやめる", "ブーストしない") } &&
                 "${StartupPolicy.ANA}:id/button_no" in ids && "${StartupPolicy.ANA}:id/title_count" in ids && l.none { it.contains("5/5") || it.contains("ブーストMAX") }
             return if (ordinary && !MaxBoostCoordinator.visible(ctx)) r.windowId else null }
         // 12/06 22:40 real run: after ANA was restarted, its own 「ブーストが中断されているチャレンジが存在します。ブーストを再開しますか？」
@@ -309,12 +309,20 @@ object TomorrowAlarm {
         c.set(Calendar.HOUR_OF_DAY, m / 60); c.set(Calendar.MINUTE, m % 60); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0)
         return c.timeInMillis
     }
+    /** Waits after the 1st, 2nd and 3rd pass in a row that changed nothing; then only the day's own slots remain. */
+    val BLOCKED_RETRY_MINUTES = listOf(10, 30, 60)
+    /** Navigation or reading failed; a page read to its end whose cards are only unconfirmed is not helped by another pass. */
+    private fun blockedPages(pages: JSONObject?) = pages != null &&
+        pages.keys().asSequence().any { pages.optString(it) in setOf("PREPARE_FAILED", "SCAN_FAILED", "UNREADABLE") }
     /** 12/17: a pass that reserved or unlocked something (each at most once a day) but was cut short goes on 5 minutes after it ended, not only at 22:30. */
     fun againAt(nowMs: Long, start: Int, log: JSONObject?, recheck: Long = 0L): Long {
         val again = if (log == null || log.optBoolean("complete") || log.optBoolean("stopped") || log.optInt("reserved") + log.optInt("videos") == 0) 0L
             else log.optLong("at") + 5 * 60_000L
+        // 12/26 (user): a pass that could not even open its pages (nothing reserved, nothing unlocked) waited from 12:34 to 22:30.
+        val blocked = if (log == null || log.optBoolean("complete") || log.optBoolean("stopped") || !blockedPages(log.optJSONObject("pages"))) 0L
+            else BLOCKED_RETRY_MINUTES.getOrNull(log.optInt("stalls") - 1)?.let { log.optLong("at") + it * 60_000L } ?: 0L
         // [recheck]: a deferred pass's own time; a reconnect or reboot in between must not move it to the next slot.
-        return listOf(again, recheck).filter { TokyoDate.of(it) == TokyoDate.of(nowMs) }.map { maxOf(it, nowMs + 60_000L) }
+        return listOf(again, blocked, recheck).filter { TokyoDate.of(it) == TokyoDate.of(nowMs) }.map { maxOf(it, nowMs + 60_000L) }
             .filter { TomorrowWindowPolicy.hasRoom(TomorrowClock.nowMinute(it)) && TokyoDate.of(it) == TokyoDate.of(nowMs) }
             .plus(nextAt(nowMs, start)).min()
     }
@@ -331,13 +339,14 @@ object TomorrowReserveLog {
      */
     @Synchronized fun begin(c: Context, day: String, target: String, run: String): Boolean =
         sp(c).edit().putString(day, JSONObject().put("run", run).put("target", target).put("line", TomorrowLogPolicy.beginLine(line(c, day)))
-            .put("complete", false).put("at", System.currentTimeMillis()).toString()).commit()
+            .put("complete", false).put("stalls", last(c, day)?.optInt("stalls") ?: 0).put("at", System.currentTimeMillis()).toString()).commit()
     /** Codex review B10: the disk result is returned (a failed commit is never taken as saved). B12: only the day's latest run writes. */
     @Synchronized fun write(c: Context, day: String, s: TomorrowSummary, run: String): Boolean {
         val owner = runOf(c, day)
         if (!TomorrowLogPolicy.mayWrite(owner, run)) { Logger.w("TOMORROW", "run=$run log_write_refused owner=$owner"); return false }
         return sp(c).edit().putString(day, JSONObject().put("run", run).put("target", s.target).put("line", s.line()).put("complete", s.complete)
             .put("stopped", AutoAccessibilityService.stopRequested).put("scope", s.scope)
+            .put("stalls", if (s.reserved + s.videos > 0) 0 else (last(c, day)?.optInt("stalls") ?: 0) + 1)
             .put("reserved", s.reserved).put("videos", s.videos).put("pages", JSONObject().also { o -> s.pages.forEach { o.put(it.cat.name, it.result) } }).put("at", System.currentTimeMillis()).toString()).commit()
     }
     fun last(c: Context, day: String = TokyoDate.of()): JSONObject? = runCatching { sp(c).getString(day, null)?.let { JSONObject(it) } }.getOrNull()
