@@ -17,6 +17,8 @@ class AlarmReceiver : BroadcastReceiver() {
                 }else if(intent?.getBooleanExtra("dailyAdRetry",false)==true){
                     Logger.i("ALARM","daily ad retry fired")
                     DailyAdRetry.fire(context,intent.getStringExtra("retryDay"))
+                }else if(intent?.getBooleanExtra("loginApproval",false)==true){
+                    LoginApproval.tick(context)
                 }else if(intent?.getBooleanExtra("tomorrowReserve",false)==true){
                     Logger.i("ALARM","tomorrow reserve fired")
                     Scheduler.dispatchTomorrow(context,"alarm")

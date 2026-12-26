@@ -64,7 +64,7 @@ fun interface TelegramTransport { suspend fun call(token: String, method: String
 class TelegramHttps : TelegramTransport {
     override suspend fun call(token: String, method: String, body: JSONObject): TelegramReply = withContext(Dispatchers.IO) {
         require(TelegramPolicy.tokenValid(token))
-        require(method in setOf("getMe", "getUpdates", "sendMessage"))
+        require(method in setOf("getMe", "getUpdates", "sendMessage", "answerCallbackQuery"))
         var conn: HttpsURLConnection? = null
         try {
             conn = URL("https://api.telegram.org/bot" + token + "/" + method).openConnection() as HttpsURLConnection
@@ -115,6 +115,27 @@ class TelegramClient(private val transport: TelegramTransport = TelegramHttps())
         return transport.call(c.token, "sendMessage", JSONObject().put("chat_id", c.chatId).put("text", text).apply { if (html) put("parse_mode", "HTML") }
             .put("link_preview_options", JSONObject().put("is_disabled", true)))
     }
+    /** One question with a yes and a no button; the reply carries its message id. */
+    suspend fun ask(c: TelegramConfig, text: String, yes: Pair<String, String>, no: Pair<String, String>): TelegramReply {
+        require(TelegramPolicy.tokenValid(c.token) && LoginApprovalPolicy.privateChat(c.chatId))
+        val row = JSONArray(); for ((label, data) in listOf(yes, no)) row.put(JSONObject().put("text", label).put("callback_data", data))
+        return transport.call(c.token, "sendMessage", JSONObject().put("chat_id", c.chatId).put("text", text)
+            .put("reply_markup", JSONObject().put("inline_keyboard", JSONArray().put(row))))
+    }
+    /** Answers since [offset]; asking with it tells Telegram that everything before was read. */
+    suspend fun updates(c: TelegramConfig, offset: Long): Pair<TelegramReply, List<TelegramUpdate>> {
+        val r = transport.call(c.token, "getUpdates", JSONObject().put("timeout", 0).put("limit", 100)
+            .put("allowed_updates", JSONArray().put("message").put("callback_query")).apply { if (offset > 0) put("offset", offset) })
+        val list = r.body?.optJSONArray("result") ?: JSONArray()
+        return r to (0 until list.length()).mapNotNull { i ->
+            val u = list.optJSONObject(i) ?: return@mapNotNull null
+            val q = u.optJSONObject("callback_query"); val m = if (q != null) q.optJSONObject("message") else u.optJSONObject("message")
+            TelegramUpdate(u.optLong("update_id"), (q ?: m)?.optJSONObject("from")?.optString("id").orEmpty(), m?.optJSONObject("chat")?.optString("id").orEmpty(),
+                m?.optLong("message_id") ?: 0, if (q == null) m?.optString("text").orEmpty() else "", q?.optString("id"), q?.optString("data").orEmpty())
+        }
+    }
+    suspend fun answer(c: TelegramConfig, callbackId: String, text: String) =
+        transport.call(c.token, "answerCallbackQuery", JSONObject().put("callback_query_id", callbackId).put("text", text))
 }
 /** Durable send reservation: process death after dispatch cannot resend a possibly delivered result. */
 class TelegramDeliveryLedger(ctx: Context, namespace: String = "ana_telegram_delivery_v1") {
