@@ -49,7 +49,7 @@ class LoginApprovalTest {
     private val home = LoginFrame(StartupPolicy.ANA, setOf("content"), listOf("ホーム", "ためる"), emptyList())
     private fun web(password: LoginPassword, vararg b: LoginButton, labels: List<String> = emptyList(), host: String? = "cam.ana.co.jp") =
         LoginFrame("com.android.chrome", setOf("url_bar"), labels, b.toList(), password, 600, host)
-    private val sheet = LoginFrame("com.google.android.gms", emptySet(), listOf("保存されているパスワード"), listOf(LoginButton("続行", 1400, 3)))
+    private val sheet = LoginFrame("com.google.android.gms", emptySet(), listOf("使用已保存的密码？"), listOf(LoginButton("继续", 1400, 3)))
     private val submit = LoginButton("ログイン", 700, 5)
 
     @Test fun theWelcomePageIsRecognisedAndNothingElseIs() {
@@ -77,7 +77,7 @@ class LoginApprovalTest {
     @Test fun signsInWithWhatThePhoneSaved() {
         run(welcome, web(LoginPassword.FILLED, LoginButton("ログイン", 100, 1), submit), home).let { (f, r) -> assertTrue(r.ok); assertEquals(listOf("welcome", "ログイン"), f.did) }
         run(welcome, web(LoginPassword.EMPTY, submit), sheet, web(LoginPassword.FILLED, submit), home).let { (f, r) ->
-            assertTrue(r.ok); assertEquals(listOf("welcome", "focus", "続行", "ログイン"), f.did) }
+            assertTrue(r.ok); assertEquals(listOf("welcome", "focus", "继续", "ログイン"), f.did) }
         run(home).let { (f, r) -> assertTrue(r.ok); assertTrue(f.did.isEmpty()) }
     }
     @Test fun aPasswordIsNeverSentTwice() {
@@ -94,13 +94,41 @@ class LoginApprovalTest {
         assertEquals("safety", run(welcome, null).second.reason)
     }
     @Test fun anUnknownPageIsLeftAloneAndAnUnknownAnaPageGoesToTheNormalStart() {
-        val unknown = web(LoginPassword.NONE, LoginButton("同意する", 700, 1), LoginButton("保存", 800, 2))
+        val unknown = web(LoginPassword.NONE, LoginButton("戻る", 700, 1), LoginButton("保存", 800, 2))
         run(welcome, unknown).let { (f, r) -> assertEquals("unknown_page", r.reason); assertEquals(listOf("welcome"), f.did) }
         val notice = LoginFrame(StartupPolicy.ANA, setOf("image_close", "content"), listOf("お知らせ"), emptyList())
         assertEquals(LoginOutcome(true, "handed_over"), run(welcome, web(LoginPassword.FILLED, submit), notice).second)
         // Another app's own button is never pressed, and nothing is pressed before the welcome page.
         assertEquals(LoginStep.WAIT, LoginScreenPolicy.decide(LoginFrame("com.android.settings", emptySet(), emptyList(), listOf(LoginButton("OK", 1, 0))), setOf("welcome")).step)
         assertEquals(LoginStep.WAIT, LoginScreenPolicy.decide(sheet, emptySet()).step)
+    }
+    @Test fun onlyAnasOwnSignInAddressesAreUsed() {
+        for (h in listOf("auth.ana-pocket.ana.co.jp", "https://cam.ana.co.jp/login")) assertTrue(h, LoginScreenPolicy.hostAllowed(h))
+        for (h in listOf("", "ana.co.jp", "www.ana.co.jp", "x.amazoncognito.com", "anapocket.com", "http://cam.ana.co.jp", "cam.ana.co.jp.example.com", "cam.ana.co.jp@example.com"))
+            assertFalse(h, LoginScreenPolicy.hostAllowed(h))
+        // An address that cannot be read is waited for: neither a button nor the password field is touched.
+        for (p in LoginPassword.values()) run(welcome, web(p, submit, host = null)).let { (f, r) -> assertFalse(r.ok); assertEquals(p.name, listOf("welcome"), f.did) }
+    }
+    @Test fun aSheetIsPressedOnlyForASavedPasswordOverACheckedAddress() {
+        val done = setOf(LoginScreenPolicy.WELCOME, LoginScreenPolicy.VERIFIED)
+        assertEquals(LoginStep.PRESS, LoginScreenPolicy.decide(sheet, done).step)
+        assertEquals(LoginStep.PRESS, LoginScreenPolicy.decide(sheet.copy(pkg = "com.android.chrome"), done).step)
+        assertEquals(LoginStep.WAIT, LoginScreenPolicy.decide(sheet, setOf(LoginScreenPolicy.WELCOME)).step)
+        // Chrome's own sheet with the form still readable behind it: the sheet's button, not the form's.
+        val over = web(LoginPassword.EMPTY, submit, LoginButton("继续", 1400, 3), labels = sheet.labels)
+        assertEquals("继续", LoginScreenPolicy.decide(over, done + "focus").button?.label)
+        assertEquals(LoginStep.WAIT, LoginScreenPolicy.decide(over, done + "focus" + "sheet").step)
+        for (words in listOf("要保存密码吗？", "パスワードを保存しますか？", "Google アカウントにログイン", "ANA Pocket が次の許可を求めています"))
+            assertEquals(words, LoginStep.WAIT, LoginScreenPolicy.decide(sheet.copy(labels = listOf(words)), done).step)
+        assertEquals(LoginStep.WAIT, LoginScreenPolicy.decide(sheet.copy(pkg = "android"), done).step)
+    }
+    @Test fun nothingIsAgreedToForTheUser() {
+        val done = setOf(LoginScreenPolicy.WELCOME, LoginScreenPolicy.VERIFIED); val ok = LoginButton("OK", 700, 1)
+        assertEquals(LoginStep.WAIT, LoginScreenPolicy.decide(LoginFrame(StartupPolicy.ANA, setOf("button1"), listOf("利用規約が変わりました"), listOf(ok)), done).step)
+        assertEquals("consent", LoginScreenPolicy.decide(web(LoginPassword.NONE, ok, labels = listOf("利用規約に同意してください")), done).reason)
+        assertEquals("consent", LoginScreenPolicy.decide(web(LoginPassword.FILLED, submit, LoginButton("同意する", 650, 2)), done).reason)
+        // The footer of an ordinary sign-in form.
+        assertEquals(LoginStep.PRESS, LoginScreenPolicy.decide(web(LoginPassword.FILLED, submit, LoginButton("利用規約", 1200, 2), labels = listOf("利用規約")), done).step)
     }
     @Test fun stoppingAndUnsentPressesAreBounded() {
         val f = Fake(listOf(welcome)).apply { stop = true }; assertEquals("stopped", runBlocking { LoginSequence(f).run() }.reason); assertTrue(f.did.isEmpty())

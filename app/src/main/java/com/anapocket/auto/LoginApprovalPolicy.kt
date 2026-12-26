@@ -65,30 +65,43 @@ data class LoginDecision(val step: LoginStep, val button: LoginButton? = null, v
 /** ANA signs in on a web page in the browser (Cognito hosted UI); the phone's password manager fills it. Nothing is typed here. */
 object LoginScreenPolicy {
     const val WELCOME = "welcome"
+    /** Remembered once the browser showed one of ANA's own sign-in addresses. */
+    const val VERIFIED = "verified"
+    private const val SHEET = "sheet"
     private val browsers = setOf("com.android.chrome")
-    /** Google's saved-password sheet and the system's autofill window. */
-    private val sheets = setOf("com.google.android.gms", "android")
+    /** Google's saved-password sheet; Chrome draws the same sheet in its own window, over its address bar. */
+    private const val GOOGLE = "com.google.android.gms"
+    private val savedPassword = Regex("保存(されて|され|済み|した).{0,6}パスワード|已保存的密码|saved password", RegexOption.IGNORE_CASE)
+    private val consent = Regex("同意|規約|許可|许可|条款|\\bagree\\b|\\bterms\\b", RegexOption.IGNORE_CASE)
     private val confirm = setOf("ログイン", "ログインする", "OK", "続行", "続ける", "次へ", "登录", "继续", "确定", "下一步", "Continue", "Sign in", "Log in")
+    /** The phone runs in Chinese: the sheet's words never collide with the Japanese form behind it. */
+    private val sheetConfirm = confirm - setOf("ログイン", "ログインする", "次へ")
     private val refused = Regex("パスワードが(正しく|違|間違)|(会員番号|お客様番号|ログインID).{0,16}(正しく|違|間違)|一致しません|ログインできません|ロックされ(まし|てい)|密码(错误|不正确)")
     private val code = Regex("ワンタイム|認証コード|確認コード|認証番号|验证码|verification code", RegexOption.IGNORE_CASE)
 
-    fun hostAllowed(host: String): Boolean {
-        val h = host.trim().lowercase(java.util.Locale.ROOT).substringAfter("://").substringBefore('/').substringBefore(':')
-        return listOf("ana.co.jp", "ana-pocket.com", "anapocket.com", "amazoncognito.com").any { h == it || h.endsWith(".$it") }
-    }
+    /** From the installed ANA package (12/27): its Cognito sign-in domain, and ANA's own account site it may hand over to. */
+    private val hosts = setOf("auth.ana-pocket.ana.co.jp", "cam.ana.co.jp")
+    fun hostAllowed(host: String) = host.trim().lowercase(java.util.Locale.ROOT).removePrefix("https://").substringBefore('/') in hosts
 
     /** [pressed] holds every press already made in this sign-in: none is made twice, so a password is never sent again. */
     fun decide(f: LoginFrame, pressed: Set<String>): LoginDecision {
         if (HomeNavigationPolicy.nativeHome(f.pkg, f.labels) || StartupPolicy.loginContext(f.pkg, f.labels)) return LoginDecision(LoginStep.SIGNED_IN)
         if (StartupPolicy.signedOut(f.pkg, f.labels, f.ids))
             return if (WELCOME in pressed) LoginDecision(LoginStep.WAIT) else LoginDecision(LoginStep.OPEN_LOGIN, key = WELCOME)
-        if (f.pkg != StartupPolicy.ANA && f.pkg !in browsers && f.pkg !in sheets) return LoginDecision(LoginStep.WAIT)
+        // ANA's own other pages may ask for anything (terms, notices): never pressed here, the normal start-up knows them.
+        if (f.pkg !in browsers && f.pkg != GOOGLE) return LoginDecision(LoginStep.WAIT)
+        if (f.pkg in browsers && f.host != null && !hostAllowed(f.host)) return LoginDecision(LoginStep.STOP, reason = "host")
+        // No address to check: only the saved-password sheet that came up over an address already checked.
+        val sheet = if (VERIFIED in pressed && f.password != LoginPassword.FILLED && f.labels.any { savedPassword.containsMatchIn(it) })
+            f.buttons.singleOrNull { it.label.trim() in sheetConfirm } else null
+        if (sheet != null && SHEET !in pressed) return LoginDecision(LoginStep.PRESS, sheet, SHEET)
+        if (f.pkg == GOOGLE || f.host == null) return LoginDecision(LoginStep.WAIT)
         if (f.labels.any { refused.containsMatchIn(it) }) return LoginDecision(LoginStep.STOP, reason = "refused")
         // The words may also stand in a password page's help text; without a password field they are the page's own question.
         if (f.password == LoginPassword.NONE && f.labels.any { code.containsMatchIn(it) }) return LoginDecision(LoginStep.STOP, reason = "code")
-        if (f.pkg in browsers && f.host != null && !hostAllowed(f.host)) return LoginDecision(LoginStep.STOP, reason = "host")
-        // Nothing but the welcome page's own button may start this.
-        if (WELCOME !in pressed && !(f.pkg in browsers && f.host != null)) return LoginDecision(LoginStep.WAIT)
+        // A sign-in form may mention its terms in a footer; a page without a password, or any button that agrees, is a question for the user.
+        if (f.buttons.any { consent.containsMatchIn(it.label) && !it.label.contains("規約") || it.label.contains("規約に同意") } ||
+            f.password == LoginPassword.NONE && f.labels.any { consent.containsMatchIn(it) }) return LoginDecision(LoginStep.STOP, reason = "consent")
         if (f.password == LoginPassword.EMPTY)
             return if ("focus" in pressed) LoginDecision(LoginStep.WAIT) else LoginDecision(LoginStep.FOCUS_PASSWORD, key = "focus")
         val known = f.buttons.filter { it.label.trim() in confirm }
@@ -103,6 +116,7 @@ object LoginScreenPolicy {
         "refused" -> "ANA 不接受保存的账号密码"
         "code" -> "ANA 要求输入验证码"
         "host" -> "打开的不是 ANA 的登录网页"
+        "consent" -> "ANA 要求同意条款或授权"
         "password_empty" -> "保存的密码没有自动填上"
         "unknown_page" -> "停在没见过的页面"
         "back_to_welcome" -> "点了登录后又回到登录页"
@@ -135,6 +149,7 @@ class LoginSequence(private val port: LoginPort) {
         while (true) {
             if (port.stopped()) return LoginOutcome(false, "stopped")
             val f = port.frame() ?: return LoginOutcome(false, "safety")
+            if (f.host != null && LoginScreenPolicy.hostAllowed(f.host)) pressed.add(LoginScreenPolicy.VERIFIED)
             val d = LoginScreenPolicy.decide(f, pressed)
             // The same decision on several reads in a row: a page still loading or filling itself is not acted on.
             val same = last?.let { it.step == d.step && it.key == d.key && it.reason == d.reason } == true

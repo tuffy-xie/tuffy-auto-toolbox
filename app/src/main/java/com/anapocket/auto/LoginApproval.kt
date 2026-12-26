@@ -133,7 +133,15 @@ object LoginApproval {
         val result = try { LoginFlow(svc).run(run) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { Logger.w("LOGINASK", "run=$run " + e.javaClass.simpleName); LoginOutcome(false, "error") }
         Logger.i("LOGINASK", "run=$run ok=${result.ok} reason=${result.reason}")
-        if (result.ok) { if (move(svc, r, LoginApprovalPolicy.State.LOGGED_IN)) arm(svc, 5); return }
+        if (result.ok) {
+            if (move(svc, r, LoginApprovalPolicy.State.LOGGED_IN)) {
+                arm(svc, 5)
+                // Only ANA's own home proves the sign-in; after a hand-over the next start-up finds out, and asks again if not.
+                say(svc, r, "OK", if (result.reason.isEmpty()) "✅ ANA 已登录，接着做刚才停下的任务。"
+                    else "ANA 已离开登录页，但还没看到首页。现在接着做刚才停下的任务，没登上会再问你。")
+            }
+            return
+        }
         if (move(svc, r, LoginApprovalPolicy.State.FAILED)) failed(svc, r, result.reason)
         TaskExit.finish(svc, run, false)
     }
@@ -148,14 +156,13 @@ object LoginApproval {
             if (AutoAccessibilityService.instance?.startDailyRoutine("login_restored", runDay = r.day) != true) { arm(c, 60); return }
             move(c, r, LoginApprovalPolicy.State.DONE)
         }
-        say(c, r, "OK", "✅ ANA 已登录，接着做刚才停下的任务。")
     }
     private fun failed(c: Context, r: Row, reason: String) =
         say(c, r, "FAILED", "⚠️ ANA 没有登录成功：" + LoginScreenPolicy.failure(reason) + "。\n今天不再自动尝试，请在手机上登录，再打开 Tuffy 点开始。")
     private fun say(c: Context, r: Row, what: String, text: String) = TelegramNotifier.enqueue(c, "LOGIN_${what}_" + r.nonce, text)
 }
 
-/** Reads the front window and presses only what [LoginScreenPolicy] names. No text is ever typed; no screenshot is taken. */
+/** Reads the front window and presses only what [LoginScreenPolicy] names. No text is ever typed, and this flow itself takes no screenshot. */
 class LoginFlow(private val svc: AutoAccessibilityService) {
     private val ui = Ui(svc)
     private var nodes: List<AccessibilityNodeInfo> = emptyList()
