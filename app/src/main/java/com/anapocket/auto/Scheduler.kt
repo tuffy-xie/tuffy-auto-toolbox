@@ -33,6 +33,7 @@ object Scheduler {
         schedule(ctx, st.hour, st.minute)
         runCatching { RoutineRetry.rearm(ctx) }.onFailure { Logger.w("SCHED", "retry rearm failed: ${it.message}") }
         runCatching { DailyAdRetry.rearm(ctx) }.onFailure { Logger.w("SCHED", "daily ad rearm failed: ${it.message}") }
+        runCatching { LoginApproval.rearm(ctx) }.onFailure { Logger.w("SCHED", "login approval rearm failed: ${it.message}") }
         runCatching { scheduleReport(ctx) }.onFailure { Logger.w("SCHED", "report alarm failed: ${it.message}") }
         runCatching { scheduleTomorrowAgain(ctx, st) }.onFailure { Logger.e("SCHED", "tomorrow alarm failed: ${it.message}", it) }
     }
@@ -40,6 +41,7 @@ object Scheduler {
     private const val REQ_TOMORROW = 1006
     private const val REQ_REPORT = 1007
     private const val REQ_DAILY_ADS = 1008
+    private const val REQ_LOGIN = 1009
 
     /** The daily ads alone, after a pause ([DailyAdRetry]). */
     fun scheduleDailyAdRetry(ctx: Context, at: Long, date: String) {
@@ -48,6 +50,13 @@ object Scheduler {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alm.canScheduleExactAlarms()) alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
         else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
         Logger.i("SCHED", "daily ad retry alarm -> ${fmt(at)}")
+    }
+
+    /** The next look at an open sign-in question ([LoginApproval]); set only while one is open. */
+    fun scheduleLoginApproval(ctx: Context, at: Long) {
+        val alm = am(ctx); val pi = pending(ctx, REQ_LOGIN, Intent(ctx, AlarmReceiver::class.java).putExtra("loginApproval", true))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alm.canScheduleExactAlarms()) alm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        else alm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
     }
 
     /** The day's Telegram report; the hourly digest check is the fallback. */
