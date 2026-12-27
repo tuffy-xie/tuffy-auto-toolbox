@@ -188,6 +188,12 @@ class AutoAccessibilityService : AccessibilityService() {
             finally{overlay.hide();if(wake.isHeld)wake.release();if(currentRunId==run){isRunning=false;stopRequested=false;RunForegroundService.stop(this@AutoAccessibilityService)}}
         }
     }
+    /** Only [LoginApproval] calls this, after the user's own yes. */
+    @Synchronized fun startAnaLogin():Boolean{
+        if(isRunning)return false
+        stopReason="";auxiliary("LG","重新登录 ANA Pocket"){run->LoginApproval.run(this,run)}
+        return true
+    }
     /**
      * H14 R5 evening pass: reserve tomorrow's cards. Never touches today's rows; stops itself at 23:30 and is cancelled at 23:35,
      * so the 00:03 run always finds the phone free. Returns false when something else holds the phone.

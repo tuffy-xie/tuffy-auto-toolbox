@@ -22,6 +22,13 @@ object StartupPolicy {
     fun maintenance(pkg:String?,labels:List<String>,ids:Set<String>)=pkg==ANA&&"maintenanceTitleTextView" in ids&&
         labels.any{it.replace(Regex("\\s|　"),"").contains("メンテナンス中")}
     /**
+     * 12/25 00:12: ANA had signed out; its welcome page (「新規登録」 and 「ログイン」) was reported as an unstable start page.
+     * Start-up presses nothing on it: the user is asked in Telegram first ([LoginApproval]).
+     */
+    const val SIGNED_OUT_TAG="ANA_SIGNED_OUT"
+    fun signedOut(pkg:String?,labels:List<String>,ids:Set<String>)=pkg==ANA&&ids.containsAll(setOf("register","login"))&&
+        labels.any{it.trim()=="新規登録"}&&labels.any{it.trim()=="ログイン"}
+    /**
      * 12/17 00:45: the daily-ad limit dialog of the evening before was still open, start-up did not know it and the day stopped
      * (and every retry would have met it again). Exactly ANA's own message with its single OK: close it, infer nothing from it.
      */

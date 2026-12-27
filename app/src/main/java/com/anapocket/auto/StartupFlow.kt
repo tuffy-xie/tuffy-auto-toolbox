@@ -129,7 +129,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
         // R5b review 3: before today's check-in, a Boost dialog left by last evening's reservation (bound by ANA's own ids)
         // is only closed; anything it cannot bind is left to the flow below exactly as before.
         val handover=recordLogin&&ReserveDay.active==null&&ChallengeStore.rows(svc,date).let{a->(0 until a.length()).any{ReserveDay.handedOver(a.getJSONObject(it))}}
-        var closed=0;var stable=0;var googleSeen=0;var googleBacks=0
+        var closed=0;var stable=0;var googleSeen=0;var googleBacks=0;var signedOutSeen=0
         if(handover){delay(1200);val r=ReserveHandover.closeLeftover(svc,run)
             if(r!=ReserveHandover.Close.NOT_OURS)closed++
             if(r==ReserveHandover.Close.CLOSED)proof(run,"reserve_handover_dialog_closed","close_only;ledger_unchanged")}
@@ -173,6 +173,13 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                 FaultStore.capture(svc,run,"startup","ana_maintenance")
                 return StartupResult(false,"BLOCKED",closed,"ANA Pocket系统维护中（"+StartupPolicy.MAINTENANCE_TAG+"），稍后自动重试")
             }
+            if(StartupPolicy.signedOut(ui.currentPackage(),ls,ii)){
+                // Several reads: a signed-in start may pass over this page while it loads.
+                if(++signedOutSeen<5){stable=0;delay(650);continue}
+                proof(run,"ana_signed_out","welcome_page;nothing_tapped;waits_for_the_user")
+                LoginApproval.request(svc,AutoAccessibilityService.currentRunId)
+                return StartupResult(false,"BLOCKED",closed,"ANA Pocket已退出登录（"+StartupPolicy.SIGNED_OUT_TAG+"），等你在Telegram确认后登录")
+            }else signedOutSeen=0
             val context=StartupPolicy.loginContext(ui.currentPackage(),ls);val login=StartupPolicy.loginOffer(ui.currentPackage(),ls,ii)
             // A known daily reward is never a generic dismissible popup, including transient/incomplete layouts.
             if(context&&!login){stable=0;delay(650);continue}
@@ -305,6 +312,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
             if(normal()){stable++;if(stable>=steadyReads){
                 val old=loginRow()
                 if(recordLogin&&(old==null||old.optString("state")=="NOT_PRESENT"))LoginBonusStore.save(svc,date,JSONObject().put("date",date).put("runId",run).put("state","NOT_PRESENT").put("checkedAt",System.currentTimeMillis()).put("completed",false).put("rewardConfirmed",false))
+                LoginApproval.signedIn(svc)
                 return StartupResult(true,loginRow()?.optString("state")?:"NOT_PRESENT",closed)
             }}else stable=0
             delay(650)

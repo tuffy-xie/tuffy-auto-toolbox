@@ -97,6 +97,10 @@ python tools/device.py log ROUTINE
 | `ASIDE … official_max settled=true` | 放在一边的卡，官方详情显示已满 5 次且任务编号一致，记为已满；那条广告仍是结果不明 |
 | `ASIDE … official_count shown=[n] noted=true` | 放在一边的卡，官方列表显示 n 次，只记下来给首页和日报看；`noted=false` 是没找到、同名分不清或读不懂 |
 | `ASIDE … skipped=…` | 这一轮没核对，后面是原因；当天如果还有下一轮会再试 |
+| `LOGINASK signed_out … ask=n` | ANA 停在登录页，当天第 n 次在 Telegram 问用户要不要登录；`telegram_not_ready` 是没设置好，问不了 |
+| `LOGINASK state=A->B` | 登录提问走到哪一步：ASKING、WAITING（等回复）、APPROVED、RUNNING、LOGGED_IN、DONE；DECLINED 不登，FAILED 没登上，EXPIRED 作废 |
+| `LOGINASK poll http=409` | 这个机器人的消息被别的程序读走，或设了 Webhook，收不到回复 |
+| `LOGINASK run=LG… ok=… reason=…` | 登录结果；失败时的页面结构在 `evidence/login_LG….txt`，不含账号 |
 | `TOMORROW skip already_complete` | 12:00 已全部约完，22:30 不再补跑 |
 | `TOMORROW summary_resumed_to_max was=… now=RESERVED` | 这张卡中途卡住，后来在同一轮由接续升到 5/5，结束摘要按已约满算 |
 | `ANA version 2.3.9/… was=…` | ANA 自己升级了。之后出现新的卡住，先怀疑 ANA 改了画面 |

@@ -1,6 +1,7 @@
 package com.anapocket.auto
 object TaskFailureText {
  fun short(raw:String):String=when{
+  raw.contains(StartupPolicy.SIGNED_OUT_TAG) -> "ANA已退出登录，请在Telegram点「登录」，或在手机上自己登录"
   raw.contains(RewardClaimPolicy.NO_FILL_REASON) -> "报酬广告暂时没有可播放的，稍后自动再领"
   raw.contains(RewardClaimPolicy.LIST_UNREACHABLE_REASON) -> "报酬未领取列表暂时打不开，稍后自动再领"
   raw.contains("recorded_daily_receipt_")||raw.contains("原每日广告") -> "每日广告受阻：原观看的官方结果仍待确认；UNKNOWN保留，已停止且未重播"
