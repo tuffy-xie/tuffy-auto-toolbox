@@ -2065,6 +2065,52 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         })
     }
 
+    // 12/29 user「看视频并加满」: the limited cards' Boost ([LimitedBooster]) uses this controller's restart, prompt and clean-page checks.
+    /** ANA shows an unfinished Boost (dialog or 「再開する」) that no travel card or reservation of the ledger can own, or [marked] ours. */
+    internal fun limitedBoostLeft(date:String,marked:Boolean):Boolean {
+        if(ReserveDay.active!=null||TokyoDate.of()!=date||blocked()||AutoAccessibilityService.stopRequested)return false
+        ui.refreshCache()
+        if(officialResumePrompt()==null&&ChallengeSignals.nextBoost(labels())==null&&!MaxBoostDialogPolicy.hasCopy(labels()))return false
+        return limitedDays(date).all{day->openResumeRows(day).isEmpty()&&(marked||
+            LimitedBoostPolicy.noLedgerOwner(todayRows(day),day){MaxBoostCompletionStore.routed(svc,day,it.optString("key"))})}
+    }
+    /** This evening's reservations are in tomorrow's rows. */
+    private fun limitedDays(date:String)=listOf(date,java.time.LocalDate.parse(date).plusDays(1).toString())
+    internal fun ledgerOwns(date:String,shown:LimitedBoostView)=limitedDays(date).any{LimitedBoostPolicy.ledgerOwns(todayRows(it),shown)}
+    internal fun limitedCleanPage():Boolean{ui.refreshCache();return officialResumePrompt()==null&&cleanIsolationPage()}
+    /** [mission]: the card this step joined; a dialog of any other card, or of one in the ledger, is not taken. */
+    internal suspend fun resumeLimitedBoost(runId:String,date:String,restart:Boolean,mission:Long?):LimitedResume {
+        if(restart&&!restartAnaForResume(runId,date))return LimitedResume.FAILED
+        val button=awaitResumePrompt(15)?:return if(cleanIsolationPage())LimitedResume.NO_PROMPT else LimitedResume.FAILED
+        val window=button.windowId
+        val sent=tapSent(button){!blocked()&&TokyoDate.of()==date&&officialResumePrompt()?.windowId==window}
+        Logger.i("LIMITED","run=$runId limited_boost_resume_tap sent=$sent restart=$restart")
+        if(sent)repeat(12){delay(600);ui.refreshCache();val shown=ui.officialChallengeIdentity();val count=shown?.boostCount;val part=shown?.participationId
+            if(shown!=null&&count!=null&&part!=null)return if((mission==null||mission==shown.missionId)&&!ledgerOwns(date,LimitedBoostView(shown.missionId,part,count,false)))LimitedResume.PANEL else LimitedResume.FAILED}
+        return LimitedResume.FAILED
+    }
+    /** 12/06 user rule: only after the five resume attempts, and never while a travel card or reservation could own the prompt. */
+    internal suspend fun declineLimitedResume(date:String):Boolean {
+        ui.refreshCache()
+        val window=officialResumePrompt()?.windowId?:return limitedAdGone()
+        if(limitedDays(date).any{openResumeRows(it).isNotEmpty()})return false
+        val no=nodes().singleOrNull{it.windowId==window&&it.viewIdResourceName=="android:id/button2"&&it.isEnabled&&ui.label(it)=="やめる"}?:return false
+        if(!tapSent(no){!blocked()&&TokyoDate.of()==date&&officialResumePrompt()?.windowId==window})return false
+        repeat(12){delay(500);ui.refreshCache();if(officialResumePrompt()==null&&limitedAdGone())return true}
+        return false
+    }
+    /**
+     * User 12/29: a limited card never holds up the other tasks. ANA's own screen with no ad, no prompt and no Boost dialog is enough
+     * to go on; a sign-in offer or notice on it is the startup check's, which runs before the daily ads anyway.
+     */
+    private fun limitedAdGone():Boolean {
+        val shown=labels()
+        return !blocked()&&!AutoAccessibilityService.stopRequested&&ui.currentPackage()==pkg&&shown.isNotEmpty()&&officialResumePrompt()==null&&
+            !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&!closeDriver.isRecoverableSurface()&&
+            !ChallengeSignals.dialog(shown)&&!MaxBoostDialogPolicy.hasCopy(shown)
+    }
+    internal suspend fun restartLimited(runId:String,date:String)=restartAnaForResume(runId,date)&&run{delay(3000);declineLimitedResume(date)}
+
     /** Routes a captured native interrupted-Boost prompt before the main routine can advance past STARTUP. */
     suspend fun resumeAtRoutineStartup(runId:String,date:String):Boolean {
         if(ReserveDay.active!=null || AutoAccessibilityService.activeRoutineDay()!=date ||

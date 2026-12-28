@@ -15,7 +15,8 @@ object RetryCleanStartPolicy {
     const val SCOPE="retry_clean_start"
     /**
      * Why the scene is not even looked at. Only an automatic retry; never over an ad another step may still adopt or settle:
-     * a limited video join, a daily viewing in flight, an official ad attempt not yet terminal, a pending Max dialog.
+     * a limited video of this very run (12/29: an earlier run's is nobody's to adopt, its card is read from ANA again, and skipping
+     * for it left its ad in front all day), a daily viewing in flight, an official ad attempt not yet terminal, a pending Max dialog.
      */
     fun skip(trigger:String,limitedHold:Boolean,safety:Boolean,adInFlight:Boolean=false,maxPending:Boolean=false):String? = when {
         trigger!="auto_retry"->"not_an_automatic_retry"
@@ -53,7 +54,7 @@ object RetryCleanStart {
     suspend fun run(svc:AutoAccessibilityService,trigger:String,run:String,date:String){
         if(trigger!="auto_retry")return
         val inFlight=DailyViewingStore.couldBeInFlight(svc,date)||OfficialAdStore.attempts(svc,date,readOnly=true).any{!it.terminal}
-        val why=RetryCleanStartPolicy.skip(trigger,LimitedVideoHold.active(svc,date),AccountSafetyStore.pending(svc)!=null,
+        val why=RetryCleanStartPolicy.skip(trigger,LimitedVideoHold.byRun(svc,date,run),AccountSafetyStore.pending(svc)!=null,
             inFlight,MaxBoostCoordinator.hasPending(svc,date)||MaxBoostCoordinator.visible(svc))
         if(why!=null){Logger.i("RETRY","run=$run clean_start skipped=$why");return}
         val owner=CheckinRuntime.ownership.owner()

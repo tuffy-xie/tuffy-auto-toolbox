@@ -16,7 +16,6 @@ class LimitedVideoJoinTest {
     private class Port(val tap: VideoJoinTap, val shows: Boolean, val attendedOnReopen: Boolean = false, val videoOk: Boolean = true,
                        val armOk: Boolean = true, val cards: Int = 1) : LimitedPort {
         var videoTaps = 0; var plainTaps = 0; var opens = 0; var reopenedDetail = false; var hold = false
-        var videoBoostCloses = 0
         override fun armVideoHold(id: String): Boolean { if (armOk) hold = true; return armOk }
         override fun clearVideoHold(id: String) { hold = false }
         override fun stopped() = false
@@ -32,7 +31,6 @@ class LimitedVideoJoinTest {
         override suspend fun tapPlainJoin(): Boolean { plainTaps++; return true }
         override suspend fun tapVideoJoin(): VideoJoinTap { videoTaps++; return tap }
         override suspend fun joinedObserved(card: LimitedListCard) = shows
-        override suspend fun closeConfirmedVideoBoostOffer() { assertTrue(hold); videoBoostCloses++ }
         override suspend fun close() {}
         override fun log(line: String) {}
     }
@@ -47,7 +45,6 @@ class LimitedVideoJoinTest {
         val r = run(p, st)
         assertEquals(listOf("JOINED:video_join_observed"), r.outcomes.map { it.result + ":" + it.reason })
         assertEquals(1, p.videoTaps); assertEquals(0, p.plainTaps)
-        assertEquals(1, p.videoBoostCloses)
         assertEquals("JOINED", st.state(id()))
         // Never again: the next run only records it.
         val p2 = Port(VideoJoinTap.RETURNED, shows = true)
@@ -61,7 +58,6 @@ class LimitedVideoJoinTest {
         val q = Port(VideoJoinTap.RETURNED, shows = false, attendedOnReopen = false); val st = store()
         assertEquals("UNCONFIRMED:video_join_not_observed", run(q, st).outcomes.single().let { it.result + ":" + it.reason })
         assertTrue(st.blocks(id()))   // a video that went out is never played again for the same card
-        assertEquals(0, q.videoBoostCloses)
     }
 
     /** 12/28: a phone without the card-identity permissions plays none of these videos and the step is not finished. */
@@ -107,9 +103,13 @@ class LimitedVideoJoinTest {
     @Test fun anUnusableVideoKeyStaysManualAndAPlainJoinStaysPlain() {
         val p = Port(VideoJoinTap.RETURNED, true, videoOk = false)
         assertEquals("MANUAL:ad_join_only", run(p).outcomes.single().let { it.result + ":" + it.reason }); assertEquals(0, p.videoTaps)
-        val plain = LimitedDetail(oisix, "2026/12/25まで", false, 1, true, "参加する", true, emptyList(), videoJoinOk = true)
-        assertEquals(LimitedKind.JOIN, LimitedTaskPolicy.detail(card, plain) { 5 }.kind)
+        val plain = LimitedDetail(oisix, "2026/12/25まで", false, 1, true, "参加する", false, emptyList())
+        assertEquals(LimitedKind.JOIN, LimitedTaskPolicy.detail(card, plain, "2026-12-07") { 5 }.kind)
+        // 12/29 user: both keys → the video one; a video key that cannot be used now never falls back to the plain join.
+        val both = plain.copy(boostPresent = true, videoJoinOk = true)
+        assertEquals(LimitedKind.JOIN_VIDEO, LimitedTaskPolicy.detail(card, both, "2026-12-07") { 5 }.kind)
+        assertEquals("video_join_unusable", LimitedTaskPolicy.detail(card, both.copy(videoJoinOk = false), "2026-12-07") { 5 }.reason)
         val over = LimitedDetail(oisix, "2026/12/25まで", false, 0, false, "", true, emptyList(), videoJoinOk = true)
-        assertEquals(LimitedKind.OVER_LIMIT, LimitedTaskPolicy.detail(card, over) { 1 }.kind)
+        assertEquals(LimitedKind.OVER_LIMIT, LimitedTaskPolicy.detail(card, over, "2026-12-23") { 1 }.kind)
     }
 }

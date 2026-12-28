@@ -70,27 +70,37 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             private suspend fun startupWithChallengeResume(allowLogin:Boolean):StartupResult {
                 val flow=StartupFlow(svc)
                 val result=flow.prepare(run,allowLoginSubmission=allowLogin)
-                if(result.reason!=StartupAdSequence.CHALLENGE_RESUME)return result
-                Logger.i("ROUTINE","run=$run startup_challenge_resume_pending")
+                if(result.ok)return result
+                val prompt=result.reason==StartupAdSequence.CHALLENGE_RESUME
+                if(prompt)Logger.i("ROUTINE","run=$run startup_challenge_resume_pending")
                 val resumed=try {
-                    ChallengeTaskController(svc).resumeAtRoutineStartup(run,date)
+                    // 12/29: what no travel card owns may be a limited card's Boost left unfinished.
+                    LimitedBoostStep.resumeLeftover(svc,run,date)||prompt&&ChallengeTaskController(svc).resumeAtRoutineStartup(run,date)
                 } catch(t:kotlinx.coroutines.CancellationException){throw t}
                 catch(t:IllegalStateException){
                     Logger.w("ROUTINE","run=$run startup_challenge_resume_guard_stopped");false
                 }
-                if(!resumed)return result.copy(reason="startup_challenge_resume_unconfirmed")
+                if(!resumed)return if(prompt)result.copy(reason="startup_challenge_resume_unconfirmed") else result
                 // Once per routine. The login row (if an ad was already sent) is retained and never replayed.
                 return flow.prepare(run+"_after_challenge_resume",launch=false,allowLoginSubmission=allowLogin)
             }
             override suspend fun startup():RoutineStepResult{
                 cappedHandoff=null;quotaHeld=false
-                return startupStep()
+                // 12/29: also after a deferred startup: the travel recovery that follows refuses to act under a hold.
+                return startupStep().also{releaseEarlierLimited()}
             }
+            private suspend fun releaseEarlierLimited()=try{LimitedBoostStep.releaseEarlier(svc,run,date)}
+                catch(t:kotlinx.coroutines.CancellationException){throw t}
+                catch(t:Exception){Logger.w("ROUTINE","run=$run limited_hold_release_failed "+t.javaClass.simpleName)}
             private suspend fun startupStep():RoutineStepResult{
                 if(!challengesOnly)try{
                     TomorrowReserveStep.resumeBeforeDaily(svc,settings,date,run)
                 }catch(t:kotlinx.coroutines.CancellationException){throw t}
                 catch(t:Exception){Logger.w("ROUTINE","run=$run visible_reservation_resume_stopped "+t.javaClass.simpleName)}
+                // 12/29: a limited card's Boost or maximum dialog still open is finished before the travel journal looks at it.
+                if(!challengesOnly)try{LimitedBoostStep.resumeLeftover(svc,run,date)}
+                catch(t:kotlinx.coroutines.CancellationException){throw t}
+                catch(t:Exception){Logger.w("ROUTINE","run=$run limited_boost_leftover_stopped "+t.javaClass.simpleName)}
                 // R5b review 7: closing last evening's reservation dialog can leave ANA's check-in offer in front while today's
                 // max journal waits (its dialog no longer on screen): the check-in goes first, the journal continues after it.
                 val checkinFirst=!MaxBoostCoordinator.visible(svc)&&ReserveHandover.hasHandover(svc,date)&&!ReserveHandover.dialogVisible(svc)&&
@@ -213,8 +223,9 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 limitedTried=true
                 progress("LIMITED",RoutineStepResult("RUNNING",RoutinePolicy.stageLabel("LIMITED")))
                 return try{
-                    val s=kotlinx.coroutines.withTimeoutOrNull(8*60_000L){LimitedTaskStep.run(svc,run,date)}
-                    if(s==null){Logger.w("LIMITED","run=$run time_budget_reached");RoutineStepResult("LIMIT_REACHED","限定任务 8 分钟上限已到，剩余下次再接")}
+                    // No new card after LimitedPort.expired; a card being boosted is finished, never cut off mid-ad.
+                    val s=kotlinx.coroutines.withTimeoutOrNull(45*60_000L){LimitedTaskStep.run(svc,run,date)}
+                    if(s==null){Logger.w("LIMITED","run=$run time_budget_reached");LimitedBoostStep.putDown(svc,run,date);RoutineStepResult("LIMIT_REACHED","限定任务 45 分钟上限已到，剩余下次再接")}
                     else {
                         limitedPageUnopened=s.noPageOpened
                         LimitedStepReport.step(s)
@@ -238,6 +249,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     val gate=StartupFlow(svc).prepare(run+"_before_ads",launch=false)
                     if(!gate.ok)return RoutineStepResult("BLOCKED",gate.reason,false)
                 }
+                releaseEarlierLimited()
                 val child="AD"+java.util.UUID.randomUUID().toString()
                 val controller=DailyAdTaskController(svc)
                 val r=controller.run(child,resume=manual)
