@@ -58,6 +58,7 @@ jobs:
       matrix:
         include:
           - { api: 30, size: 720x1600, dpi: 320, locale: ja-JP }
+          - { api: 36, size: 720x1600, dpi: 300, locale: ja-JP }
           - { api: 31, size: 1080x2340, dpi: 480, locale: ja-JP }
           - { api: 33, size: 1080x2400, dpi: 420, locale: ja-JP }
           - { api: 34, size: 1440x3120, dpi: 560, locale: ja-JP }

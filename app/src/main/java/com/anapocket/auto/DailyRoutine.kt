@@ -129,7 +129,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     ReserveHandoverMax.needsOwnerRoute(it,date,MaxBoostCompletionStore.phase(svc,date,it.optString("key")))
                 }
                 val handoverReview=(handover+ownerReview).distinctBy{it.optString("key")}
-                if (Cat.values().any{latest.catOn(it)}&&!travelController.parkedTravelPending()&&handoverReview.isNotEmpty() && !ChallengeStore.blocksIndependentNavigation(svc, date)) {
+                if (Cat.values().any{latest.catOn(it)}&&!travelController.parkedTravelPending()&&handoverReview.isNotEmpty() && CardIdentityAccess.missing(svc).isEmpty() && !ChallengeStore.blocksIndependentNavigation(svc, date)) {
                     try {
                         ChallengeTaskController(svc).reviewHandoverMax(run, date, handoverReview)
                         ChallengeTaskController(svc).auditUnconfirmedReservations(run, date)
@@ -202,7 +202,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 if(!ticked)return null
                 if(challengesOnly)return LimitedStepReport.deferredRescan()
                 // 12/03 review: ticked but not started is recorded (a later pass of this run may still start it), never left absent.
-                if(!LimitedStepGate.mayRun(travel?.state.orEmpty(),AutoAccessibilityService.stopRequested,TokyoDate.of()==date,true,travelIsolated))
+                if(!LimitedStepGate.mayRun(travel?.state.orEmpty(),AutoAccessibilityService.stopRequested,TokyoDate.of()==date,true,travelIsolated||CardIdentityAccess.onlyReason(travel)))
                     return LimitedStepReport.notStarted(travel?.state.orEmpty())
                 // 12/17: one full check a day, as on a day without retries; a run the user starts always checks.
                 if(!manual&&LimitedStepReport.checkedToday(LimitedStepReport.rowsNewestFirst(previous,RoutineStore.history(svc)),date)){

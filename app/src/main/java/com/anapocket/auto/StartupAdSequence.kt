@@ -2,7 +2,7 @@ package com.anapocket.auto
 import kotlinx.coroutines.delay
 
 data class StartupAdFrame(val ad:Boolean=false,val receipt:Boolean=false,val normal:Boolean=false,val login:Boolean=false,
-    val close:Boolean=false,val store:Boolean=false,val part:AdPart?=null,val error:Boolean=false,val popup:Boolean=false,val manualRequired:Boolean=false,val advanceControl:Boolean=false,val challengeResume:Boolean=false)
+    val close:Boolean=false,val store:Boolean=false,val part:AdPart?=null,val error:Boolean=false,val popup:Boolean=false,val manualRequired:Boolean=false,val advanceControl:Boolean=false,val cornerAdvance:Boolean=false,val challengeResume:Boolean=false)
 data class StartupAdOutcome(val state:String,val reason:String="")
 interface StartupAdPort {
     fun now():Long
@@ -42,7 +42,7 @@ class StartupAdSequence(private val p:StartupAdPort){
     }
     suspend fun run(requireReward:Boolean):StartupAdOutcome{
         val diagnostic=DiagnosticCapturePolicy()
-        val start=p.now();var departed=false;var nativeClosed=0;var advanceClosed=0;var storeClosed=0;var lastClose=-100_000L
+        val start=p.now();var departed=false;var nativeClosed=0;var advanceClosed=0;var cornerClosed=0;var storeClosed=0;var lastClose=-100_000L
         var part:AdPart?=null;var returned:Long?=null;var stable=0;var popupCloses=0;var adSince:Long?=null;var idleSince:Long?=null
         var stallKey:String?=null;var quietSince=0L;var backAt:Long?=null
         while(p.now()-start<300_000L){
@@ -74,13 +74,14 @@ class StartupAdSequence(private val p:StartupAdPort){
             }
             val next=f.part
             if(next!=null&&(part==null||next.total==part!!.total&&next.current>part!!.current)){
+                if(part!=null)cornerClosed=0 // the first label read late is still the same part
                 part=next;nativeClosed=0;advanceClosed=0;storeClosed=0
             }
             // 11/10: Ogury shows its close at once; tapping it 7 s in forfeited the login video bonus.
             // A reward video's own plain close waits until a full video could have played.
             val early=requireReward&&!f.store&&!f.advanceControl&&f.part==null&&adSince!=null&&p.now()-adSince!!<REWARD_VIEW_MS
-            if(f.close&&(!requireReward||adNow||f.store)&&!early&&!f.login&&!f.receipt&&p.now()-lastClose>=2000L&&(if(f.store)storeClosed<2 else if(f.advanceControl)advanceClosed<3 else nativeClosed<3)){
-                if(f.store)storeClosed++ else if(f.advanceControl)advanceClosed++ else nativeClosed++
+            if(f.close&&(!requireReward||adNow||f.store)&&!early&&!f.login&&!f.receipt&&p.now()-lastClose>=2000L&&(if(f.store)storeClosed<2 else if(f.cornerAdvance)cornerClosed<3 else if(f.advanceControl)advanceClosed<3 else nativeClosed<3)){
+                if(f.store)storeClosed++ else if(f.cornerAdvance)cornerClosed++ else if(f.advanceControl)advanceClosed++ else nativeClosed++
                 lastClose=p.now();p.close()
             }else if(adNow&&!f.store&&!f.receipt&&adSince!=null&&p.now()-adSince!!>=OpaqueRecoveryPolicy.STALL_BACK_MIN_PLAY_MS){
                 val sent=backAt

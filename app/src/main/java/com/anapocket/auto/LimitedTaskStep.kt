@@ -28,7 +28,9 @@ object LimitedTaskStep {
     /** After the regular day only; never changes the day's state. The summary is written to evidence and the log. */
     suspend fun run(svc: AutoAccessibilityService, run: String, date: String): LimitedSummary {
         val settings = Prefs.loadBlocking(svc)
-        val summary = LimitedTaskRunner(EngineLimitedPort(AutomationEngine(svc, settings), svc, date, run),LimitedTaskStore.of(svc), settings, date, run).run()
+        val summary = LimitedTaskRunner(EngineLimitedPort(AutomationEngine(svc, settings), svc, date, run),LimitedTaskStore.of(svc), settings, date, run,
+            // Without the identity the Boost panel a video join leaves open could not be closed: those cards wait for the permissions.
+            maxVideoJoins = if (CardIdentityAccess.missing(svc).isEmpty()) LimitedTaskRunner.MAX_VIDEO_JOINS else 0).run()
         val rows = JSONArray()
         summary.outcomes.forEach { o ->
             rows.put(JSONObject().put("result", o.result).put("reason", o.reason).put("page", o.card.page.name)

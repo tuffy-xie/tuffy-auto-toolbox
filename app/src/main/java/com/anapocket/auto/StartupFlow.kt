@@ -424,7 +424,7 @@ class StartupFlow(private val svc:AutoAccessibilityService) {
                 val popup=StartupPolicy.nativePopup(ui.currentPackage(),ii,StartupPolicy.loginContext(ui.currentPackage(),ls),receipt,AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity))
                 closeNode=if(login||receipt||popup)null else close.identifyClose()
                 if(closeNode==null&&!login&&!receipt&&!popup&&close.revealIfNeeded())closeNode=close.identifyClose()
-                return StartupAdFrame(ad&&!popup,receipt,normal(),login,closeNode!=null,close.observedStoreOverlay,AdSignals.part(ls),ui.currentPackage()==pkg && AdSignals.error(ls),popup,advanceControl=close.observedAdvanceControl)
+                return StartupAdFrame(ad&&!popup,receipt,normal(),login,closeNode!=null,close.observedStoreOverlay,AdSignals.part(ls),ui.currentPackage()==pkg && AdSignals.error(ls),popup,advanceControl=close.observedAdvanceControl,cornerAdvance=close.observedCornerAdvance)
             }
             override suspend fun dismissPopup():Boolean{
                 val x=node("image_close")?:return false;val r=Rect();x.getBoundsInScreen(r);val d=svc.resources.displayMetrics.density

@@ -27,8 +27,24 @@ object RetryCleanStartPolicy {
     }
     /** Tuffy's own unlock page or the system UI is still in front right after the unlock: look again shortly. */
     fun settling(front:String?,self:String)=front==null||front==self||front=="com.android.systemui"
-    /** A browser, store or chooser in front: bring ANA back and look at ANA itself. */
-    fun bringBack(front:String?,ana:String)=AdLeftAnaPolicy.lookAtAnaFirst(front,ana,false)
+    /**
+     * A browser, store or chooser in front: bring ANA back and look at ANA itself. 12/28 22:44 (Samsung A25): Tuffy's own page
+     * stayed in front, so ANA was never looked at and the startup then opened the very ad the last run had left. The startup
+     * brings ANA up next in any case.
+     */
+    fun bringBack(front:String?,ana:String,self:String)=front==self||AdLeftAnaPolicy.lookAtAnaFirst(front,ana,false)
+    /** What is in front once the unlock has settled, and ANA brought up where it has to be looked at. Returns whether it was. */
+    suspend fun lookAtAna(ana:String,self:String,front:()->String?,live:()->Boolean,pause:suspend (Long)->Unit,launch:(String?)->Boolean):Boolean {
+        var seen=front();var waited=0
+        while(settling(seen,self)&&waited<3_000&&live()){pause(300L);waited+=300;seen=front()}
+        if(!bringBack(seen,ana,self)||!live())return false
+        if(launch(seen)){
+            waited=0
+            while(front()!=ana&&waited<3_000&&live()){pause(300L);waited+=300}
+            pause(1_500L)
+        }
+        return true
+    }
     /** Stuck only when ANA is in front with its live ad window and none of its own pages. */
     fun stuck(front:String?,ana:String,adWindow:Boolean,nativePage:Boolean)=front==ana&&adWindow&&!nativePage
 }
@@ -48,11 +64,8 @@ object RetryCleanStart {
         val ui=Ui(svc)
         fun front():String?{val r=svc.rootInActiveWindow;return try{r?.packageName?.toString()}finally{runCatching{@Suppress("DEPRECATION")r?.recycle()}}}
         // DeviceReady returns once the keyguard is gone; its unlock page finishes a moment later.
-        var seen=front();var waited=0
-        while(RetryCleanStartPolicy.settling(seen,svc.packageName)&&waited<3_000&&live()){kotlinx.coroutines.delay(300L);waited+=300;seen=front()}
-        val brought=RetryCleanStartPolicy.bringBack(seen,StartupPolicy.ANA)
-        if(brought&&live()){val back=ui.launchApp(StartupPolicy.ANA);Logger.i("RETRY","run=$run clean_start front=$seen ANA brought back=$back")
-            if(back)kotlinx.coroutines.delay(1_500L)}
+        val brought=RetryCleanStartPolicy.lookAtAna(StartupPolicy.ANA,svc.packageName,::front,::live,{kotlinx.coroutines.delay(it)}){seen->
+            ui.launchApp(StartupPolicy.ANA).also{Logger.i("RETRY","run=$run clean_start front=$seen ANA brought back=$it")}}
         // The ad class must come from the event of the live active window (same check as the reservation's recovery).
         fun adWindow():Int?{val r=svc.rootInActiveWindow?:return null
             return try{val(cls,pkg,wid)=AutoAccessibilityService.foregroundStamp

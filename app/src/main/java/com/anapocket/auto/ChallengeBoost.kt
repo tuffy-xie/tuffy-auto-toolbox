@@ -588,7 +588,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 return AdFrame(ui.currentPackage() == pkg, returned, confirmedSerial, confirmedSerial == previous + 1,
                     closeNode != null, error = AdSignals.error(ls), blocked = blocked(), adSurface = ad,
                     part = AdSignals.part(ls), storeOverlay = closeDriver.observedStoreOverlay,
-                    advanceControl=closeDriver.observedAdvanceControl,
+                    advanceControl=closeDriver.observedAdvanceControl,cornerAdvance=closeDriver.observedCornerAdvance,
                     animatedPlayable=ad&&closeDriver.isAnimatedVideoPlayable(),
                     closeControl=closeNode?.let{n->Rect().let{r->n.getBoundsInScreen(r);AdCloseControl(n.windowId,r.left,r.top,r.right,r.bottom)}},
                     verifiedFyberCorner=closeDriver.verifiedFyberCorner!=null)
@@ -2221,6 +2221,14 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val date = AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
         if(TokyoDate.of()!=date)return RoutineStepResult("BLOCKED","手机日期已变化",false)
         val settings = settingsOverride ?: Prefs.loadBlocking(svc)
+        // Nothing is opened without the permissions every ad join needs. Work already recorded is still recovered below.
+        val denied=CardIdentityAccess.missing(svc)
+        val noNewCards=denied.isNotEmpty()&&categories.any{TravelSelection.enabled(svc,it)}
+        if(noNewCards&&!parkedTravelPending()&&
+            !ChallengeStore.blocksIndependentNavigation(svc,date)&&!MaxBoostCoordinator.hasPending(svc,date)&&!MaxBoostCoordinator.visible(svc)){
+            Logger.w("CHBOOST","run=$runId not_started "+CardIdentityAccess.TAG+"="+CardIdentityAccess.names(denied))
+            return RoutineStepResult("BLOCKED",CardIdentityAccess.message(denied))
+        }
         val engine = AutomationEngine(svc, settings)
         val deferredColumns=mutableSetOf<Cat>()
         if(ordinaryDaily&&allCards&&!pilot&&settingsOverride==null&&ReserveDay.active==null)engine.holdUnverifiedColumn=hold@{cat->
@@ -2231,7 +2239,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             deferredColumns.add(cat)
         }
         if(engine.holdUnverifiedColumn!=null)engine.deferredAfterResume={it in deferredColumns}
-        if(engine.holdUnverifiedColumn!=null)engine.reviewLegacyOwnerAfterClosedMax=review@{closed->
+        if(engine.holdUnverifiedColumn!=null&&denied.isEmpty())engine.reviewLegacyOwnerAfterClosedMax=review@{closed->
             if(OfficialAdStore.attemptsInLedger(svc,date).any{!it.terminal}||LimitedVideoHold.active(svc,date))return@review false
             val candidates=ChallengeRecoveryPolicy.legacyOwnerReviewAfterClosedMax(todayRows(date),closed,date){
                 MaxBoostCompletionStore.phase(svc,date,it.getString("key"))
@@ -2524,6 +2532,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             }
             check(!ChallengeStore.blocksIndependentNavigation(svc,date)){"unconfirmed_challenge_requires_evidence_review"}
             leaveLeftoverBudgetPrompt(runId,date)
+            // The recorded work above was recovered; from here on only new cards would be opened.
+            if(noNewCards)return RoutineStepResult("BLOCKED",CardIdentityAccess.message(denied),independentPage())
             Evidence.write(svc,"challenge_"+runId+"_settings.json",settings.toJson())
             var partial=pending.isNotEmpty()
             val seenInPlans=mutableSetOf<String>()

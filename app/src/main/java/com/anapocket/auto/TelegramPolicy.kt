@@ -50,6 +50,10 @@ object TelegramText {
         "unfinished_challenge_blocks_daily_navigation" -> "挑战尚未结束，未启动每日广告"
         "daily_count_unreadable" -> "连续三次读不到官方次数，稍后再试"
         DailyViewing.STOP_REASON -> "官方次数连续没有增加，已暂停"
+        "official_daily_page_unavailable" -> "没能打开每日广告页面，稍后再试"
+        "daily_official_watch_not_available" -> "每日广告页面没有出现观看按钮，稍后再试"
+        "daily_watch_not_dispatched" -> "观看按钮没有点成功，稍后再试"
+        "daily_ad_not_returned" -> "连续几条广告没有正常回到ANA，稍后再试"
         "" -> "执行结束"
         else -> "执行中止，请查看手机记录"
     }

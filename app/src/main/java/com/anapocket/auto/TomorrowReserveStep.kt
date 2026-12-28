@@ -478,6 +478,8 @@ object TomorrowReserveStep {
             check(AutoAccessibilityService.currentRunId == run) { "tomorrow_run_not_current" }
             begun = TomorrowReserveLog.begin(svc, day, pass.target, run)
             check(begun) { "tomorrow_log_begin_failed" }
+            val denied = CardIdentityAccess.missing(svc)
+            if (denied.isNotEmpty()) TomorrowSummary(false, pass.target, emptyList(), emptyList(), stoppedEarly = true, note = CardIdentityAccess.reason(denied)) else {
             // 12/18: started from our own home button, ANA (with a 5/5 panel left by the last pass) is still behind us, so
             // the panel was only seen later, by navigation, which refused. Bring ANA's task up first and give it 4 s.
             val ui = Ui(svc)
@@ -489,7 +491,7 @@ object TomorrowReserveStep {
             val store = TomorrowReserveStore.of(svc)
             maxed(svc, pass.target).map { TomorrowReservePolicy.ledgerIdentity(it, pass.target) }.filter { store.cardState(pass.target, it) in TomorrowReserveStore.CARD_OPEN }
                 .forEach { store.card(pass.target, it, run, "RESERVED", "ledger:boost=5") }
-            TomorrowReserveRunner(port, store, settings, day, run).run().copy(scope = TomorrowLogPolicy.scope(settings))
+            TomorrowReserveRunner(port, store, settings, day, run).run().copy(scope = TomorrowLogPolicy.scope(settings)) }
         } finally {
             ReserveDay.end(pass)
         }
