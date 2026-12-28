@@ -6,7 +6,8 @@ import android.content.SharedPreferences
 /**
  * H14 R4e「接限定任务」(default OFF), R4h rule (user 12/03): after the regular travel step, and only when the user ticked it, the
  * user's own enabled category pages are scanned for limited-time cards that are not joined yet. Every such card whose distance is
- * at most that page's km setting, or whose distance cannot be read, is joined with ANA's ordinary free join; 12/06 (user):
+ * at most that page's km setting, whose distance cannot be read, or (12/29 user) whose deadline is still
+ * [LimitedTaskPolicy.FAR_DEADLINE_DAYS] or more days away, is joined with ANA's ordinary free join; 12/06 (user):
  * a card that has only ANA's video join is joined by watching that video. Conditions are not judged. Nothing is bought, no coupon is used, no reward is claimed, no category is turned on.
  */data class LimitedListCard(val page: Cat, val title: String, val deadline: String?)
 data class LimitedDetail(val title: String?, val period: String?, val attended: Boolean, val joinButtons: Int, val joinClickable: Boolean,
@@ -22,6 +23,8 @@ data class LimitedVerdict(val kind: LimitedKind, val reason: String, val modes: 
  * R4h (user, 12/03): no condition judgment. A limited card found under a category page is joined when its distance is at most
  * that page's own km setting (e.g. 徒歩 5 km → every limited card under 徒歩 up to 5 km), and also when no distance can be read.
  * Only a card whose distance is clearly above the page's setting is skipped. Joining stays ANA's free plain join only.
+ * 12/29 (user): the km setting is a one-day distance, so it is not applied to a card with days left to walk it
+ * (【5周年限定】徒歩で55km, a month long). A near, same-day or unreadable deadline keeps the km setting.
  */
 object LimitedTaskPolicy {
     private val standard = Regex("^(移動手段問わず|自転車|徒歩|車、電車、モノレール|車|新幹線|飛行機)\\s*で?\\s*\\d+(?:,\\d{3})*(?:\\.\\d+)?\\s*(km|m)移動しよう！?$")
@@ -43,7 +46,12 @@ object LimitedTaskPolicy {
         "%04d-%02d-%02d".format(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt()) }
     /** The card's own identity: title + deadline. Never the distance and never the page it was seen on. */
     fun identity(c: LimitedListCard) = Dist.normalize(c.title).trim() + "|" + (day(c.deadline) ?: "?")
-    private fun over(meters: Int?, page: Cat, limitKm: (Cat) -> Int) = meters != null && meters > limitKm(page).toLong() * 1000
+    const val FAR_DEADLINE_DAYS = 3L
+    /** [today] is "YYYY-MM-DD". Calendar days: a card ending on the 4th is 3 days away on the 1st. */
+    fun farDeadline(c: LimitedListCard, today: String): Boolean = runCatching {
+        !java.time.LocalDate.parse(day(c.deadline)!!).isBefore(java.time.LocalDate.parse(today).plusDays(FAR_DEADLINE_DAYS)) }.getOrDefault(false)
+    private fun over(meters: Int?, c: LimitedListCard, today: String, limitKm: (Cat) -> Int) =
+        meters != null && meters > limitKm(c.page).toLong() * 1000 && !farDeadline(c, today)
 
     fun list(c: LimitedListCard, today: String, limitKm: (Cat) -> Int): LimitedVerdict {
         val t = Dist.normalize(c.title).trim()
@@ -53,11 +61,11 @@ object LimitedTaskPolicy {
         val end = day(c.deadline)
         if (end != null && end <= today) return LimitedVerdict(LimitedKind.NOT_LIMITED, "same_day_card")
         val m = modes(t); val meters = Dist.parse(t)?.meters
-        if (over(meters, c.page, limitKm)) return LimitedVerdict(LimitedKind.OVER_LIMIT, "over_page_km:" + limitKm(c.page), m, meters)
-        return LimitedVerdict(LimitedKind.CANDIDATE, if (meters == null) "distance_unread_join" else "within_page_km", m, meters)
+        if (over(meters, c, today, limitKm)) return LimitedVerdict(LimitedKind.OVER_LIMIT, "over_page_km:" + limitKm(c.page), m, meters)
+        return LimitedVerdict(LimitedKind.CANDIDATE, if (meters == null) "distance_unread_join" else if (meters > limitKm(c.page).toLong() * 1000) "far_deadline_any_km" else "within_page_km", m, meters)
     }
 
-    fun detail(c: LimitedListCard, d: LimitedDetail, limitKm: (Cat) -> Int): LimitedVerdict {
+    fun detail(c: LimitedListCard, d: LimitedDetail, today: String, limitKm: (Cat) -> Int): LimitedVerdict {
         // Same-card checks only (the sheet must be this card), not conditions.
         if (d.title?.let { Dist.normalize(it).trim() } != Dist.normalize(c.title).trim()) return LimitedVerdict(LimitedKind.MANUAL, "detail_title_mismatch")
         val want = day(c.deadline); val seen = day(d.period)
@@ -65,7 +73,7 @@ object LimitedTaskPolicy {
         if (d.attended) return LimitedVerdict(LimitedKind.ALREADY_JOINED, "detail_shows_joined")
         val m = modes((listOf(c.title) + d.conditionText).joinToString(" "))
         val meters = Dist.parse(c.title)?.meters ?: d.conditionText.firstNotNullOfOrNull { Dist.parse(it)?.meters }
-        if (over(meters, c.page, limitKm)) return LimitedVerdict(LimitedKind.OVER_LIMIT, "over_page_km:" + limitKm(c.page), m, meters)
+        if (over(meters, c, today, limitKm)) return LimitedVerdict(LimitedKind.OVER_LIMIT, "over_page_km:" + limitKm(c.page), m, meters)
         // 12/06 user: a card ANA offers only through its video join is joined by watching that video (no purchase, no coupon).
         if (d.joinButtons == 0 && d.boostPresent && d.videoJoinOk) return LimitedVerdict(LimitedKind.JOIN_VIDEO, "video_join", m, meters)
         if (d.joinButtons != 1 || !d.joinClickable || Regex("動画|広告|ＣＭ").containsMatchIn(d.joinLabel))
@@ -261,7 +269,7 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
             if (joins >= maxJoins) { record("DEFERRED", "join_budget"); continue }
             // 12/03 review: a tap that opened some other sheet is closed too, so the next card's page is not blocked by it.
             if (!port.prepare(card.page) || !port.open(card)) { record("OPEN_FAILED", "card_not_opened"); port.close(); continue }
-            val d = LimitedTaskPolicy.detail(card, port.detail(), limitKm)
+            val d = LimitedTaskPolicy.detail(card, port.detail(), today, limitKm)
             when (d.kind) {
                 LimitedKind.ALREADY_JOINED -> { store.finish(id, run, "JOINED", "observed_joined_before"); record("ALREADY_JOINED", d.reason, d.modes) }
                 LimitedKind.JOIN -> {

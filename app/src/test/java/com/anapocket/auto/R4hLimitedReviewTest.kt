@@ -30,9 +30,9 @@ class R4hLimitedReviewTest {
         runBlocking { LimitedTaskRunner(p, LimitedTaskStore(FileSharedPreferences(File(tmp.root, "$name.prefs"))), s, "2026-12-04", "RT_R").run() }
 
     @Test fun aCardOverTheFirstPagesKmIsStillJoinedFromAPageThatAdmitsIt() {
-        // WALK (5 km) is scanned before CAR (150 km); the same 30 km card on both pages is joined once, from the CAR page.
-        val pages = mapOf(Cat.WALK to listOf(LimitedListCard(Cat.WALK, title, "2026/12/31まで")),
-            Cat.CAR to listOf(LimitedListCard(Cat.CAR, title, "2026/12/31まで")))
+        // Two days left, so the km setting counts. WALK (5 km) is scanned before CAR (150 km); the same 30 km card on both pages is joined once, from the CAR page.
+        val pages = mapOf(Cat.WALK to listOf(LimitedListCard(Cat.WALK, title, "2026/12/6まで")),
+            Cat.CAR to listOf(LimitedListCard(Cat.CAR, title, "2026/12/6まで")))
         val p = Port(pages)
         val r = run(p, settings(mapOf(Cat.WALK to 5, Cat.CAR to 150)), "a")
         assertEquals(listOf(Cat.CAR), p.taps)

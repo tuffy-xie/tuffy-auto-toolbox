@@ -108,8 +108,8 @@ class LimitedVideoJoinTest {
         val p = Port(VideoJoinTap.RETURNED, true, videoOk = false)
         assertEquals("MANUAL:ad_join_only", run(p).outcomes.single().let { it.result + ":" + it.reason }); assertEquals(0, p.videoTaps)
         val plain = LimitedDetail(oisix, "2026/12/25まで", false, 1, true, "参加する", true, emptyList(), videoJoinOk = true)
-        assertEquals(LimitedKind.JOIN, LimitedTaskPolicy.detail(card, plain) { 5 }.kind)
+        assertEquals(LimitedKind.JOIN, LimitedTaskPolicy.detail(card, plain, "2026-12-07") { 5 }.kind)
         val over = LimitedDetail(oisix, "2026/12/25まで", false, 0, false, "", true, emptyList(), videoJoinOk = true)
-        assertEquals(LimitedKind.OVER_LIMIT, LimitedTaskPolicy.detail(card, over) { 1 }.kind)
+        assertEquals(LimitedKind.OVER_LIMIT, LimitedTaskPolicy.detail(card, over, "2026-12-23") { 1 }.kind)
     }
 }

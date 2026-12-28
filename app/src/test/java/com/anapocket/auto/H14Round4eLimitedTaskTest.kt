@@ -53,10 +53,10 @@ class H14Round4eLimitedTaskTest {
     }
 
     @Test fun onlyTheUsersOwnCategoriesAreScannedAndEachPageJoinsUpToItsOwnKm() {
-        // R4h (user 12/03): under 徒歩 (5 km) every limited card up to 5 km is joined, whatever its mode words; 150 km is skipped.
+        // R4h (user 12/03): under 徒歩 (5 km) every limited card up to 5 km is joined, whatever its mode words; 150 km ending in 2 days is skipped.
         val walkPage = listOf(
             LimitedListCard(Cat.WALK, oisix, "2026/12/25まで"),
-            LimitedListCard(Cat.WALK, "夏のおでかけ！1カ月間で徒歩と自転車にて合計150km移動しよう！", "2026/12/31まで"),
+            LimitedListCard(Cat.WALK, "夏のおでかけ！1カ月間で徒歩と自転車にて合計150km移動しよう！", "2026/12/3まで"),
             LimitedListCard(Cat.WALK, "4周年ありがとう 自転車で4km移動チャレンジ！", "2026/12/31まで"))
         val port = FakePort(mapOf(Cat.WALK to walkPage, Cat.BIKE to walkPage), mapOf(
             LimitedTaskPolicy.identity(walkPage[0]) to plain(oisix, "2026/12/25まで"),
@@ -68,7 +68,7 @@ class H14Round4eLimitedTaskTest {
         assertEquals("OVER_LIMIT:over_page_km:5", listed.getValue(walkPage[1].title))
         // The same 150 km card under a page set to 200 km is joined.
         val wide = FakePort(mapOf(Cat.WALK to listOf(walkPage[1])), mapOf(LimitedTaskPolicy.identity(walkPage[1]) to
-            plain(walkPage[1].title, "2026/12/31まで", listOf("期間中に徒歩と自転車で合計150km移動すると達成"))))
+            plain(walkPage[1].title, "2026/12/3まで", listOf("期間中に徒歩と自転車で合計150km移動すると達成"))))
         assertEquals("JOINED", run(wide, settings(Cat.WALK, km = 200), store("b")).outcomes.single().result)
     }
     @Test fun sameTitleWithDifferentPeriodsAreTwoTasksAndOneCardOnTwoPagesIsOne() {
@@ -117,7 +117,7 @@ class H14Round4eLimitedTaskTest {
             LimitedListCard(Cat.WALK, "歳末ウォーク 徒歩4km", "2026/12/22まで"),                  // only a video-boost join: not tapped
             LimitedListCard(Cat.WALK, "年末ウォーク 徒歩2km", "2026/12/23まで"),                  // detail is another card: not tapped
             LimitedListCard(Cat.WALK, "期限不明ウォーク 徒歩1km", null),                          // deadline unreadable: joined
-            LimitedListCard(Cat.WALK, "年越しウォーク 徒歩6km", "2026/12/31まで"))                // above 5 km: never opened
+            LimitedListCard(Cat.WALK, "年越しウォーク 徒歩6km", "2026/12/3まで"))                 // above 5 km, 2 days left: never opened
         val d = mapOf(
             LimitedTaskPolicy.identity(cards[0]) to plain(cards[0].title, "2026/12/15まで", listOf("アンケートに回答")),
             LimitedTaskPolicy.identity(cards[1]) to plain(cards[1].title, "2026/12/20まで", listOf("対象店舗でチェックインして徒歩3km")),
@@ -134,9 +134,9 @@ class H14Round4eLimitedTaskTest {
         assertFalse(LimitedTaskPolicy.identity(cards[6]) in port.opened)
         // Skipped entries do not block a later look; joined/reserved/unconfirmed do.
         assertFalse(store().blocks(LimitedTaskPolicy.identity(cards[3])))
-        // A distance stated only on the detail sheet above the page's km is not joined.
-        val far = LimitedListCard(Cat.WALK, "冬の遠足チャレンジ", "2026/12/28まで")
-        val p2 = FakePort(mapOf(Cat.WALK to listOf(far)), mapOf(LimitedTaskPolicy.identity(far) to plain(far.title, "2026/12/28まで", listOf("徒歩で10km移動すると達成"))))
+        // A distance stated only on the detail sheet above the page's km is not joined when the deadline is near.
+        val far = LimitedListCard(Cat.WALK, "冬の遠足チャレンジ", "2026/12/3まで")
+        val p2 = FakePort(mapOf(Cat.WALK to listOf(far)), mapOf(LimitedTaskPolicy.identity(far) to plain(far.title, "2026/12/3まで", listOf("徒歩で10km移動すると達成"))))
         assertEquals("OVER_LIMIT:over_page_km:5", run(p2, settings(Cat.WALK), store("f")).outcomes.single().let { it.result + ":" + it.reason })
         assertTrue(p2.taps.isEmpty())
     }
@@ -151,7 +151,39 @@ class H14Round4eLimitedTaskTest {
         assertEquals("CANDIDATE:within_page_km", kind(oisix, "2026/12/25まで"))
         assertEquals("CANDIDATE:within_page_km", kind(one, "2026/12/7まで"))
         assertEquals("CANDIDATE:distance_unread_join", kind("冬の特別チャレンジ", null))
-        assertEquals("OVER_LIMIT:over_page_km:5", LimitedTaskPolicy.list(LimitedListCard(Cat.WALK, one, "2026/12/7まで"), today) { 5 }.let { it.kind.name + ":" + it.reason })
+        assertEquals("OVER_LIMIT:over_page_km:5", LimitedTaskPolicy.list(LimitedListCard(Cat.WALK, one, "2026/12/3まで"), today) { 5 }.let { it.kind.name + ":" + it.reason })
+    }
+
+    @Test fun aFarDeadlineIsNotBoundByThePageKmButANearOrUnreadOneIs() {
+        val title = "【Pro/5周年限定チャレンジ】徒歩で55km移動しよう！"; val today = "2026-12-29"
+        fun kind(d: String?, day: String = today, t: String = title) =
+            LimitedTaskPolicy.list(LimitedListCard(Cat.WALK, t, d), day) { 5 }.let { it.kind.name + ":" + it.reason }
+        assertEquals("CANDIDATE:far_deadline_any_km", kind("2027/1/20まで"))
+        assertEquals("CANDIDATE:far_deadline_any_km", kind("2027/1/1まで"))                  // exactly 3 days, over the year end
+        assertEquals("OVER_LIMIT:over_page_km:5", kind("2026/12/31まで"))                    // 2 days
+        assertEquals("OVER_LIMIT:over_page_km:5", kind("2026/12/30まで"))
+        assertEquals("NOT_LIMITED:same_day_card", kind("2026/12/29まで"))
+        assertEquals("OVER_LIMIT:over_page_km:5", kind(null)); assertEquals("OVER_LIMIT:over_page_km:5", kind("近日終了"))
+        assertEquals("OVER_LIMIT:over_page_km:5", kind("2027/2/30まで"))                     // not a real date
+        assertEquals("OVER_LIMIT:over_page_km:5", kind("2027/1/20まで", day = "2027-01-18"))  // the same card near its end
+        // Regular and weekly cards stay out whatever their deadline.
+        assertEquals("NOT_LIMITED:regular_card", kind("2027/1/20まで", t = "徒歩で55km移動しよう！"))
+        assertEquals("NOT_LIMITED:recurring_weekly", kind("2027/1/20まで", t = "【毎週月曜日更新】移動手段問わず1週間で500km移動しよう！"))
+
+        // End to end: both the list and the detail sheet let it through, and it is joined once with the plain join.
+        val c = LimitedListCard(Cat.WALK, title, "2027/1/20まで"); val id = LimitedTaskPolicy.identity(c)
+        val sheet = mapOf(id to plain(title, "2027/1/20まで", listOf("期間中に徒歩で累計55km移動すると達成")))
+        val port = FakePort(mapOf(Cat.WALK to listOf(c)), sheet); val st = store("far")
+        assertEquals("JOINED", run(port, settings(Cat.WALK), st, today = today).outcomes.single().result)
+        assertEquals(listOf(id), port.taps)
+        assertEquals("ALREADY_HANDLED", run(FakePort(mapOf(Cat.WALK to listOf(c)), sheet), settings(Cat.WALK), st, today = "2026-12-30", run = "RT_2").outcomes.single().result)
+        // A distance stated only on the sheet follows the same rule.
+        val quiet = LimitedListCard(Cat.WALK, "冬の遠足チャレンジ", "2027/1/20まで"); val qid = LimitedTaskPolicy.identity(quiet)
+        val q = FakePort(mapOf(Cat.WALK to listOf(quiet)), mapOf(qid to plain(quiet.title, "2027/1/20まで", listOf("徒歩で10km移動すると達成"))))
+        assertEquals("JOINED", run(q, settings(Cat.WALK), store("quiet"), today = today).outcomes.single().result)
+        // The category switch still decides: a page that is off is never opened.
+        val off = FakePort(mapOf(Cat.WALK to listOf(c)), sheet)
+        run(off, settings(Cat.BIKE), store("off"), today = today); assertTrue(off.taps.isEmpty()); assertEquals(listOf(Cat.BIKE), off.prepared.distinct())
     }
 
     @Test fun realRecordsYieldOnlyTheThreeLimitedMovementCards() {
@@ -175,7 +207,8 @@ class H14Round4eLimitedTaskTest {
         // R4h: every limited card up to the page's km, or without a readable distance, is proposed (conditions not judged).
         assertTrue(candidates.containsAll(setOf("徒歩2kmで達成！Oisixの「おせち」をお得にGETしよう！|2026-11-30", "徒歩2kmで達成！Oisixの「おせち」をお得にGETしよう！|2026-12-25",
             "【徒歩1km移動】＋【アンケート合計1,000pt】のW達成で＋1,500pt！|2026-11-15")))
-        assertTrue(over.toString(), "ONEコラボ記念！1週間で徒歩7km移動しよう！|2026-11-01" in over)
+        assertTrue(over.toString(), "ONEコラボ記念！1週間で徒歩7km移動しよう！|2026-11-01" in over)   // seen again with 2 and 1 days left
+        assertTrue("ONEコラボ記念！1週間で徒歩7km移動しよう！|2026-11-01" in candidates)                 // and with 4 and 3 days left
         println("H14R4H_REAL candidates=${candidates.size} over=$over")
     }
 }
