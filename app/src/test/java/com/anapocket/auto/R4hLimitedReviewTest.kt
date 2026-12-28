@@ -18,7 +18,7 @@ class R4hLimitedReviewTest {
         override suspend fun prepare(cat: Cat) = prepareOk
         override suspend fun scan(cat: Cat) = pages[cat].orEmpty()
         override suspend fun open(card: LimitedListCard): Boolean { current = card; return true }
-        override suspend fun detail() = LimitedDetail(current!!.title, current!!.deadline, false, 1, true, "参加する", true, listOf("合計30km移動すると達成"))
+        override suspend fun detail() = LimitedDetail(current!!.title, current!!.deadline, false, 1, true, "参加する", false, listOf("合計30km移動すると達成"))
         override suspend fun tapPlainJoin(): Boolean { taps.add(current!!.page); return true }
         override suspend fun joinedObserved(card: LimitedListCard) = true
         override suspend fun close() { current = null }

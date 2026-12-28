@@ -31,7 +31,7 @@ class H14Round4eLimitedTaskTest {
         override fun log(line: String) { lines.add(line) }
     }
     private fun plain(title: String, deadline: String, text: List<String> = listOf("徒歩で2km移動するとポイント獲得"), attended: Boolean = false,
-                      joins: Int = 1, boost: Boolean = true) = LimitedDetail(title, deadline, attended, joins, joins == 1, "参加する", boost, text)
+                      joins: Int = 1, boost: Boolean = false) = LimitedDetail(title, deadline, attended, joins, joins == 1, "参加する", boost, text)
     private fun settings(vararg on: Cat, ticked: Boolean = true, km: Int = 5) =
         AppSettings(catEnabled = Cat.values().associate { it.name to (it in on) }, catKm = Cat.values().associate { it.name to km }, limitedEnabled = ticked)
     private fun store(name: String = "l") = LimitedTaskStore(FileSharedPreferences(File(tmp.root, "$name.prefs")))
