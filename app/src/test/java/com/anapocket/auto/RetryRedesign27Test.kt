@@ -2,6 +2,7 @@ package com.anapocket.auto
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -123,16 +124,36 @@ class RetryRedesign27Test {
         assertFalse(RetryCleanStartPolicy.stuck(ana,ana,adWindow=true,nativePage=true))
         // Never closed from another app in front: a store, browser or chooser first brings ANA back (12/19 12:40).
         assertFalse(RetryCleanStartPolicy.stuck("com.xiaomi.mipicks",ana,true,false))
-        assertTrue(RetryCleanStartPolicy.bringBack("com.xiaomi.mipicks",ana))
-        assertTrue(RetryCleanStartPolicy.bringBack("com.android.chrome",ana))
-        assertTrue(RetryCleanStartPolicy.bringBack("android",ana))
-        assertFalse(RetryCleanStartPolicy.bringBack(ana,ana))
-        assertFalse(RetryCleanStartPolicy.bringBack("com.miui.home",ana))
+        assertTrue(RetryCleanStartPolicy.bringBack("com.xiaomi.mipicks",ana,"com.anapocket.auto"))
+        assertTrue(RetryCleanStartPolicy.bringBack("com.android.chrome",ana,"com.anapocket.auto"))
+        assertTrue(RetryCleanStartPolicy.bringBack("android",ana,"com.anapocket.auto"))
+        assertFalse(RetryCleanStartPolicy.bringBack(ana,ana,"com.anapocket.auto"))
+        assertFalse(RetryCleanStartPolicy.bringBack("com.miui.home",ana,"com.anapocket.auto"))
         // Tuffy's unlock page or the system UI right after the unlock is looked at again.
         assertTrue(RetryCleanStartPolicy.settling("com.anapocket.auto","com.anapocket.auto"))
         assertTrue(RetryCleanStartPolicy.settling("com.android.systemui","com.anapocket.auto"))
         assertTrue(RetryCleanStartPolicy.settling(null,"com.anapocket.auto"))
         assertFalse(RetryCleanStartPolicy.settling(ana,"com.anapocket.auto"))
+    }
+
+    /** 12/28 22:44: the ad of the run before was behind Tuffy's own page; the retry said not_needed and met it 3 s later. */
+    @Test fun anAdBehindTuffysOwnPageIsLookedAt()=runBlocking {
+        val ana=StartupPolicy.ANA;val self="com.anapocket.auto"
+        suspend fun look(first:List<String?>,launches:Boolean=true,live:()->Boolean={true}):Triple<Boolean,Int,String?> {
+            var step=0;var launched=0;var time=0L;var shownAt=Long.MAX_VALUE
+            fun front()=if(time>=shownAt)ana else first[minOf(step,first.lastIndex)]
+            val brought=RetryCleanStartPolicy.lookAtAna(ana,self,::front,live,{time+=it;step++}){launched++;if(launches)shownAt=time+900;launches}
+            return Triple(brought,launched,front())
+        }
+        assertEquals(Triple(true,1,ana),look(listOf(self)))
+        assertTrue(RetryCleanStartPolicy.stuck(look(listOf(self)).third,ana,adWindow=true,nativePage=false))
+        // The unlock page that leaves ANA in front by itself, ANA already there, and the launcher: as before.
+        assertEquals(Triple(false,0,ana),look(listOf(self,self,ana)))
+        assertEquals(Triple(false,0,ana),look(listOf(ana)))
+        assertEquals(Triple(false,0,"com.miui.home"),look(listOf("com.miui.home")))
+        // A stopped run opens nothing; an app that does not come up is reported as it is.
+        assertEquals(Triple(false,0,self),look(listOf(self)){false})
+        assertEquals(Triple(true,1,self),look(listOf(self),launches=false))
     }
 
     @Test fun onlyAnAutomaticRetryStartsFromAClosedAna() {
