@@ -87,7 +87,10 @@ class MainActivity:AppCompatActivity(){
    if(showResultsOnly){showPage(1);return@setOnClickListener}
    val svc=AutoAccessibilityService.instance
    if(svc==null){toast("请在设置中开启无障碍服务");showPage(2);return@setOnClickListener}
-   if(saveSettings(true))svc.startDailyRoutine("manual")
+   if(!saveSettings(true))return@setOnClickListener
+   if(CardIdentityAccess.missing(this).isNotEmpty()&&Cat.values().any{current.catOn(it)})
+    showCardIdentity("继续其他任务"){svc.startDailyRoutine("manual")}
+   else svc.startDailyRoutine("manual")
   }
   // Tomorrow's reservations now: the same pass as the alarm's. Finished cards are skipped; the scheduled times stay.
   btn(R.id.btnRunTomorrow).setOnClickListener{
@@ -96,6 +99,7 @@ class MainActivity:AppCompatActivity(){
     !AutoAccessibilityService.isConnected()->{toast("请在设置中开启无障碍服务");showPage(2)}
     AutoAccessibilityService.isRunning||CheckinRuntime.activeApp!=null->toast("有任务正在运行，请稍后再试")
     !ReserveDay.mayDispatch(TomorrowClock.nowMinute()+TomorrowWindowPolicy.MIN_ROOM_MINUTES)->toast("今晚已接近截止时间，不再开始预约")
+    CardIdentityAccess.missing(this).isNotEmpty()->showCardIdentity()
     saveSettings(true)->if(!AutoAccessibilityService.triggerTomorrow("manual"))toast("未能启动，请稍后再试")
    }
   }
@@ -121,6 +125,7 @@ class MainActivity:AppCompatActivity(){
   setSettingsEntries(false)
   sw(R.id.swRoutineSchedule).setOnCheckedChangeListener{_,_->if(!applying&&!saveSettings(true))restoreSwitches()};sw(R.id.swAd).setOnCheckedChangeListener{_,_->if(!applying&&!saveSettings(true))restoreSwitches()}
   btn(R.id.btnA11y).setOnClickListener{safeStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))};btn(R.id.btnNotify).setOnClickListener{requestNotify()}
+  btn(R.id.btnIdentity).setOnClickListener{showCardIdentity()}
   btn(R.id.btnAlarm).setOnClickListener{if(Build.VERSION.SDK_INT>=31)safeStart(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,Uri.parse("package:"+packageName)))}
   btn(R.id.btnOverlay).setOnClickListener{safeStart(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+packageName)))};btn(R.id.btnAutostart).setOnClickListener{openAutostart()}
   btn(R.id.btnLockPermission).setOnClickListener{try{startActivity(Intent().setComponent(ComponentName("com.miui.securitycenter","com.miui.permcenter.permissions.PermissionsEditorActivity")).putExtra("extra_pkgname",packageName))}catch(e:Exception){safeStart(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+packageName)))}}
@@ -280,6 +285,18 @@ class MainActivity:AppCompatActivity(){
    }.setNegativeButton("取消",null).show()
  }
 
+ /** Android has no switch for these two permissions, so the dialog hands over the two computer commands. */
+ private fun showCardIdentity(goOn:String?=null,run:()->Unit={}){
+  val missing=CardIdentityAccess.missing(this);val commands=CardIdentityAccess.commands(packageName)
+  val b=AlertDialog.Builder(this).setTitle("卡片识别权限")
+   .setMessage((if(missing.isEmpty())"已开启。" else "未开启："+CardIdentityAccess.names(missing)+"。出行任务和明日预约不会开始，签到、每日广告和领取报酬不受影响。")+
+    "\n\nTuffy 靠它确认打开的是哪张出行卡片，只读取 ANA 的页面信息。手机设置里没有这个开关，要用电脑开一次：手机打开「USB 调试」并连接电脑，然后依次运行下面两条命令。以后覆盖安装不用重做。\n\n"+commands)
+   .setNeutralButton("复制命令"){_,_->(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+    .setPrimaryClip(android.content.ClipData.newPlainText("adb",commands));toast("已复制两条命令")}
+   .setNegativeButton("关闭",null)
+  if(goOn!=null)b.setPositiveButton(goOn){_,_->run()}
+  b.show()
+ }
  private fun showSafety(){
   val row=AccountSafetyStore.pending(this)
   if(row==null){AlertDialog.Builder(this).setTitle("账号保护正常").setMessage("遇到可信账号风险提示或验证码时，会暂停任务并保留记录。人工处理后需复核；重启不会自动解除。\n\n无密码锁屏可在到点后唤醒并解锁；设置了密码则需本人解锁。").setPositiveButton("关闭",null).show();return}
@@ -473,6 +490,7 @@ class MainActivity:AppCompatActivity(){
    status(R.id.tvNotifyStatus,Build.VERSION.SDK_INT<33||checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED,"已授权","未授权")
    status(R.id.tvAlarmStatus,Build.VERSION.SDK_INT<31||(getSystemService(ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms(),"已授权","需授权")
    status(R.id.tvOverlayStatus,Settings.canDrawOverlays(this),"已授权","需授权")
+   CardIdentityAccess.missing(this).let{status(R.id.tvIdentityStatus,it.isEmpty(),"已开启","未开启")}
    for(r in rows){val ts=s.tiles.getValue(r.cat);r.status.text=if(!current.catOn(r.cat))"未开启" else "今日已升满 "+ts.maxed+" 项"}
   }
   s.telegram?.let{tv(R.id.tvTelegramStatus).text=it}

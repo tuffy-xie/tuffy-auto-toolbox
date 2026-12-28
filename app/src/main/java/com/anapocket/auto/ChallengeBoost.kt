@@ -588,7 +588,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
                 return AdFrame(ui.currentPackage() == pkg, returned, confirmedSerial, confirmedSerial == previous + 1,
                     closeNode != null, error = AdSignals.error(ls), blocked = blocked(), adSurface = ad,
                     part = AdSignals.part(ls), storeOverlay = closeDriver.observedStoreOverlay,
-                    advanceControl=closeDriver.observedAdvanceControl,
+                    advanceControl=closeDriver.observedAdvanceControl,cornerAdvance=closeDriver.observedCornerAdvance,
                     animatedPlayable=ad&&closeDriver.isAnimatedVideoPlayable(),
                     closeControl=closeNode?.let{n->Rect().let{r->n.getBoundsInScreen(r);AdCloseControl(n.windowId,r.left,r.top,r.right,r.bottom)}},
                     verifiedFyberCorner=closeDriver.verifiedFyberCorner!=null)
@@ -2221,6 +2221,13 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val date = AutoAccessibilityService.activeRoutineDay()?:TokyoDate.of()
         if(TokyoDate.of()!=date)return RoutineStepResult("BLOCKED","手机日期已变化",false)
         val settings = settingsOverride ?: Prefs.loadBlocking(svc)
+        // Nothing is opened without the permissions every ad join needs. Work already recorded is still recovered below.
+        val denied=CardIdentityAccess.missing(svc)
+        if(denied.isNotEmpty()&&categories.any{TravelSelection.enabled(svc,it)}&&!parkedTravelPending()&&
+            !ChallengeStore.blocksIndependentNavigation(svc,date)&&!MaxBoostCoordinator.hasPending(svc,date)&&!MaxBoostCoordinator.visible(svc)){
+            Logger.w("CHBOOST","run=$runId not_started "+CardIdentityAccess.TAG+"="+CardIdentityAccess.names(denied))
+            return RoutineStepResult("BLOCKED",CardIdentityAccess.message(denied))
+        }
         val engine = AutomationEngine(svc, settings)
         val deferredColumns=mutableSetOf<Cat>()
         if(ordinaryDaily&&allCards&&!pilot&&settingsOverride==null&&ReserveDay.active==null)engine.holdUnverifiedColumn=hold@{cat->

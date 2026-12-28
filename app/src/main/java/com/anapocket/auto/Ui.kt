@@ -51,6 +51,8 @@ class Ui(private val svc: AutoAccessibilityService) {
     companion object {
         /** 只打印一次窗口诊断，避免刷屏 */
         private var DEBUG_WINDOWS = true
+        /** The missing permissions are logged once per process, not at every read. */
+        private var identityDenialLogged = false
     }
 
 
@@ -74,7 +76,12 @@ class Ui(private val svc: AutoAccessibilityService) {
             return NativeChallengeReceiptPolicy.panel(currentPackage(),visible.mapNotNull{it.viewIdResourceName}.toSet(),visible.map{label(it)})
         }
         refreshCache();val window=root()?.windowId?:return null
-        if(!native()||svc.checkSelfPermission("android.permission.DUMP")!=android.content.pm.PackageManager.PERMISSION_GRANTED)return null
+        if(!native())return null
+        val denied=CardIdentityAccess.missing(svc)
+        if(denied.isNotEmpty()){
+            if(!identityDenialLogged){identityDenialLogged=true;Logger.w("OFFICIALID",CardIdentityAccess.TAG+"="+CardIdentityAccess.names(denied))}
+            return null
+        }
         val result=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
             var process:Process?=null
             try {
@@ -87,6 +94,7 @@ class Ui(private val svc: AutoAccessibilityService) {
                 if(exit!=0){Logger.w("OFFICIALID","ANA scoped diagnostic exit="+exit);null}
                 else OfficialChallengeBinding.parse(out.toString()).also {
                     if (it == null) Logger.w("OFFICIALID","ANA active Fragment identity unavailable; timeout="+out.contains("DUMP TIMEOUT")+
+                        " denied="+out.contains("Permission Denial")+
                         " activity="+out.contains("ACTIVITY us.ana_pocket.ANAPocket/.views.home.HomeActivity ")+
                         " resumed="+out.contains("mResumed=true mStopped=false mFinished=false")+
                         " detail="+out.contains("ChallengeDetailFragment{")+

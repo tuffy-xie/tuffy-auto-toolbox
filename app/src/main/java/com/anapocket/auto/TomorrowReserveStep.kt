@@ -478,6 +478,7 @@ object TomorrowReserveStep {
             check(AutoAccessibilityService.currentRunId == run) { "tomorrow_run_not_current" }
             begun = TomorrowReserveLog.begin(svc, day, pass.target, run)
             check(begun) { "tomorrow_log_begin_failed" }
+            CardIdentityAccess.missing(svc).let { denied -> check(denied.isEmpty()) { CardIdentityAccess.message(denied) } }
             // 12/18: started from our own home button, ANA (with a 5/5 panel left by the last pass) is still behind us, so
             // the panel was only seen later, by navigation, which refused. Bring ANA's task up first and give it 4 s.
             val ui = Ui(svc)

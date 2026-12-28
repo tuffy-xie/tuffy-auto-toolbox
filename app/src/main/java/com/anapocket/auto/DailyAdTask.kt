@@ -383,15 +383,18 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
         return ui.tap(r.centerX(),r.centerY())
     }
     private suspend fun navigate(runId: String, reviewOnly:Boolean=false): Boolean {
-        if (blocked() || AutoAccessibilityService.stopRequested) return false
+        fun no(why:String):Boolean {Logger.w("ADTASK","run=$runId daily_page_not_reached why="+why+" front="+ui.currentPackage()+
+            " activity="+AutoAccessibilityService.foregroundActivity.substringAfterLast('.'));return false}
+        if (blocked() || AutoAccessibilityService.stopRequested) return no("stopped_or_locked")
         if (ui.currentPackage() != pkg) { ui.launchApp(pkg); delay(2500L) }
         var staleDismissals = 0
+        var sheetsClosed = 0
         var checkedReservation = false
         repeat(16) {
-            if (blocked() || AutoAccessibilityService.stopRequested) return false
+            if (blocked() || AutoAccessibilityService.stopRequested) return no("stopped_or_locked")
             val gate = StartupFlow(svc).prepare(runId + "_navigation", launch=false,allowLoginSubmission=!reviewOnly)
             if (!gate.ok) {
-                if (!reviewOnly || checkedReservation) return false
+                if (!reviewOnly || checkedReservation) return no("startup:"+gate.reason)
                 val controller = AutoAccessibilityService.currentRunId ?: return false
                 val today = AutoAccessibilityService.activeRoutineDay() ?: return false
                 checkedReservation = true
@@ -400,12 +403,24 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             }
             val l = labels()
             if(MaxBoostCoordinator.visible(svc)||ChallengeSignals.dialog(l)||
-                ui.foregroundNodes().any{it.isVisibleToUser&&it.viewIdResourceName?.substringAfterLast('/') in setOf("title_join","title_count","button_see_ad")})return false
+                ui.foregroundNodes().any{it.isVisibleToUser&&it.viewIdResourceName?.substringAfterLast('/') in setOf("title_join","title_count","button_see_ad")})return no("boost_dialog_open")
+            // 12/28 (Samsung A25): the travel step stopped with its card's sheet open. It covers the whole page, so neither tab
+            // below was there and all 16 rounds (150 s) passed without a tap. Its own header × closes it; nothing is joined.
+            if(HomeNavigationPolicy.nativeDetail(ui.currentPackage(),l,ui.foregroundNodes().filter{it.isVisibleToUser}
+                    .mapNotNull{it.viewIdResourceName?.substringAfterLast('/')}.toSet())){
+                val x=ui.foregroundNodes().singleOrNull{it.isVisibleToUser&&it.isEnabled&&it.isClickable&&it.viewIdResourceName=="$pkg:id/close"}
+                val r=android.graphics.Rect();x?.getBoundsInScreen(r)
+                if(x==null||r.isEmpty||sheetsClosed>=2)return no("challenge_sheet_still_open")
+                sheetsClosed++
+                Logger.i("ADTASK","run=$runId challenge_sheet_closed_before_daily="+ui.tap(r.centerX(),r.centerY()))
+                delay(1000L)
+                return@repeat
+            }
             if (AdSignals.receipt(l)) {
-                if (staleDismissals >= 2) return false
+                if (staleDismissals >= 2) return no("receipt_still_open")
                 evidence(runId, "stale_receipt_" + staleDismissals, "preexisting_receipt_not_attributed")
                 staleDismissals++
-                if (!dismissKnownReceipt()) return false
+                if (!dismissKnownReceipt()) return no("receipt_not_dismissed")
                 delay(1000L)
                 return@repeat
             }
@@ -417,7 +432,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             if (tab != null) ui.click(tab) else if (earn != null) ui.click(earn)
             delay(800L)
         }
-        return false
+        return no("tabs_not_found_or_page_not_opened")
     }
     /** Debug harness calls this only when no task is running; never reserves or changes a viewing record. */
     suspend fun closeObservedOnly(runId: String): Boolean {
@@ -582,7 +597,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
                         adSurface=surface,
                         part=AdSignals.part(ls),storeOverlay=observedStoreOverlay,
                         
-                        advanceControl=closeDriver.observedAdvanceControl)
+                        advanceControl=closeDriver.observedAdvanceControl,cornerAdvance=closeDriver.observedCornerAdvance)
                 }
                 override suspend fun close():Boolean{
                     val n=observedClose?:return false
@@ -664,6 +679,7 @@ class DailyAdTaskController(private val svc: AutoAccessibilityService) {
             Logger.w("ADTASK","run=$runId daily_execution_failed "+e.javaClass.simpleName)
             result=failed("daily_execution_failed")
         }finally{overlay.hide()}
+        if(!result.completed)Logger.w("ADTASK","run=$runId daily_not_finished why="+result.why+" started="+result.started+" returned="+result.returned)
         return DailyAdResult(runId,date,result.started,result.returned,0,0,0,result.completed,
             AutoAccessibilityService.stopRequested,result.why,if(result.completed)"official_limit" else result.why)
     }

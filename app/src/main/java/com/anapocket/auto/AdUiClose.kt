@@ -27,6 +27,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
     private var stallSample:Triple<Long,IntArray,Int>?=null
     private var scrollToCloseSwipes=0
     private var unityStoreSkips=0
+    private var cornerAdvances=0
     private var unityStoreSeenAt=0L
     /** Last resort on a Unity playable with no close; never confirms a reward (see UnityClosePolicy.storeSkip). */
     private fun unityStoreSkip():android.view.accessibility.AccessibilityNodeInfo? {
@@ -50,7 +51,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         pangleReplay = PangleStoreReplayPolicy()
         leftAna=AdLeftAnaPolicy();flowOwner=CheckinRuntime.ownership.owner()
         flowRun=AutoAccessibilityService.currentRunId;flowDate=TokyoDate.of()
-        lastReveal = -100_000L; canvasControlBounds = null; canvasControlProof = "";stallSample=null;scrollToCloseSwipes=0;unityStoreSkips=0;unityStoreSeenAt=0L
+        lastReveal = -100_000L; canvasControlBounds = null; canvasControlProof = "";stallSample=null;scrollToCloseSwipes=0;unityStoreSkips=0;unityStoreSeenAt=0L;cornerAdvances=0
     }
     fun releaseVisualCache(){canvasControlBounds=null;flowOwner=null;stallSample=null}
     /** Stillness probe, used from 65 s of play by the single stall rule; normal identification never calls this. */
@@ -151,7 +152,9 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
         if(MedalVideoPolicy.rewardPending(shown.map{ui.label(it)})){kotlinx.coroutines.delay(1500);return}
         var x=identifyClose()
         if(x==null&&reveal&&revealIfNeeded())x=identifyClose()
-        if(x==null){kotlinx.coroutines.delay(1500);return}
+        // The same three tries as the bounded ad loops: a control that does not answer is not pressed until the time limit.
+        if(x==null||observedCornerAdvance&&cornerAdvances>=3){kotlinx.coroutines.delay(1500);return}
+        if(observedCornerAdvance)cornerAdvances++
         val r=controlBounds(x)
         if(observedTapOnly&&r!=null&&r.width()>0&&r.height()>0)ui.tap(r.centerX(),r.centerY()) else ui.click(x)
         kotlinx.coroutines.delay(2000)
@@ -269,9 +272,13 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
             PlayStoreReturnPolicy.notificationIntro(ui.currentPackage(),ui.foregroundNodes().filter{it.isVisibleToUser}.map{ui.label(it)}))
     var observedAdvanceControl=false
         private set
+    /** [observedAdvanceControl] is AppLovin's top-right triangle/bar, not its top-left skip. */
+    var observedCornerAdvance=false
+        private set
     suspend fun identifyClose(): android.view.accessibility.AccessibilityNodeInfo? {
         verifiedFyberCorner=null
         observedAdvanceControl=false
+        observedCornerAdvance=false
         canvasControlBounds = null
         if(isNativeChallengeReceipt())return null
         val activeNodes = ui.foregroundNodes()
@@ -465,7 +472,8 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
                     bmp.getPixels(pixels, 0, r.width(), r.left, r.top, r.width(), r.height())
                     // This right-corner advance was observed on a native AppLovin control, separate from the ad canvas.
                     if(applovin&&n.childCount==1&&r.left>=m.widthPixels*.8&&r.top<m.heightPixels*.1&&
-                        CanvasAdControl.find(r.width(),r.height(),pixels)?.kind=="SKIP")advance.add(n)
+                        (CanvasAdControl.find(r.width(),r.height(),pixels)?.kind=="SKIP"||
+                            CanvasAdControl.isCentredGreySkip(r.width(),r.height(),pixels)))advance.add(n)
                     AdCloseIcon.isWhiteCross(r.width(), r.height(), pixels) || AdCloseIcon.isWhiteCircleCross(r.width(), r.height(), pixels) ||
                         pangle && AdCloseIcon.isWhiteForward(r.width(), r.height(), pixels) ||
                         // Only the top-right single-child AppLovin wrapper (see AppLovinClosePolicy.wrapper) may use the inner half.
@@ -484,7 +492,7 @@ class AdUiClose(private val svc: AutoAccessibilityService) {
                 Evidence.capture(svc,ui,"ad_"+AutoAccessibilityService.currentRunId+"_five_close_observed.png")
             }
             return matched ?: visualControls?.second?.also {
-                observedAdvanceControl=true
+                observedAdvanceControl=true;observedCornerAdvance=true
                 Logger.i("ADCLOSE","sdk=applovin observedRightSkipToEndCard=true")
             } ?: advanceToEndCard() ?: unityStoreSkip()
     }

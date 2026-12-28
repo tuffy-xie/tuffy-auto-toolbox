@@ -89,6 +89,8 @@ data class AdFrame(
     val storeOverlay: Boolean = false,
     val manualRequired:Boolean=false,
     val advanceControl:Boolean=false,
+    /** AppLovin's top-right triangle/bar: a later stage than its top-left skip, so it has its own three tries. */
+    val cornerAdvance:Boolean=false,
     /** AppLovin playable with its corner video (ids playable/application-canvas/ad_video, a 「Close video」 button). */
     val animatedPlayable:Boolean=false,
     val closeControl:AdCloseControl?=null,
@@ -142,6 +144,7 @@ class AdInteraction(private val port: AdInteractionPort) {
         var triedFyberCorner:AdCloseControl?=null
         var fyberCornerTries=0
         var advanceTries = 0
+        var cornerTries = 0
         var storeCloseTries = 0
         var partStartedAt = start
         var observedPart: AdPart? = null
@@ -182,7 +185,7 @@ class AdInteraction(private val port: AdInteractionPort) {
                 val previous = observedPart
                 if (previous == null || progress.total == previous.total && progress.current > previous.current) {
                     if (previous != null) {
-                        partStartedAt = port.now(); closeTries = 0; advanceTries = 0; storeCloseTries = 0
+                        partStartedAt = port.now(); closeTries = 0; advanceTries = 0; cornerTries = 0; storeCloseTries = 0
                         attemptedCloseControls.clear()
                     }
                     observedPart = progress
@@ -275,11 +278,11 @@ class AdInteraction(private val port: AdInteractionPort) {
                 closeTries>=3&&fyberCorner!=null&&
                 (triedFyberCorner==fyberCorner||triedFyberCorner==null&&attemptedCloseControls.isNotEmpty()&&
                     attemptedCloseControls.none{it.overlaps(fyberCorner)})
-            val closeBudget = if (f.storeOverlay) storeCloseTries < 2 else if(f.advanceControl) advanceTries < 3 else closeTries < 3||extraCorner
+            val closeBudget = if (f.storeOverlay) storeCloseTries < 2 else if(f.cornerAdvance) cornerTries < 3 else if(f.advanceControl) advanceTries < 3 else closeTries < 3||extraCorner
             if ((leftEntry || f.storeOverlay) && !f.entry && !f.receipt && f.closeAvailable && closeBudget && port.now() - lastClose >= 2000L) {
                 emit(AdState.AD_CLOSE_AVAILABLE)
                 lastClose = port.now()
-                if (f.storeOverlay) storeCloseTries++ else if(f.advanceControl) advanceTries++ else if(extraCorner){
+                if (f.storeOverlay) storeCloseTries++ else if(f.cornerAdvance) cornerTries++ else if(f.advanceControl) advanceTries++ else if(extraCorner){
                     triedFyberCorner=fyberCorner
                     fyberCornerTries++
                 }else{

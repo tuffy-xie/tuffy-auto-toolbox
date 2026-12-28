@@ -4,10 +4,10 @@
 
     <!-- Explicit user approval: read ANA Fragment identity before ad dispatch; standard adb grant required.
          lint ProtectedPermissions is suppressed for this line only: it is granted by `adb shell pm grant`, not by the
-         system, and every caller degrades when it is absent. -->
+         system. Without it no travel card is opened (CardIdentityAccess); settings and README show the commands. -->
     <uses-permission android:name="android.permission.DUMP" tools:ignore="ProtectedPermissions" />
     <!-- Explicit user consent required: ActivityManager diagnostics also checks this development permission.
-         Same scoped lint suppression and the same adb/appops grant. -->
+         Same scoped lint suppression and the same `pm grant`; the usage-access switch in the system settings is not enough. -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
