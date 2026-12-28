@@ -8,19 +8,20 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 
-/** 12/29 user「看视频并加满」: a limited card joined by video is boosted to 5/5, judged only by the count ANA shows. */
+/** 12/29 user「看视频并加满」: a limited card joined by video is boosted until ANA shows it complete, judged only by what ANA shows. */
 class LimitedBoostTest {
     @get:Rule val tmp = TemporaryFolder()
 
     /** ANA as the booster sees it: [official] is its count; [plays] says what each video does (default: earns one Boost). */
     private class Port(var official: Int = 0, var panel: Boolean = true, plays: List<String> = emptyList(), resumes: List<LimitedResume> = emptyList(),
-                       val declineOk: Boolean = true, val armOk: Boolean = true, val clean: Boolean = true) : LimitedBoostPort {
+                       val declineOk: Boolean = true, val armOk: Boolean = true, val clean: Boolean = true,
+                       val full: Int = 5, var leaveFails: Int = 0) : LimitedBoostPort {
         override suspend fun clean() = clean
         val plays = plays.toMutableList(); val resumes = resumes.toMutableList()
         val watched = mutableListOf<Int>(); val restarts = mutableListOf<Boolean>(); val left = mutableListOf<Boolean>()
         var hold = false; var declines = 0; var stop = false
         override fun stopped() = stop
-        override suspend fun view(before: Int?) = if (panel) LimitedBoostView(77, 88, official, official == 5) else null
+        override suspend fun view(before: Int?) = if (panel) LimitedBoostView(77, 88, official, official == full) else null
         override suspend fun watch(next: Int): VideoJoinTap {
             assertTrue("hold is written before the tap", hold); assertEquals(official + 1, next)
             val play = plays.removeFirstOrNull() ?: "gain"
@@ -38,7 +39,7 @@ class LimitedBoostTest {
             restarts.add(restart); val r = resumes.removeFirstOrNull() ?: LimitedResume.PANEL
             panel = r == LimitedResume.PANEL; return r
         }
-        override suspend fun leave(max: Boolean): Boolean { left.add(max); panel = false; return true }
+        override suspend fun leave(max: Boolean): Boolean { left.add(max); if (leaveFails-- > 0) return false; panel = false; return true }
         override suspend fun decline(): Boolean { declines++; return declineOk }
         override fun arm(v: LimitedBoostView): Boolean { if (armOk) hold = true; return armOk }
         override fun clear() { hold = false }
@@ -48,12 +49,23 @@ class LimitedBoostTest {
 
     @Test fun fiveVideosReachTheMaximumAndItsOwnButtonClosesTheDialog() {
         val p = Port(); val r = go(p)
-        assertEquals(LimitedBoostResult(LimitedBoostEnd.MAX, 5, "official_max"), r)
+        assertEquals(LimitedBoostResult(LimitedBoostEnd.DONE, 5, "official_max"), r)
         assertEquals(listOf(1, 2, 3, 4, 5), p.watched); assertEquals(listOf(true), p.left); assertFalse(p.hold); assertTrue(p.restarts.isEmpty())
     }
+    /** User 12/29: one Boost or five, what ANA shows as complete is complete. */
+    @Test fun aCardWithOneBoostIsCompleteAfterOne() {
+        val one = Port(full = 1); assertEquals(LimitedBoostResult(LimitedBoostEnd.DONE, 1, "official_max"), go(one)); assertEquals(listOf(1), one.watched)
+        val gone = Port(plays = listOf("gain", "stuck"), resumes = listOf(LimitedResume.NO_PROMPT))
+        assertEquals(LimitedBoostResult(LimitedBoostEnd.DONE, 1, "no_further_offer"), go(gone)); assertFalse(gone.hold)
+    }
+    @Test fun aDialogThatDoesNotCloseIsLeftByARestart() {
+        val p = Port(official = 5, leaveFails = 1, resumes = listOf(LimitedResume.NO_PROMPT))
+        assertEquals(LimitedBoostResult(LimitedBoostEnd.DONE, 5, "official_max"), go(p)); assertEquals(listOf(true), p.restarts)
+        val always = Port(official = 5, leaveFails = 99); assertEquals(LimitedBoostEnd.DONE, go(always).end); assertEquals(5, always.restarts.size); assertEquals(1, always.declines)
+    }
     @Test fun aHalfBoostedCardOnlyWatchesWhatIsMissingAndAFullOneNothing() {
-        val p = Port(official = 3); assertEquals(LimitedBoostEnd.MAX, go(p).end); assertEquals(listOf(4, 5), p.watched)
-        val full = Port(official = 5); assertEquals(LimitedBoostEnd.MAX, go(full).end); assertTrue(full.watched.isEmpty())
+        val p = Port(official = 3); assertEquals(LimitedBoostEnd.DONE, go(p).end); assertEquals(listOf(4, 5), p.watched)
+        val full = Port(official = 5); assertEquals(LimitedBoostEnd.DONE, go(full).end); assertTrue(full.watched.isEmpty())
     }
     @Test fun aVideoThatEarnedNothingIsWatchedAgainWithinTheLimit() {
         val p = Port(plays = listOf("gain", "nothing")); assertEquals(5, go(p).count); assertEquals(listOf(1, 2, 2, 3, 4, 5), p.watched)
@@ -63,11 +75,11 @@ class LimitedBoostTest {
     }
     @Test fun aStuckAdRestartsAnaAndGoesOnFromAnasCount() {
         val p = Port(plays = listOf("gain", "stuck", "lost")); val r = go(p)
-        assertEquals(LimitedBoostEnd.MAX, r.end); assertEquals(listOf(true, true), p.restarts)
+        assertEquals(LimitedBoostEnd.DONE, r.end); assertEquals(listOf(true, true), p.restarts)
         assertEquals("the lost receipt is taken from ANA, not watched twice", listOf(1, 2, 2, 3, 4, 5), p.watched)
     }
     @Test fun aKeyThatCannotBeTappedIsNoVideoAndNeverGivesUpTheBoost() {
-        val p = Port(plays = List(4) { "unsent" }); assertEquals(LimitedBoostEnd.MAX, go(p).end)
+        val p = Port(plays = List(4) { "unsent" }); assertEquals(LimitedBoostEnd.DONE, go(p).end)
         assertEquals(listOf(true), p.restarts); assertEquals(5, p.watched.size); assertEquals(listOf(true), p.left)
     }
     @Test fun afterFiveResumesTheCardIsPutDownSoTheDayGoesOn() {
@@ -79,14 +91,14 @@ class LimitedBoostTest {
     }
     @Test fun anaOfferingNothingToResumeEndsTheCardCleanly() {
         val p = Port(plays = listOf("stuck"), resumes = listOf(LimitedResume.NO_PROMPT)); val r = go(p)
-        assertEquals("no_resume_offer", r.reason); assertEquals(LimitedBoostEnd.CLOSED, r.end); assertEquals(0, p.declines); assertFalse(p.hold)
+        assertEquals("no_further_offer", r.reason); assertEquals("ANA never counted one", LimitedBoostEnd.CLOSED, r.end); assertEquals(0, p.declines); assertFalse(p.hold)
     }
     @Test fun aLeftoverPromptIsResumedFirstWithoutARestartAndANormalMissingPanelIsNot() {
-        val p = Port(official = 2, panel = false); assertEquals(LimitedBoostEnd.MAX, go(p, leftover = true).end)
+        val p = Port(official = 2, panel = false); assertEquals(LimitedBoostEnd.DONE, go(p, leftover = true).end)
         assertEquals(listOf(false), p.restarts); assertEquals(listOf(3, 4, 5), p.watched)
         val none = Port(panel = false); assertEquals(LimitedBoostEnd.NO_PANEL, go(none).end); assertTrue(none.restarts.isEmpty())
         // Something is still over ANA's page (a dialog that came late): ANA is asked again, nothing is given up.
-        val late = Port(panel = false, clean = false); assertEquals(LimitedBoostEnd.MAX, go(late).end); assertEquals(listOf(true), late.restarts); assertEquals(listOf(true), late.left)
+        val late = Port(panel = false, clean = false); assertEquals(LimitedBoostEnd.DONE, go(late).end); assertEquals(listOf(true), late.restarts); assertEquals(listOf(true), late.left)
     }
     @Test fun aStopKeepsTheHoldAndAnUnsavedHoldTapsNothing() {
         val p = Port(plays = listOf("stop")); assertEquals("stopped", go(p).reason); assertTrue(p.hold); assertEquals(0, p.declines); assertTrue(p.restarts.isEmpty())
@@ -122,6 +134,24 @@ class LimitedBoostTest {
         LimitedVideoHold.clear(p, d, "RT_1", LimitedBoostPolicy.HOLD + 77); assertNull(LimitedVideoHold.owner(p, d))
     }
 
+    /** H14 review 12/29: a hold left by an earlier run never keeps the daily ads off all day. */
+    @Test fun anEarlierRunsHoldEndsOnAnasCleanPageOnly() {
+        val d = "2026-12-30"
+        for ((i, id) in listOf("title|2027-01-20", LimitedBoostPolicy.HOLD + 77).withIndex()) {
+            val p = FileSharedPreferences(File(tmp.root, "e$i.prefs")); var pauses = 0
+            fun release(run: String, clean: () -> Boolean) = runBlocking { LimitedVideoHold.releaseEarlier(p, d, run, { pauses++ }, clean) }
+            assertFalse(release("RT_2") { true })                                   // no hold at all
+            assertTrue(LimitedVideoHold.arm(p, d, id, "RT_1"))
+            assertFalse("this run's own", release("RT_1") { true }); assertNotNull(LimitedVideoHold.owner(p, d)); assertEquals(0, pauses)
+            assertFalse("prompt, dialog or ad in front", release("RT_2") { false }); assertNotNull(LimitedVideoHold.owner(p, d))
+            var reads = 0; assertFalse("the prompt comes late", release("RT_2") { ++reads < 9 }); assertNotNull(LimitedVideoHold.owner(p, d))
+            pauses = 0; assertTrue(release("RT_2") { true }); assertEquals("15 s", 10, pauses)
+            assertNull("the daily ads may run", LimitedVideoHold.owner(p, d))
+            // A hold written meanwhile is another one.
+            LimitedVideoHold.arm(p, d, id, "RT_1"); assertFalse(release("RT_2") { LimitedVideoHold.takeOver(p, d, id, "RT_3") }); assertTrue(LimitedVideoHold.owner(p, d)!!.startsWith("RT_3|"))
+        }
+    }
+
     // ---- the limited step around it
     private val title = "5周年記念！期間中に徒歩で55km移動しよう！"
     private val card = LimitedListCard(Cat.WALK, title, "2027/1/20まで")
@@ -149,11 +179,11 @@ class LimitedBoostTest {
     private fun step(p: LimitedPort, st: LimitedTaskStore = store(), run: String = "RT_1") = runBlocking {
         LimitedTaskRunner(p, st, AppSettings(catEnabled = Cat.values().associate { it.name to (it == Cat.WALK) },
             catKm = Cat.values().associate { it.name to 5 }, limitedEnabled = true), "2026-12-30", run).run() }
-    private val full = LimitedBoostResult(LimitedBoostEnd.MAX, 5, "official_max")
+    private val full = LimitedBoostResult(LimitedBoostEnd.DONE, 5, "official_max")
 
     @Test fun aCardWithBothKeysIsJoinedByVideoAndBoosted() {
         val p = Step(VideoJoinTap.RETURNED, true, full); val r = step(p)
-        assertEquals("JOINED:video_join_observed;boost=5/5:official_max", r.outcomes.single().let { it.result + ":" + it.reason })
+        assertEquals("JOINED:video_join_observed;boost=5:official_max", r.outcomes.single().let { it.result + ":" + it.reason })
         assertEquals(listOf(1, 0, 1), listOf(p.videos, p.plain, p.boosts)); assertEquals(0, r.boostShort)
         assertEquals("DONE", LimitedStepReport.step(r).state)
     }
@@ -176,7 +206,10 @@ class LimitedBoostTest {
         assertEquals(2, short.joined); assertEquals("DONE", LimitedStepReport.step(short).state); assertTrue(LimitedStepReport.step(short).detail.endsWith("加成未满 2"))
         val open = step(Step(VideoJoinTap.RETURNED, true, LimitedBoostResult(LimitedBoostEnd.OPEN, 2, "stopped"), cards = 2))
         assertEquals(1, open.outcomes.size); assertEquals("PARTIAL", LimitedStepReport.step(open).state)
-        val none = Step(VideoJoinTap.RETURNED, true, LimitedBoostResult(LimitedBoostEnd.NO_PANEL, 0, "not_offered")); assertEquals(1, step(none).boostShort)
+        val none = Step(VideoJoinTap.RETURNED, true, LimitedBoostResult(LimitedBoostEnd.NO_PANEL, 0, "not_offered")); assertEquals(0, step(none).boostShort)
+        // Joined is done, whatever its Boost did: the limited step and the day are not failed or retried for it.
+        val last = LimitedStepReport.step(step(Step(VideoJoinTap.RETURNED, true, LimitedBoostResult(LimitedBoostEnd.OPEN, 2, "resume_limit_not_left"))))
+        assertEquals("DONE", last.state); assertTrue(last.detail.endsWith("加成未满 1"))
     }
     @Test fun outOfTimeOpensNoFurtherCard() {
         val p = object : LimitedPort by Step(VideoJoinTap.RETURNED, true, full, cards = 3) { var boosts = 0

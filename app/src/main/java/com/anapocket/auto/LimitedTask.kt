@@ -9,7 +9,7 @@ import android.content.SharedPreferences
  * at most that page's km setting, whose distance cannot be read, or (12/29 user) whose deadline is still
  * [LimitedTaskPolicy.FAR_DEADLINE_DAYS] or more days away, is joined with ANA's ordinary free join; 12/06 (user):
  * a card that has only ANA's video join is joined by watching that video; 12/29 (user): so is a card that offers both keys, and it is
- * then boosted to 5/5 ([LimitedBooster]). Conditions are not judged. Nothing is bought, no coupon is used, no reward is claimed, no category is turned on.
+ * then boosted until ANA shows it complete ([LimitedBooster]). Conditions are not judged. Nothing is bought, no coupon is used, no reward is claimed, no category is turned on.
  */data class LimitedListCard(val page: Cat, val title: String, val deadline: String?)
 data class LimitedDetail(val title: String?, val period: String?, val attended: Boolean, val joinButtons: Int, val joinClickable: Boolean,
                          val joinLabel: String, val boostPresent: Boolean, val conditionText: List<String>,
@@ -137,6 +137,14 @@ object LimitedVideoHold {
     fun takeOver(c: Context, date: String, id: String, run: String) = takeOver(sp(c), date, id, run)
     @Synchronized fun takeOver(p: SharedPreferences, date: String, id: String, run: String) =
         p.edit().putString(date, "$run|$id|" + System.currentTimeMillis()).commit()
+    /** Only another run's hold, and only after [clean] held on every read: anything else keeps it. */
+    suspend fun releaseEarlier(c: Context, date: String, run: String, clean: () -> Boolean) = releaseEarlier(sp(c), date, run, { kotlinx.coroutines.delay(1_500L) }, clean)
+    suspend fun releaseEarlier(p: SharedPreferences, date: String, run: String, pause: suspend () -> Unit, clean: () -> Boolean): Boolean {
+        val held = p.getString(date, null) ?: return false
+        if (held.substringBefore('|') == run) return false
+        repeat(11) { if (it > 0) pause(); if (!clean()) return false }
+        return synchronized(this) { p.getString(date, null) == held && p.edit().remove(date).commit() }
+    }
     /** ANA's own clean page showed that nothing of it is left. */
     fun release(c: Context, date: String) { sp(c).edit().remove(date).commit() }
     fun byRun(c: Context, date: String, run: String) = sp(c).getString(date, null)?.substringBefore('|') == run
@@ -165,7 +173,7 @@ interface LimitedPort {
     suspend fun tapVideoJoin(): VideoJoinTap = VideoJoinTap.NOT_SENT
     /** 12/29: a join video that never came back: ANA restarted, up to five times; PANEL = this card is joined, its Boost dialog resumed. */
     suspend fun recoverVideo(): LimitedResume = LimitedResume.FAILED
-    /** 12/29 user: the just joined card's Boost dialog, up to 5/5. */
+    /** 12/29 user: the just joined card's Boost dialog, until ANA shows it complete. */
     suspend fun boost(): LimitedBoostResult? = null
     /** No further card is opened; one already joined is still finished. */
     fun expired(): Boolean = false
@@ -189,13 +197,13 @@ data class LimitedSummary(val ran: Boolean, val outcomes: List<LimitedOutcome>, 
     val noPageOpened get() = ran && pagesTried > 0 && pagesPrepared == 0
     val joined get() = outcomes.count { it.result == "JOINED" }
     val manual get() = outcomes.filter { it.result in setOf("MANUAL", "CATEGORY_NOT_ENABLED", "UNCONFIRMED", "OPEN_FAILED") }
-    /** Joined by video, ANA's count below 5/5. */
-    val boostShort get() = outcomes.count { it.boost != null && it.boost.end != LimitedBoostEnd.MAX }
+    /** Joined, with a Boost ANA still offered left undone. The join itself counts (user 12/29): this is only said, never a failure. */
+    val boostShort get() = outcomes.count { it.boost?.end in setOf(LimitedBoostEnd.CLOSED, LimitedBoostEnd.OPEN) }
     val coverage get() = when {
         pagesExpected == 0 -> LimitedCoverage.NOTHING_TO_CHECK
         pagesTried == 0 -> LimitedCoverage.NOT_STARTED
         pagesPrepared == 0 -> LimitedCoverage.NONE_OPENED
-        pagesPrepared < pagesExpected || cardsUnvisited > 0 || outcomes.any { it.result in setOf("OPEN_FAILED", "DEFERRED") || it.boost?.end == LimitedBoostEnd.OPEN } -> LimitedCoverage.PARTIAL
+        pagesPrepared < pagesExpected || cardsUnvisited > 0 || outcomes.any { it.result in setOf("OPEN_FAILED", "DEFERRED") } -> LimitedCoverage.PARTIAL
         else -> LimitedCoverage.COMPLETE
     }
 }
@@ -339,7 +347,7 @@ class LimitedTaskRunner(private val port: LimitedPort, private val store: Limite
                         store.finish(id, run, if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", why)
                         if (settled) port.clearVideoHold(id)
                         val boost = if (joined) port.boost() else null
-                        val note = if (boost == null) why else why + ";boost=" + boost.count + "/5:" + boost.reason
+                        val note = if (boost == null) why else why + ";boost=" + boost.count + ":" + boost.reason
                         if (boost != null) store.finish(id, run, "JOINED", note)
                         record(if (joined) "JOINED" else if (tap == VideoJoinTap.NOT_SENT) "MANUAL" else "UNCONFIRMED", note, d.modes, boost)
                         // An unproven video ends the whole limited step here: nothing more is opened or tapped over it.

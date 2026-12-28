@@ -5,7 +5,8 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /**
- * 12/29 user「看视频并加满」: a limited card is joined by ANA's video key and then boosted to 5/5. A limited card has no row in the
+ * 12/29 user「看视频并加满」: a limited card is joined by ANA's video key and then boosted for as long as ANA offers it
+ * (one Boost or five: ANA's own page decides when it is complete). A limited card has no row in the
  * day's travel ledger (its deadline is another day), so ANA's own dialog is the only record: every video is judged by the
  * count ANA shows for the same participation. Watching, closing, restarting ANA and 「再開する」 are the travel flow's own code.
  */
@@ -14,8 +15,11 @@ data class LimitedBoostView(val missionId: Long, val participationId: Long, val 
 }
 /** PANEL: ANA's Boost dialog is back. NO_PROMPT: ANA was restarted, its clean page is in front and it offers nothing to resume. */
 enum class LimitedResume { PANEL, NO_PROMPT, FAILED }
-/** MAX and CLOSED leave ANA on its own page; OPEN leaves the dialog, the prompt or an ad behind; NO_PANEL: nothing was offered. */
-enum class LimitedBoostEnd { MAX, CLOSED, OPEN, NO_PANEL }
+/**
+ * DONE: ANA shows the maximum, or has counted a Boost and offers no further one. NO_PANEL: it never offered one. CLOSED: put down unfinished. These leave ANA
+ * on its own page; OPEN leaves the dialog, the prompt or an ad behind.
+ */
+enum class LimitedBoostEnd { DONE, CLOSED, OPEN, NO_PANEL }
 data class LimitedBoostResult(val end: LimitedBoostEnd, val count: Int, val reason: String)
 
 interface LimitedBoostPort {
@@ -24,7 +28,7 @@ interface LimitedBoostPort {
     suspend fun view(before: Int? = null): LimitedBoostView?
     suspend fun watch(next: Int): VideoJoinTap
     suspend fun resume(restart: Boolean): LimitedResume
-    /** The dialog's own bottom button: OK at 5/5, otherwise 「ブーストをやめる」. True once the dialog is gone. */
+    /** The dialog's own bottom button: OK at the maximum, otherwise 「ブーストをやめる」. True once the dialog is gone. */
     suspend fun leave(max: Boolean): Boolean
     /** ANA's own page with no dialog, prompt or ad over it. */
     suspend fun clean(): Boolean
@@ -37,7 +41,6 @@ interface LimitedBoostPort {
 
 class LimitedBooster(private val port: LimitedBoostPort) {
     companion object {
-        const val FULL = 5
         /** Five Boosts and two replacements, like the travel flow's cap for one card. */
         const val MAX_VIDEOS = 7
         /** 12/06 user rule: 「再開する」 at most five times, ANA restarted in between; only then 「やめる」. */
@@ -58,7 +61,7 @@ class LimitedBooster(private val port: LimitedBoostPort) {
                 resumes++
                 when (port.resume(restart)) {
                     LimitedResume.PANEL -> look()?.let { return Step.Shown(it) }
-                    LimitedResume.NO_PROMPT -> { port.clear(); return Step.End(end(LimitedBoostEnd.CLOSED, "no_resume_offer")) }
+                    LimitedResume.NO_PROMPT -> { port.clear(); return Step.End(end(if (count > 0) LimitedBoostEnd.DONE else LimitedBoostEnd.CLOSED, "no_further_offer")) }
                     LimitedResume.FAILED -> {}
                 }
                 restart = true
@@ -73,10 +76,17 @@ class LimitedBooster(private val port: LimitedBoostPort) {
         }
         own = v
         while (true) {
-            count = if (v.max) FULL else v.count
-            if (count >= FULL) return if (port.leave(true)) end(LimitedBoostEnd.MAX, "official_max") else end(LimitedBoostEnd.OPEN, "max_dialog_not_left")
+            count = v.count
             if (port.stopped()) return end(LimitedBoostEnd.OPEN, "stopped")
-            if (videos >= MAX_VIDEOS) return if (port.leave(false)) end(LimitedBoostEnd.CLOSED, "video_limit") else end(LimitedBoostEnd.OPEN, "dialog_not_left")
+            if (v.max || videos >= MAX_VIDEOS) {
+                val done = if (v.max) LimitedBoostEnd.DONE to "official_max" else LimitedBoostEnd.CLOSED to "video_limit"
+                if (port.leave(v.max)) return end(done.first, done.second)
+                // A dialog that does not close: ANA is restarted, so that it holds nothing else up.
+                when (val s = recover(true)) {
+                    is Step.End -> return if (s.r.end == LimitedBoostEnd.OPEN) s.r else end(done.first, done.second)
+                    is Step.Shown -> { v = s.v; continue }
+                }
+            }
             if (!port.arm(v)) return end(LimitedBoostEnd.OPEN, "hold_not_saved")
             val tap = port.watch(count + 1)
             if (tap == VideoJoinTap.NOT_SENT) unsent++ else { unsent = 0; videos++ }
@@ -95,7 +105,7 @@ class LimitedBooster(private val port: LimitedBoostPort) {
 
 object LimitedBoostPolicy {
     const val HOLD = "BOOST|"
-    /** ANA's own dialog: its participation, how many Boosts it counts, and either the next offer or the 5/5 text. */
+    /** ANA's own dialog: its participation, how many Boosts it counts, and either the next offer or the maximum's text. */
     fun view(id: OfficialChallengeIdentity?, labels: List<String>): LimitedBoostView? {
         val part = id?.participationId ?: return null; val count = id.boostCount ?: return null
         val max = MaxBoostDialogPolicy.hasCopy(labels)
@@ -164,6 +174,21 @@ object LimitedBoostStep {
         if (tries >= 3 || !p.edit().putInt("leftover|$date", tries + 1).commit()) return false
         Logger.i("LIMITED", "run=$run limited_boost_leftover try=${tries + 1}")
         val r = LimitedBooster(EngineLimitedBoostPort(svc, AutomationEngine(svc, settings), controller, date, run, null, leftover = true)).run(leftover = true)
-        return r.end == LimitedBoostEnd.MAX || r.end == LimitedBoostEnd.CLOSED
+        return r.end == LimitedBoostEnd.DONE || r.end == LimitedBoostEnd.CLOSED
+    }
+    /**
+     * An earlier run's hold, kept by a video it could not settle or by a killed process, would keep the daily ads and the travel
+     * recovery off all day. It ends once ANA's own clean page stays for 15 s (its resume prompt comes late) with no prompt, Boost dialog
+     * or ad: nothing on the screen is left of it. This says nothing about the card, which is still read from ANA itself.
+     */
+    suspend fun releaseEarlier(svc: AutoAccessibilityService, run: String, date: String) {
+        if (!LimitedVideoHold.active(svc, date) || LimitedVideoHold.byRun(svc, date, run)) return
+        val controller = ChallengeTaskController(svc)
+        val done = LimitedVideoHold.releaseEarlier(svc, date, run) { controller.limitedCleanPage() }
+        Logger.i("LIMITED", "run=$run earlier_hold released=$done")
+    }
+    /** The step was cut off with a video still out: ANA is restarted and its hold ends only once no ad or dialog of it is left. */
+    suspend fun putDown(svc: AutoAccessibilityService, run: String, date: String) {
+        if (LimitedVideoHold.byRun(svc, date, run) && ChallengeTaskController(svc).restartLimited(run, date)) LimitedVideoHold.release(svc, date)
     }
 }

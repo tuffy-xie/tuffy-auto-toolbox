@@ -2092,13 +2092,24 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
     /** 12/06 user rule: only after the five resume attempts, and never while a travel card or reservation could own the prompt. */
     internal suspend fun declineLimitedResume(date:String):Boolean {
         ui.refreshCache()
-        val window=officialResumePrompt()?.windowId?:return cleanIsolationPage()
+        val window=officialResumePrompt()?.windowId?:return limitedAdGone()
         if(limitedDays(date).any{openResumeRows(it).isNotEmpty()})return false
         val no=nodes().singleOrNull{it.windowId==window&&it.viewIdResourceName=="android:id/button2"&&it.isEnabled&&ui.label(it)=="やめる"}?:return false
         if(!tapSent(no){!blocked()&&TokyoDate.of()==date&&officialResumePrompt()?.windowId==window})return false
-        repeat(12){delay(500);ui.refreshCache();if(officialResumePrompt()==null&&cleanIsolationPage())return true}
+        repeat(12){delay(500);ui.refreshCache();if(officialResumePrompt()==null&&limitedAdGone())return true}
         return false
     }
+    /**
+     * User 12/29: a limited card never holds up the other tasks. ANA's own screen with no ad, no prompt and no Boost dialog is enough
+     * to go on; a sign-in offer or notice on it is the startup check's, which runs before the daily ads anyway.
+     */
+    private fun limitedAdGone():Boolean {
+        val shown=labels()
+        return !blocked()&&!AutoAccessibilityService.stopRequested&&ui.currentPackage()==pkg&&shown.isNotEmpty()&&officialResumePrompt()==null&&
+            !AdSdkWindows.contains(AutoAccessibilityService.foregroundActivity)&&!closeDriver.isRecoverableSurface()&&
+            !ChallengeSignals.dialog(shown)&&!MaxBoostDialogPolicy.hasCopy(shown)
+    }
+    internal suspend fun restartLimited(runId:String,date:String)=restartAnaForResume(runId,date)&&run{delay(3000);declineLimitedResume(date)}
 
     /** Routes a captured native interrupted-Boost prompt before the main routine can advance past STARTUP. */
     suspend fun resumeAtRoutineStartup(runId:String,date:String):Boolean {

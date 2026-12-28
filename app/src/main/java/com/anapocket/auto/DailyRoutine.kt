@@ -86,14 +86,18 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
             }
             override suspend fun startup():RoutineStepResult{
                 cappedHandoff=null;quotaHeld=false
-                return startupStep()
+                // 12/29: also after a deferred startup: the travel recovery that follows refuses to act under a hold.
+                return startupStep().also{releaseEarlierLimited()}
             }
+            private suspend fun releaseEarlierLimited()=try{LimitedBoostStep.releaseEarlier(svc,run,date)}
+                catch(t:kotlinx.coroutines.CancellationException){throw t}
+                catch(t:Exception){Logger.w("ROUTINE","run=$run limited_hold_release_failed "+t.javaClass.simpleName)}
             private suspend fun startupStep():RoutineStepResult{
                 if(!challengesOnly)try{
                     TomorrowReserveStep.resumeBeforeDaily(svc,settings,date,run)
                 }catch(t:kotlinx.coroutines.CancellationException){throw t}
                 catch(t:Exception){Logger.w("ROUTINE","run=$run visible_reservation_resume_stopped "+t.javaClass.simpleName)}
-                // 12/29: a limited card's Boost or 5/5 dialog still open is finished before the travel journal looks at it.
+                // 12/29: a limited card's Boost or maximum dialog still open is finished before the travel journal looks at it.
                 if(!challengesOnly)try{LimitedBoostStep.resumeLeftover(svc,run,date)}
                 catch(t:kotlinx.coroutines.CancellationException){throw t}
                 catch(t:Exception){Logger.w("ROUTINE","run=$run limited_boost_leftover_stopped "+t.javaClass.simpleName)}
@@ -221,7 +225,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                 return try{
                     // No new card after LimitedPort.expired; a card being boosted is finished, never cut off mid-ad.
                     val s=kotlinx.coroutines.withTimeoutOrNull(45*60_000L){LimitedTaskStep.run(svc,run,date)}
-                    if(s==null){Logger.w("LIMITED","run=$run time_budget_reached");RoutineStepResult("LIMIT_REACHED","限定任务 45 分钟上限已到，剩余下次再接")}
+                    if(s==null){Logger.w("LIMITED","run=$run time_budget_reached");LimitedBoostStep.putDown(svc,run,date);RoutineStepResult("LIMIT_REACHED","限定任务 45 分钟上限已到，剩余下次再接")}
                     else {
                         limitedPageUnopened=s.noPageOpened
                         LimitedStepReport.step(s)
@@ -245,6 +249,7 @@ class DailyRoutineController(private val svc:AutoAccessibilityService){
                     val gate=StartupFlow(svc).prepare(run+"_before_ads",launch=false)
                     if(!gate.ok)return RoutineStepResult("BLOCKED",gate.reason,false)
                 }
+                releaseEarlierLimited()
                 val child="AD"+java.util.UUID.randomUUID().toString()
                 val controller=DailyAdTaskController(svc)
                 val r=controller.run(child,resume=manual)
