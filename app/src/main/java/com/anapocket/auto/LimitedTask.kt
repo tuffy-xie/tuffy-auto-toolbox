@@ -223,7 +223,8 @@ object LimitedStepReport {
 }
 
 class LimitedTaskRunner(private val port: LimitedPort, private val store: LimitedTaskStore, private val settings: AppSettings,
-                        private val today: String, private val run: String, private val maxJoins: Int = 20, private val maxVideoJoins: Int = 5) {
+                        private val today: String, private val run: String, private val maxJoins: Int = 20, private val maxVideoJoins: Int = MAX_VIDEO_JOINS) {
+    companion object { const val MAX_VIDEO_JOINS = 5 }
     suspend fun run(): LimitedSummary {
         if (!settings.limitedEnabled) { port.log("LIMITED switch=off nothing_scanned"); return LimitedSummary(false, emptyList()) }
         val enabled: (Cat) -> Boolean = { settings.catOn(it) }

@@ -2239,7 +2239,7 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             deferredColumns.add(cat)
         }
         if(engine.holdUnverifiedColumn!=null)engine.deferredAfterResume={it in deferredColumns}
-        if(engine.holdUnverifiedColumn!=null)engine.reviewLegacyOwnerAfterClosedMax=review@{closed->
+        if(engine.holdUnverifiedColumn!=null&&denied.isEmpty())engine.reviewLegacyOwnerAfterClosedMax=review@{closed->
             if(OfficialAdStore.attemptsInLedger(svc,date).any{!it.terminal}||LimitedVideoHold.active(svc,date))return@review false
             val candidates=ChallengeRecoveryPolicy.legacyOwnerReviewAfterClosedMax(todayRows(date),closed,date){
                 MaxBoostCompletionStore.phase(svc,date,it.getString("key"))

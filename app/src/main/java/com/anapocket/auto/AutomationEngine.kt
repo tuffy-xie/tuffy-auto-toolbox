@@ -855,8 +855,6 @@ class AutomationEngine(
     private var limitedVideoMission:Long?=null
     suspend fun tapLimitedVideoJoin():VideoJoinTap {
         limitedVideoMission=null
-        // Without the identity the Boost panel this join leaves open could not be closed, and it would block the later tasks.
-        if(CardIdentityAccess.missing(svc).isNotEmpty())return VideoJoinTap.NOT_SENT
         val before=limitedSheetNodes()
         val title=before.singleOrNull{it.viewIdResourceName=="$pkg:id/text_name"}?.let{ui.label(it)}?:return VideoJoinTap.NOT_SENT
         val window=ui.root()?.windowId?:return VideoJoinTap.NOT_SENT

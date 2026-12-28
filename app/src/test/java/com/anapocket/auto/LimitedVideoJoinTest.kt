@@ -64,6 +64,13 @@ class LimitedVideoJoinTest {
         assertEquals(0, q.videoBoostCloses)
     }
 
+    /** 12/28: a phone without the card-identity permissions plays none of these videos and the step is not finished. */
+    @Test fun withoutAVideoBudgetTheCardWaitsUntouched() {
+        val p = Port(VideoJoinTap.RETURNED, shows = true); val st = store()
+        val r = runBlocking { LimitedTaskRunner(p, st, settings(), "2026-12-06", "RT_1", maxVideoJoins = 0).run() }
+        assertEquals("DEFERRED:video_join_budget", r.outcomes.single().let { it.result + ":" + it.reason })
+        assertEquals(0, p.videoTaps); assertFalse(p.hold); assertFalse(st.blocks(id())); assertEquals(LimitedCoverage.PARTIAL, r.coverage)
+    }
     @Test fun nothingSentMayBeTriedAgainButAStuckVideoNever() {
         val st = store()
         assertEquals("MANUAL:video_join_not_sent", run(Port(VideoJoinTap.NOT_SENT, false), st).outcomes.single().let { it.result + ":" + it.reason })
