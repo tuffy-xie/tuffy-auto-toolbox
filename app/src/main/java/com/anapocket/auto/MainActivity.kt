@@ -289,7 +289,7 @@ class MainActivity:AppCompatActivity(){
  private fun showCardIdentity(goOn:String?=null,run:()->Unit={}){
   val missing=CardIdentityAccess.missing(this);val commands=CardIdentityAccess.commands(packageName)
   val b=AlertDialog.Builder(this).setTitle("卡片识别权限")
-   .setMessage((if(missing.isEmpty())"已开启。" else "未开启："+CardIdentityAccess.names(missing)+"。出行任务和明日预约不会开始，签到、每日广告和领取报酬不受影响。")+
+   .setMessage((if(missing.isEmpty())"已开启。" else "未开启："+CardIdentityAccess.names(missing)+"。出行任务和明日预约不会开始，签到、每日广告、领取报酬和不用看视频的限定任务不受影响。")+
     "\n\nTuffy 靠它确认打开的是哪张出行卡片，只读取 ANA 的页面信息。手机设置里没有这个开关，要用电脑开一次：手机打开「USB 调试」并连接电脑，然后依次运行下面两条命令。以后覆盖安装不用重做。\n\n"+commands)
    .setNeutralButton("复制命令"){_,_->(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
     .setPrimaryClip(android.content.ClipData.newPlainText("adb",commands));toast("已复制两条命令")}

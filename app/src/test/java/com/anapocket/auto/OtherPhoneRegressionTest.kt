@@ -110,6 +110,34 @@ class OtherPhoneRegressionTest {
         assertEquals("adb shell pm grant com.anapocket.auto $dump\nadb shell pm grant com.anapocket.auto $usage",
             CardIdentityAccess.commands("com.anapocket.auto"))
     }
+    /** Codex review: only travel and tomorrow stop; ordinary limited joins go on, but never over an ad or dialog left open. */
+    @Test fun missingPermissionsLeaveOrdinaryLimitedTasksRunning() {
+        val m = CardIdentityAccess.message(CardIdentityAccess.missing { false })
+        fun may(t: RoutineStepResult) = LimitedStepGate.mayRun(t.state, false, true, true, CardIdentityAccess.onlyReason(t))
+        assertTrue(may(RoutineStepResult("BLOCKED", m)))
+        assertFalse(may(RoutineStepResult("BLOCKED", m, false)))
+        assertFalse(may(RoutineStepResult("BLOCKED", "unconfirmed_challenge_requires_evidence_review")))
+    }
+    @Test fun tomorrowSaysWhyNothingWasReserved() {
+        val s = TomorrowSummary(false, "2026-12-29", emptyList(), emptyList(), stoppedEarly = true, note = CardIdentityAccess.reason(CardIdentityAccess.missing { false }))
+        assertFalse(s.complete); assertTrue(s.line().contains("预约未开始：缺少卡片识别权限"))
+    }
+    /** Codex review: the part label read only after the three taps is still the same part. */
+    @Test fun aLateFirstPartLabelGivesNoSecondThree() = runBlocking {
+        val p = object : StartupAdPort {
+            var time = 0L; var taps = 0
+            override fun now() = time
+            override fun stopped() = time > 60_000L
+            override fun sameDate() = true
+            override suspend fun pause(ms: Long) { time += ms }
+            override suspend fun observedAd() {}
+            override suspend fun frame() = StartupAdFrame(ad = true, close = true, advanceControl = true, cornerAdvance = true,
+                part = if (taps >= 3) AdPart(1, 2) else null)
+            override suspend fun close() { taps++ }
+        }
+        StartupAdSequence(p).run(false)
+        assertEquals(3, p.taps)
+    }
     @Test fun aDailyPageThatDidNotOpenSaysSo() {
         assertTrue(TelegramText.reason("official_daily_page_unavailable").contains("没能打开每日广告页面"))
         for (r in listOf("daily_official_watch_not_available", "daily_watch_not_dispatched", "daily_ad_not_returned"))

@@ -2223,7 +2223,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
         val settings = settingsOverride ?: Prefs.loadBlocking(svc)
         // Nothing is opened without the permissions every ad join needs. Work already recorded is still recovered below.
         val denied=CardIdentityAccess.missing(svc)
-        if(denied.isNotEmpty()&&categories.any{TravelSelection.enabled(svc,it)}&&!parkedTravelPending()&&
+        val noNewCards=denied.isNotEmpty()&&categories.any{TravelSelection.enabled(svc,it)}
+        if(noNewCards&&!parkedTravelPending()&&
             !ChallengeStore.blocksIndependentNavigation(svc,date)&&!MaxBoostCoordinator.hasPending(svc,date)&&!MaxBoostCoordinator.visible(svc)){
             Logger.w("CHBOOST","run=$runId not_started "+CardIdentityAccess.TAG+"="+CardIdentityAccess.names(denied))
             return RoutineStepResult("BLOCKED",CardIdentityAccess.message(denied))
@@ -2531,6 +2532,8 @@ class ChallengeTaskController(private val svc: AutoAccessibilityService) {
             }
             check(!ChallengeStore.blocksIndependentNavigation(svc,date)){"unconfirmed_challenge_requires_evidence_review"}
             leaveLeftoverBudgetPrompt(runId,date)
+            // The recorded work above was recovered; from here on only new cards would be opened.
+            if(noNewCards)return RoutineStepResult("BLOCKED",CardIdentityAccess.message(denied),independentPage())
             Evidence.write(svc,"challenge_"+runId+"_settings.json",settings.toJson())
             var partial=pending.isNotEmpty()
             val seenInPlans=mutableSetOf<String>()

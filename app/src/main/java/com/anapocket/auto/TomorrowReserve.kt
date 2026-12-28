@@ -248,7 +248,9 @@ data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List
                            /** Target-day ledger cards still SUBMITTED / UNCONFIRMED / PARTIAL, listed or not. */
                            val held: Int = 0,
                            /** [TomorrowLogPolicy.scope] of the settings this pass ran with. */
-                           val scope: String = "") {
+                           val scope: String = "",
+                           /** Why the pass opened nothing at all. */
+                           val note: String = "") {
     val reserved get() = outcomes.count { it.result == "RESERVED" }
     val already get() = outcomes.count { it.result in setOf("ALREADY_RESERVED", "ALREADY_HANDLED") }
     /** Prior taps whose reservation is still not visible: never tapped again, but the day is not "done" either. */
@@ -257,7 +259,7 @@ data class TomorrowSummary(val ran: Boolean, val target: String, val pages: List
     val complete get() = ran && !stoppedEarly && held == 0 && pages.all { it.result in setOf("DONE", "NOTHING_TO_RESERVE") } &&
         outcomes.none { it.result in TomorrowReservePolicy.OPEN_RESULTS }
     val partial get() = outcomes.count { it.result == "PARTIAL" }
-    fun line() = "明日($target)预约+Boost5：新约 $reserved · 已有 $already" + (if (partial > 0) " · 未满5次 $partial" else "") +
+    fun line() = if (note.isNotBlank()) "明日($target)预约未开始：$note" else "明日($target)预约+Boost5：新约 $reserved · 已有 $already" + (if (partial > 0) " · 未满5次 $partial" else "") +
         (if (unconfirmed > 0) " · 未确认 $unconfirmed" else "") + (if (held > 0) " · 账本未结 $held" else "") +
         " · 解锁视频 $videos" + (if (complete) "" else "（未全部完成）")
 }

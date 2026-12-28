@@ -74,7 +74,8 @@ class StartupAdSequence(private val p:StartupAdPort){
             }
             val next=f.part
             if(next!=null&&(part==null||next.total==part!!.total&&next.current>part!!.current)){
-                part=next;nativeClosed=0;advanceClosed=0;cornerClosed=0;storeClosed=0
+                if(part!=null)cornerClosed=0 // the first label read late is still the same part
+                part=next;nativeClosed=0;advanceClosed=0;storeClosed=0
             }
             // 11/10: Ogury shows its close at once; tapping it 7 s in forfeited the login video bonus.
             // A reward video's own plain close waits until a full video could have played.

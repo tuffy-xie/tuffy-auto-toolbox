@@ -15,7 +15,10 @@ object CardIdentityAccess {
     fun missing(granted:(String)->Boolean)=PERMISSIONS.filterNot(granted)
     fun missing(ctx:Context)=missing{ctx.checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
     fun names(missing:List<String>)=missing.joinToString("、"){it.substringAfterLast('.')}
-    fun message(missing:List<String>)="缺少卡片识别权限（"+names(missing)+"），没有打开任何出行卡片；开启方法在「设置 → 运行权限」（"+TAG+"）"
+    fun reason(missing:List<String>)="缺少卡片识别权限（"+names(missing)+"），没有打开新的卡片；开启方法在「设置 → 运行权限」"
+    fun message(missing:List<String>)=reason(missing)+"（"+TAG+"）"
+    /** Travel ended for this reason alone: no ad or dialog is open, so the ordinary limited joins (no video) may still run. */
+    fun onlyReason(travel:RoutineStepResult?)=travel!=null&&travel.state=="BLOCKED"&&travel.continueRun&&travel.detail.contains(TAG)
     /** Both commands every time: granting one again changes nothing. */
     fun commands(pkg:String)=PERMISSIONS.joinToString("\n"){"adb shell pm grant $pkg $it"}
 }
